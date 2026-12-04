@@ -62,6 +62,42 @@ describe("native evidence surface", () => {
     capture.mockRejectedValueOnce(new Error("capture failed"));
     await expect(surface.comment()).rejects.toThrow("capture failed"); expect(stop).not.toHaveBeenCalled();
   });
+  it("allows capture behind the host dialog only after confirming the comment", async () => {
+    const { surface, capture, confirmStop, stop } = setup();
+    const visibleImage = await capture();
+    capture.mockClear();
+    capture.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] !== true) throw new Error("The native game is hidden");
+      return visibleImage;
+    });
+    await expect(surface.capture()).rejects.toThrow("The native game is hidden");
+    surface.record(true);
+    await surface.sample();
+    expect(surface.history().receipts).toEqual([]);
+    expect(capture).toHaveBeenCalledTimes(2);
+
+    const consent = deferred<boolean>();
+    confirmStop.mockReturnValueOnce(consent.promise);
+    const commenting = surface.comment();
+    expect(confirmStop).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(stop).not.toHaveBeenCalled();
+    consent.resolve(true);
+    await expect(commenting).resolves.toMatchObject({ stopped: true });
+    expect(capture).toHaveBeenLastCalledWith("run-a", true);
+    expect(stop).toHaveBeenCalledWith("run-a");
+  });
+  it.each(["revoke", "replace"] as const)("discards comment consent after %s", async action => {
+    const host = setup(), consent = deferred<boolean>();
+    host.confirmStop.mockReturnValueOnce(consent.promise);
+    const commenting = host.surface.comment();
+    expect(host.confirmStop).toHaveBeenCalledOnce();
+    host[action]();
+    consent.resolve(true);
+    await expect(commenting).rejects.toThrow(/changed|unavailable/);
+    expect(host.capture).not.toHaveBeenCalled();
+    expect(host.stop).not.toHaveBeenCalled();
+  });
   it("retains still after unconfirmed stop and permits only save-frame until retry succeeds", async () => {
     const { surface, stop, binding } = setup();
     stop.mockRejectedValueOnce(new Error("daemon offline"));

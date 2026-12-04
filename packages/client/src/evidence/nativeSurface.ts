@@ -16,7 +16,7 @@ export interface NativeSurfaceDeps {
   pluginId: string; contributionId: string; sessionId?: string; surfaceId: string;
   access(): EvidenceAccess | undefined;
   binding(): NativeSurfaceBinding | undefined;
-  capture(runId: string): Promise<unknown>;
+  capture(runId: string, allowHidden?: true): Promise<unknown>;
   /** Must resolve only after daemon stop and native detach are both confirmed. */
   stop(runId: string): Promise<void>;
   confirmStop(): Promise<boolean>;
@@ -49,9 +49,10 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     const now = this.binding();
     if (now.calls !== binding.calls || now.runId !== binding.runId || now.revision !== binding.revision || now.entry !== binding.entry) throw new EvidenceError("revoked", "The native run changed");
   }
-  private async take(lease: EvidenceAccess, binding: NativeSurfaceBinding, sample = false): Promise<SealedEvidence | undefined> {
+  private async take(lease: EvidenceAccess, binding: NativeSurfaceBinding, mode: "still" | "sample" | "comment" = "still"): Promise<SealedEvidence | undefined> {
     this.check(lease); this.checkBinding(binding);
-    const answer = await this.deps.capture(binding.runId) as { mime?: unknown; base64?: unknown; width?: unknown; height?: unknown; clock?: { status?: unknown; value?: unknown }; clockAgeMs?: unknown };
+    const capture = mode === "comment" ? this.deps.capture(binding.runId, true) : this.deps.capture(binding.runId);
+    const answer = await capture as { mime?: unknown; base64?: unknown; width?: unknown; height?: unknown; clock?: { status?: unknown; value?: unknown }; clockAgeMs?: unknown };
     this.check(lease); this.checkBinding(binding);
     if (!answer || answer.mime !== "image/png" || typeof answer.base64 !== "string" || answer.base64.length > 5_592_408
       || !/^[A-Za-z0-9+/]+={0,2}$/.test(answer.base64)) throw new EvidenceError("invalid", "Invalid native evidence snapshot");
@@ -61,7 +62,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     const elapsedMs = Math.max(0, (this.deps.elapsed ?? (() => performance.now()))() - binding.startedAt);
     const clock = answer.clock?.status === "available" || answer.clock?.status === "paused" ? EvidenceGameClockSchema.safeParse(answer.clock.value) : undefined;
     const timelyClock = typeof answer.clockAgeMs === "number" && answer.clockAgeMs >= 0 && answer.clockAgeMs <= EVIDENCE_LIMITS.samplePictureMs;
-    if (sample && (answer.clock?.status === "paused" || clock?.success && !timelyClock)) return undefined;
+    if (mode === "sample" && (answer.clock?.status === "paused" || clock?.success && !timelyClock)) return undefined;
     const metadata: Omit<EvidenceReceipt, "image"> = {
       version: 1, id: crypto.randomUUID(), scope: lease.scope, pluginId: this.deps.pluginId,
       contributionId: this.deps.contributionId, frameGeneration: lease.generation,
@@ -88,7 +89,8 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     try {
       if (!await this.deps.confirmStop()) return { cancelled: true };
       this.check(lease); this.checkBinding(binding);
-      const evidence = (await binding.calls.user(() => this.take(lease, binding)))!;
+      // The host confirmation can still occlude this attached game view when consent resolves.
+      const evidence = (await binding.calls.user(() => this.take(lease, binding, "comment")))!;
       this.check(lease); this.remember(evidence);
       this.deps.history.mark(this.deps.surfaceId, evidence.receipt);
       this.record(false); binding.calls.invalidate();
@@ -137,7 +139,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     const now = this.deps.elapsed ?? (() => performance.now()), start = now();
     let delay: number = EVIDENCE_LIMITS.sampleIdleMs;
     try {
-      const evidence = await binding.calls.sample(() => this.take(lease, binding, true));
+      const evidence = await binding.calls.sample(() => this.take(lease, binding, "sample"));
       if (!evidence) return;
       const busyStart = now();
       const thumbnail = await (this.deps.thumbnail ?? (source => renderEvidenceDerivative(source, "history-thumbnail")))(evidence);

@@ -779,7 +779,11 @@ pub async fn game_preview_source_save(
 }
 
 #[tauri::command]
-pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
+pub async fn game_preview_capture(
+    app: tauri::AppHandle,
+    run_id: String,
+    allow_hidden: Option<bool>,
+) -> Result<Value, String> {
     use base64::Engine;
     use block2::RcBlock;
     use objc2::{AnyThread, MainThreadMarker};
@@ -811,7 +815,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
             let bounds = webview.bounds();
             let width = bounds.size.width;
             let height = bounds.size.height;
-            if webview.isHiddenOrHasHiddenAncestor()
+            if (allow_hidden != Some(true) && webview.isHiddenOrHasHiddenAncestor())
                 || !width.is_finite()
                 || !height.is_finite()
                 || width <= 1.

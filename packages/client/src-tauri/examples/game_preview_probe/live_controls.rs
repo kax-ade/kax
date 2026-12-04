@@ -122,7 +122,7 @@ pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(
     apply(app, run, json!({"kind":"pause","paused":true})).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let before = state(app, run).await?;
-    let first = game_preview::game_preview_capture(app.clone(), run.into()).await?;
+    let first = game_preview::game_preview_capture(app.clone(), run.into(), None).await?;
     tokio::time::sleep(Duration::from_millis(550)).await;
     let after = state(app, run).await?;
     if before["steps"] != after["steps"]
@@ -131,7 +131,7 @@ pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(
     {
         return Err("actual sample progressed while paused".into());
     }
-    let second = game_preview::game_preview_capture(app.clone(), run.into()).await?;
+    let second = game_preview::game_preview_capture(app.clone(), run.into(), None).await?;
     let first = image(&first)?;
     let second = image(&second)?;
     if first != second {
@@ -215,7 +215,7 @@ pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(
     if steps < 5. || (distance - steps * 2.).abs() > 1e-6 {
         return Err("typed speed did not affect actual sample motion".into());
     }
-    let shot = game_preview::game_preview_capture(app.clone(), run.into()).await?;
+    let shot = game_preview::game_preview_capture(app.clone(), run.into(), None).await?;
     let tuned_image = image(&shot)?;
     tuned_render(&tuned_image)?;
     std::fs::write(format!("{output}-tuned.png"), tuned_image).map_err(|_| "write tuned sample")?;
