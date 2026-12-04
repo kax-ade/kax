@@ -2034,7 +2034,7 @@ export function SessionPanel({
         >
         <div className="contents bg-inherit" style={{ visibility: firstPaint.visible ? undefined : "hidden" }} aria-hidden={firstPaint.visible ? undefined : true}>
         <TranscriptThread
-          evidence={session ? <BlenderSaveCards machineId={session.machineId} sessionId={sessionId} workspacePath={session.cwd} contextId={contextId} writable={writable} /> : undefined}
+          evidence={session && (localContext || reachableLocally) ? <BlenderSaveCards machineId={session.machineId} sessionId={sessionId} workspacePath={session.cwd} contextId={contextId} writable={writable} /> : undefined}
           seam={seam}
           pending={transcriptPending}
           /*

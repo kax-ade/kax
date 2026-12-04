@@ -21,9 +21,38 @@ const Page = z.object({ generation: digest, offset: count, rows: z.array(Row).ma
 export type BlenderSaveRow = z.infer<typeof Row>;
 export interface BlenderSaveFeed { rows: BlenderSaveRow[]; older: number }
 
+const UNSUPPORTED_CODES = new Set(['LOCAL_MAC_REQUIRED', 'OWNER_REQUIRED']);
+const UNSUPPORTED_MESSAGES = new Set([
+  'Fixed Blender tools currently require a local Mac connection',
+  'Fixed Blender tools currently require macOS.',
+  'Blender tools require the local workspace owner',
+]);
+
+export class BlenderEvidenceError extends Error {
+  readonly code?: string;
+  readonly unsupported: boolean;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = 'BlenderEvidenceError';
+    this.code = code;
+    this.unsupported = (code !== undefined && UNSUPPORTED_CODES.has(code))
+      || UNSUPPORTED_MESSAGES.has(message);
+  }
+}
+
+export function isBlenderEvidenceUnsupported(error: unknown): boolean {
+  if (error instanceof BlenderEvidenceError) return error.unsupported;
+  return error instanceof Error && UNSUPPORTED_MESSAGES.has(error.message);
+}
+
 export function blenderValue<T>(reply: unknown): T {
-  const answer = reply as { ok?: boolean; value?: T; error?: { message?: string } };
-  if (answer?.ok !== true) throw new Error(answer?.error?.message ?? 'Blender evidence is unavailable.');
+  const answer = reply as { ok?: boolean; value?: T; error?: { code?: string; message?: string } };
+  if (answer?.ok !== true) {
+    throw new BlenderEvidenceError(
+      answer?.error?.message ?? 'Blender evidence is unavailable.',
+      typeof answer?.error?.code === 'string' ? answer.error.code : undefined,
+    );
+  }
   return answer.value as T;
 }
 /** Never combine pages from different generations or let a response choose another chat. */
@@ -48,7 +77,7 @@ export async function readBlenderSaveFeed(runtime: Pick<PluginHostRuntime, 'call
       }
       throw new Error('Blender evidence exceeds its page limit.');
     } catch (error) {
-      if (signal.aborted || attempt === 2) throw error;
+      if (signal.aborted || isBlenderEvidenceUnsupported(error) || attempt === 2) throw error;
       // A status change, append or eviction invalidates the whole snapshot, including earlier pages.
     }
   }
