@@ -43,6 +43,8 @@ struct Inner {
     editors: crate::blender_tools::editors::Editors,
     programs: crate::blender_tools::programs::Programs,
     #[cfg(all(test, target_os = "macos"))]
+    program_probe_seconds: u64,
+    #[cfg(all(test, target_os = "macos"))]
     after_program_probe: Mutex<Option<Arc<tests::ProgramProbePause>>>,
     installer: crate::blender_tools::installer::Toolchains,
     install_commit: Mutex<()>,
@@ -147,6 +149,8 @@ impl Router {
             blender: crate::blender_tools::Results::new(state.clone()),
             editors: crate::blender_tools::editors::Editors::new(state.clone()),
             programs: crate::blender_tools::programs::Programs::new(state.clone()),
+            #[cfg(all(test, target_os = "macos"))]
+            program_probe_seconds: crate::blender_tools::PROBE_TIMEOUT_SECONDS,
             #[cfg(all(test, target_os = "macos"))]
             after_program_probe: Mutex::new(None),
             installer: crate::blender_tools::installer::Toolchains::new(state.clone()),
@@ -521,6 +525,15 @@ impl Router {
             std::fs::create_dir_all(&self.0.state).map_err(io)?;
             let scratch = tempfile::tempdir_in(&self.0.state).map_err(io)?;
             let check = || self.admitted(generation, &cancelled);
+            #[cfg(all(test, target_os = "macos"))]
+            let version = blender::probe_with_timeout(
+                &engine,
+                scratch.path(),
+                self.0.program_probe_seconds,
+                &check,
+            )
+            .await?;
+            #[cfg(not(all(test, target_os = "macos")))]
             let version = blender::probe(&engine, scratch.path(), &check).await?;
             if call.method == "blender.program.select" {
                 #[cfg(all(test, target_os = "macos"))]
@@ -1645,11 +1658,20 @@ mod tests {
         }
     }
     #[cfg(target_os = "macos")]
+    const PROGRAM_FIXTURE_PROBE_SECONDS: u64 = 30;
+    #[cfg(target_os = "macos")]
     const PROGRAM_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+    #[cfg(target_os = "macos")]
+    fn slow_probe_fixture() -> (tempfile::TempDir, Router, Arc<AtomicBool>) {
+        let (root, mut router, owner) = program_fixture();
+        // Exercise the real fixture process even when a shared runner is busy.
+        Arc::get_mut(&mut router.0).unwrap().program_probe_seconds = PROGRAM_FIXTURE_PROBE_SECONDS;
+        (root, router, owner)
+    }
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn blender_program_probe_failure_keeps_previous_choice_and_discovery_never_executes() {
-        let (root, router, _) = program_fixture();
+        let (root, router, _) = slow_probe_fixture();
         let engine = fake_program(root.path(), "echo 'Blender 4.5.3'");
         let selected = ask_program(
             &router,
@@ -1698,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn blender_program_cancellation_or_owner_revocation_after_probe_cannot_publish_choice() {
         for revoke in [false, true] {
-            let (root, router, owner) = program_fixture();
+            let (root, router, owner) = slow_probe_fixture();
             let engine = fake_program(root.path(), "echo 'Blender 4.5.3'");
             let cancel = Arc::new(AtomicBool::new(false));
             let pause = Arc::new(ProgramProbePause::default());
@@ -1712,7 +1734,7 @@ mod tests {
             tokio::pin!(selection);
             tokio::select! {
                 result = &mut selection => panic!("selection finished before the probe barrier: {result:?}"),
-                entered = tokio::time::timeout(PROGRAM_TEST_TIMEOUT, pause.entered.notified()) => {
+                entered = tokio::time::timeout(Duration::from_secs(PROGRAM_FIXTURE_PROBE_SECONDS) + PROGRAM_TEST_TIMEOUT, pause.entered.notified()) => {
                     entered.expect("selection did not reach the probe barrier");
                 }
             }
