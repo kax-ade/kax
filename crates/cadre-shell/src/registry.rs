@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(windows, test))]
+use crate::boot_time::parse_net_statistics_since;
+
 /// One shell a previous daemon started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellProcessRecord {
@@ -138,7 +141,7 @@ pub fn default_is_alive(pid: u32) -> bool {
 /// nothing instead of reaping something arbitrary.
 #[must_use]
 pub fn default_booted_at() -> i64 {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = crate::timestamps::now_ms();
     #[cfg(unix)]
     if let Ok(text) = std::fs::read_to_string("/proc/uptime") {
         if let Some(seconds) = text
@@ -173,33 +176,6 @@ pub fn default_booted_at() -> i64 {
         }
     }
     now
-}
-
-/// Pull the boot instant out of `net statistics workstation`'s first informative line.
-///
-/// Separated from the command so it can be tested without a machine that has been up for a known
-/// time. The locale problem is real and is answered by *not* parsing: on a machine whose date
-/// format this does not recognise the answer is `None`, the caller falls back to "now", and the
-/// reboot gate reaps nothing — the same fail-closed direction as an unreadable clock.
-#[cfg(windows)]
-fn parse_net_statistics_since(text: &str) -> Option<i64> {
-    let line = text
-        .lines()
-        .find(|l| l.trim_start().starts_with("Statistics since"))?;
-    let stamp = line
-        .trim_start()
-        .trim_start_matches("Statistics since")
-        .trim();
-    for format in [
-        "%m/%d/%Y %I:%M:%S %p",
-        "%d/%m/%Y %H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(stamp, format) {
-            return Some(naive.and_utc().timestamp_millis());
-        }
-    }
-    None
 }
 
 /// Does the process now holding this pid look like the shell that was recorded?
@@ -239,11 +215,11 @@ pub fn started_at_matches(recorded: &str, actual_ms: Option<i64>) -> bool {
     let Some(actual) = actual_ms else {
         return false;
     };
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(recorded) else {
+    let Some(parsed) = crate::timestamps::parse_rfc3339_ms(recorded) else {
         // An unparseable record cannot be checked, so it cannot be trusted either.
         return false;
     };
-    (parsed.timestamp_millis() - actual).abs() <= START_TOLERANCE_MS
+    parsed.abs_diff(actual) <= START_TOLERANCE_MS.unsigned_abs()
 }
 
 /// The identity half of the reconcile guard, and the one place the platform difference lives.
@@ -283,7 +259,7 @@ fn process_started_ms(pid: u32) -> Option<i64> {
         return None;
     }
     let elapsed = parse_etime(String::from_utf8_lossy(&out.stdout).trim())?;
-    Some(chrono::Utc::now().timestamp_millis() - elapsed * 1_000)
+    Some(crate::timestamps::now_ms() - elapsed * 1_000)
 }
 
 /// `[[dd-]hh:]mm:ss` into seconds. `None` for anything that is not exactly that.
@@ -764,23 +740,46 @@ mod tests {
         assert!(!image_matches(u32::MAX, ""));
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_boot_time_parser_reads_the_format_this_machine_actually_prints() {
         let sample = "Workstation Statistics for \\\\HOST\r\n\r\n\
                       Statistics since 8/14/2026 9:15:03 AM\r\n\r\n\
                       Bytes received                     0\r\n";
         let at = parse_net_statistics_since(sample).expect("the US format must parse");
-        assert_eq!(
-            chrono::DateTime::from_timestamp_millis(at)
-                .unwrap()
-                .to_rfc3339(),
-            "2026-08-14T09:15:03+00:00"
-        );
+        assert_eq!(at, 1_786_698_903_000);
         // An unrecognised locale answers None, which makes the caller fall back to "now" and the
         // reboot gate reap nothing. Fail-closed, not fail-arbitrary.
         assert!(parse_net_statistics_since("Statistics since 14. August 2026 09:15").is_none());
         assert!(parse_net_statistics_since("no such line").is_none());
+    }
+
+    #[test]
+    fn the_boot_time_parser_preserves_its_legacy_formats() {
+        for (stamp, expected) in [
+            ("1/1/1970 12:0:0 am", Some(0)),
+            ("1/1/197012:0:0pM", Some(43_200_000)),
+            ("31/12/1969 23:59:59", Some(-1_000)),
+            ("1969- 12-31\t23: 59: 60", Some(0)),
+            ("+10000-01-01 00:00:00", Some(253_402_300_800_000)),
+            ("1/ 1/70 1:2:3 AM", Some(-59_958_140_277_000)),
+            ("01/02/1970 01:00:00", Some(2_682_000_000)),
+            ("1 /1/1970 12:00:00 AM", None),
+            ("1970-01-01T00:00:00", None),
+            ("1970-01-01 00:00:00.001", None),
+            ("1970-02-29 00:00:00", None),
+            ("1/1/1970 0:00:00 PM", None),
+            ("1970-01-01 24:00:00", None),
+        ] {
+            assert_eq!(
+                parse_net_statistics_since(&format!("Statistics since {stamp}")),
+                expected,
+                "{stamp}"
+            );
+        }
+        assert!(parse_net_statistics_since(
+            "Statistics since invalid\nStatistics since 1970-01-01 00:00:00"
+        )
+        .is_none());
     }
 
     /// **The CI incident, as a test.**
@@ -826,9 +825,7 @@ mod tests {
     #[test]
     fn a_start_time_matches_only_within_the_tolerance() {
         let recorded = "2026-08-15T00:00:00.000Z";
-        let at = chrono::DateTime::parse_from_rfc3339(recorded)
-            .unwrap()
-            .timestamp_millis();
+        let at = 1_786_752_000_000;
         assert!(
             started_at_matches(recorded, Some(at)),
             "the same instant matches"
@@ -844,6 +841,26 @@ mod tests {
         // A pid recycled a minute later is a different process, whatever it is running.
         assert!(!started_at_matches(recorded, Some(at + 60_000)));
         assert!(!started_at_matches(recorded, Some(at - 60_000)));
+    }
+
+    #[test]
+    fn a_start_time_keeps_legacy_rfc3339_spellings_and_epoch_milliseconds() {
+        for (stamp, at) in [
+            ("1969-12-31T23:59:59.999999999Z", -1),
+            ("1970-01-01t00:00:00z", 0),
+            ("1970-01-01 00:00:00.123456789123Z", 123),
+            ("1970-01-01T00:00:00\u{2212}00:01", 60_000),
+            ("2016-12-31T23:59:60.987Z", 1_483_228_800_987),
+        ] {
+            assert!(started_at_matches(stamp, Some(at + START_TOLERANCE_MS)));
+            assert!(started_at_matches(stamp, Some(at - START_TOLERANCE_MS)));
+            assert!(!started_at_matches(
+                stamp,
+                Some(at + START_TOLERANCE_MS + 1)
+            ));
+        }
+        assert!(!started_at_matches("1970-01-01x00:00:00Z", Some(0)));
+        assert!(!started_at_matches("2026-08-15T00:00:00Z", Some(i64::MIN)));
     }
 
     /// `[[dd-]hh:]mm:ss`, and nothing else. A format this does not recognise answers `None`, which
