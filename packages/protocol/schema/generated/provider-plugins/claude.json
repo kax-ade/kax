@@ -23,7 +23,9 @@
             "id": "claude",
             "kind": "session",
             "mode": "sdk",
-            "enabled": true
+            "enabled": true,
+            "runtime": "native",
+            "entry": "bin/cadre-provider-claude"
           },
           {
             "id": "claude-pty",

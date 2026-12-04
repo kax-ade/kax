@@ -22,10 +22,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cadre_adapter::codex_app_server::CodexAppServerAdapter;
 use cadre_adapter::types::{AgentAdapter, ApprovalScope, SpawnOptions};
 use cadre_adapter::Events;
 use cadre_protocol::generated::EventKind;
+use cadre_provider_codex::codex_app_server::CodexAppServerAdapter;
 
 /// A `CODEX_HOME` keeping the provider and login, with the sandbox set to full access, approvals off
 /// and only `workspace` trusted — the person's settings under which "Ask me" never asked (#1436).

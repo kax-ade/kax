@@ -31,7 +31,7 @@ use cadre_protocol::generated::{EventKind, SubagentData, SubagentStatus};
 use cadre_protocol::lifecycle::{truncate_subagent_prompt, SUBAGENT_ID_KEY};
 use serde_json::{json, Value};
 
-use crate::types::NormalizedEvent;
+use cadre_adapter::types::NormalizedEvent;
 
 /// The tools that spawn a subagent: `Agent`, and `Task` on builds that predate the rename.
 const SPAWN_TOOLS: &[&str] = &["Agent", "Task"];

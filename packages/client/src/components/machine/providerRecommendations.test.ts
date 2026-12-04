@@ -15,7 +15,7 @@ it("keeps the Claude recommendation aligned with the pinned SDK's CLI", () => {
 });
 
 it("keeps the Codex recommendation aligned with the recorded app-server contract", () => {
-  const source = readFileSync(new URL("../../../../../crates/cadre-adapter/src/codex_app_server/contract.rs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../../../../crates/cadre-provider-codex/src/codex_app_server/contract.rs", import.meta.url), "utf8");
   expect(source).toContain(`pub const RECORDED_AGAINST: &str = "codex-cli ${RECOMMENDED_CLI_VERSIONS.codex}"`);
 });
 

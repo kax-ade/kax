@@ -221,11 +221,30 @@ fn store_with(dir: &std::path::Path, base_url: &str, token: &str) -> Arc<Provide
 }
 
 fn claude_adapter() -> Arc<dyn ad::AgentAdapter> {
-    // The host driver. This test is about what the *daemon* injects into the child's environment,
-    // which the driver forwards either way — so which driver it is does not change the assertion.
-    Arc::new(ad::claude_host::ClaudeHostAdapter::new(
-        std::path::PathBuf::from("/nonexistent/host.mjs"),
-        ad::claude_host::fallback_node_resolver(),
+    let resolver: cadre_provider_host::WorkerExecutableResolver =
+        Arc::new(|| cadred::adapters::resolve_provider_worker_executable(Vendor::Claude, None));
+    Arc::new(cadre_provider_host::WorkerAdapter::new_builtin(
+        "claude",
+        Vendor::Claude,
+        ad::AdapterCapabilities {
+            interactive_approvals: true,
+            mode: Some(cadre_protocol::generated::SessionMode::Sdk),
+        },
+        resolver,
+    ))
+}
+
+fn codex_adapter() -> Arc<dyn ad::AgentAdapter> {
+    let resolver: cadre_provider_host::WorkerExecutableResolver =
+        Arc::new(|| cadred::adapters::resolve_provider_worker_executable(Vendor::Codex, None));
+    Arc::new(cadre_provider_host::WorkerAdapter::new_builtin(
+        "codex-app-server",
+        Vendor::Codex,
+        ad::AdapterCapabilities {
+            interactive_approvals: true,
+            mode: Some(cadre_protocol::generated::SessionMode::Sdk),
+        },
+        resolver,
     ))
 }
 
@@ -248,7 +267,7 @@ async fn a_stored_profile_is_the_only_credential_a_session_needs() {
     }
     if ad::claude::resolve_claude_executable(
         &ad::path_search::PathSearchDeps::host(),
-        ad::claude_host::CLAUDE_SPAWN,
+        ad::path_search::SpawnVia::NodeChildProcess,
     )
     .is_err()
     {
@@ -583,10 +602,7 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
         return;
     }
 
-    let codex = BridgedAdapter::new(
-        Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()) as Arc<dyn ad::AgentAdapter>,
-        false,
-    );
+    let codex = BridgedAdapter::new(codex_adapter(), false).as_provider_worker();
     // No profile: the refusal the field report recorded.
     let (outcome, notes) = run_turn(&codex, cwd, REFUSAL_BUDGET, BTreeMap::new(), None).await;
     assert_eq!(
@@ -597,16 +613,14 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
     println!("PASS (codex 1/3): with no profile, codex refuses — {notes:?}");
 
     // The same adapter with the profile, and nothing else changed.
-    let with_profile = BridgedAdapter::new(
-        Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()) as Arc<dyn ad::AgentAdapter>,
-        false,
-    )
-    .with_providers(store_for(
-        Vendor::Codex,
-        &root.join("state-codex"),
-        None,
-        &key,
-    ));
+    let with_profile = BridgedAdapter::new(codex_adapter(), false)
+        .as_provider_worker()
+        .with_providers(store_for(
+            Vendor::Codex,
+            &root.join("state-codex"),
+            None,
+            &key,
+        ));
     let (outcome, notes) = run_turn(&with_profile, cwd, TURN_BUDGET, BTreeMap::new(), None).await;
     assert_eq!(
         outcome,
@@ -621,11 +635,9 @@ async fn codex_half(root: &std::path::Path, cwd: &std::path::Path) {
     // used, `~/.codex/auth.json` is where the key already lives, and case 1 above has just shown
     // that app-server mode does not read it. So a turn completing here means CADRE read that file
     // and put the key in the child's environment — which is the whole of what "file" mode claims.
-    let from_file = BridgedAdapter::new(
-        Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()) as Arc<dyn ad::AgentAdapter>,
-        false,
-    )
-    .with_providers(codex_settings_file_store(&root.join("state-codex-file")));
+    let from_file = BridgedAdapter::new(codex_adapter(), false)
+        .as_provider_worker()
+        .with_providers(codex_settings_file_store(&root.join("state-codex-file")));
     let (outcome, notes) = run_turn(&from_file, cwd, TURN_BUDGET, BTreeMap::new(), None).await;
     assert_eq!(
         outcome,

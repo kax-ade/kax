@@ -201,11 +201,15 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
         run: &build-daemon |
           # This runner often has the daemon's dependencies from an earlier job.
-          if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build -p cadre-cli --locked --offline; then
-            rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build -p cadre-cli --locked
+          build_args=(-p cadre-cli -p cadre-acp -p cadre-provider-codex -p cadre-provider-claude --locked)
+          if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}" --offline; then
+            rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}"
           fi
           mkdir -p "$RUNNER_TEMP/cadre-bin"
           cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
+          cp "$CARGO_TARGET_DIR/debug/cadre-provider-claude" "$RUNNER_TEMP/cadre-bin/cadre-provider-claude"
+          cp "$CARGO_TARGET_DIR/debug/cadre-provider-codex" "$RUNNER_TEMP/cadre-bin/cadre-provider-codex"
+          cp "$CARGO_TARGET_DIR/debug/cadre-provider-gemini" "$RUNNER_TEMP/cadre-bin/cadre-provider-gemini"
 
       - name: Install
         id: install

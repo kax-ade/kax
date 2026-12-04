@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The host is spawned and framed exactly as a plugin Node service is — the same
-//! [`crate::jsonrpc::Transport`], the same length-prefixed frames, the same supervised-child
+//! [`cadre_adapter::jsonrpc::Transport`], the same length-prefixed frames, the same supervised-child
 //! lifecycle. What differs per vendor is one enum and a mapping.
 //!
 //! # What this module deliberately does not do
@@ -41,15 +41,15 @@ pub use session::ClaudeHostSession;
 /// **How the `claude` this driver resolves is started**: by the Agent SDK inside the host, with
 /// Node's `child_process.spawn` and no shell. Every resolution made on this driver's behalf —
 /// the adapter's, and the daemon's report when the host script is missing — goes through this one
-/// constant, so it cannot drift back to [`crate::path_search::SpawnVia::StdProcess`]: that would
+/// constant, so it cannot drift back to [`cadre_adapter::path_search::SpawnVia::StdProcess`]: that would
 /// hand the SDK npm's `claude.cmd`, which Node refuses with `spawn EINVAL` (#1367).
-pub const CLAUDE_SPAWN: crate::path_search::SpawnVia =
-    crate::path_search::SpawnVia::NodeChildProcess;
+pub const CLAUDE_SPAWN: cadre_adapter::path_search::SpawnVia =
+    cadre_adapter::path_search::SpawnVia::NodeChildProcess;
 
 #[cfg(test)]
 mod tests {
     use super::CLAUDE_SPAWN;
-    use crate::path_search::Platform;
+    use cadre_adapter::path_search::Platform;
 
     #[test]
     fn the_host_never_resolves_a_batch_shim_on_windows() {

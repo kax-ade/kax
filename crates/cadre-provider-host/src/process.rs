@@ -87,12 +87,48 @@ impl Default for Limits {
     }
 }
 
+/// Environment and launch policy for a worker process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkerEnvPolicy {
+    /// Strict third-party isolation: clears inherited daemon env to an allowlist and runs under
+    /// `cadre_process::sandbox`.
+    #[default]
+    Isolated,
+    /// First-party bundled/installed provider plugins (`cadre.claude`, `cadre.codex`,
+    /// `cadre.gemini`): inherits the daemon environment cleanly (with per-session `env` overlaid)
+    /// so vendor CLIs see user PATH, proxies, and auth configuration just as in-process drivers do.
+    TrustedProvider,
+}
+
 /// How to launch a worker.
 #[derive(Clone, Debug)]
 pub struct WorkerSpec {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub limits: Limits,
+    pub env_policy: WorkerEnvPolicy,
+}
+
+impl WorkerSpec {
+    #[must_use]
+    pub fn new(executable: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            args: Vec::new(),
+            limits: Limits::default(),
+            env_policy: WorkerEnvPolicy::Isolated,
+        }
+    }
+
+    #[must_use]
+    pub fn trusted(executable: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            args: Vec::new(),
+            limits: Limits::default(),
+            env_policy: WorkerEnvPolicy::TrustedProvider,
+        }
+    }
 }
 
 /// What the worker said in its handshake.
@@ -215,6 +251,10 @@ pub type FailureHook = Box<dyn FnOnce(&WorkerFailure, &EventSink) + Send>;
 /// Hook a session installs to observe each event before it is queued (for turn tracking).
 pub type EventObserver = Box<dyn Fn(&NormalizedEvent) + Send + Sync>;
 
+/// Hook a session installs to receive additive non-event notifications (`session/state`,
+/// `session/commands`, `session/models`, `session/vendorExited`).
+pub type NotificationObserver = Box<dyn Fn(&str, Value) + Send + Sync>;
+
 struct Shared {
     session_id: String,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
@@ -225,10 +265,13 @@ struct Shared {
     failure: StdMutex<Option<WorkerFailure>>,
     /// Set by a requested stop, so the EOF that follows is not a failure.
     stopping: AtomicBool,
+    /// Set when the worker emits `session/ended`, so its stream closed cleanly.
+    session_ended: AtomicBool,
     child: StdMutex<Option<Child>>,
     sink: EventSink,
     on_failure: StdMutex<Option<FailureHook>>,
     observer: StdMutex<Option<EventObserver>>,
+    on_notification: StdMutex<Option<NotificationObserver>>,
     stderr_tail: StdMutex<VecDeque<String>>,
     limits: Limits,
 }
@@ -424,37 +467,36 @@ impl WorkerProcess {
                 });
             }
         }
-        let mut policy = cadre_process::sandbox::Policy::for_cwd(
-            cwd.filter(|cwd| !cwd.is_empty()).map(std::path::Path::new),
-        );
-        policy.forward_env = env.keys().cloned().collect();
-        let mut command =
-            cadre_process::sandbox::tokio_command(&executable, policy).map_err(|err| {
-                SpawnError::Launch(format!(
-                    "could not prepare the provider worker sandbox: {err}"
-                ))
-            })?;
+        let mut command = match spec.env_policy {
+            WorkerEnvPolicy::Isolated => {
+                let mut policy = cadre_process::sandbox::Policy::for_cwd(
+                    cwd.filter(|cwd| !cwd.is_empty()).map(std::path::Path::new),
+                );
+                policy.forward_env = env.keys().cloned().collect();
+                let mut cmd =
+                    cadre_process::sandbox::tokio_command(&executable, policy).map_err(|err| {
+                        SpawnError::Launch(format!(
+                            "could not prepare the provider worker sandbox: {err}"
+                        ))
+                    })?;
+                // **The daemon's environment, minus every inherited credential.** `env` was laid over the
+                // whole environment, so starting CADRE from a shell that held an API key handed that key to
+                // every configured worker. `env_clear` is what makes the list below an allowlist -- without
+                // it every other variable (a key, a token) still reaches the worker.
+                cmd.env_clear();
+                for (key, value) in std::env::vars_os() {
+                    if key.to_str().is_some_and(worker_inherits) {
+                        cmd.env(key, value);
+                    }
+                }
+                cmd
+            }
+            WorkerEnvPolicy::TrustedProvider => cadre_process::tokio_command(&executable),
+        };
         #[cfg(windows)]
         {
             // CREATE_NO_WINDOW, as every long-lived child of a GUI-launched daemon.
             command.creation_flags(0x0800_0000);
-        }
-        // **The daemon's environment, minus every inherited credential.** `env` was laid over the
-        // whole environment, so starting CADRE from a shell that held an API key handed that key to
-        // every configured worker. `env_clear` is what makes the list below an allowlist -- without
-        // it every other variable (a key, a token) still reaches the worker.
-        //
-        // The list is wider than `asset-studio/supervisor.rs`'s `ALLOWED_ENV_NAMES` on purpose. A
-        // service there is a script CADRE ships; a provider worker is an agent runtime somebody
-        // else wrote, and it legitimately needs *who* it runs as (`USER`, `USERNAME`, `LOGNAME` --
-        // Python's `getpass.getuser()` has no other source on Windows), *where* its configuration
-        // lives (the XDG directories, `APPDATA`), and the locale and terminal it inherits. None of
-        // those is a secret. `LC_*` is passed as a prefix.
-        command.env_clear();
-        for (key, value) in std::env::vars_os() {
-            if key.to_str().is_some_and(worker_inherits) {
-                command.env(key, value);
-            }
         }
         command
             .args(&spec.args)
@@ -494,10 +536,12 @@ impl WorkerProcess {
             next_id: AtomicU64::new(1),
             failure: StdMutex::new(None),
             stopping: AtomicBool::new(false),
+            session_ended: AtomicBool::new(false),
             child: StdMutex::new(Some(child)),
             sink,
             on_failure: StdMutex::new(None),
             observer: StdMutex::new(None),
+            on_notification: StdMutex::new(None),
             stderr_tail: StdMutex::new(VecDeque::new()),
             limits: spec.limits,
         });
@@ -674,6 +718,16 @@ impl WorkerProcess {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
     }
 
+    /// Install the non-event notification observer (`session/state`, `session/commands`,
+    /// `session/models`, `session/vendorExited`).
+    pub fn on_notification(&self, observer: NotificationObserver) {
+        *self
+            .shared
+            .on_notification
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
+    }
+
     /// Fail the connection from outside (a session that found the executable replaced, say).
     pub fn fail(&self, cause: FailureCause) {
         self.shared.fail(cause);
@@ -696,6 +750,20 @@ impl WorkerProcess {
             self.shared.limits.request_timeout,
         )
         .await
+    }
+
+    /// One request with a custom deadline (e.g. `provider/refreshModels`).
+    ///
+    /// # Errors
+    ///
+    /// See [`CallError`]. A missed deadline fails the connection.
+    pub async fn request_with_timeout<P: Serialize, R: DeserializeOwned>(
+        &self,
+        name: &str,
+        params: &P,
+        deadline: Duration,
+    ) -> Result<R, CallError> {
+        request_with(&self.shared, name, params, deadline).await
     }
 
     /// `session/stop`, then close stdin and let the worker exit; kill it after the grace period.
@@ -893,7 +961,9 @@ async fn pump_stdout(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdou
         let frame = match read_frame(&mut stdout, shared.limits.max_frame_bytes).await {
             Ok(Some(frame)) => frame,
             Ok(None) | Err(FrameError::Truncated) | Err(FrameError::Io(_)) => {
-                if shared.stopping.load(Ordering::SeqCst) {
+                if shared.stopping.load(Ordering::SeqCst)
+                    || shared.session_ended.load(Ordering::SeqCst)
+                {
                     shared.close_clean();
                 } else {
                     let code = exit_code(&shared).await;
@@ -969,6 +1039,29 @@ async fn pump_stdout(shared: Arc<Shared>, mut stdout: tokio::process::ChildStdou
                     observer(&normalized);
                 }
                 shared.sink.push(normalized);
+            }
+            Message::Notification { method: m, params } if m == method::ENDED => {
+                if params.get("sessionId").and_then(Value::as_str)
+                    == Some(shared.session_id.as_str())
+                {
+                    shared.session_ended.store(true, Ordering::SeqCst);
+                    shared.sink.close();
+                }
+            }
+            Message::Notification { method: m, params }
+                if matches!(
+                    m.as_str(),
+                    method::STATE | method::COMMANDS | method::MODELS | method::VENDOR_EXITED
+                ) =>
+            {
+                if let Some(observer) = shared
+                    .on_notification
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    observer(&m, params);
+                }
             }
             Message::Notification { method: m, .. } => {
                 // An unknown notification is a newer worker's additive message: ignored, logged.

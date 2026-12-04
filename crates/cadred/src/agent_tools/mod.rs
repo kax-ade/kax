@@ -36,7 +36,7 @@ use crate::plugins::packages::Roster;
 use crate::plugins::PluginsShared;
 
 /// The name the session's MCP server goes by, and so the `mcp__cadre__` prefix the agent sees.
-pub const SERVER_NAME: &str = cadre_adapter::codex_app_server::mcp::CADRE_TOOL_SERVER;
+pub const SERVER_NAME: &str = "cadre";
 
 /// The prefix of every approval this module raises, so `respond_permission` can tell its own from
 /// the vendor's without a lookup that could race.

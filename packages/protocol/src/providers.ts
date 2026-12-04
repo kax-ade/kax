@@ -62,6 +62,25 @@ export const PROVIDER_DRIVER_KINDS = ["session", "mirror"] as const;
 export const ProviderDriverKind = openEnum(PROVIDER_DRIVER_KINDS);
 export type ProviderDriverKind = OpenEnum<(typeof PROVIDER_DRIVER_KINDS)[number]>;
 
+/**
+ * How a provider driver executes.
+ *
+ * - `daemon` — compiled into `cadred` (legacy built-ins, transcript mirrors, and Preview-gated PTY).
+ * - `native` — a supervised native executable inside the plugin package (`bin/<name>`, with `.exe`
+ *   appended on Windows), driven over `cadre-provider-ipc`.
+ *
+ * Absent defaults to `daemon` for backwards compatibility with older manifests.
+ */
+export const ProviderDriverRuntime = z.enum(["daemon", "native"]);
+export type ProviderDriverRuntimeMsg = z.infer<typeof ProviderDriverRuntime>;
+
+/**
+ * A native provider worker's entry path inside its plugin package: one file name under `bin/`,
+ * without a platform executable extension (`.exe` is appended on Windows) so `manifest.json` stays
+ * identical across platforms.
+ */
+export const ProviderDriverEntry = z.string().regex(/^bin\/[A-Za-z0-9._-]+$/);
+
 /** One way a provider runs. See the file header on identity. */
 export const ProviderDriver = z.object({
   /** The daemon's adapter id for this driver — what `session.spawn`'s `adapter` names. */
@@ -79,6 +98,10 @@ export const ProviderDriver = z.object({
    * Only enabled `session` drivers contribute to `vendorCanRunMode`.
    */
   enabled: z.boolean(),
+  /** How this driver executes; absent means `daemon`. */
+  runtime: ProviderDriverRuntime.optional(),
+  /** Relative path under `bin/` for a `native` driver binary (without `.exe`). */
+  entry: ProviderDriverEntry.optional(),
 });
 export type ProviderDriver = z.infer<typeof ProviderDriver>;
 
@@ -230,7 +253,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: false,
     newChat: true,
     drivers: [
-      { id: "claude", kind: "session", mode: "sdk", enabled: true },
+      { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/cadre-provider-claude" },
       // D9's Preview gate: the PTY wrapper is retained, not registered. Re-enabling it is this flag.
       { id: "claude-pty", kind: "session", mode: "pty", enabled: false },
       { id: "claude-tail", kind: "mirror", enabled: true },
@@ -266,7 +289,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: false,
     newChat: true,
     drivers: [
-      { id: "codex-app-server", kind: "session", mode: "sdk", enabled: true },
+      { id: "codex-app-server", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/cadre-provider-codex" },
       { id: "codex-tail", kind: "mirror", enabled: true },
     ],
     executable: { command: "codex", envVar: "CADRE_CODEX_PATH" },
@@ -296,7 +319,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: true,
     newChat: true,
     drivers: [
-      { id: "gemini-acp", kind: "session", mode: "acp", enabled: true },
+      { id: "gemini-acp", kind: "session", mode: "acp", enabled: true, runtime: "native", entry: "bin/cadre-provider-gemini" },
       { id: "gemini-tail", kind: "mirror", enabled: true },
     ],
     executable: { command: "agy", envVar: "CADRE_GEMINI_PATH" },

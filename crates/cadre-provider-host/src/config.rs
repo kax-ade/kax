@@ -106,6 +106,7 @@ pub fn build(config: WorkerConfig) -> Result<WorkerAdapter, String> {
             executable: config.executable,
             args: Vec::new(),
             limits: Limits::default(),
+            env_policy: crate::process::WorkerEnvPolicy::Isolated,
         },
     )
 }

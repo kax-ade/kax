@@ -23,7 +23,9 @@
             "id": "gemini-acp",
             "kind": "session",
             "mode": "acp",
-            "enabled": true
+            "enabled": true,
+            "runtime": "native",
+            "entry": "bin/cadre-provider-gemini"
           },
           {
             "id": "gemini-tail",

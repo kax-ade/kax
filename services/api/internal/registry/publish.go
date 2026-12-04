@@ -650,9 +650,19 @@ type publishedManifest struct {
 		Methods *[]struct {
 			Name string `json:"name"`
 		} `json:"methods"`
-		Target  *string `json:"target"`
-		Handler *string `json:"handler"`
-		Version *string `json:"version"`
+		Target   *string `json:"target"`
+		Handler  *string `json:"handler"`
+		Version  *string `json:"version"`
+		Provider *struct {
+			ProviderID string `json:"providerId"`
+			Drivers    []struct {
+				ID      string  `json:"id"`
+				Kind    string  `json:"kind"`
+				Enabled bool    `json:"enabled"`
+				Runtime *string `json:"runtime"`
+				Entry   *string `json:"entry"`
+			} `json:"drivers"`
+		} `json:"provider"`
 	} `json:"contributions"`
 	Requires map[string]string `json:"requires"`
 	Skills   []struct {
@@ -687,6 +697,7 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 		return err
 	}
 	var named []string
+	var nativeBins []string
 	services := 0
 	for index, contribution := range manifest.Contributions {
 		where := fmt.Sprintf("contributions[%d] (%s)", index, contribution.ID)
@@ -697,6 +708,14 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 		case "editor", "widget", "panelSection", "panelView":
 			if contribution.Entry != nil {
 				named = append(named, *contribution.Entry)
+			}
+		case "agentProvider":
+			if contribution.Provider != nil {
+				for _, driver := range contribution.Provider.Drivers {
+					if driver.Runtime != nil && *driver.Runtime == "native" && driver.Entry != nil {
+						nativeBins = append(nativeBins, *driver.Entry)
+					}
+				}
 			}
 		case "service":
 			services++
@@ -722,6 +741,14 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 		// resolved here at all, because nothing here touches a filesystem. `PluginEntry` and
 		// `PluginServiceEntry` pin the grammar in the schema that already accepted this manifest.
 		if _, ok := files[relative]; !ok {
+			return refuse("%s is missing from the package", relative)
+		}
+	}
+	for _, relative := range nativeBins {
+		// Platform archives carry either `bin/<name>` (macOS/Linux) or `bin/<name>.exe` (Windows).
+		_, hasPosix := files[relative]
+		_, hasWin := files[relative+".exe"]
+		if !hasPosix && !hasWin {
 			return refuse("%s is missing from the package", relative)
 		}
 	}
@@ -847,6 +874,87 @@ func ownedBy(name, pluginID string) bool {
 	return ok && rest != "" && !strings.Contains(rest, ".")
 }
 
+// agentProviderRangeAdmits matches `contractRangeAdmits` in `plugins.ts` and
+// `agent_provider_range_admits` in `packages.rs` for `cadre.agentProvider` 1.0.0.
+func agentProviderRangeAdmits(rangeText string) bool {
+	parseTriple := func(text string) (uint64, uint64, uint64, bool) {
+		parts := strings.Split(text, ".")
+		if len(parts) != 3 {
+			return 0, 0, 0, false
+		}
+		var nums [3]uint64
+		for i, part := range parts {
+			if len(part) == 0 || len(part) > 15 {
+				return 0, 0, 0, false
+			}
+			var n uint64
+			for j := 0; j < len(part); j++ {
+				if part[j] < '0' || part[j] > '9' {
+					return 0, 0, 0, false
+				}
+				n = n*10 + uint64(part[j]-'0')
+			}
+			nums[i] = n
+		}
+		return nums[0], nums[1], nums[2], true
+	}
+	cmp := func(a0, a1, a2, b0, b1, b2 uint64) int {
+		if a0 != b0 {
+			if a0 < b0 {
+				return -1
+			}
+			return 1
+		}
+		if a1 != b1 {
+			if a1 < b1 {
+				return -1
+			}
+			return 1
+		}
+		if a2 != b2 {
+			if a2 < b2 {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	}
+	trimmed := strings.TrimSpace(rangeText)
+	if rest, ok := strings.CutPrefix(trimmed, "^"); ok {
+		maj, min, pat, ok := parseTriple(rest)
+		if !ok {
+			return false
+		}
+		var cMaj, cMin, cPat uint64
+		switch {
+		case maj > 0:
+			cMaj = maj + 1
+		case min > 0:
+			cMin = min + 1
+		default:
+			cPat = pat + 1
+		}
+		return cmp(1, 0, 0, maj, min, pat) >= 0 && cmp(1, 0, 0, cMaj, cMin, cPat) < 0
+	}
+	if rest, ok := strings.CutPrefix(trimmed, ">="); ok {
+		maj, min, pat, ok := parseTriple(rest)
+		return ok && cmp(1, 0, 0, maj, min, pat) >= 0
+	}
+	return false
+}
+
+// nativeDriverEntry mirrors ProviderDriverEntry in packages/protocol/src/providers.ts and
+// is_native_driver_entry in crates/cadred/src/plugins/packages.rs (`bin/<single-safe-segment>`).
+var nativeDriverEntry = regexp.MustCompile(`^bin/[A-Za-z0-9._-]+$`)
+
+func isNativeDriverEntry(entry string) bool {
+	if !nativeDriverEntry.MatchString(entry) {
+		return false
+	}
+	name := strings.TrimPrefix(entry, "bin/")
+	return name != "." && name != ".."
+}
+
 // semverRange is the grammar Rust's `semver::VersionReq` accepts: comma-separated comparators,
 // each an optional operator and a partial version whose missing or wildcard parts are `*`/`x`/`X`,
 // or a bare `*`. Held here so a range the daemon would refuse is refused at publish instead.
@@ -872,15 +980,55 @@ func checkComposition(manifest publishedManifest) error {
 			}
 		}
 	}
+	providers := 0
 	for index, contribution := range manifest.Contributions {
 		where := fmt.Sprintf("contributions[%d] (%s)", index, contribution.ID)
 		switch contribution.Kind {
-		// No published package can carry a provider a daemon will run: the built-in providers
-		// (`cadre.claude`, ...) are compiled into the daemon and refuse to be installed over, and the
-		// daemon refuses every other provider on load until third-party drivers exist. Refused here
-		// in the daemon's own words rather than published and then refused by every machine.
 		case "agentProvider":
-			return refuse("%s: this build of CADRE runs only its built-in providers, which cannot be published", where)
+			providers++
+			if providers > 1 {
+				return refuse("a package provides at most one agentProvider")
+			}
+			if contribution.Provider == nil {
+				return refuse("%s: missing provider descriptor", where)
+			}
+			providerID := contribution.Provider.ProviderID
+			isBuiltin := slices.Contains([]string{"claude", "codex", "gemini"}, providerID)
+			if isBuiltin {
+				if manifest.ID != "cadre."+providerID {
+					return refuse("%s: the built-in provider %s can only be declared by cadre.%s", where, providerID, providerID)
+				}
+			} else if !strings.HasPrefix(providerID, manifest.ID+".") {
+				return refuse("%s: a provider id must be namespaced under its plugin, as %s.<name>", where, manifest.ID)
+			}
+			if contribution.Version == nil || !agentProviderRangeAdmits(*contribution.Version) {
+				version := ""
+				if contribution.Version != nil {
+					version = *contribution.Version
+				}
+				return refuse("%s: %s does not admit cadre.agentProvider 1.0.0", where, version)
+			}
+			for _, driver := range contribution.Provider.Drivers {
+				runtime := "daemon"
+				if driver.Runtime != nil {
+					runtime = *driver.Runtime
+				}
+				if runtime == "native" {
+					if driver.Entry == nil {
+						return refuse("%s: native driver %q must name its entry under bin/", where, driver.ID)
+					}
+					if !isNativeDriverEntry(*driver.Entry) {
+						return refuse("%s: native driver %q entry %q is not a valid path under bin/", where, driver.ID, *driver.Entry)
+					}
+				} else {
+					if driver.Entry != nil {
+						return refuse("%s: daemon driver %q must not name a native entry", where, driver.ID)
+					}
+					if !isBuiltin && driver.Kind == "session" && driver.Enabled {
+						return refuse("%s: third-party session driver %q must use runtime \"native\"", where, driver.ID)
+					}
+				}
+			}
 		case "extensionPoint":
 			if !ownedBy(contribution.ID, manifest.ID) {
 				return refuse("%s: an extension point must be named under %s", where, manifest.ID)
