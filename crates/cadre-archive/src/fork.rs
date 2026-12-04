@@ -36,12 +36,14 @@ use cadre_protocol::generated::{
     ArchiveContentsResponse, ArchiveUnwrapMaterial, ArchiveVendorSchema, SessionForkEvent,
 };
 use futures::stream::{self, StreamExt};
+use time::UtcDateTime;
 
 use crate::archiver::ContentsQuery;
 use crate::error::{ArchiveError, Result};
 use crate::http::{HttpRequest, HttpTransport};
 use crate::paths::{
     reconstruct_claude_path, reconstruct_codex_path, ClaudePathOptions, CodexPathOptions,
+    CodexRolloutTime,
 };
 
 /// The one relay call fork restore makes.
@@ -67,7 +69,7 @@ pub struct ForkDeps {
     /// Fetches the presigned chunk objects.
     pub transport: Arc<dyn HttpTransport>,
     /// Clock for the Codex rollout filename.
-    pub now: Option<chrono::DateTime<chrono::Utc>>,
+    pub now: Option<CodexRolloutTime>,
     /// Path overrides.
     pub claude_paths: ClaudePathOptions,
     /// Path overrides.
@@ -272,7 +274,7 @@ pub async fn restore_fork_transcript(event: &SessionForkEvent, deps: &ForkDeps) 
             ArchiveVendorSchema::Codex => {
                 reconstruct_codex_path(
                     &event.new_session_id,
-                    deps.now.unwrap_or_else(chrono::Utc::now),
+                    deps.now.unwrap_or_else(|| UtcDateTime::now().into()),
                     &deps.codex_paths,
                 )
                 .await?
