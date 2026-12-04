@@ -13,23 +13,23 @@ use super::mcp;
 use super::normalize::{
     normalize_app_server_notification, normalize_child_notification, notification_thread,
 };
-use crate::availability::AdapterAvailability;
-use crate::codex::executable::{
+use cadre_adapter::availability::AdapterAvailability;
+use cadre_adapter::codex::executable::{
     codex_app_server_env, codex_availability, resolve_codex_app_server_command,
     CodexAppServerCommand, CODEX_PATH_ENV,
 };
-// The generic half lives in `crate::jsonrpc` since the Claude host needed it too; the Codex module
+// The generic half lives in `cadre_adapter::jsonrpc` since the Claude host needed it too; the Codex module
 // re-exports these, so the path here names where the code actually is.
-use crate::jsonrpc::{
+use cadre_adapter::jsonrpc::{
     is_approval_method, ClientHandlers, JsonRpcClient, ScriptedTransport, Transport,
 };
-use crate::path_search::{PathSearchDeps, Platform};
-use crate::queue::{self, Events};
-use crate::types::{
+use cadre_adapter::path_search::{PathSearchDeps, Platform};
+use cadre_adapter::queue::{self, Events};
+use cadre_adapter::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     SpawnOptions,
 };
-use crate::version::VersionProbe;
+use cadre_adapter::version::VersionProbe;
 
 /// How a session's transport is created. Production spawns `codex app-server`.
 pub enum Connect {
@@ -56,8 +56,8 @@ pub struct CodexAppServerAdapter {
     /// The executable a scripted session should report on. `Connect::Spawn` learns it from the
     /// resolution instead, so production never has to be told.
     version_of: Option<String>,
-    /// Test seam. `None` uses the process-wide [`crate::models::model_catalog`].
-    models: Option<Arc<crate::models::ModelCatalog>>,
+    /// Test seam. `None` uses the process-wide [`cadre_adapter::models::model_catalog`].
+    models: Option<Arc<cadre_adapter::models::ModelCatalog>>,
 }
 
 impl Default for CodexAppServerAdapter {
@@ -99,29 +99,29 @@ impl CodexAppServerAdapter {
 
     /// Harvest models into `catalog` rather than into the process-wide one.
     #[must_use]
-    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+    pub fn with_models(mut self, catalog: Arc<cadre_adapter::models::ModelCatalog>) -> Self {
         self.models = Some(catalog);
         self
     }
 
-    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+    fn catalog(&self) -> Arc<cadre_adapter::models::ModelCatalog> {
         match &self.models {
             Some(catalog) => Arc::clone(catalog),
-            None => crate::models::model_catalog(),
+            None => cadre_adapter::models::model_catalog(),
         }
     }
 
     /// The one channel the version fact travels on. `await`ed inline at session start rather than
     /// spawned: the memo makes it free after the first session, and an event that races the first
     /// turn is an event a transcript reader finds in the wrong place.
-    async fn report_version(&self, sink: &crate::queue::EventSink, executable: &str) {
+    async fn report_version(&self, sink: &cadre_adapter::queue::EventSink, executable: &str) {
         let found = match &self.versions {
             Some(probe) => probe.of(executable).await,
-            None => crate::version::version_probe().of(executable).await,
+            None => cadre_adapter::version::version_probe().of(executable).await,
         };
         sink.emit(
             EventKind::Status,
-            crate::version::VersionReport::new("codex", found, contract::RECORDED_AGAINST)
+            cadre_adapter::version::VersionReport::new("codex", found, contract::RECORDED_AGAINST)
                 .status_event(),
         );
     }
@@ -162,7 +162,7 @@ impl AgentAdapter for CodexAppServerAdapter {
     }
 
     /// Whatever the last codex session on this machine learned from `model/list`. Never a probe —
-    /// see [`crate::models`].
+    /// see [`cadre_adapter::models`].
     fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
         self.catalog().for_vendor(Vendor::Codex)
     }
@@ -196,9 +196,11 @@ impl AgentAdapter for CodexAppServerAdapter {
         let executable = match &self.connect {
             Connect::Scripted(_) => self.version_of.clone(),
             Connect::Spawn => self.version_of.clone().or_else(|| {
-                crate::codex::executable::resolve_codex_app_server_command(&PathSearchDeps::host())
-                    .ok()
-                    .map(|resolved| resolved.command)
+                cadre_adapter::codex::executable::resolve_codex_app_server_command(
+                    &PathSearchDeps::host(),
+                )
+                .ok()
+                .map(|resolved| resolved.command)
             }),
         }
         .unwrap_or_else(|| "codex".to_string());
@@ -421,7 +423,7 @@ impl AgentAdapter for CodexAppServerAdapter {
                                 ids
                             };
                             for request_id in withdrawn {
-                                notification_sink.push(crate::types::NormalizedEvent::new(
+                                notification_sink.push(cadre_adapter::types::NormalizedEvent::new(
                                     EventKind::PermissionWithdrawn,
                                     json!({
                                         "requestId": request_id,
@@ -775,14 +777,14 @@ async fn harvest_codex_models(
             .request("model/list", params)
             .await
             .map_err(|e| format!("codex answered model/list with an error: {e}"))?;
-        out.extend(crate::models::codex_models_from_list(&answer));
+        out.extend(cadre_adapter::models::codex_models_from_list(&answer));
         // **The cap is on the aggregate, not on the page.** `codex_models_from_list` allows
         // `MAX_MODELS_PER_VENDOR` per call, so four pages of it would be four times the bound this
         // list is copied onto every `daemon.info` and every `uplink.hello` under. Truncating here is
         // a completion rather than a failure: what was read is the head of the vendor's own order,
         // which is the part a picker wants. (Raised by an independent review.)
-        if out.len() >= crate::models::MAX_MODELS_PER_VENDOR {
-            out.truncate(crate::models::MAX_MODELS_PER_VENDOR);
+        if out.len() >= cadre_adapter::models::MAX_MODELS_PER_VENDOR {
+            out.truncate(cadre_adapter::models::MAX_MODELS_PER_VENDOR);
             complete = true;
             break;
         }
@@ -929,7 +931,7 @@ struct PendingInterrupt {
 // Restore a withheld terminal if Stop exits without settling it (RPC error/timeout/abort).
 struct InterruptGuard<'a> {
     turns: &'a tokio::sync::watch::Sender<TurnState>,
-    sink: &'a crate::queue::EventSink,
+    sink: &'a cadre_adapter::queue::EventSink,
     committed: bool,
 }
 impl Drop for InterruptGuard<'_> {
@@ -980,7 +982,7 @@ pub struct CodexAppServerSession {
     roster: Arc<Mutex<mcp::McpRoster>>,
     /// The names CADRE itself passed for this session, which is what stamps each row's `origin`.
     session_mcp: Arc<BTreeSet<String>>,
-    sink: crate::queue::EventSink,
+    sink: cadre_adapter::queue::EventSink,
     /// `turn/start`'s `effort`, from the internal `reasoningEffort` arg or a later
     /// [`AgentSession::set_effort`]. `None` — a session nobody chose a level for — sends the
     /// byte-identical request that shipped before, so the thread uses the user's own
@@ -1066,7 +1068,7 @@ fn on_mcp_startup(
     params: &Value,
     roster: &Arc<Mutex<mcp::McpRoster>>,
     session_mcp: &Arc<BTreeSet<String>>,
-    sink: &crate::queue::EventSink,
+    sink: &cadre_adapter::queue::EventSink,
     client: &Weak<JsonRpcClient>,
     thread_id: &Arc<Mutex<Option<String>>>,
 ) {
@@ -1147,7 +1149,7 @@ async fn harvest_roster(
     client: &JsonRpcClient,
     roster: &Arc<Mutex<mcp::McpRoster>>,
     session_mcp: &BTreeSet<String>,
-    sink: &crate::queue::EventSink,
+    sink: &cadre_adapter::queue::EventSink,
     thread_id: &Arc<Mutex<Option<String>>>,
     caller: Harvest,
 ) -> Result<(), String> {
@@ -1373,7 +1375,7 @@ impl CodexAppServerSession {
             }
         }
         if metadata.len() > 1 {
-            self.sink.push(crate::types::NormalizedEvent::new(
+            self.sink.push(cadre_adapter::types::NormalizedEvent::new(
                 EventKind::Status,
                 Value::Object(metadata),
             ));
@@ -1692,7 +1694,7 @@ impl AgentSession for CodexAppServerSession {
         .await
         .map_err(|_| AdapterError::Other("Codex did not report quota within 15 s".into()))?
         .map_err(AdapterError::Other)?;
-        crate::provider_quota::codex(&raw).map_err(AdapterError::Other)
+        cadre_adapter::provider_quota::codex(&raw).map_err(AdapterError::Other)
     }
 
     /// Codex takes the level per turn (`turn/start`'s `effort`, which also holds for the turns
@@ -2214,7 +2216,7 @@ fn approval_reply(
         // who refused it — worded as on the Claude path.
         json!({ "denied": { "rejection": format!(
             "{} denied this tool call in CADRE",
-            crate::pty::describe_decider(by)
+            cadre_adapter::pty::describe_decider(by)
         ) } })
     };
     Ok(json!({ "decision": decision }))
@@ -2290,7 +2292,7 @@ fn requested_profile(params: &Value) -> Option<&Value> {
         .filter(|profile| profile.is_object())
 }
 
-/// The `codex` this spawns is resolved rather than left to the OS (see [`crate::codex`]): the
+/// The `codex` this spawns is resolved rather than left to the OS (see [`cadre_adapter::codex`]): the
 /// `CADRE_CODEX_PATH` override exists precisely for machines where `codex` is not on `PATH`. A bare
 /// `codex` remains the last resort, so an install the OS can find and the walk cannot is spawned
 /// exactly as it is today.
@@ -2298,7 +2300,7 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     let deps = PathSearchDeps::host();
     let resolved = resolve_codex_app_server_command(&deps).map_err(AdapterError::Unavailable)?;
     let inherited = if opts.isolated_provider_account {
-        crate::provider_auth::without_auth(Vendor::Codex, std::env::vars().collect())
+        cadre_adapter::provider_auth::without_auth(Vendor::Codex, std::env::vars().collect())
     } else {
         std::env::vars().collect()
     };
@@ -2412,7 +2414,7 @@ fn codex_spawn_error(
 struct ChildTransport {
     outbound: tokio::sync::mpsc::UnboundedSender<Value>,
     inbound: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>,
-    lifetime: crate::child_lifetime::ChildLifetime,
+    lifetime: cadre_adapter::child_lifetime::ChildLifetime,
 }
 
 impl ChildTransport {
@@ -2456,7 +2458,7 @@ impl ChildTransport {
         Self {
             outbound: outbound_tx,
             inbound: tokio::sync::Mutex::new(inbound_rx),
-            lifetime: crate::child_lifetime::ChildLifetime::new(child),
+            lifetime: cadre_adapter::child_lifetime::ChildLifetime::new(child),
         }
     }
 }
@@ -3083,10 +3085,10 @@ mod tests {
         version_line: Result<String, String>,
     ) -> (Box<dyn AgentSession>, Events) {
         let transport = ScriptedTransport::new(None);
-        let probe = Arc::new(crate::version::VersionProbe::scripted(
+        let probe = Arc::new(cadre_adapter::version::VersionProbe::scripted(
             move |_| version_line.clone(),
             |_| {
-                Some(crate::version::Stamp {
+                Some(cadre_adapter::version::Stamp {
                     len: 1,
                     modified_ms: 0,
                 })
@@ -3259,7 +3261,10 @@ mod tests {
     }
 
     /// Drain events until one of `kind` arrives, or give up.
-    async fn next_of(events: &mut Events, kind: EventKind) -> crate::types::NormalizedEvent {
+    async fn next_of(
+        events: &mut Events,
+        kind: EventKind,
+    ) -> cadre_adapter::types::NormalizedEvent {
         loop {
             let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
                 .await
@@ -3659,7 +3664,7 @@ mod tests {
     #[tokio::test]
     async fn the_model_list_answer_is_filed_under_the_executable() {
         let transport = ScriptedTransport::new(None);
-        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let catalog = Arc::new(cadre_adapter::models::ModelCatalog::with_stamp(|_| None));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_models(Arc::clone(&catalog));
         assert!(
@@ -3706,7 +3711,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_model_list_leaves_the_session_running_and_the_catalog_empty() {
         let transport = ScriptedTransport::new(None);
-        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let catalog = Arc::new(cadre_adapter::models::ModelCatalog::with_stamp(|_| None));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_models(Arc::clone(&catalog));
         let feeding = Arc::clone(&transport);
@@ -3755,7 +3760,7 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_reads_the_model_list_without_starting_a_thread() {
         let transport = ScriptedTransport::new(None);
-        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let catalog = Arc::new(cadre_adapter::models::ModelCatalog::with_stamp(|_| None));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_models(Arc::clone(&catalog));
         let feeding = Arc::clone(&transport);
@@ -3810,7 +3815,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refresh_that_gets_no_answer_times_out_and_says_so() {
         let transport = ScriptedTransport::new(None);
-        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let catalog = Arc::new(cadre_adapter::models::ModelCatalog::with_stamp(|_| None));
         let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
             .with_models(Arc::clone(&catalog));
         let outcome = adapter.refresh_models().await;
@@ -3847,7 +3852,7 @@ mod tests {
     #[tokio::test]
     async fn a_half_read_pagination_records_nothing() {
         let transport = ScriptedTransport::new(None);
-        let catalog = Arc::new(crate::models::ModelCatalog::with_stamp(|_| None));
+        let catalog = Arc::new(cadre_adapter::models::ModelCatalog::with_stamp(|_| None));
         // A good list from an earlier session, which the partial answer must not erase.
         catalog.record(
             Vendor::Codex,
@@ -4058,7 +4063,7 @@ mod tests {
         let mut opts = SpawnOptions::new("/repo");
         opts.auto_allowed_tools.insert(
             "cua".into(),
-            crate::AutoAllow {
+            cadre_adapter::AutoAllow {
                 tools: vec!["get_window_state".into()],
                 unless_args: vec!["screenshot_out_file".into()],
             },

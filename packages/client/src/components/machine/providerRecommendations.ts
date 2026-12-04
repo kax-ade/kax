@@ -2,7 +2,7 @@ import { CODEX_CLI_MINIMUM, PROVIDERS, type Vendor } from "@cadre/protocol";
 import { compareVersions } from "../../plugins/pluginUpdates.js";
 
 // Claude: claudeCodeVersion in the pinned SDK 0.3.332's package.json.
-// Codex: cadre-adapter/src/codex_app_server/contract.rs RECORDED_AGAINST.
+// Codex: cadre-provider-codex/src/codex_app_server/contract.rs RECORDED_AGAINST.
 // Antigravity (gemini): cadre-acp live ACP v1 reference.
 export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
   claude: "2.1.332",

@@ -62,7 +62,7 @@ pub fn override_env(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => cadre_adapter::claude::CLAUDE_PATH_ENV,
         Vendor::Codex => cadre_adapter::codex::CODEX_PATH_ENV,
-        Vendor::Gemini => cadre_acp::executable::GEMINI_PATH_ENV,
+        Vendor::Gemini => cadre_protocol::providers::descriptor(Vendor::Gemini).env_var,
     }
 }
 

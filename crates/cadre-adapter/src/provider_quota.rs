@@ -82,7 +82,7 @@ fn claude(value: &Value) -> Result<ProviderQuota, String> {
     Ok(snapshot(true, windows))
 }
 
-pub(crate) fn codex(value: &Value) -> Result<ProviderQuota, String> {
+pub fn codex(value: &Value) -> Result<ProviderQuota, String> {
     let buckets: Vec<(&str, &Value)> = match value["rateLimitsByLimitId"]
         .as_object()
         .filter(|m| !m.is_empty())

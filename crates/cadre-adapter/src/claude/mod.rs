@@ -11,19 +11,12 @@
 //! around it was most of that file; the helpers were read by the new [`crate::claude_host`] driver
 //! and by [`crate::pty`], so they were kept and the driver removed.
 
-pub mod ambient_mcp;
 pub mod executable;
 pub mod normalize;
-pub mod subagents;
 pub mod support;
-pub mod usage;
 pub mod wire;
 
-pub use ambient_mcp::{ambient_mcp_servers, AmbientMcp, ClaudeHome};
 pub use executable::{resolve_claude_executable, CLAUDE_PATH_ENV};
 pub use normalize::{normalize_claude, normalize_sdk_message};
-// `claude_availability` is public because the PTY adapter and a daemon-side report both ask it;
-// the rest of `support` is `pub(crate)` and reached by path, because the only callers are inside
-// this crate and a public re-export would widen a surface nothing outside it uses.
 pub use support::claude_availability;
 pub use wire::{ContentBlock, Inbound, Message, SystemMessage};

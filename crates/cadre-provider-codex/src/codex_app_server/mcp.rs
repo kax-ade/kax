@@ -88,7 +88,7 @@ pub const CADRE_TOOL_TIMEOUT_SEC: u64 = 900;
 /// latter is a half-defined server and `thread/start` refuses it ("invalid transport", measured).
 pub fn thread_config(
     servers: &BTreeMap<String, McpServerConfig>,
-    auto_allowed: &BTreeMap<String, crate::AutoAllow>,
+    auto_allowed: &BTreeMap<String, cadre_adapter::AutoAllow>,
     replaces_vendor_computer_use: bool,
 ) -> Result<Option<Value>, ConfigError> {
     if servers.is_empty() {
@@ -317,7 +317,7 @@ mod tests {
         ]);
         let allowed = BTreeMap::from([(
             "cua".to_owned(),
-            crate::AutoAllow {
+            cadre_adapter::AutoAllow {
                 tools: vec!["list_apps".to_owned(), "zoom".to_owned()],
                 unless_args: vec![],
             },

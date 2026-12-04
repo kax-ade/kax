@@ -3,7 +3,7 @@
 //!
 //! # Why a second contract module
 //!
-//! [`crate::claude::wire`] made the case at length for a protocol that is *undocumented*: a
+//! [`cadre_adapter::claude::wire`] made the case at length for a protocol that is *undocumented*: a
 //! `CONTRACT` list, a fixture corpus, and a live test, because there is no authority to compare
 //! against. (The corpus and both tests were deleted with `crates/cadre-claude-sdk` in #1182; that
 //! module's docs say what is left.) Codex is the easier problem and deserves the stronger
@@ -103,7 +103,7 @@
 //!    rule in one function.
 //!
 //! 6. **Runtime policy on an unrecognised or unparsable version: continue, and say so.** Not
-//!    "disable the driver". `crate::version`'s header carries the argument — briefly: `0.133` to
+//!    "disable the driver". `cadre_adapter::version`'s header carries the argument — briefly: `0.133` to
 //!    `0.147` moved two reply shapes without moving a major, so a version gate would have been
 //!    equally wrong *and* would have refused to run. Numbers date the assumption; only this gate
 //!    tests it.
@@ -137,7 +137,7 @@
 ///
 /// Bump this **and regenerate the snapshot** together; a stale string here is worse than none,
 /// because it makes an old measurement look current. Same rule as
-/// [`crate::claude::wire::RECORDED_AGAINST`] — which, unlike this one, has nothing left to
+/// [`cadre_adapter::claude::wire::RECORDED_AGAINST`] — which, unlike this one, has nothing left to
 /// re-measure it.
 pub const RECORDED_AGAINST: &str = "codex-cli 0.173.0";
 
@@ -149,7 +149,7 @@ pub const RECORDED_AGAINST: &str = "codex-cli 0.173.0";
 /// `ServerNotification.json`) that [`Role`] indexes.
 pub const GENERATOR_COMMAND: &str = "codex app-server generate-json-schema --out <dir>";
 
-/// How a claim in [`CONTRACT`] is known — [`crate::claude::wire::Provenance`]'s two states, kept
+/// How a claim in [`CONTRACT`] is known — [`cadre_adapter::claude::wire::Provenance`]'s two states, kept
 /// deliberately identical so a reader of both modules meets one idea.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
@@ -1231,8 +1231,8 @@ mod tests {
         // `VersionReport` compares against this string; an unparsable recording would make every
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
-            crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 173, 0))
+            cadre_adapter::version::Version::find_in(RECORDED_AGAINST),
+            Some(cadre_adapter::version::Version::new(0, 173, 0))
         );
     }
 }

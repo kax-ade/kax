@@ -75,10 +75,10 @@ CRATES = ROOT / "crates"
 
 HOST = "packages/claude-host/src/host.mjs"
 SESSION_MJS = "packages/claude-host/src/session.mjs"
-SESSION_RS = "crates/cadre-adapter/src/claude_host/session.rs"
-ADAPTER_RS = "crates/cadre-adapter/src/claude_host/adapter.rs"
-CLI_ARGS_RS = "crates/cadre-adapter/src/claude_host/cli_args.rs"
-SCRIPT_RS = "crates/cadre-adapter/src/claude_host/script.rs"
+SESSION_RS = "crates/cadre-provider-claude/src/claude_host/session.rs"
+ADAPTER_RS = "crates/cadre-provider-claude/src/claude_host/adapter.rs"
+CLI_ARGS_RS = "crates/cadre-provider-claude/src/claude_host/cli_args.rs"
+SCRIPT_RS = "crates/cadre-provider-claude/src/claude_host/script.rs"
 
 # A Rust case that has not finished in this long is hung, not slow: these are unit tests.
 RUST_TIMEOUT = 120
@@ -276,7 +276,7 @@ def run_node(file, name):
 
 def build_rust():
     r = subprocess.run(
-        ["cargo", "test", "-p", "cadre-adapter", "--lib", "--no-run"],
+        ["cargo", "test", "-p", "cadre-provider-claude", "--lib", "--no-run"],
         cwd=CRATES, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return r.returncode == 0, r.stdout + r.stderr
@@ -288,7 +288,7 @@ def run_rust(path):
         return "no-compile", out
     try:
         r = subprocess.run(
-            ["cargo", "test", "-p", "cadre-adapter", "--lib", path, "--", "--exact"],
+            ["cargo", "test", "-p", "cadre-provider-claude", "--lib", path, "--", "--exact"],
             cwd=CRATES, capture_output=True, text=True, timeout=RUST_TIMEOUT,
             encoding="utf-8", errors="replace",
         )

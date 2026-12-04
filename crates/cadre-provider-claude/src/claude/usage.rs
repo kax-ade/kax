@@ -16,7 +16,7 @@
 use cadre_protocol::generated::EventKind;
 use serde_json::{json, Value};
 
-use crate::types::NormalizedEvent;
+use cadre_adapter::types::NormalizedEvent;
 
 /// What the tracker remembers between frames.
 #[derive(Debug, Default)]

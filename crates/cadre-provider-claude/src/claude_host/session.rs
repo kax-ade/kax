@@ -46,9 +46,11 @@ use crate::claude::subagents::SubagentTracker;
 use crate::claude::support::{
     agent_question_data, answered_input, asked_questions, ASK_USER_QUESTION,
 };
-use crate::jsonrpc::{ClientHandlers, JsonRpcClient};
-use crate::queue::EventSink;
-use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope, NormalizedEvent};
+use cadre_adapter::jsonrpc::{ClientHandlers, JsonRpcClient};
+use cadre_adapter::queue::EventSink;
+use cadre_adapter::types::{
+    AdapterError, AgentSession, ApprovalDecider, ApprovalScope, NormalizedEvent,
+};
 
 /// Notifications the host sends.
 const EVENT: &str = "event";
@@ -1042,7 +1044,7 @@ impl AgentSession for ClaudeHostSession {
     async fn answer_question(
         &self,
         request_id: &str,
-        answer: &crate::contract::QuestionAnswer<'_>,
+        answer: &cadre_adapter::contract::QuestionAnswer<'_>,
     ) -> Result<(), AdapterError> {
         let asked = self
             .questions
@@ -1375,11 +1377,15 @@ mod tests {
     }
 
     /// A session over a host that reads every frame and answers none.
-    fn wedged_session() -> (ClaudeHostSession, Arc<crate::jsonrpc::ScriptedTransport>) {
-        let transport = crate::jsonrpc::ScriptedTransport::new(None);
-        let client =
-            JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn crate::jsonrpc::Transport>);
-        let (sink, _events) = crate::queue::channel();
+    fn wedged_session() -> (
+        ClaudeHostSession,
+        Arc<cadre_adapter::jsonrpc::ScriptedTransport>,
+    ) {
+        let transport = cadre_adapter::jsonrpc::ScriptedTransport::new(None);
+        let client = JsonRpcClient::new(
+            Arc::clone(&transport) as Arc<dyn cadre_adapter::jsonrpc::Transport>
+        );
+        let (sink, _events) = cadre_adapter::queue::channel();
         let (session, handlers) =
             ClaudeHostSession::new(Arc::clone(&client), sink, "claude".into(), Arc::default());
         client.start(handlers);
@@ -1526,13 +1532,14 @@ mod tests {
         ours: &[&str],
     ) -> (
         ClaudeHostSession,
-        Arc<crate::jsonrpc::ScriptedTransport>,
-        crate::queue::Events,
+        Arc<cadre_adapter::jsonrpc::ScriptedTransport>,
+        cadre_adapter::queue::Events,
     ) {
-        let transport = crate::jsonrpc::ScriptedTransport::new(None);
-        let client =
-            JsonRpcClient::new(Arc::clone(&transport) as Arc<dyn crate::jsonrpc::Transport>);
-        let (sink, events) = crate::queue::channel();
+        let transport = cadre_adapter::jsonrpc::ScriptedTransport::new(None);
+        let client = JsonRpcClient::new(
+            Arc::clone(&transport) as Arc<dyn cadre_adapter::jsonrpc::Transport>
+        );
+        let (sink, events) = cadre_adapter::queue::channel();
         let names = ours.iter().map(|name| (*name).to_string()).collect();
         let (session, handlers) =
             ClaudeHostSession::new(Arc::clone(&client), sink, "claude".into(), Arc::new(names));
@@ -1545,8 +1552,8 @@ mod tests {
     /// Through the client's handlers rather than by calling the helpers, because every defect these
     /// cases guard was a helper that existed and was correct while the handler never called it.
     async fn relayed(
-        transport: &crate::jsonrpc::ScriptedTransport,
-        events: &mut crate::queue::Events,
+        transport: &cadre_adapter::jsonrpc::ScriptedTransport,
+        events: &mut cadre_adapter::queue::Events,
         message: Value,
     ) -> Vec<NormalizedEvent> {
         transport
@@ -1608,7 +1615,7 @@ mod tests {
     /// Answer the next request the session writes with `reply`, optionally feeding `before` first —
     /// a notification the host emits while the request is still pending.
     fn answer_next(
-        transport: &Arc<crate::jsonrpc::ScriptedTransport>,
+        transport: &Arc<cadre_adapter::jsonrpc::ScriptedTransport>,
         reply: Value,
         before: Option<Value>,
     ) -> tokio::task::JoinHandle<()> {
@@ -1632,7 +1639,7 @@ mod tests {
     /// Interrupt, with the host acknowledging.
     async fn acknowledged_interrupt(
         session: &ClaudeHostSession,
-        transport: &Arc<crate::jsonrpc::ScriptedTransport>,
+        transport: &Arc<cadre_adapter::jsonrpc::ScriptedTransport>,
     ) {
         let answer = answer_next(transport, json!({ "ok": true }), None);
         session
@@ -1645,7 +1652,7 @@ mod tests {
     /// Send a message, with the host accepting it.
     async fn accepted_send(
         session: &ClaudeHostSession,
-        transport: &Arc<crate::jsonrpc::ScriptedTransport>,
+        transport: &Arc<cadre_adapter::jsonrpc::ScriptedTransport>,
     ) {
         let answer = answer_next(transport, json!({ "accepted": true }), None);
         session.send("next").await.expect("an accepted send");
@@ -1839,7 +1846,7 @@ mod tests {
     }
 
     /// Everything relayed until the stream goes quiet.
-    async fn drained(events: &mut crate::queue::Events) -> Vec<NormalizedEvent> {
+    async fn drained(events: &mut cadre_adapter::queue::Events) -> Vec<NormalizedEvent> {
         let mut out = Vec::new();
         while let Ok(Some(event)) =
             tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await
@@ -1852,7 +1859,7 @@ mod tests {
     /// The uuid the session sent its `nth` message with, as the CLI echoes it on that turn's
     /// `result` (`user_message_uuid`, measured on `claude 2.1.280`). `null` from a session that
     /// sends none.
-    fn sent_uuid(transport: &crate::jsonrpc::ScriptedTransport, nth: usize) -> Value {
+    fn sent_uuid(transport: &cadre_adapter::jsonrpc::ScriptedTransport, nth: usize) -> Value {
         transport
             .sent()
             .iter()
@@ -1864,7 +1871,7 @@ mod tests {
 
     /// The `result` the CLI writes for the turn the `nth` message started.
     fn result_of(
-        transport: &crate::jsonrpc::ScriptedTransport,
+        transport: &cadre_adapter::jsonrpc::ScriptedTransport,
         nth: usize,
         aborted: bool,
     ) -> Value {
@@ -1951,7 +1958,7 @@ mod tests {
     }
 
     /// The uuid the `nth` input frame went out under, steers included.
-    fn input_uuid(transport: &crate::jsonrpc::ScriptedTransport, nth: usize) -> Value {
+    fn input_uuid(transport: &cadre_adapter::jsonrpc::ScriptedTransport, nth: usize) -> Value {
         sent_uuid(transport, nth)
     }
 
