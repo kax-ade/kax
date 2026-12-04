@@ -136,7 +136,7 @@ press Enter to apply a typed path. These layouts are
 shared with the original Settings sections.
 The agent list shows installation status and version, with a tick only after an authentication test
 passes. Installation and update links are in the selected agent's panel. CADRE recommends Claude
-Code **2.1.331+** (the CLI paired with Claude Agent SDK 0.3.331) and Codex **0.173.0+** (the recorded
+Code **2.1.332+** (the CLI paired with Claude Agent SDK 0.3.332) and Codex **0.173.0+** (the recorded
 app-server contract). Older known versions show an update recommendation and can still be configured.
 For experimental Gemini sessions, install Antigravity CLI and sign in by running `agy`.
 
