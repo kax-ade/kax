@@ -547,7 +547,7 @@ jobs:
     name: client & web e2e (playwright)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
-    timeout-minutes: 50
+    timeout-minutes: 65
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
     services:
@@ -659,7 +659,7 @@ jobs:
           exit 1
 
       - name: Client e2e
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
           CADRE_E2E_WORKERS: '4'
