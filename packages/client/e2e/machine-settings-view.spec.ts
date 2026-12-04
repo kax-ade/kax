@@ -45,9 +45,10 @@ for(const width of [390,1100]) {
     await page.setViewportSize({width,height:850});
     await gotoScenario(page,"machine-settings-providers");
     const nav=page.getByTestId("provider-list");
-    await expect(nav.getByRole("button")).toHaveText(["Claude","Codex","Gemini"]);
+    const vendors = ["Claude", "Codex", "Antigravity"];
+    await expect(nav.getByRole("button")).toHaveText(vendors);
     await expect(nav.locator("[data-provider-icon]")).toHaveCount(3);
-    for(const vendor of ["Claude","Codex","Gemini"]){
+    for(const vendor of vendors){
       await nav.getByRole("button",{name:vendor,exact:true}).click();
       await expect(nav.getByRole("button",{name:vendor,exact:true})).toHaveAttribute("aria-current","page");
       await expect(page.getByRole("radiogroup", { name: `how CADRE finds the ${vendor} executable` })).toBeVisible();

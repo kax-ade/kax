@@ -152,7 +152,7 @@ for (const install of ["fresh", "upgraded"] as const) test(`${install} install e
   const store = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(store.getByRole("button", { name: "Disable Core", exact: true })).toBeVisible();
   await expect(store.getByRole("button", { name: "Uninstall Core", exact: true })).toHaveCount(0);
-  for (const name of ["Git", "GitHub", "Claude", "Codex", "Gemini"]) {
+  for (const name of ["Git", "GitHub", "Claude", "Codex", "Antigravity"]) {
     await expect(store.getByRole("button", { name: `Disable ${name}`, exact: true })).toBeVisible();
     await expect(store.getByRole("button", { name: `Uninstall ${name}`, exact: true })).toHaveCount(0);
   }
