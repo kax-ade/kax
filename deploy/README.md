@@ -1524,15 +1524,26 @@ Two things it cannot check for you:
 > The runs covered writer shutdown, the dump, the restore, the point-in-time assertion
 > and checksum refusal. Archive storage was off because the
 > object-store image the compose file then pinned could no longer be pulled - see
-> [issue #782](https://github.com/DASHUIBOJI/gear-cadre/issues/782). No drill has covered an
-> object store since **2026-08-14**, which ran the TypeScript relay image this stack no longer
+> [issue #782](https://github.com/DASHUIBOJI/gear-cadre/issues/782). Before the December drill
+> below, the last object-store drill was on **2026-08-14**. It ran the TypeScript relay image this stack no longer
 > builds and the store #997 replaced. `backup.test.sh` and `restore.test.sh` cover
 > Garage's backup and restore paths with stubbed Docker. The retired
-> `services-image.yml` booted and provisioned Garage. A backup and restore of its volumes
-> still needs an end-to-end run.
+> `services-image.yml` booted and provisioned Garage. The volume restore was later
+> exercised in the disposable run below.
 
 [36047613222]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36047613222
 [36053610948]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36053610948
+
+**Garage backup and restore with the Go stack, 2026-12-04.** A [disposable GitHub-hosted
+run][47348294232] started the current Go API and relay with PostgreSQL, Redis and Garage.
+It put the frozen two-epoch transcript ciphertext in Garage and stored a synthetic
+archive manifest in PostgreSQL. After `backup.sh` wrote both Garage volume tarballs,
+the drill deleted a transcript chunk and its manifest and added an object and a row.
+Two successive `restore.sh` runs recovered the manifest and the deleted chunk, removed
+both post-backup additions, and let the production client archive reader decrypt the
+exact original JSONL. The drill used signed S3 requests directly against Garage.
+
+[47348294232]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/47348294232/job/145093689088
 
 **The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
 `desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
@@ -1640,12 +1651,9 @@ and leaves the post-backup row in place. The pre-#744 script restored anyway.
       Runs [36057319621] and [36060213302] verified the off-host round trip.
 - [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone. Recorded above.
-- [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14
-      included it: the pinned object-store image became unpullable (#782), so the drill ran archive storage
-      off. That also means the "decrypt a transcript back out of the restored object store" leg
-      is unexercised against the Go images. To verify it, configure Garage in the drill
-      environment using [Archive storage](#archive-storage), then verify the volume backup
-      and restore and decrypt an archive from the restored store.
+- [x] The [Garage drill][47348294232] restored PostgreSQL and both Garage volumes twice,
+      recovered a deleted encrypted chunk, and decrypted the full transcript with the
+      client reader.
 
 ### Archive key material: what a backup of these volumes cannot give you
 
