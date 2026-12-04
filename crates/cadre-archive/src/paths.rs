@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Utc};
+use time::UtcDateTime;
 
 use crate::error::Result;
 
@@ -23,6 +23,33 @@ pub struct ClaudePathOptions {
 pub struct CodexPathOptions {
     /// Defaults to [`codex_sessions_root`].
     pub sessions_root: Option<PathBuf>,
+}
+
+/// UTC timestamp for a Codex rollout filename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexRolloutTime {
+    utc: UtcDateTime,
+    leap_second: bool,
+}
+
+impl From<UtcDateTime> for CodexRolloutTime {
+    fn from(utc: UtcDateTime) -> Self {
+        Self {
+            utc,
+            leap_second: false,
+        }
+    }
+}
+
+impl CodexRolloutTime {
+    /// Represent second 60 using the date, minute, and fraction of an instant in second 59.
+    #[must_use]
+    pub fn from_leap_second(utc: UtcDateTime) -> Option<Self> {
+        (utc.second() == 59).then_some(Self {
+            utc,
+            leap_second: true,
+        })
+    }
 }
 
 /// `~/.claude/projects`.
@@ -81,14 +108,13 @@ pub async fn reconstruct_claude_path(
 ///
 /// The timestamp is JavaScript's `Date.toISOString()` with `:` and `.` replaced by `-`, i.e.
 /// `2026-06-26T01-02-03-004Z`. Milliseconds are always three digits and the zone is always
-/// literal `Z`, because `locateCodex` matches this filename shape to find the rollout again;
-/// chrono's `%+` (which emits `+00:00`) would produce a name Codex does not recognise.
+/// literal `Z`, because `locateCodex` matches this filename shape to find the rollout again.
 ///
 /// # Errors
 /// If the directory cannot be created.
 pub async fn reconstruct_codex_path(
     new_session_id: &str,
-    now: DateTime<Utc>,
+    now: CodexRolloutTime,
     options: &CodexPathOptions,
 ) -> Result<PathBuf> {
     validate_session_id(new_session_id)?;
@@ -100,16 +126,19 @@ pub async fn reconstruct_codex_path(
     // produce a three-character directory in both implementations. Reproduced rather than
     // fixed: the directory is *found* by the same code that writes it, so agreeing with the
     // TypeScript matters more than agreeing with ISO 8601.
-    let dir = root
-        .join(now.year().to_string())
-        .join(format!("{:02}", now.month()))
-        .join(format!("{:02}", now.day()));
-    let stamp = now
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
-        .chars()
-        .map(|c| if c == ':' || c == '.' { '-' } else { c })
-        .collect::<String>();
+    let (year, month, day) = now.utc.to_calendar_date();
+    let month = format!("{:02}", u8::from(month));
+    let day = format!("{day:02}");
+    let dir = root.join(year.to_string()).join(&month).join(&day);
+    let file_year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+05}")
+    };
+    let (hour, minute, second, millisecond) = now.utc.as_hms_milli();
+    let second = second + u8::from(now.leap_second);
+    let stamp =
+        format!("{file_year}-{month}-{day}T{hour:02}-{minute:02}-{second:02}-{millisecond:03}Z");
     tokio::fs::create_dir_all(&dir).await?;
     Ok(dir.join(format!("rollout-{stamp}-{new_session_id}.jsonl")))
 }

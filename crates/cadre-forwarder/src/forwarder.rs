@@ -4688,6 +4688,10 @@ impl cadre_relay_client::TokenSource for RestTokens {
 }
 
 fn registry_updated_at(at: UtcDateTime) -> String {
+    assert!(
+        (0..=9999).contains(&at.year()),
+        "a registry timestamp must use a four-digit UTC year"
+    );
     // The relay preserves this string, including the millisecond field when it is zero.
     at.format(format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
@@ -4719,6 +4723,18 @@ mod tests {
             registry_updated_at(utc_datetime!(9999-12-31 23:59:59.999)),
             "9999-12-31T23:59:59.999Z"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "a registry timestamp must use a four-digit UTC year")]
+    fn registry_timestamp_rejects_expanded_years() {
+        registry_updated_at(time::macros::utc_datetime!(+10000-01-01 00:00:00));
+    }
+
+    #[test]
+    #[should_panic(expected = "a registry timestamp must use a four-digit UTC year")]
+    fn registry_timestamp_rejects_negative_years() {
+        registry_updated_at(time::macros::utc_datetime!(-0001-01-01 00:00:00));
     }
 
     /// A refresh that keeps failing is logged once, then at most once per interval, then once on
