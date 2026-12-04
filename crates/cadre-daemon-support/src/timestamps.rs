@@ -1,18 +1,24 @@
+//! UTC timestamp formatting and parsing shared by the daemon support and CLI.
+
 use std::borrow::Cow;
 
 use time::format_description::well_known::Rfc3339;
 use time::{macros::format_description, OffsetDateTime, UtcDateTime};
 
-pub(crate) fn format_utc_millis(at: UtcDateTime) -> String {
+/// Format UTC with a literal `Z` and exactly three fractional digits, truncating sub-milliseconds.
+pub fn format_utc_millis(at: UtcDateTime) -> String {
     at.format(format_description!(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))
     .expect("the timestamp format uses only UTC date and time components")
 }
 
-/// Order a point in a leap second after second 59 of that minute and before the next minute.
-/// The fractional component starts at one billion in a leap second, matching Chrono's parser.
-pub(crate) fn parse_rfc3339(stamp: &str) -> Option<(i64, u32)> {
+/// Parse an RFC 3339 timestamp into Unix seconds and nanoseconds.
+///
+/// Preserves the legacy parser's space separator, Unicode minus in the offset, and leap-second
+/// fractions. In a leap second the Unix seconds refer to second 59 and nanoseconds start at
+/// one billion.
+pub fn parse_rfc3339(stamp: &str) -> Option<(i64, u32)> {
     if !matches!(stamp.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
         return None;
     }
