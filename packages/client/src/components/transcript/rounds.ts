@@ -494,16 +494,20 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
   // `tailOwnerIndex`. The id below is for the renderer, which has one for every message.
   const tailIndex = tailOwnerIndex(agents);
   /**
-   * The last agent message that draws anything, for a round with no answer. See
+   * The last agent message that draws anything, preferring one that holds actual work (a tool run
+   * or non-`always` part) so a trailing message containing only `always`-visible notices (such as a
+   * warning or permission row) does not displace the round's last work message. See
    * {@link Round.closingMessageId}.
    *
    * Tracked in this loop rather than found in a second one, because "draws anything" is exactly what
    * `planAgentRun` decides and re-deriving it would be a second opinion about the same question.
    */
-  let closingIndex: number | undefined;
+  let closingWorkIndex: number | undefined;
+  let lastSlotIndex: number | undefined;
   for (const [index, message] of agents.entries()) {
     for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
-      closingIndex = index;
+      lastSlotIndex = index;
+      if (slot.kind === "tool-run" || slot.visibility !== "always") closingWorkIndex = index;
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;
         hasIntermediate = true;
@@ -528,6 +532,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     }
   }
 
+  const closingIndex = closingWorkIndex ?? lastSlotIndex;
   // Both ends come off the prompt, which is the only message in a round whose metadata survives the
   // library's fold. See `CadreRoundSpan` in `convert.ts` - the span also covers events that render
   // no row at all, which is why it cannot be recovered from the messages here.

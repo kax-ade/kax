@@ -73,8 +73,8 @@ import { DisclosureBody } from "../ui/DisclosureBody.js";
  * # What is kept from the version this replaces
  *
  * - `data-tool-call={toolName}` is still the handle tests find a call by, absent on an orphan.
- * - An **orphan** (a result whose call never arrived) has no header, because drawing one would invent
- *   a call; its card is always open, or its output would be unreachable.
+ * - An **orphan** (a result whose call never arrived) still collapses behind its own header row
+ *   ("Output") without inventing a tool name; no tool detail card ever expands automatically.
  * - The card is **unmounted** when closed, so a closed call costs one row of DOM.
  * - `useAnchoredToggle` holds the header still while a kilobyte of output unfolds beneath it.
  */
@@ -198,7 +198,8 @@ function ToolCallRow({
     output.length > 0 ||
     extensions.some((extension) => extension.Body !== undefined) ||
     !running;
-  const shown = open || orphan;
+  // Tool detail frames never auto-expand; the reader always opens a call explicitly.
+  const shown = open;
 
   const activities = description.activities ?? [description];
   const duration = running ? undefined : formatDuration(durationMs);
@@ -212,7 +213,24 @@ function ToolCallRow({
 
   const headerActions = extensions.filter((extension) => extension.HeaderActions !== undefined);
 
-  const headerContent = (
+  const headerContent = orphan ? (
+    <>
+      <span className="sr-only">{`${status}: `}</span>
+      <span data-tool-activity-row className="flex w-full min-w-0 items-center gap-1.5">
+        <KindIcon kind="other" running={false} />
+        <span data-tool-activity="other" className="shrink-0 text-foreground/80">
+          {t("session.tool.output")}
+        </span>
+        {failure === undefined ? null : (
+          <span data-tool-failed className="hidden shrink-0 text-destructive group-hover/tool-toggle:inline group-focus-visible/tool-toggle:inline">{failure}</span>
+        )}
+        {duration === undefined ? null : (
+          <span className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
+        )}
+        {!hasBody ? null : <ChevronDown role="presentation" data-tool-chevron className={cn("hidden h-3.5 w-3.5 shrink-0 opacity-60 group-hover/tool-toggle:block group-focus-visible/tool-toggle:block", open ? undefined : "-rotate-90")} />}
+      </span>
+    </>
+  ) : (
     <>
       <span className="sr-only">{`${status}: `}</span>
       {activities.map((activity, index) => (
@@ -253,43 +271,41 @@ function ToolCallRow({
       // flex parent is never widened by a long unbroken target.
       className="w-full min-w-0 text-xs leading-relaxed"
     >
-      {orphan ? null : (
-        <div className="flex w-full min-w-0 items-center gap-1">
-          {hasBody ? (
-            <button
-              type="button"
-              data-tool-toggle={open}
-              aria-expanded={open}
-              ref={anchor.ref}
-              onClick={() => anchor.hold(() => setOpen((was) => !was))}
-              className={cn(
-                "group/tool-toggle flex min-w-0 flex-1 flex-col items-start rounded-sm px-1 py-0.5 text-left text-muted-foreground",
-                "hover:bg-accent/60 hover:text-foreground",
-                FOCUS_RING_ROW,
-              )}
-            >
-              {headerContent}
-            </button>
-          ) : (
-            <div className="flex min-w-0 flex-1 flex-col items-start px-1 py-0.5 text-muted-foreground">{headerContent}</div>
-          )}
-          {headerActions.length === 0 ? null : (
-            <div data-tool-header-actions className="flex shrink-0 items-center gap-0.5">
-              {headerActions.map((extension) => {
-                const Actions = extension.HeaderActions!;
-                return <Actions key={extension.id} call={view} />;
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      <div className="flex w-full min-w-0 items-center gap-1">
+        {hasBody ? (
+          <button
+            type="button"
+            data-tool-toggle={open}
+            aria-expanded={open}
+            ref={anchor.ref}
+            onClick={() => anchor.hold(() => setOpen((was) => !was))}
+            className={cn(
+              "group/tool-toggle flex min-w-0 flex-1 flex-col items-start rounded-sm px-1 py-0.5 text-left text-muted-foreground",
+              "hover:bg-accent/60 hover:text-foreground",
+              FOCUS_RING_ROW,
+            )}
+          >
+            {headerContent}
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-col items-start px-1 py-0.5 text-muted-foreground">{headerContent}</div>
+        )}
+        {headerActions.length === 0 ? null : (
+          <div data-tool-header-actions className="flex shrink-0 items-center gap-0.5">
+            {headerActions.map((extension) => {
+              const Actions = extension.HeaderActions!;
+              return <Actions key={extension.id} call={view} />;
+            })}
+          </div>
+        )}
+      </div>
       {hasBody ? <DisclosureBody open={shown}>
         <div
           data-tool-card
           className="group/tool-card mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
         >
           <div className="flex min-w-0 items-baseline gap-2 px-3 pt-2 text-2xs text-muted-foreground">
-            <span className="min-w-0 [overflow-wrap:anywhere] font-medium">{description.kind === "shell" && !description.activities && !description.script ? t("session.tool.shell") : toolName}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere] font-medium">{orphan ? t("session.tool.output") : description.kind === "shell" && !description.activities && !description.script ? t("session.tool.shell") : toolName}</span>
             {fileRef === undefined ? null : (
               <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
                 {/* The tool's own `file_path`, so this is the file the call acted on and not a
