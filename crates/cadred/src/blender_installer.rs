@@ -788,6 +788,21 @@ mod tests {
         assert!(restarted.begin(&params(Value::Null), "one").is_err());
         drop(restarted.begin(&params(consumed), "one").unwrap());
     }
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_install_unlocks_even_if_a_duplicate_descriptor_remains_open() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Toolchains::new(root.path().join("state"));
+        let install = store.begin(&params(Value::Null), "one").unwrap();
+        let directory = install.directory.clone();
+        // Like a descriptor inherited by fork, this keeps the open file description alive.
+        let inherited = install._lock.0.try_clone().unwrap();
+
+        assert!(lock_busy(&directory).unwrap());
+        drop(install);
+        assert!(!lock_busy(&directory).unwrap());
+        drop(inherited);
+    }
     #[test]
     fn discovery_accepts_a_trusted_state_parent_alias_but_keeps_the_private_boundary() {
         let root = tempfile::tempdir().unwrap();
