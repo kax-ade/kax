@@ -597,10 +597,11 @@ version = "0.2.25"
 dependencies = [
  "argon2",
  "base64 0.22.1",
- "crypto_box",
  "crypto_secretbox",
+ "curve25519-dalek 5.1.0",
  "ed25519-dalek",
  "rand_core 0.6.4",
+ "salsa20",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1220,20 +1221,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hybrid-array",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "crypto_box"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16182b4f39a82ec8a6851155cc4c0cda3065bb1db33651726a29e1951de0f009"
-dependencies = [
- "aead",
- "crypto_secretbox",
- "curve25519-dalek 4.1.3",
- "salsa20",
- "subtle",
- "zeroize",
 ]
 
 [[package]]
