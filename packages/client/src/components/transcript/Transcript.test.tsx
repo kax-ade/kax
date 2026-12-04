@@ -1411,7 +1411,8 @@ describe("transcript windowing", () => {
    * them. Clicking mounts back to it.
    */
   it("mounts a held-back round when its dot is pressed", async () => {
-    const { container } = mount(turns(400));
+    // One turn beyond the 120-turn window exercises the reveal without mounting 280 more turns.
+    const { container } = mount(turns(121));
     expect(screen.queryByText("turn 0")).toBeNull();
     const first = container.querySelector<HTMLElement>("[data-round-dot]")!;
     await act(async () => { fireEvent.click(first); });
