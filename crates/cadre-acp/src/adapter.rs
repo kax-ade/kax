@@ -1,4 +1,4 @@
-//! The adapter itself: `gemini --acp` behind [`cadre_adapter::AgentAdapter`].
+//! Runs `agy acp` behind [`cadre_adapter::AgentAdapter`].
 //!
 //! # Shape, and why it is a command channel rather than five methods reaching into a connection
 //!
