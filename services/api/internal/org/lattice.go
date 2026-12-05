@@ -170,19 +170,18 @@ func (l latticeReader) WorkspaceMember(ctx context.Context, workspaceID, userID 
 	return string(role), true, nil
 }
 
-// ToDaemonShareRole is `toDaemonShareRole` (`effective-role.ts:43-48`): the inverse mapping, used
-// by the `share` fan-out the member routes emit.
+// ToDaemonShareRole maps a resolved workspace role onto the daemon-facing `ShareRole` vocabulary
+// for the `share` fan-out the member routes emit (#139).
 //
-// `viewer` becomes `observer` and **everything else** becomes `collaborator` -- note the asymmetry
-// with rolelattice.ShareToRole, whose default is the restrictive value. Both defaults are the
-// TypeScript's, and swapping either one changes what a daemon is told a user may do. This
-// direction stays here rather than in internal/rolelattice because nothing resolves a role with
-// it: it is what a member route *tells a daemon*, not a layer of the lattice.
+// Fails closed to `observer`: only roles that satisfy CanWrite (`owner`, `admin`, `member`) become
+// `collaborator`; `viewer`, `RoleNone`, and any unrecognised string become `observer` rather than
+// escalating a typo or corrupt row into write access on a daemon. This brings the inverse mapping
+// into alignment with rolelattice.ShareToRole's restrictive default.
 func ToDaemonShareRole(role Role) ShareRole {
-	if role == RoleViewer {
-		return ShareObserver
+	if CanWrite(role) {
+		return ShareCollaborator
 	}
-	return ShareCollaborator
+	return ShareObserver
 }
 
 // CanRead, CanWrite and CanManage are `effective-role.ts:50-58`.

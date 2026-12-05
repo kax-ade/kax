@@ -411,9 +411,9 @@ func resolve(ctx context.Context, reader Reader, userID string, scope Scope, arc
 // ShareToRole is `shareToWorkspaceRole`: corner 2, total over every string.
 //
 // The default is the *restrictive* value, which is the safe direction -- an unrecognised stored
-// role grants the lesser of the two rather than revoking access. Note the asymmetry with the
-// inverse mapping (org.ToDaemonShareRole), whose default is `collaborator`; both defaults are the
-// TypeScript's, and swapping either changes what a daemon is told a user may do.
+// role grants the lesser of the two rather than escalating to write or revoking access. The
+// inverse mapping (`org.ToDaemonShareRole`) follows the same fail-closed rule (#139): only
+// explicit write roles become `collaborator`, and anything else becomes `observer`.
 func ShareToRole(share string) string {
 	switch share {
 	case Collaborator:

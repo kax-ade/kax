@@ -190,6 +190,34 @@ func TestCapabilityPredicates(t *testing.T) {
 	}
 }
 
+// Issue #139: ToDaemonShareRole must fail closed to `observer`, matching CanWrite and
+// rolelattice.ShareToRole. Previously anything other than exact `viewer` fell through to
+// `collaborator`, so `RoleNone` or a corrupt/mismatched-case role string escalated to write.
+func TestToDaemonShareRoleFailsClosedOnNonWriteAndUnknownRoles(t *testing.T) {
+	cases := []struct {
+		role Role
+		want ShareRole
+	}{
+		{RoleOwner, ShareCollaborator},
+		{RoleAdmin, ShareCollaborator},
+		{RoleMember, ShareCollaborator},
+		{RoleViewer, ShareObserver},
+		{RoleNone, ShareObserver},
+		{Role("Owner"), ShareObserver},
+		{Role("Viewer"), ShareObserver},
+		{Role("wat"), ShareObserver},
+	}
+	for _, c := range cases {
+		got := ToDaemonShareRole(c.role)
+		if got != c.want {
+			t.Errorf("ToDaemonShareRole(%q) = %q, want %q", c.role, got, c.want)
+		}
+		if (got == ShareCollaborator) != CanWrite(c.role) {
+			t.Errorf("ToDaemonShareRole(%q) = %q disagrees with CanWrite = %v", c.role, got, CanWrite(c.role))
+		}
+	}
+}
+
 // TestFindShareReportsNotFoundForAnAbsentRow keeps the sentinel distinct from a row whose role is
 // the empty string, which the free-text column permits.
 func TestFindShareReportsNotFoundForAnAbsentRow(t *testing.T) {
