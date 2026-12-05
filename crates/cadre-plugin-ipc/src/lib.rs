@@ -32,6 +32,8 @@
 //! what a plugin's methods accept is that plugin's own contract. This crate is the transport, and a
 //! transport that knew Asset Studio's verbs would have to be edited for the second plugin.
 
+pub mod v2;
+
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 

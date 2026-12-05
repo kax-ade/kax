@@ -899,6 +899,7 @@ mod tests {
                 version: version.to_string(),
             }),
             shadowed: None,
+            lifecycle_state: None,
             manifest: serde_json::from_value(serde_json::json!({
                 "id": id, "name": id, "version": version,
                 "engines": { "cadre": "*" }, "permissions": [], "contributions": []

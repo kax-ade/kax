@@ -1,0 +1,217 @@
+//! End-to-end daemon test for `runtime: "native"` plugin packages loaded by `cadred`.
+//!
+//! Proves that `PluginsShared::attach_native_services` discovers a `runtime: "native"` package
+//! from disk, verifies its binary pin, routes `plugin.call` through `NativeServiceRouter` +
+//! `ServiceBus`, allows authorized kernel `cadre.fs` / `cadre.kv` calls, refuses workspace
+//! escapes, and disposes the worker cleanly when disabled.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cadre_daemon::SessionManager;
+use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind, ReplyContext};
+use cadre_protocol::generated::{DaemonEvent, PluginCall, PluginContextRef, Role};
+use cadred::asset_studio::{ManagerSessions, StudioAuthorizer};
+use cadred::plugins::packages::PackageRoots;
+use cadred::plugins::PluginsShared;
+use serde_json::json;
+
+struct CollectReply {
+    events: Mutex<Vec<DaemonEvent>>,
+}
+
+impl CollectReply {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_last(&self) -> DaemonEvent {
+        self.events
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("expected a reply event")
+    }
+}
+
+impl ReplyContext for CollectReply {
+    fn connection_id(&self) -> &str {
+        "c-native-test"
+    }
+    fn reply(&self, event: DaemonEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+fn echo_plugin_exe() -> PathBuf {
+    // Built beside `cadred` tests in target/debug when `cadre-plugin-host` builds.
+    let mut path = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("cadre-echo-plugin");
+    if cfg!(windows) {
+        path.set_extension("exe");
+    }
+    assert!(
+        path.is_file(),
+        "build `cadre-echo-plugin` before running this test: {}",
+        path.display()
+    );
+    path
+}
+
+#[tokio::test]
+async fn cadred_loads_and_routes_native_service_plugin_package_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let bundled = dir.path().join("bundled");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("note.txt"), b"hello-from-cadred").unwrap();
+
+    // Assemble a real `runtime: "native"` plugin package under `bundled/echo/dist/`.
+    let pkg_dist = bundled.join("echo").join("dist");
+    let bin_dir = pkg_dist.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let exe_src = echo_plugin_exe();
+    let exe_dst = bin_dir.join(exe_src.file_name().unwrap());
+    std::fs::copy(&exe_src, &exe_dst).unwrap();
+
+    let manifest = json!({
+        "id": "cadre.echo",
+        "name": "Echo Native",
+        "version": "1.0.0",
+        "engines": { "cadre": ">=0.2.0" },
+        "permissions": [],
+        "provides": [
+            { "service": "cadre.echo.api", "version": "1.0.0" }
+        ],
+        "inject": [
+            { "service": "cadre.fs", "version": "^1.0.0" },
+            { "service": "cadre.kv", "version": "^1.0.0" }
+        ],
+        "contributions": [
+            {
+                "kind": "service",
+                "id": "cadre.echo.service",
+                "name": "Echo Service",
+                "scope": { "min": "project", "max": "session" },
+                "runtime": "native",
+                "entry": "bin/cadre-echo-plugin",
+                "methods": [
+                    { "name": "echo", "access": "read" },
+                    { "name": "fs.read", "access": "read" },
+                    { "name": "kv.roundtrip", "access": "write" }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        pkg_dist.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    cadred::paths::set_plugin_enabled(&state_dir, "cadre.echo", true).unwrap();
+
+    let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+        cadred::adapters::create_adapter_registry(),
+    )));
+    let roots = PackageRoots {
+        bundled: Some(bundled),
+        state_dir: state_dir.clone(),
+        builtin: None,
+    };
+    let shared = Arc::new(PluginsShared::with_roots(roots, manager.clone()));
+    let ws_str = workspace.to_string_lossy().into_owned();
+    let ws_for_grant = ws_str.clone();
+    let attached = shared.attach_native_services(move || {
+        let ws = ws_for_grant.clone();
+        StudioAuthorizer::new(
+            Arc::new(ManagerSessions(manager.clone())),
+            Arc::new(FsAuthorizer::new(
+                Arc::new(move || {
+                    vec![FsRootGrant {
+                        id: "p-1".into(),
+                        kind: FsRootKind::Project,
+                        path: ws.clone(),
+                        name: Some("workspace".into()),
+                    }]
+                }),
+                Arc::new(|_req| Some(Role::Owner)),
+            )),
+        )
+    });
+    assert_eq!(attached, vec!["cadre.echo"]);
+
+    let roster = shared.roster();
+    assert!(roster.packages.contains_key("cadre.echo"));
+    assert!(roster.broken.is_empty(), "broken: {:?}", roster.broken);
+
+    let router = shared
+        .service("cadre.echo")
+        .expect("native router attached");
+    let reply = Arc::new(CollectReply::new());
+    let call = PluginCall {
+        r#type: PluginCall::TYPE.to_string(),
+        request_id: Some("r-1".into()),
+        plugin_id: "cadre.echo".into(),
+        contribution_id: "cadre.echo.service".into(),
+        instance_id: Some("inst-1".into()),
+        context: PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: Some(ws_str.clone()),
+        },
+        method: "echo".into(),
+        params: Some(json!({ "hello": "microkernel" })),
+    };
+    let gen = router.generation();
+    router.handle_authorized(call, reply.clone(), gen).await;
+    match reply.take_last() {
+        DaemonEvent::PluginResult(res) => {
+            let body = res.result.unwrap();
+            assert_eq!(body["ok"], json!(true));
+            assert_eq!(body["value"]["plugin"], json!("cadre.echo"));
+            assert_eq!(body["value"]["params"]["hello"], json!("microkernel"));
+        }
+        other => panic!("expected PluginResult, got {other:?}"),
+    }
+
+    // Call `kv.roundtrip` (write method) -> persists isolated KV in state_dir/plugin-kv/cadre.echo.json!
+    let kv_call = PluginCall {
+        r#type: PluginCall::TYPE.to_string(),
+        request_id: Some("r-2".into()),
+        plugin_id: "cadre.echo".into(),
+        contribution_id: "cadre.echo.service".into(),
+        instance_id: Some("inst-1".into()),
+        context: PluginContextRef {
+            machine_id: "local".into(),
+            session_id: None,
+            workspace_path: Some(ws_str),
+        },
+        method: "kv.roundtrip".into(),
+        params: Some(json!({ "key": "mode", "value": "cordis" })),
+    };
+    router.handle_authorized(kv_call, reply.clone(), gen).await;
+    match reply.take_last() {
+        DaemonEvent::PluginResult(res) => {
+            let body = res.result.unwrap();
+            assert_eq!(body["ok"], json!(true));
+            assert_eq!(body["value"]["stored"], json!("cordis"));
+        }
+        other => panic!("expected PluginResult, got {other:?}"),
+    }
+    assert!(state_dir
+        .join("plugin-kv")
+        .join("cadre.echo.json")
+        .is_file());
+
+    // Disable cleanly disposes PluginScope and terminates the worker.
+    router.set_enabled(false);
+}

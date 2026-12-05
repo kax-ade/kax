@@ -5668,6 +5668,8 @@ pub struct MachinePluginState {
     pub icon_file: Option<PluginIconFile>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub installed: Option<PluginInstalled>,
+    #[serde(rename = "lifecycleState", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub lifecycle_state: Option<PluginRuntimeLifecycle>,
     pub manifest: PluginManifest,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub question: Option<String>,
@@ -7811,6 +7813,28 @@ impl PluginCall {
     pub const TYPE: &'static str = "plugin.call";
 }
 
+/// `#/$defs/PluginCapabilityInject`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCapabilityInject {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub optional: Option<bool>,
+    pub service: PluginContractName,
+    pub version: String,
+}
+
+/// `#/$defs/PluginCapabilityProvide`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginCapabilityProvide {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    pub service: PluginContractName,
+    pub version: PluginVersion,
+}
+
 /// `#/$defs/PluginCatalogAsset`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -8114,6 +8138,8 @@ pub struct PluginContributionService {
     pub id: PluginContributionId,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub lifecycle: Option<PluginServiceLifecycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub methods: Option<Vec<PluginServiceMethod>>,
     pub name: PluginContributionTitle,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -8223,6 +8249,21 @@ pub enum PluginFrameKind {
     Iframe,
     #[serde(rename = "native")]
     Native,
+}
+
+/// `#/$defs/PluginHookKind`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginHookKind {
+    #[serde(rename = "service.before")]
+    ServiceBefore,
+    #[serde(rename = "service.after")]
+    ServiceAfter,
+    #[serde(rename = "tool.before")]
+    ToolBefore,
+    #[serde(rename = "tool.after")]
+    ToolAfter,
+    #[serde(rename = "session.event")]
+    SessionEvent,
 }
 
 /// `#/$defs/PluginIcon`
@@ -8441,12 +8482,18 @@ pub struct PluginManifest {
     pub description: Option<String>,
     pub engines: PluginEngines,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub hooks: Option<Vec<PluginHookKind>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub icon: Option<PluginIcon>,
     pub id: PluginId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub inject: Option<Vec<PluginCapabilityInject>>,
     pub name: String,
     pub permissions: Vec<PluginPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub prompts: Option<Vec<PluginAgentPrompt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provides: Option<Vec<PluginCapabilityProvide>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub requires: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -8554,6 +8601,23 @@ impl PluginResult {
     pub const TYPE: &'static str = "plugin.result";
 }
 
+/// `#/$defs/PluginRuntimeLifecycle`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginRuntimeLifecycle {
+    #[serde(rename = "disabled")]
+    Disabled,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "suspended")]
+    Suspended,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
 /// `#/$defs/PluginScope`
 ///
 /// **Cross-field constraint the type cannot express**, enforced only by
@@ -8600,6 +8664,17 @@ pub enum PluginServiceAccess {
 /// `#/$defs/PluginServiceEntry`
 pub type PluginServiceEntry = String;
 
+/// `#/$defs/PluginServiceLifecycle`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PluginServiceLifecycle {
+    #[serde(rename = "on-demand")]
+    OnDemand,
+    #[serde(rename = "eager")]
+    Eager,
+    #[serde(rename = "per-workspace")]
+    PerWorkspace,
+}
+
 /// `#/$defs/PluginServiceMethod`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -8618,6 +8693,8 @@ pub enum PluginServiceRuntime {
     Node,
     #[serde(rename = "daemon")]
     Daemon,
+    #[serde(rename = "native")]
+    Native,
 }
 
 /// `#/$defs/PluginSettingField`

@@ -246,7 +246,7 @@ export function buildLoaderFrame() {
  * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
-  const service = manifest.contributions.find((c) => c.kind === "service" && (c.entry !== undefined || (c.runtime ?? "node") === "node"));
+  const service = manifest.contributions.find((c) => c.kind === "service" && c.runtime !== "native" && (c.entry !== undefined || (c.runtime ?? "node") === "node"));
   if (service === undefined) return [];
   if (typeof service.entry !== "string" || service.entry.length === 0) throw new Error(`${manifest.id} needs a service entry`);
   const table = SERVICES[manifest.id];
@@ -377,6 +377,7 @@ export function buildPackage({ id, dir, manifest }, triple) {
     buildFrame(frame.name, join(dist, "frame"), frame.out.replace(/^frame\//, ""));
   }
   if (requiredServiceFiles(manifest, triple).length > 0) buildService(dir, dist, manifest, triple);
+  copyNativeServiceBinary(dir, dist, manifest, triple);
   for (const path of agentFiles(manifest)) {
     mkdirSync(dirname(join(dist, path)), { recursive: true });
     cpSync(join(dir, path), join(dist, path), { recursive: true });
@@ -403,6 +404,30 @@ export function serviceInstallSettings(arch) {
  * tree is reinstalled. For a cross-target build a platform-specific binary is resolved for the
  * *target*, and its absence fails the build rather than shipping the host's.
  */
+/**
+ * Copy a `runtime: "native"` service executable (`bin/<name>`, with `.exe` on Windows targets)
+ * into `<dist>/bin/` when the manifest declares one. Looks beside the package first (`<dir>/bin/`)
+ * and falls back to `plugins/target/{release,debug}/` for Cargo-built native plugins.
+ */
+function copyNativeServiceBinary(dir, dist, manifest, triple) {
+  const service = manifest.contributions.find((c) => c.kind === "service" && c.runtime === "native");
+  if (service === undefined || typeof service.entry !== "string") return;
+  const binName = service.entry.replace(/^bin\//, "");
+  const isWin = typeof triple === "string" ? triple.includes("windows") : process.platform === "win32";
+  const fileName = isWin && !binName.toLowerCase().endsWith(".exe") ? `${binName}.exe` : binName;
+  const candidates = [
+    join(dir, "bin", fileName),
+    join(PLUGINS_ROOT, "target", "release", fileName),
+    join(PLUGINS_ROOT, "target", "debug", fileName),
+  ];
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined) {
+    throw new Error(`native plugin package ${manifest.id} is missing binary ${fileName} (checked ${candidates.join(", ")})`);
+  }
+  mkdirSync(join(dist, "bin"), { recursive: true });
+  cpSync(found, join(dist, "bin", fileName));
+}
+
 function buildService(dir, dist, manifest, triple) {
   const table = SERVICES[manifest.id];
   const arch = pnpmArchitecture(triple);

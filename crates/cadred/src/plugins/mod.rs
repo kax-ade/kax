@@ -38,6 +38,7 @@ use crate::host::VCS_SESSION_ID;
 pub mod builtin_providers;
 pub mod extensions;
 pub mod install;
+pub mod native_service;
 pub mod node_service;
 pub mod packages;
 pub mod unpack;
@@ -102,6 +103,46 @@ fn read_asset(package: &LoadedPackage, path: &str) -> Result<Vec<u8>, String> {
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+/// Evaluate the Cordis-style `provides` / `inject` capability graph for a roster snapshot.
+fn evaluate_service_graph(
+    roster: &packages::Roster,
+    enabled: &std::collections::BTreeSet<String>,
+) -> cadre_plugin_host::GraphEvaluation {
+    let mut graph = cadre_plugin_host::ServiceGraph::with_default_kernel_services();
+    for (id, package) in &roster.packages {
+        let provides = package
+            .manifest
+            .provides
+            .iter()
+            .flatten()
+            .filter_map(|p| {
+                Some(cadre_plugin_host::ServiceProvision {
+                    service: p.service.clone(),
+                    version: semver::Version::parse(&p.version).ok()?,
+                })
+            })
+            .collect();
+        let inject = package
+            .manifest
+            .inject
+            .iter()
+            .flatten()
+            .map(|i| cadre_plugin_host::ServiceInjection {
+                service: i.service.clone(),
+                version_req: i.version.clone(),
+                optional: i.optional.unwrap_or(false),
+            })
+            .collect();
+        graph.upsert_plugin(cadre_plugin_host::PluginNodeSpec {
+            plugin_id: id.clone(),
+            enabled: enabled.contains(id),
+            provides,
+            inject,
+        });
+    }
+    graph.evaluate()
 }
 
 /// The roster and the enable bits, read from disk at every ask.
@@ -187,6 +228,15 @@ impl PluginsStore {
             .unwrap_or_default();
         let roster = self.roster();
         let mut blocked = extensions::blocked_reasons(&roster, &enabled);
+        let graph_eval = evaluate_service_graph(&roster, &enabled);
+        for (id, status) in &graph_eval.statuses {
+            if !status.reasons.is_empty() {
+                blocked
+                    .entry(id.clone())
+                    .or_default()
+                    .extend(status.reasons.iter().cloned());
+            }
+        }
         let disabled_skills = crate::paths::read_disabled_skills(&self.roots.state_dir);
         let plugins = roster
             .packages
@@ -196,6 +246,10 @@ impl PluginsStore {
                 if installed.installed_at.is_empty() {
                     installed.installed_at = self.started_at.clone();
                 }
+                let lifecycle_state = graph_eval
+                    .statuses
+                    .get(&package.manifest.id)
+                    .map(|st| st.state);
                 MachinePluginState {
                     agent_skills: Some(
                         package
@@ -230,6 +284,7 @@ impl PluginsStore {
                     // back to the manifest's glyph rather than asking for bytes that do not exist.
                     icon_file: package.icon_file,
                     blocked: blocked.remove(&package.manifest.id),
+                    lifecycle_state,
                     manifest: package.manifest,
                 }
             })
@@ -1057,6 +1112,11 @@ pub struct PluginsShared {
     /// Which providers the plugins have turned off, pushed to the adapter registry whenever the
     /// services settle (`crate::provider_gate`). Unset everywhere but the daemon's own composition.
     provider_gate: std::sync::OnceLock<Arc<crate::provider_gate::ProviderGate>>,
+    /// Shared microkernel Service Bus pre-seeded with built-in kernel services (`cadre.fs`,
+    /// `cadre.kv`, `cadre.tools`) and mediating all native plugin services & hooks.
+    service_bus: cadre_plugin_host::ServiceBus,
+    /// Dynamic tool registry exposed as `cadre.tools` on [`Self::service_bus`].
+    kernel_tools: Arc<cadre_plugin_host::KernelToolsService>,
 }
 
 impl std::fmt::Debug for PluginsShared {
@@ -1086,6 +1146,18 @@ impl PluginsShared {
     #[must_use]
     pub fn with_roots(roots: PackageRoots, manager: cadre_daemon::SessionManager) -> Self {
         migrate_roots(&roots);
+        let service_bus = cadre_plugin_host::ServiceBus::new();
+        service_bus
+            .register_kernel_service("cadre.fs", Arc::new(cadre_plugin_host::KernelFsService));
+        service_bus.register_kernel_service(
+            "cadre.kv",
+            Arc::new(cadre_plugin_host::KernelKvService::new(&roots.state_dir)),
+        );
+        let kernel_tools = Arc::new(cadre_plugin_host::KernelToolsService::default());
+        service_bus.register_kernel_service(
+            "cadre.tools",
+            Arc::clone(&kernel_tools) as Arc<dyn cadre_plugin_host::ServiceHandler>,
+        );
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -1098,6 +1170,8 @@ impl PluginsShared {
             install_deps: std::sync::OnceLock::new(),
             manager,
             provider_gate: std::sync::OnceLock::new(),
+            service_bus,
+            kernel_tools,
         }
     }
 
@@ -1422,6 +1496,81 @@ impl PluginsShared {
     pub fn with_node_runtime(self, node: Arc<crate::node_runtime::NodeRuntimeStore>) -> Self {
         self.set_node_runtime(node);
         self
+    }
+
+    /// The shared microkernel [`cadre_plugin_host::ServiceBus`].
+    #[must_use]
+    pub fn service_bus(&self) -> &cadre_plugin_host::ServiceBus {
+        &self.service_bus
+    }
+
+    /// The dynamic tool registry mounted on [`Self::service_bus`] as `cadre.tools`.
+    #[must_use]
+    pub fn kernel_tools(&self) -> &Arc<cadre_plugin_host::KernelToolsService> {
+        &self.kernel_tools
+    }
+
+    /// The generic router for one package's `native` service (`runtime: "native"`), or `None` when
+    /// it declares no native service.
+    pub(crate) fn native_router(
+        self: &Arc<Self>,
+        package: &LoadedPackage,
+        authorizer: &dyn Fn() -> crate::asset_studio::StudioAuthorizer,
+    ) -> Option<Arc<dyn ServicePlugin>> {
+        let spec = native_service::NativeServiceSpec::from_manifest(&package.manifest)?;
+        let locate: native_service::NativeServiceLocator = {
+            let weak = Arc::downgrade(self);
+            let id = package.manifest.id.clone();
+            Arc::new(move || weak.upgrade()?.package(&id)?.native_service_entry())
+        };
+        let resolve_grants: native_service::NativeGrantsResolver = {
+            let weak = Arc::downgrade(self);
+            let id = package.manifest.id.clone();
+            Arc::new(move || {
+                let shared = weak
+                    .upgrade()
+                    .ok_or_else(|| "plugin host is shutting down".to_owned())?;
+                let roster = shared.roster_cached();
+                let enabled = crate::paths::read_enabled_plugins(&shared.roots.state_dir);
+                let eval = evaluate_service_graph(&roster, &enabled);
+                let Some(status) = eval.statuses.get(&id) else {
+                    return Err(format!("{id} is not present in the plugin roster."));
+                };
+                if !status.reasons.is_empty() {
+                    return Err(status.reasons.join(" "));
+                }
+                Ok(status.resolved_services.iter().cloned().collect())
+            })
+        };
+        let router = native_service::Router::new(
+            spec,
+            authorizer(),
+            self.roots.state_dir.clone(),
+            self.service_bus.clone(),
+            locate,
+            resolve_grants,
+        );
+        Some(Arc::new(router))
+    }
+
+    /// Attach a generic native-service router for every `runtime: "native"` package in the roster
+    /// that has none yet, returning the attached plugin ids in roster order.
+    pub fn attach_native_services(
+        self: &Arc<Self>,
+        authorizer: impl Fn() -> crate::asset_studio::StudioAuthorizer,
+    ) -> Vec<String> {
+        let mut attached = Vec::new();
+        for (id, package) in self.store().roster().packages {
+            if self.service(&id).is_some() {
+                continue;
+            }
+            let Some(router) = self.native_router(&package, &authorizer) else {
+                continue;
+            };
+            self.set_service(id.clone(), router);
+            attached.push(id);
+        }
+        attached
     }
 
     /// The generic router for one package's `node` service, or `None` when it declares no service or

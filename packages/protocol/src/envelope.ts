@@ -9,6 +9,7 @@ import {
   MachinePluginUnreadable,
   PluginContribution,
   PluginFrameKind,
+  PluginHookKind,
   PluginIconGlyph,
   PluginIconTone,
   PluginId,
@@ -18,6 +19,7 @@ import {
   PluginScopeLevel,
   PluginSectionSizeHint,
   PluginServiceAccess,
+  PluginServiceLifecycle,
   PluginServiceRuntime,
   PluginSettingField,
   PluginThemeDensity,
@@ -336,7 +338,8 @@ const ARM_ENUM_SITES: Readonly<Record<string, readonly EnumSite[]>> = {
   theme: [[["density"], PluginThemeDensity]],
   service: [
     [["scope", "min"], PluginScopeLevel], [["scope", "max"], PluginScopeLevel, "session"],
-    [["runtime"], PluginServiceRuntime], [["methods", "*", "access"], PluginServiceAccess],
+    [["runtime"], PluginServiceRuntime], [["lifecycle"], PluginServiceLifecycle],
+    [["methods", "*", "access"], PluginServiceAccess],
     // `write`, not the enum's first member: a tool whose access this build cannot read is one that
     // asks before it runs, never one that runs unasked.
     [["tools", "*", "access"], PluginServiceAccess, "write"],
@@ -358,6 +361,7 @@ const ARM_ENUM_SITES: Readonly<Record<string, readonly EnumSite[]>> = {
  */
 const MANIFEST_ENUM_SITES: readonly EnumSite[] = [
   [["permissions", "*"], PluginPermission],
+  [["hooks", "*"], PluginHookKind],
   [["settings", "*", "kind"], PluginSettingField.shape.kind],
   [["icon", "glyph"], PluginIconGlyph],
   [["icon", "tone"], PluginIconTone],

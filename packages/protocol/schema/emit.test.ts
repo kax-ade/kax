@@ -6,14 +6,14 @@ import { collectSchemas, emit } from "./emit.js";
 describe("schema emission", () => {
   it("finds every exported zod schema in the barrel", async () => {
     const schemas = await collectSchemas();
-    expect(Object.keys(schemas).length).toBe(661);
+    expect(Object.keys(schemas).length).toBe(666);
   });
 
   it("converts all of them without throwing", async () => {
     const schemas = await collectSchemas();
     const { artifact, failures } = emit(schemas, { variant: "permissive" });
     expect(failures).toEqual([]);
-    expect(Object.keys(artifact.$defs)).toHaveLength(661);
+    expect(Object.keys(artifact.$defs)).toHaveLength(666);
   });
 
   /**

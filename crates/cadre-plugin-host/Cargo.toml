@@ -1,0 +1,38 @@
+# `cadre-plugin-host` — CADRE's Cordis-inspired microkernel plugin runtime.
+#
+# Owns spatiotemporal plugin composition (`ServiceGraph` + `PluginScope` LIFO disposers),
+# executable containment & SHA-256 pinning, out-of-process `NativePluginWorker` supervision over
+# `cadre-plugin-ipc` v2, the middleware-guarded `ServiceBus`, built-in kernel services
+# (`cadre.fs`, `cadre.kv`, `cadre.tools`), and declarative `cadre.profile.toml` loading.
+[package]
+name = "cadre-plugin-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Microkernel plugin host, spatiotemporal service graph, and IPC v2 supervisor for CADRE."
+
+[dependencies]
+async-trait = { workspace = true }
+cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
+cadre-plugin-sdk = { path = "../cadre-plugin-sdk" }
+cadre-process = { path = "../cadre-process" }
+cadre-protocol = { path = "../cadre-protocol" }
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "cadre-echo-plugin"
+path = "src/bin/cadre-echo-plugin.rs"
+required-features = []
