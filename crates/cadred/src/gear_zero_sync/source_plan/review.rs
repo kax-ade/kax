@@ -341,6 +341,8 @@ mod tests {
         fs::write(&path, "old!").unwrap();
         let file = File::open(&path).unwrap();
         let before = file.metadata().unwrap();
+        #[cfg(windows)]
+        std::thread::sleep(std::time::Duration::from_millis(25));
         fs::write(&path, "new!").unwrap();
         assert_eq!(
             verified_read(&file, &before, 4).unwrap_err().code,
