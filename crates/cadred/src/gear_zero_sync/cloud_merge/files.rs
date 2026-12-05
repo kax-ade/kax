@@ -34,6 +34,8 @@ fn put(root: &Path, path: &str, bytes: &[u8], mode: &str) -> Result<()> {
 
 async fn text_merge(base: &Path, local: &Path, cloud: &Path) -> Result<Option<(Vec<u8>, bool)>> {
     let mut command = cadre_process::tokio_command("git");
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
         command.env_remove(key);
     }
