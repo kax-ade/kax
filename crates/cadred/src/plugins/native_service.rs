@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use cadre_fs::{FsAccess, ReplyContext};
+use cadre_fs::{is_relay_connection, FsAccess, ReplyContext};
 use cadre_plugin_host::{
-    BusCall, NativeExecutablePin, NativePluginWorker, NativeWorkerConfig, PluginScope, ServiceBus,
-    ServiceMethodPolicy,
+    BusCall, CallerContext, NativeExecutablePin, NativePluginWorker, NativeWorkerConfig,
+    PluginScope, ServiceBus, ServiceMethodPolicy,
 };
 use cadre_protocol::generated::{
     PluginCall, PluginContribution, PluginManifest, PluginServiceAccess, PluginServiceRuntime,
@@ -158,6 +158,7 @@ struct Inner {
     spec: NativeServiceSpec,
     authorizer: StudioAuthorizer,
     state_dir: PathBuf,
+    machine_id: Arc<std::sync::OnceLock<String>>,
     bus: ServiceBus,
     locate: NativeServiceLocator,
     resolve_grants: NativeGrantsResolver,
@@ -182,11 +183,33 @@ impl Router {
         locate: NativeServiceLocator,
         resolve_grants: NativeGrantsResolver,
     ) -> Self {
+        Self::with_machine_id(
+            spec,
+            authorizer,
+            state_dir,
+            Arc::new(std::sync::OnceLock::new()),
+            bus,
+            locate,
+            resolve_grants,
+        )
+    }
+
+    #[must_use]
+    pub fn with_machine_id(
+        spec: NativeServiceSpec,
+        authorizer: StudioAuthorizer,
+        state_dir: PathBuf,
+        machine_id: Arc<std::sync::OnceLock<String>>,
+        bus: ServiceBus,
+        locate: NativeServiceLocator,
+        resolve_grants: NativeGrantsResolver,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 spec,
                 authorizer,
                 state_dir,
+                machine_id,
                 bus,
                 locate,
                 resolve_grants,
@@ -265,6 +288,20 @@ impl Router {
         let mut cfg = NativeWorkerConfig::new(&self.inner.spec.plugin_id, pin);
         cfg.granted_services = grants.into_iter().collect();
         cfg.granted_permissions = self.inner.spec.permissions.clone();
+        let plugin_state = self
+            .inner
+            .state_dir
+            .join("plugin-state")
+            .join(&self.inner.spec.plugin_id);
+        let _ = std::fs::create_dir_all(&plugin_state);
+        cfg.env.push((
+            "CADRE_PLUGIN_STATE_DIR".into(),
+            plugin_state.to_string_lossy().into_owned(),
+        ));
+        if let Some(machine_id) = self.inner.machine_id.get() {
+            cfg.env
+                .push(("CADRE_MACHINE_ID".into(), machine_id.clone()));
+        }
         let worker = NativePluginWorker::spawn(cfg, self.inner.bus.clone(), &scope)
             .await
             .map_err(|err| {
@@ -334,6 +371,7 @@ impl Router {
     async fn dispatch(
         &self,
         call: &PluginCall,
+        ctx: &dyn ReplyContext,
         workspace: &Workspace,
         generation: u64,
     ) -> StudioResult<serde_json::Value> {
@@ -353,11 +391,24 @@ impl Router {
             None
         };
         let config = crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id);
+        let settings = serde_json::Value::Object(config.clone());
         let mut params = call.params.clone().unwrap_or(serde_json::Value::Null);
         if let serde_json::Value::Object(ref mut obj) = params {
             obj.entry("_config")
                 .or_insert_with(|| serde_json::Value::Object(config));
         }
+
+        let is_relay = is_relay_connection(ctx.connection_id());
+        let role = serde_json::to_value(workspace.role)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let caller = CallerContext {
+            session_id: call.context.session_id.clone(),
+            connection_id: Some(ctx.connection_id().to_owned()),
+            role,
+            is_relay,
+            settings,
+        };
 
         let res = self
             .inner
@@ -371,6 +422,7 @@ impl Router {
                 blob: Vec::new(),
                 secret,
                 caller_plugin: None,
+                caller,
                 chunk_sink: None,
             })
             .await
@@ -385,7 +437,10 @@ impl Router {
         generation: u64,
     ) {
         let outcome = match self.resolve(&call, ctx.as_ref()).await {
-            Ok(workspace) => self.dispatch(&call, &workspace, generation).await,
+            Ok(workspace) => {
+                self.dispatch(&call, ctx.as_ref(), &workspace, generation)
+                    .await
+            }
             Err(denied) => Err(denied),
         };
         reply(ctx.as_ref(), &call, outcome);

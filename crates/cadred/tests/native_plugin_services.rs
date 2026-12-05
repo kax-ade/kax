@@ -215,3 +215,112 @@ async fn cadred_loads_and_routes_native_service_plugin_package_end_to_end() {
     // Disable cleanly disposes PluginScope and terminates the worker.
     router.set_enabled(false);
 }
+
+#[tokio::test]
+async fn kernel_bridge_services_and_profile_composition_work_on_service_bus() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+        cadred::adapters::create_adapter_registry(),
+    )));
+    let roots = PackageRoots {
+        bundled: None,
+        builtin: None,
+        state_dir: state_dir.clone(),
+    };
+    let shared = Arc::new(PluginsShared::with_roots(roots, manager));
+    shared.set_machine_id("m-kernel-test");
+
+    // 1. `cadre.peer.machine_id` returns the stamped machine id.
+    let bus = shared.service_bus();
+    let scope = cadre_plugin_host::PluginScope::new("cadre.test", 1);
+    bus.set_plugin_grants(
+        &scope,
+        [
+            "cadre.peer".to_string(),
+            "cadre.sessions".to_string(),
+            "cadre.settings".to_string(),
+            "cadre.credentials".to_string(),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let mid = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.peer".into(),
+            method: "machine_id".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(mid.value["machineId"], json!("m-kernel-test"));
+
+    // 2. `cadre.sessions.list` returns workspace-confined sessions (empty here).
+    let sess = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.sessions".into(),
+            method: "list".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(sess.value["sessions"], json!([]));
+
+    // 3. `cadre.credentials` refuses relay callers.
+    let relay_cred = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.credentials".into(),
+            method: "plugin.secrets".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                is_relay: true,
+                role: Some("collaborator".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+    assert!(relay_cred.is_err());
+
+    // 3b. A local non-owner caller (`role: collaborator`) is also refused by owner-only services.
+    let local_collab_peer = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.peer".into(),
+            method: "machines".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                is_relay: false,
+                role: Some("collaborator".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+    assert!(local_collab_peer.is_err());
+
+    // 4. `apply_profile(Some("minimal"))` resolves cleanly and rejects unknown profiles.
+    assert_eq!(
+        shared.apply_profile(Some("minimal")).unwrap(),
+        Some("minimal".to_string())
+    );
+    assert!(shared.apply_profile(Some("nonexistent-profile")).is_err());
+    scope.dispose();
+}

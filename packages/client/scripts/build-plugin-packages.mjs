@@ -405,9 +405,36 @@ export function serviceInstallSettings(arch) {
  * *target*, and its absence fails the build rather than shipping the host's.
  */
 /**
+ * Build the native Rust plugin workspace (`plugins/Cargo.toml`) once when any package declares a
+ * `runtime: "native"` service. Honors `CADRE_NATIVE_PLUGINS_SKIP_BUILD=1` (reuse prebuilt binaries)
+ * and `CADRE_NATIVE_PLUGINS_PROFILE=release|debug` (defaults to `debug` in dev, `release` when set).
+ */
+function buildNativePluginWorkspace(packages, triple) {
+  const nativePackages = packages.filter((pkg) =>
+    pkg.manifest.contributions.some((c) => c.kind === "service" && c.runtime === "native"),
+  );
+  if (nativePackages.length === 0) return;
+  const manifestPath = join(PLUGINS_ROOT, "Cargo.toml");
+  if (!existsSync(manifestPath)) return;
+  if (process.env.CADRE_NATIVE_PLUGINS_SKIP_BUILD === "1") return;
+  const host = hostTriple();
+  const cross = triple !== host;
+  if (cross && process.env.CADRE_NATIVE_PLUGINS_CROSS !== "1") {
+    console.log(`[cadre] skipping native Rust plugin cargo build for foreign target ${triple} (host is ${host})`);
+    return;
+  }
+  const profile = process.env.CADRE_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
+  const argv = ["build", "--manifest-path", manifestPath, "--workspace"];
+  if (profile === "release") argv.push("--release");
+  if (cross) argv.push("--target", triple);
+  console.log(`[cadre] building native plugin workspace: cargo ${argv.join(" ")}`);
+  execFileSync("cargo", argv, { cwd: PLUGINS_ROOT, stdio: "inherit" });
+}
+
+/**
  * Copy a `runtime: "native"` service executable (`bin/<name>`, with `.exe` on Windows targets)
  * into `<dist>/bin/` when the manifest declares one. Looks beside the package first (`<dir>/bin/`)
- * and falls back to `plugins/target/{release,debug}/` for Cargo-built native plugins.
+ * and falls back to `plugins/target/[<triple>/]{release,debug}/` for Cargo-built native plugins.
  */
 function copyNativeServiceBinary(dir, dist, manifest, triple) {
   const service = manifest.contributions.find((c) => c.kind === "service" && c.runtime === "native");
@@ -415,13 +442,28 @@ function copyNativeServiceBinary(dir, dist, manifest, triple) {
   const binName = service.entry.replace(/^bin\//, "");
   const isWin = typeof triple === "string" ? triple.includes("windows") : process.platform === "win32";
   const fileName = isWin && !binName.toLowerCase().endsWith(".exe") ? `${binName}.exe` : binName;
-  const candidates = [
-    join(dir, "bin", fileName),
-    join(PLUGINS_ROOT, "target", "release", fileName),
-    join(PLUGINS_ROOT, "target", "debug", fileName),
-  ];
+  const targetDir = process.env.CARGO_TARGET_DIR || join(PLUGINS_ROOT, "target");
+  const cross = typeof triple === "string" && triple !== hostTriple();
+  const candidates = cross
+    ? [
+        join(dir, "bin", triple, fileName),
+        join(targetDir, triple, "release", fileName),
+        join(targetDir, triple, "debug", fileName),
+      ]
+    : [
+        join(dir, "bin", fileName),
+        ...(typeof triple === "string"
+          ? [join(targetDir, triple, "release", fileName), join(targetDir, triple, "debug", fileName)]
+          : []),
+        join(targetDir, "release", fileName),
+        join(targetDir, "debug", fileName),
+      ];
   const found = candidates.find((candidate) => existsSync(candidate));
   if (found === undefined) {
+    if (process.env.CADRE_NATIVE_PLUGINS_ALLOW_FOREIGN_SKIP === "1" && cross) {
+      console.log(`[cadre] skipping missing foreign native binary ${fileName} for ${manifest.id} (${triple})`);
+      return;
+    }
     throw new Error(`native plugin package ${manifest.id} is missing binary ${fileName} (checked ${candidates.join(", ")})`);
   }
   mkdirSync(join(dist, "bin"), { recursive: true });
@@ -536,6 +578,7 @@ export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE
   });
   try {
     const packages = requireCorePluginPackages(listPackages());
+    buildNativePluginWorkspace(packages, triple);
     buildLoaderFrame();
     for (const pkg of packages) buildPackage(pkg, triple);
   } finally {

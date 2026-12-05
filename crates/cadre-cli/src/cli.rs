@@ -666,6 +666,9 @@ pub struct UpArgs {
     /// The argv spelling of `CADRE_CONFIG_DIR`.
     #[arg(long = "state-dir", value_name = "PATH")]
     pub state_dir: Option<PathBuf>,
+    /// Declarative plugin profile (`minimal`, `dev`, `game-studio`, `gear-zero`, or a TOML path).
+    #[arg(long = "profile", value_name = "PROFILE")]
+    pub profile: Option<String>,
 }
 
 /// `cadre ps` — relay-wide, so it takes a relay URL rather than a daemon one.

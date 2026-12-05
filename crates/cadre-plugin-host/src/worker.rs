@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cadre_plugin_ipc::v2::{
-    read_v2_frame, write_v2_frame, HookDecision, V2Frame, V2Message, PROTOCOL_VERSION_V2,
+    read_v2_frame, write_v2_frame, CallerContext, HookDecision, V2Frame, V2Message,
+    PROTOCOL_VERSION_V2,
 };
 use serde_json::Value;
 use tokio::process::Child;
@@ -71,10 +72,11 @@ impl NativeWorkerConfig {
 struct PendingCall {
     reply: oneshot::Sender<Result<BusResponse, BusError>>,
     chunk_sink: Option<ChunkSink>,
-    /// Kernel-authorized workspace & write authority inherited by any `HostCall` made while this
-    /// `ServiceCall` is in flight.
+    /// Kernel-authorized workspace, write authority, and caller metadata inherited by any
+    /// `HostCall` made while this `ServiceCall` is in flight.
     workspace: String,
     can_write: bool,
+    caller: CallerContext,
 }
 
 /// Live handle to a supervised native plugin process.
@@ -281,9 +283,9 @@ impl NativePluginWorker {
                             .lock()
                             .await
                             .get(&parent_call_id)
-                            .map(|p| (p.workspace.clone(), p.can_write));
+                            .map(|p| (p.workspace.clone(), p.can_write, p.caller.clone()));
                         let tx = reader_inner.tx.clone();
-                        let Some((workspace, can_write)) = auth else {
+                        let Some((workspace, can_write, caller)) = auth else {
                             let _ = tx.send(V2Frame::new(V2Message::HostError {
                                 id,
                                 code: "FORBIDDEN".into(),
@@ -307,6 +309,7 @@ impl NativePluginWorker {
                                     blob,
                                     secret: None,
                                     caller_plugin: Some(caller_plugin),
+                                    caller,
                                     chunk_sink: None,
                                 })
                                 .await;
@@ -421,6 +424,7 @@ impl ServiceHandler for NativePluginWorker {
                 chunk_sink: call.chunk_sink,
                 workspace: call.workspace.clone(),
                 can_write: call.can_write,
+                caller: call.caller.clone(),
             },
         );
         let frame = V2Frame::with_blob(
@@ -432,6 +436,7 @@ impl ServiceHandler for NativePluginWorker {
                 params: call.params,
                 secret: call.secret,
                 caller_plugin: call.caller_plugin,
+                caller: call.caller,
             },
             call.blob,
         );

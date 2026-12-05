@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use cadre_plugin_ipc::v2::HookDecision;
+use cadre_plugin_ipc::v2::{CallerContext, HookDecision};
 use serde_json::Value;
 
 use crate::scope::PluginScope;
@@ -46,8 +46,27 @@ pub struct BusCall {
     pub secret: Option<String>,
     /// `Some(plugin_id)` for plugin-initiated calls (`HostCall`); `None` for client/kernel calls.
     pub caller_plugin: Option<String>,
+    /// Kernel-authenticated caller metadata (session, connection, role, relay flag, settings).
+    pub caller: CallerContext,
     /// Optional streaming chunk receiver for callers that handle incremental chunks.
     pub chunk_sink: Option<ChunkSink>,
+}
+
+impl Default for BusCall {
+    fn default() -> Self {
+        Self {
+            service: String::new(),
+            method: String::new(),
+            workspace: String::new(),
+            can_write: false,
+            params: Value::Null,
+            blob: Vec::new(),
+            secret: None,
+            caller_plugin: None,
+            caller: CallerContext::default(),
+            chunk_sink: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for BusCall {

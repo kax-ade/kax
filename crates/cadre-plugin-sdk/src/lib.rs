@@ -10,17 +10,20 @@
 //! - Graceful shutdown on `Shutdown` or stdin EOF
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use cadre_plugin_ipc::v2::{
-    read_v2_frame, write_v2_frame, HookDecision, V2Frame, V2Message, PROTOCOL_VERSION_V2,
+    read_v2_frame, write_v2_frame, CallerContext, HookDecision, V2Frame, V2Message,
+    PROTOCOL_VERSION_V2,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
+pub use cadre_plugin_ipc::v2::CallerContext as PluginCallerContext;
 pub use cadre_plugin_ipc::v2::HookDecision as PluginHookDecision;
 
 /// Errors returned by [`serve`] or [`PluginContext`] host calls.
@@ -56,6 +59,7 @@ pub struct CallRequest {
     pub blob: Vec<u8>,
     pub secret: Option<String>,
     pub caller_plugin: Option<String>,
+    pub caller: CallerContext,
 }
 
 /// Successful reply returned by [`NativePlugin::call`].
@@ -178,6 +182,22 @@ impl PluginContext {
     #[must_use]
     pub fn has_permission(&self, permission: &str) -> bool {
         self.granted_permissions.contains(permission)
+    }
+
+    /// Per-plugin isolated persistent state directory assigned by the kernel (`CADRE_PLUGIN_STATE_DIR`).
+    #[must_use]
+    pub fn state_dir(&self) -> Option<PathBuf> {
+        std::env::var_os("CADRE_PLUGIN_STATE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Local machine identifier stamped by the kernel (`CADRE_MACHINE_ID`).
+    #[must_use]
+    pub fn machine_id(&self) -> Option<String> {
+        std::env::var("CADRE_MACHINE_ID")
+            .ok()
+            .filter(|v| !v.is_empty())
     }
 
     /// Check whether the kernel requested cooperative cancellation for `call_id`.
@@ -330,6 +350,42 @@ impl PluginContext {
             .await?;
         Ok(())
     }
+
+    /// Read bounded session history events through the kernel `cadre.history` service.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `cadre.history` is not granted or the host call fails.
+    pub async fn history_events(&self, session_id: &str) -> Result<Value, SdkError> {
+        let res = self
+            .call_service(
+                "cadre.history",
+                "session.events",
+                json!({ "sessionId": session_id }),
+            )
+            .await?;
+        Ok(res.value)
+    }
+
+    /// Invoke a cross-machine peer RPC through the kernel `cadre.peer` service.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `cadre.peer` is not granted or the peer call fails.
+    pub async fn peer_call(&self, params: Value) -> Result<Value, SdkError> {
+        let res = self.call_service("cadre.peer", "call", params).await?;
+        Ok(res.value)
+    }
+
+    /// Query or drive sessions through the kernel `cadre.sessions` service.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `cadre.sessions` is not granted or the host call fails.
+    pub async fn sessions_call(&self, method: &str, params: Value) -> Result<Value, SdkError> {
+        let res = self.call_service("cadre.sessions", method, params).await?;
+        Ok(res.value)
+    }
 }
 
 /// Trait implemented by every native Rust CADRE plugin.
@@ -455,6 +511,7 @@ where
                 params,
                 secret,
                 caller_plugin,
+                caller,
             } => {
                 let plugin = Arc::clone(&plugin);
                 let mut ctx = ctx.clone();
@@ -470,6 +527,7 @@ where
                     blob: frame.blob,
                     secret,
                     caller_plugin,
+                    caller,
                 };
                 tokio::spawn(async move {
                     let reply = match plugin.call(&ctx, req).await {

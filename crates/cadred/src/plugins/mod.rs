@@ -38,6 +38,7 @@ use crate::host::VCS_SESSION_ID;
 pub mod builtin_providers;
 pub mod extensions;
 pub mod install;
+pub mod kernel_bridge;
 pub mod native_service;
 pub mod node_service;
 pub mod packages;
@@ -1113,10 +1114,17 @@ pub struct PluginsShared {
     /// services settle (`crate::provider_gate`). Unset everywhere but the daemon's own composition.
     provider_gate: std::sync::OnceLock<Arc<crate::provider_gate::ProviderGate>>,
     /// Shared microkernel Service Bus pre-seeded with built-in kernel services (`cadre.fs`,
-    /// `cadre.kv`, `cadre.tools`) and mediating all native plugin services & hooks.
+    /// `cadre.kv`, `cadre.tools`, `cadre.history`, `cadre.sessions`, `cadre.peer`,
+    /// `cadre.credentials`, `cadre.settings`) and mediating all native plugin services & hooks.
     service_bus: cadre_plugin_host::ServiceBus,
     /// Dynamic tool registry exposed as `cadre.tools` on [`Self::service_bus`].
     kernel_tools: Arc<cadre_plugin_host::KernelToolsService>,
+    /// Late-bound kernel cells backing `cadre.history`, `cadre.peer`, `cadre.credentials`, and
+    /// `CADRE_MACHINE_ID` on spawned native plugin workers.
+    history_cell: Arc<std::sync::OnceLock<Arc<crate::history::HistoryService>>>,
+    peer_cell: Arc<std::sync::OnceLock<Arc<dyn crate::peer::PeerCalls>>>,
+    machine_id_cell: Arc<std::sync::OnceLock<String>>,
+    providers_cell: Arc<std::sync::OnceLock<Arc<crate::providers::ProvidersStore>>>,
 }
 
 impl std::fmt::Debug for PluginsShared {
@@ -1158,6 +1166,40 @@ impl PluginsShared {
             "cadre.tools",
             Arc::clone(&kernel_tools) as Arc<dyn cadre_plugin_host::ServiceHandler>,
         );
+        let history_cell = Arc::new(std::sync::OnceLock::new());
+        let peer_cell = Arc::new(std::sync::OnceLock::new());
+        let machine_id_cell = Arc::new(std::sync::OnceLock::new());
+        let providers_cell = Arc::new(std::sync::OnceLock::new());
+        service_bus.register_kernel_service(
+            "cadre.history",
+            Arc::new(kernel_bridge::KernelHistoryService::new(Arc::clone(
+                &history_cell,
+            ))),
+        );
+        service_bus.register_kernel_service(
+            "cadre.sessions",
+            Arc::new(kernel_bridge::KernelSessionsService::new(manager.clone())),
+        );
+        service_bus.register_kernel_service(
+            "cadre.peer",
+            Arc::new(kernel_bridge::KernelPeerService::new(
+                Arc::clone(&peer_cell),
+                Arc::clone(&machine_id_cell),
+            )),
+        );
+        service_bus.register_kernel_service(
+            "cadre.credentials",
+            Arc::new(kernel_bridge::KernelCredentialsService::new(
+                roots.state_dir.clone(),
+                Arc::clone(&providers_cell),
+            )),
+        );
+        service_bus.register_kernel_service(
+            "cadre.settings",
+            Arc::new(kernel_bridge::KernelSettingsService::new(
+                roots.state_dir.clone(),
+            )),
+        );
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -1172,6 +1214,10 @@ impl PluginsShared {
             provider_gate: std::sync::OnceLock::new(),
             service_bus,
             kernel_tools,
+            history_cell,
+            peer_cell,
+            machine_id_cell,
+            providers_cell,
         }
     }
 
@@ -1445,6 +1491,70 @@ impl PluginsShared {
         let _ = self.node.set(node);
     }
 
+    /// Attach the daemon's [`HistoryService`] to the `cadre.history` kernel bus service.
+    pub fn set_history(&self, history: Arc<crate::history::HistoryService>) {
+        let _ = self.history_cell.set(history);
+    }
+
+    /// Attach the daemon's peer bridge to the `cadre.peer` kernel bus service.
+    pub fn set_peer(&self, peer: Arc<dyn crate::peer::PeerCalls>) {
+        let _ = self.peer_cell.set(peer);
+    }
+
+    /// Stamp the local machine identifier for `cadre.peer` and `CADRE_MACHINE_ID`.
+    pub fn set_machine_id(&self, machine_id: impl Into<String>) {
+        let _ = self.machine_id_cell.set(machine_id.into());
+    }
+
+    /// Attach the daemon's [`ProvidersStore`] to the `cadre.credentials` kernel bus service.
+    pub fn set_providers(&self, providers: Arc<crate::providers::ProvidersStore>) {
+        let _ = self.providers_cell.set(providers);
+    }
+
+    /// Apply a declarative profile (`--profile minimal|dev|game-studio|gear-zero` or path to a
+    /// `cadre.profile.toml`) plus optional `<state_dir>/profile.patch.toml` overlay to the
+    /// persisted plugin enablement state.
+    pub fn apply_profile(&self, profile_spec: Option<&str>) -> Result<Option<String>, String> {
+        let patch_path = self.roots.state_dir.join("profile.patch.toml");
+        if profile_spec.is_none() && !patch_path.is_file() {
+            return Ok(None);
+        }
+        let mut base = cadre_plugin_host::BuiltinProfile::Dev;
+        let mut patches = Vec::new();
+        if let Some(spec) = profile_spec {
+            let candidate = Path::new(spec);
+            if candidate.is_file() {
+                let patch = cadre_plugin_host::ResolvedProfile::load_patch_file(candidate)
+                    .map_err(|err| format!("invalid profile `{spec}`: {err}"))?;
+                patches.push(patch);
+            } else {
+                base = cadre_plugin_host::BuiltinProfile::parse(spec).ok_or_else(|| {
+                    format!(
+                        "unknown profile `{spec}` (expected minimal, dev, game-studio, gear-zero, or a TOML file)"
+                    )
+                })?;
+            }
+        }
+        if patch_path.is_file() {
+            patches.push(
+                cadre_plugin_host::ResolvedProfile::load_patch_file(&patch_path)
+                    .map_err(|err| format!("invalid profile.patch.toml: {err}"))?,
+            );
+        }
+        let resolved = cadre_plugin_host::ResolvedProfile::compose(base, &patches)
+            .map_err(|err| format!("failed to compose plugin profile: {err}"))?;
+        let roster = self.roster_cached();
+        for id in roster.packages.keys() {
+            if resolved.enabled_plugins.contains(id) {
+                let _ = crate::paths::set_plugin_enabled(&self.roots.state_dir, id, true);
+            } else if profile_spec.is_some() {
+                let _ = crate::paths::set_plugin_enabled(&self.roots.state_dir, id, false);
+            }
+        }
+        self.settle_services();
+        Ok(Some(resolved.name))
+    }
+
     /// Answer `machine.computerUse.*` from `store`. First wins, as [`Self::set_node_runtime`] does.
     pub fn set_computer_use(&self, store: Arc<crate::computer_use::ComputerUseStore>) {
         let _ = self.computer_use.set(store);
@@ -1542,10 +1652,11 @@ impl PluginsShared {
                 Ok(status.resolved_services.iter().cloned().collect())
             })
         };
-        let router = native_service::Router::new(
+        let router = native_service::Router::with_machine_id(
             spec,
             authorizer(),
             self.roots.state_dir.clone(),
+            Arc::clone(&self.machine_id_cell),
             self.service_bus.clone(),
             locate,
             resolve_grants,
