@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 #[derive(Clone, Copy)]
 pub(crate) enum NativeService {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     GodotPlay,
     GamePreview,
 }
