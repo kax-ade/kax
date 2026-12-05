@@ -623,8 +623,8 @@ fn state_dir_actually_redirects_what_a_daemon_verb_reads() {
     );
 }
 
-/// Start a detached daemon on `port` in `dir`, answering its pid and boot nonce.
-fn start_on(dir: &StateDir, port: u16) -> (i64, String) {
+/// Start a detached daemon on `port` in `dir`, then confirm its authenticated boot identity.
+async fn start_on(dir: &StateDir, port: u16) -> (i64, String) {
     let start = cadre(
         dir.path(),
         &[
@@ -639,11 +639,35 @@ fn start_on(dir: &StateDir, port: u16) -> (i64, String) {
         ],
     );
     assert_running(&start, dir);
-    let info = &start.json()["info"];
-    (
-        info["pid"].as_i64().expect("pid"),
-        info["nonce"].as_str().expect("nonce").to_string(),
-    )
+    let pid = start.json()["info"]["pid"].as_i64().expect("pid");
+    let options = cadre_cli::control::StatusOptions {
+        target: cadre_cli::control::DaemonTarget {
+            state_dir: Some(dir.path().to_path_buf()),
+            port: Some(port),
+            url: None,
+        },
+        ..Default::default()
+    };
+    // `daemon start` can see a running listener while the lock record is being rewritten.
+    // Its unauthenticated reply carries a redacted nonce, which cannot identify a boot.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let cadre_cli::control::DaemonStatus::Running {
+                info,
+                token: Some(_),
+                ..
+            } = cadre_cli::control::daemon_status(&options)
+                .await
+                .expect("daemon status")
+            {
+                assert_eq!(info.pid, pid, "another daemon answered on port {port}");
+                break (pid, info.nonce);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("daemon {pid} on port {port} never authenticated"))
 }
 
 /// The stop gate the next two tests drive `stop_daemon` with: it may stop **only** the daemon whose
@@ -677,7 +701,7 @@ async fn stop_with_only_a_state_dir_stops_the_daemon_its_lock_records() {
         state_dir: &dir,
         port,
     };
-    let (pid, nonce) = start_on(&dir, port);
+    let (pid, nonce) = start_on(&dir, port).await;
 
     let result = cadre_cli::control::stop_daemon(&cadre_cli::control::StopOptions {
         target: by_state_dir(&dir),
@@ -736,7 +760,7 @@ async fn stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing() {
         state_dir: &theirs,
         port,
     };
-    let (_, nonce) = start_on(&theirs, port);
+    let (_, nonce) = start_on(&theirs, port).await;
 
     // A pid that has certainly exited.
     let mut gone = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
