@@ -1770,7 +1770,7 @@ Hover an earlier user message in a managed Claude or Codex chat and choose **Rew
 shows the original prompt and the number of recoverable attachments and later inputs. Confirm
 **Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
 available as an audit record. **Project files stay as they are unless you select files in the preview.**
-On macOS/Linux, new managed turns capture bounded before/after checkpoints. The preview offers
+On macOS, Linux, and Windows, new managed turns capture bounded before/after checkpoints. The preview offers
 eligible paths individually, unchecked by default. Paths changed outside recorded answers are
 disabled; excluded paths are kept. Selecting an added file removes it, while selecting a modified
 or deleted file restores its earlier bytes when its original parent directory still exists.
@@ -1779,7 +1779,7 @@ Unselected paths and unrelated files are kept. Stop other agents and editors bef
 changes made by an editor during an answer cannot be distinguished from that answer's changes.
 Managed launches wait and new chat inputs are refused while file restoration is active,
 including chats in other folders.
-Missing checkpoints and Windows leave file restoration unavailable without blocking conversation
+Missing checkpoints leave file restoration unavailable without blocking conversation
 recovery.
 Each file scan has a two-second work budget. A scan that exceeds it leaves an incomplete
 checkpoint, so affected rewind previews keep files and explain that a completed checkpoint is missing.
