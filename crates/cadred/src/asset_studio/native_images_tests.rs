@@ -304,7 +304,22 @@ async fn placement_rejects_symlinks_traversal_and_changed_results() {
     .unwrap();
     let id = job["id"].as_str().unwrap();
     settled(&backend, workspace.path(), id).await;
+    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), workspace.path().join("assets")).unwrap();
+    #[cfg(windows)]
+    {
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                workspace.path().join("assets").to_str().unwrap(),
+                outside.path().to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
     assert!(call(
         &backend,
         workspace.path(),

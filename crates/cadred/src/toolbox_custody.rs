@@ -48,7 +48,7 @@ pub(crate) fn check(workspace: &Path, params: &Value) -> Result<(), StudioError>
     Ok(())
 }
 
-fn check_directory_identity(path: &Path, _identity: &Value) -> Result<(), StudioError> {
+fn check_directory_identity(path: &Path, identity: &Value) -> Result<(), StudioError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| changed())?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(changed());
@@ -58,27 +58,55 @@ fn check_directory_identity(path: &Path, _identity: &Value) -> Result<(), Studio
         use std::os::unix::fs::MetadataExt;
         let device = metadata.dev().to_string();
         let inode = metadata.ino().to_string();
-        if _identity["dev"].as_str() != Some(device.as_str())
-            || _identity["ino"].as_str() != Some(inode.as_str())
+        if identity["dev"].as_str() != Some(device.as_str())
+            || identity["ino"].as_str() != Some(inode.as_str())
         {
             return Err(changed());
         }
         Ok(())
     }
-    #[cfg(not(unix))]
-    Err(StudioError::new(
-        "TOOLBOX_PLATFORM_UNSUPPORTED",
-        "Toolbox physical-origin dispatch is currently supported on macOS and Linux.",
-    ))
+    #[cfg(windows)]
+    {
+        let physical =
+            cadre_daemon_support::win_fs::physical_identity(path).map_err(|_| changed())?;
+        if !physical.is_dir {
+            return Err(changed());
+        }
+        let device = physical.volume.to_string();
+        let inode = physical.file_id.to_string();
+        if identity["dev"].as_str() != Some(device.as_str())
+            || identity["ino"].as_str() != Some(inode.as_str())
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = identity;
+        Err(StudioError::new(
+            "TOOLBOX_PLATFORM_UNSUPPORTED",
+            "Toolbox physical-origin dispatch is currently supported on macOS, Linux, and Windows.",
+        ))
+    }
 }
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::os::unix::fs::MetadataExt;
     fn expected(root: &Path) -> Value {
-        let m = std::fs::metadata(root).unwrap();
-        json!({"expectedToolboxCustody":{"game":"","workspace":root.to_str().unwrap(),"workspaceIdentity":{"dev":m.dev().to_string(),"ino":m.ino().to_string()},"gameIdentity":{"dev":m.dev().to_string(),"ino":m.ino().to_string()},"manifestSha256":crate::gear_zero_api::digest(b"manifest")}})
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::metadata(root).unwrap();
+            (m.dev().to_string(), m.ino().to_string())
+        };
+        #[cfg(windows)]
+        let (dev, ino) = {
+            let id = cadre_daemon_support::win_fs::physical_identity(root).unwrap();
+            (id.volume.to_string(), id.file_id.to_string())
+        };
+        json!({"expectedToolboxCustody":{"game":"","workspace":root.to_str().unwrap(),"workspaceIdentity":{"dev":dev,"ino":ino},"gameIdentity":{"dev":dev,"ino":ino},"manifestSha256":crate::gear_zero_api::digest(b"manifest")}})
     }
     #[test]
     fn replaced_same_path_directory_and_changed_manifest_are_rejected() {

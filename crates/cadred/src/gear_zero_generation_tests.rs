@@ -111,15 +111,15 @@ impl Fixture {
     async fn with_roots(extra: Vec<std::path::PathBuf>) -> Self {
         let machine = if extra.is_empty() { "local" } else { "machine" }.to_owned();
         let dir = tempfile::tempdir().unwrap();
-        let root = extra
-            .first()
-            .cloned()
-            .unwrap_or_else(|| dir.path().to_path_buf())
-            .canonicalize()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
+        let root = cadre_fs::paths::strip_verbatim(
+            &extra
+                .first()
+                .cloned()
+                .unwrap_or_else(|| dir.path().to_path_buf())
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy(),
+        );
         let roots = std::iter::once(root.clone())
             .chain(
                 extra
@@ -504,13 +504,8 @@ async fn actual_manager_session_cwd_overrides_supplied_workspace_and_missing_cha
     use crate::asset_studio::SessionWorkspaces;
     use cadre_protocol::generated::{SessionStatus, Vendor};
     let root = tempfile::tempdir().unwrap();
-    let expected = root
-        .path()
-        .canonicalize()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let expected =
+        cadre_fs::paths::strip_verbatim(&root.path().canonicalize().unwrap().to_string_lossy());
     let registry = Arc::new(crate::adapters::create_adapter_registry());
     let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
     manager.register_deferred_mirror(

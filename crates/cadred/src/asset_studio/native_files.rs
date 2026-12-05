@@ -114,19 +114,27 @@ pub(super) fn write(root: &Path, relative: &Path, bytes: &[u8], replace: bool) -
     }
     result
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn read(root: &Path, relative: &Path, max: u64) -> StudioResult<Vec<u8>> {
+    cadre_daemon_support::win_fs::read_bounded(root, relative, max).map_err(io)
+}
+#[cfg(windows)]
+pub(super) fn write(root: &Path, relative: &Path, bytes: &[u8], replace: bool) -> StudioResult<()> {
+    cadre_daemon_support::win_fs::write_atomic(root, relative, bytes, replace).map_err(io)
+}
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn read(_: &Path, _: &Path, _: u64) -> StudioResult<Vec<u8>> {
     Err(unsupported())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(super) fn write(_: &Path, _: &Path, _: &[u8], _: bool) -> StudioResult<()> {
     Err(unsupported())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported() -> StudioError {
     StudioError::recoverable(
         "PLATFORM_UNSUPPORTED",
-        "Native subscription images currently require macOS or Linux.",
+        "Native subscription images currently require macOS, Linux, or Windows.",
     )
 }
 
@@ -197,7 +205,18 @@ pub(super) fn read_range(
         .map_err(io)?;
     Ok(bytes)
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) fn read_range(
+    root: &Path,
+    relative: &Path,
+    offset: u64,
+    expected: u64,
+    length: usize,
+) -> StudioResult<Vec<u8>> {
+    cadre_daemon_support::win_fs::read_range(root, relative, offset, expected, MAX_IMAGE, length)
+        .map_err(io)
+}
+#[cfg(not(any(unix, windows)))]
 pub(super) fn read_range(_: &Path, _: &Path, _: u64, _: u64, _: usize) -> StudioResult<Vec<u8>> {
     Err(unsupported())
 }
@@ -228,7 +247,11 @@ pub(super) fn remove(root: &Path, relative: &Path, directory: bool) -> StudioRes
         Err(e) => Err(io(e)),
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) fn remove(root: &Path, relative: &Path, directory: bool) -> StudioResult<()> {
+    cadre_daemon_support::win_fs::remove_checked(root, relative, directory).map_err(io)
+}
+#[cfg(not(any(unix, windows)))]
 pub(super) fn remove(_: &Path, _: &Path, _: bool) -> StudioResult<()> {
     Err(unsupported())
 }

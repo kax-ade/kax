@@ -144,10 +144,10 @@ impl NativeImages {
             }
         };
         admitted()?;
-        if !cfg!(unix) {
+        if !cfg!(any(unix, windows)) {
             return Err(StudioError::recoverable(
                 "PLATFORM_UNSUPPORTED",
-                "Native subscription images currently require macOS or Linux.",
+                "Native subscription images currently require macOS, Linux, or Windows.",
             ));
         }
         let scope = Self::scope(workspace)?;
@@ -649,6 +649,6 @@ impl Wire {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[path = "native_images_tests.rs"]
 mod tests;

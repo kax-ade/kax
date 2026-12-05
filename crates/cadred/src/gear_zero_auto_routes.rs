@@ -37,13 +37,13 @@ impl Router {
                 "Automatic spending requires this machine’s local owner Settings.",
             ));
         }
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             return if call.method == STATUS {
                 Ok(json!({"supported":false,"server":"","decisions":[]}))
             } else {
                 Err(fail(
                     "LOCAL_MAC_REQUIRED",
-                    "Automatic spending requires the local macOS desktop.",
+                    "Automatic spending requires the local macOS or Windows desktop.",
                 ))
             };
         }

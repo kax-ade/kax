@@ -41,7 +41,7 @@ impl Router {
             || call.contribution_id != "cadre.gear-zero-assets.editor"
             || ctx.agent_session().is_some()
             || is_relay_connection(ctx.connection_id())
-            || !cfg!(target_os = "macos")
+            || !cfg!(any(target_os = "macos", windows))
             || self.0.authorizer.role_of(&requester_of(ctx.as_ref())) != Some(Role::Owner)
         {
             return Err(fail(
@@ -296,7 +296,7 @@ impl Router {
                 },
             );
             return Ok(
-                json!({"token":token,"sessionId":session,"project":root,"machineId":call.context.machine_id,"text":text,"words":words,"limit":limit,"spent":view.spent,"held":view.held,"remaining":limit.saturating_sub(view.spent+view.held),"coins":wallet["coins"],"accountId":account_id,"accountName":account["name"],"server":server,"kind":if spoken{"spoken"}else{"send"}}),
+                json!({"token":token,"sessionId":session,"project":cadre_fs::paths::strip_verbatim(root),"machineId":call.context.machine_id,"text":text,"words":words,"limit":limit,"spent":view.spent,"held":view.held,"remaining":limit.saturating_sub(view.spent+view.held),"coins":wallet["coins"],"accountId":account_id,"accountName":account["name"],"server":server,"kind":if spoken{"spoken"}else{"send"}}),
             );
         }
         let review = self
