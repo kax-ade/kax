@@ -222,6 +222,16 @@ pub fn physical_identity(path: &Path) -> io::Result<PhysicalIdentity> {
     Ok(id)
 }
 
+/// Verify that an already-opened [`File`] refers to a regular disk file (`FILE_TYPE_DISK`).
+///
+/// Rejects pipes, devices, and console handles without performing blocking I/O.
+///
+/// # Errors
+/// Returns an `InvalidInput` I/O error if `GetFileType` does not report `FILE_TYPE_DISK`.
+pub fn ensure_disk_file(file: &File) -> io::Result<()> {
+    ensure_disk_file_handle(file.as_raw_handle())
+}
+
 /// Inspect physical identity of an already-opened [`File`].
 ///
 /// # Errors
@@ -413,7 +423,11 @@ pub fn open_private_file(root: &Path, name: &str, create: bool) -> io::Result<Fi
 ///
 /// The handle must have been opened with `DELETE` access right. Because the operation acts directly
 /// on the open handle, no other process can swap the source file before publication.
-fn rename_open_handle(file: &File, target: &Path, replace: bool) -> io::Result<()> {
+///
+/// # Errors
+/// Returns an I/O error (`AlreadyExists` when `replace == false` and `target` exists) if the
+/// target path is invalid or `SetFileInformationByHandle` fails.
+pub fn rename_open_handle(file: &File, target: &Path, replace: bool) -> io::Result<()> {
     let target_wide: Vec<u16> = target.as_os_str().encode_wide().collect();
     if target_wide.is_empty() || target_wide.contains(&0) {
         return Err(io::Error::new(

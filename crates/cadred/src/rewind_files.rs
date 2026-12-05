@@ -16,11 +16,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_FILE: usize = 4 * 1024 * 1024;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_SNAPSHOT: usize = 64 * 1024 * 1024;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_STORE: u64 = 512 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_RECORDS: usize = 128;
@@ -57,7 +57,29 @@ fn read_stored(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         }
         std::fs::File::from(fd)
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(io)?;
+        cadre_daemon_support::win_fs::ensure_disk_file(&file).map_err(io)?;
+        let id = cadre_daemon_support::win_fs::handle_identity(&file).map_err(io)?;
+        if id.is_dir || id.is_reparse_point || id.links != 1 || id.size > limit as u64 {
+            return Err(
+                "checkpoint storage must contain bounded, singly-linked regular files".into(),
+            );
+        }
+        file
+    };
+    #[cfg(not(any(unix, windows)))]
     let file = std::fs::File::open(path).map_err(io)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1)
@@ -96,6 +118,24 @@ fn durable_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(windows)]
+fn durable_directory(path: &Path) -> Result<(), String> {
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let id = cadre_daemon_support::win_fs::physical_identity(path).map_err(io)?;
+            if !id.is_dir {
+                return Err("checkpoint storage is not a plain directory".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            durable_directory(path.parent().ok_or("checkpoint directory has no parent")?)?;
+            return durable_directory(path);
+        }
+        Err(error) => return Err(io(error)),
+    }
+    Ok(())
+}
 fn unavailable(reason: &str) -> FilePlan {
     FilePlan {
         view: json!({"state":"unavailable","reason":reason,"files":[],"omitted":0}),
@@ -111,18 +151,26 @@ fn cut_key(cut: &FileCut) -> Result<String, String> {
         Ok(hash(&encoded(cut)?))
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn safe(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 512
         && !path.contains(['\\', ':'])
         && !path.chars().any(char::is_control)
         && path.split('/').all(|part| {
-            let part = part.to_ascii_lowercase();
-            !part.is_empty()
-                && !part.starts_with('.')
+            let lower = part.to_ascii_lowercase();
+            #[cfg(windows)]
+            let windows_ok = !part.ends_with('.')
+                && !part.ends_with(' ')
+                && !part.contains(['<', '>', '"', '|', '?', '*'])
+                && !windows::is_reserved_dos_name(&lower);
+            #[cfg(not(windows))]
+            let windows_ok = true;
+            windows_ok
+                && !lower.is_empty()
+                && !lower.starts_with('.')
                 && !matches!(
-                    part.as_str(),
+                    lower.as_str(),
                     "node_modules"
                         | "target"
                         | "dist"
@@ -137,7 +185,7 @@ fn safe(path: &str) -> bool {
                 )
                 && ![".pem", ".p12", ".pfx", ".key"]
                     .iter()
-                    .any(|suffix| part.ends_with(suffix))
+                    .any(|suffix| lower.ends_with(suffix))
         })
 }
 
@@ -184,7 +232,7 @@ struct Plan {
     checkpoint: String,
     changes: Vec<Change>,
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn retained_bytes(plan: &Plan, selected: &[String]) -> u64 {
     plan.changes
         .iter()
@@ -201,7 +249,7 @@ fn retained_bytes(plan: &Plan, selected: &[String]) -> u64 {
         })
         .sum()
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Clone, Serialize, Deserialize)]
 struct Journal {
     plan: Plan,
@@ -215,9 +263,9 @@ pub struct Checkpoints {
     authorizer: Arc<FsAuthorizer>,
     fresh: Arc<Mutex<HashSet<String>>>,
     serial: Arc<tokio::sync::Mutex<()>>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     capture_budget: std::time::Duration,
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, any(unix, windows)))]
     syncs: Arc<Mutex<Vec<&'static str>>>,
 }
 impl Checkpoints {
@@ -237,15 +285,24 @@ impl Checkpoints {
         rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o700)).map_err(io)?;
         rustix::fs::fsync(&fd).map_err(io)
     }
+    #[cfg(windows)]
+    fn storage_directory(&self, path: &Path) -> Result<(), String> {
+        durable_directory(path)?;
+        let id = cadre_daemon_support::win_fs::physical_identity(path).map_err(io)?;
+        if !id.is_dir {
+            return Err("checkpoint storage is not a plain directory".into());
+        }
+        Ok(())
+    }
     pub fn new(store: PathBuf, authorizer: Arc<FsAuthorizer>) -> Arc<Self> {
         Arc::new(Self {
             store,
             authorizer,
             fresh: Arc::new(Mutex::new(HashSet::new())),
             serial: Arc::new(tokio::sync::Mutex::new(())),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             capture_budget: std::time::Duration::from_secs(2),
-            #[cfg(all(test, unix))]
+            #[cfg(all(test, any(unix, windows)))]
             syncs: Arc::new(Mutex::new(Vec::new())),
         })
     }
@@ -328,51 +385,71 @@ impl Checkpoints {
         Ok(bytes)
     }
     fn save<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), String> {
-        use std::io::Write;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         self.storage_directory(&self.store)?;
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         std::fs::create_dir_all(&self.store).map_err(io)?;
         let bytes = self.metadata_bytes(path, value)?;
-        let temp = self.store.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(io)?;
-            file.write_all(&bytes).map_err(io)?;
-            file.sync_all().map_err(io)?;
-            std::fs::rename(&temp, path).map_err(io)?;
-            #[cfg(unix)]
-            {
-                std::fs::File::open(&self.store)
-                    .and_then(|dir| dir.sync_all())
-                    .map_err(io)
+        #[cfg(windows)]
+        {
+            let name = path
+                .file_name()
+                .ok_or("checkpoint metadata path has no file name")?;
+            if path.parent() != Some(self.store.as_path()) {
+                return Err(
+                    "checkpoint metadata path must reside inside checkpoint storage".into(),
+                );
             }
-            #[cfg(not(unix))]
-            {
-                Ok(())
-            }
-        })();
-        let _ = std::fs::remove_file(temp);
-        result
+            cadre_daemon_support::win_fs::write_atomic(&self.store, Path::new(name), &bytes, true)
+                .map_err(io)
+        }
+        #[cfg(not(windows))]
+        {
+            use std::io::Write;
+            let temp = self.store.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                    .map_err(io)?;
+                file.write_all(&bytes).map_err(io)?;
+                file.sync_all().map_err(io)?;
+                std::fs::rename(&temp, path).map_err(io)?;
+                #[cfg(unix)]
+                {
+                    std::fs::File::open(&self.store)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(io)
+                }
+                #[cfg(not(unix))]
+                {
+                    Ok(())
+                }
+            })();
+            let _ = std::fs::remove_file(temp);
+            result
+        }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn blob(&self, bytes: &[u8]) -> Result<String, String> {
-        use std::io::Write;
         let digest = hash(bytes);
         self.storage_directory(&self.store)?;
-        self.storage_directory(&self.store.join("blobs"))?;
-        let path = self.store.join("blobs").join(&digest);
-        if path.exists() {
+        let blobs_dir = self.store.join("blobs");
+        self.storage_directory(&blobs_dir)?;
+        let path = blobs_dir.join(&digest);
+        #[cfg(unix)]
+        let exists = path.exists();
+        #[cfg(windows)]
+        let exists = cadre_daemon_support::win_fs::physical_identity_raw(&path).is_ok();
+        if exists {
             let stored = read_stored(&path, MAX_FILE)?;
             if stored != bytes {
                 return Err("stored checkpoint bytes are corrupt; existing bytes were kept".into());
             }
             return Ok(digest);
         }
-        let used = std::fs::read_dir(self.store.join("blobs"))
+        let used = std::fs::read_dir(&blobs_dir)
             .map_err(io)?
             .try_fold(0u64, |total, file| {
                 Ok::<_, String>(
@@ -384,29 +461,36 @@ impl Checkpoints {
                 "file checkpoint storage is full; conversation sending remains available".into(),
             );
         }
-        let temporary = self
-            .store
-            .join("blobs")
-            .join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
+        #[cfg(windows)]
+        {
+            cadre_daemon_support::win_fs::write_atomic(&blobs_dir, Path::new(&digest), bytes, true)
                 .map_err(io)?;
-            file.write_all(bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(io)?;
-            std::fs::rename(&temporary, &path).map_err(io)?;
-            std::fs::File::open(self.store.join("blobs"))
-                .and_then(|dir| dir.sync_all())
-                .map_err(io)
-        })();
-        let _ = std::fs::remove_file(temporary);
-        result?;
-        Ok(digest)
+            Ok(digest)
+        }
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            let temporary = blobs_dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+            let result = (|| {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)
+                    .map_err(io)?;
+                file.write_all(bytes)
+                    .and_then(|_| file.sync_all())
+                    .map_err(io)?;
+                std::fs::rename(&temporary, &path).map_err(io)?;
+                std::fs::File::open(&blobs_dir)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(io)
+            })();
+            let _ = std::fs::remove_file(temporary);
+            result?;
+            Ok(digest)
+        }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn bytes(&self, stamp: &Stamp) -> Result<Vec<u8>, String> {
         let bytes = read_stored(&self.store.join("blobs").join(&stamp.hash), MAX_FILE)?;
         if bytes.len() != stamp.bytes || hash(&bytes) != stamp.hash {
@@ -419,7 +503,11 @@ impl Checkpoints {
         {
             self.capture_unix(cwd, std::time::Instant::now() + self.capture_budget)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.capture_windows(cwd, std::time::Instant::now() + self.capture_budget)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = cwd;
             Err("safe file checkpoints are unavailable on this platform".into())
@@ -499,7 +587,7 @@ impl Checkpoints {
     ) -> Result<(), String> {
         // The first attempted send spends this permission even if capturing its files fails.
         let fresh = self.fresh.lock().unwrap().remove(session);
-        if !cfg!(unix) {
+        if !cfg!(any(unix, windows)) {
             return Err("safe file checkpoints are unavailable on this platform".into());
         }
         let verified = cut.is_some() || fresh;
@@ -574,7 +662,7 @@ impl Checkpoints {
         anchor: FileAnchor,
         ctx: &ReplyContext,
     ) -> Result<FilePlan, String> {
-        if !cfg!(unix) {
+        if !cfg!(any(unix, windows)) {
             return Ok(unavailable(
                 "Safe project file restoration is unavailable on this platform.",
             ));
@@ -638,7 +726,9 @@ impl Checkpoints {
                 let desired = target.files.get(&path).cloned();
                 #[cfg(unix)]
                 let missing_parent = desired.is_some() && !unix::has_parent(cwd, &path);
-                #[cfg(not(unix))]
+                #[cfg(windows)]
+                let missing_parent = desired.is_some() && !windows::has_parent(cwd, &path);
+                #[cfg(not(any(unix, windows)))]
                 let missing_parent = false;
                 let conflict = if omitted
                     .iter()
@@ -709,7 +799,12 @@ impl Checkpoints {
             self.restore_unix(operation, plan, selected, ctx, permit)
                 .await
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.restore_windows(operation, plan, selected, ctx, permit)
+                .await
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (operation, plan, selected, ctx, permit);
             Err("safe file restoration is unavailable on this platform".into())
@@ -1111,7 +1206,8 @@ mod unix {
             }
             let operation = hash(operation.as_bytes());
             let journal_path = self.store.join(format!("restore-{operation}.json"));
-            if !journal_path.exists() {
+            let journal_exists = win_fs::physical_identity_raw(&journal_path).is_ok();
+            if !journal_exists {
                 // Reserve retained backups and staging bytes. Saturation never deletes originals.
                 let mut reserved = 0u64;
                 let mut operations = 0usize;
@@ -1136,7 +1232,7 @@ mod unix {
                     return Err("retained file recovery storage is full; backups were kept and no new restore started".into());
                 }
             }
-            let mut journal = if journal_path.exists() {
+            let mut journal = if journal_exists {
                 let bytes = read_stored(&journal_path, 8 * 1024 * 1024)?;
                 if bytes.len() > 8 * 1024 * 1024 {
                     return Err("restore journal exceeds its limit".into());
@@ -1402,7 +1498,936 @@ mod unix {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use cadre_daemon_support::win_fs::{self, PhysicalIdentity};
+    use std::{
+        fs::{File, OpenOptions},
+        io::{Read, Seek, SeekFrom, Write},
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    const RESERVED_DOS_NAMES: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const NOFOLLOW_FLAGS: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    const DISALLOWED_FILE_ATTRS: u32 = FILE_ATTRIBUTE_DEVICE
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+    pub(super) fn is_reserved_dos_name(lower: &str) -> bool {
+        let stem = lower.split('.').next().unwrap_or(lower);
+        RESERVED_DOS_NAMES.contains(&stem)
+    }
+
+    fn validate_entry_name(name: &str) -> Result<(), String> {
+        let lower = name.to_ascii_lowercase();
+        if name.is_empty()
+            || matches!(name, "." | "..")
+            || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+            || name.chars().any(char::is_control)
+            || name.ends_with('.')
+            || name.ends_with(' ')
+            || is_reserved_dos_name(&lower)
+        {
+            return Err("invalid Windows checkpoint entry name".into());
+        }
+        Ok(())
+    }
+
+    fn join_relative(base: &str, rel: &str) -> PathBuf {
+        let mut out = PathBuf::from(base);
+        for part in rel.split('/').filter(|part| !part.is_empty()) {
+            out.push(part);
+        }
+        out
+    }
+
+    struct PinnedDir {
+        handle: File,
+        identity: PhysicalIdentity,
+        final_path: PathBuf,
+    }
+
+    impl PinnedDir {
+        fn open(path: &Path) -> std::io::Result<Self> {
+            let handle = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(SHARE_ALL)
+                .custom_flags(NOFOLLOW_FLAGS)
+                .open(path)?;
+            let identity = win_fs::handle_identity(&handle)?;
+            if identity.is_reparse_point {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "reparse points and symbolic links are not allowed",
+                ));
+            }
+            if !identity.is_dir {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    "path is not a directory",
+                ));
+            }
+            let final_path = win_fs::final_path(&handle)?;
+            Ok(Self {
+                handle,
+                identity,
+                final_path,
+            })
+        }
+
+        fn verify_unchanged(&self) -> Result<(), String> {
+            let now_id = win_fs::handle_identity(&self.handle).map_err(io)?;
+            let now_path = win_fs::final_path(&self.handle).map_err(io)?;
+            if now_id.volume != self.identity.volume
+                || now_id.file_id != self.identity.file_id
+                || !now_id.is_dir
+                || now_id.is_reparse_point
+                || now_path != self.final_path
+            {
+                return Err("checkpoint directory moved or changed".into());
+            }
+            Ok(())
+        }
+
+        fn open_child_dir(&self, name: &str) -> std::io::Result<Self> {
+            validate_entry_name(name)
+                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+            self.verify_unchanged()
+                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+            let child = Self::open(&self.final_path.join(name))?;
+            if child.final_path.parent() != Some(self.final_path.as_path()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "child directory escaped verified parent",
+                ));
+            }
+            self.verify_unchanged()
+                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+            Ok(child)
+        }
+    }
+
+    fn root(cwd: &str) -> Result<(PinnedDir, String), String> {
+        let canonical = Path::new(cwd).canonicalize().map_err(io)?;
+        let dir = PinnedDir::open(&canonical).map_err(io)?;
+        let identity = format!(
+            "{}:{}:{}",
+            dir.final_path.display(),
+            dir.identity.volume,
+            dir.identity.file_id
+        );
+        Ok((dir, identity))
+    }
+
+    fn parent(root: &PinnedDir, path: &str) -> Result<PinnedDir, String> {
+        if !safe(path) {
+            return Err("unsafe checkpoint path".into());
+        }
+        root.verify_unchanged()?;
+        let mut dir = PinnedDir::open(&root.final_path).map_err(io)?;
+        if dir.identity.volume != root.identity.volume
+            || dir.identity.file_id != root.identity.file_id
+        {
+            return Err("checkpoint folder changed while opening parent".into());
+        }
+        let segments: Vec<_> = path.split('/').collect();
+        for part in &segments[..segments.len() - 1] {
+            dir = dir.open_child_dir(part).map_err(io)?;
+        }
+        Ok(dir)
+    }
+
+    pub(super) fn has_parent(cwd: &str, path: &str) -> bool {
+        root(cwd).and_then(|(root, _)| parent(&root, path)).is_ok()
+    }
+
+    fn stamp_from_handle(
+        file: &mut File,
+        parent: &PinnedDir,
+    ) -> Result<(Stamp, Vec<u8>, PhysicalIdentity), String> {
+        win_fs::ensure_disk_file(file).map_err(io)?;
+        let before_id = win_fs::handle_identity(file).map_err(io)?;
+        let before_meta = file.metadata().map_err(io)?;
+        let before_attrs = before_meta.file_attributes();
+        let before_mtime = before_meta.last_write_time();
+        if before_id.is_dir
+            || before_id.is_reparse_point
+            || before_id.links != 1
+            || before_id.size > MAX_FILE as u64
+            || (before_attrs & DISALLOWED_FILE_ATTRS) != 0
+        {
+            return Err("not a bounded, singly-linked regular file".into());
+        }
+        let opened_final = win_fs::final_path(file).map_err(io)?;
+        if opened_final.parent() != Some(parent.final_path.as_path()) {
+            return Err("file escaped its verified parent directory".into());
+        }
+        parent.verify_unchanged()?;
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        let after_id = win_fs::handle_identity(file).map_err(io)?;
+        let after_meta = file.metadata().map_err(io)?;
+        let after_final = win_fs::final_path(file).map_err(io)?;
+        if before_id != after_id
+            || before_attrs != after_meta.file_attributes()
+            || before_mtime != after_meta.last_write_time()
+            || after_id.links != 1
+            || after_final != opened_final
+            || bytes.len() > MAX_FILE
+            || bytes.len() as u64 != before_id.size
+        {
+            return Err("file changed while reading".into());
+        }
+        let mode = if (before_attrs & FILE_ATTRIBUTE_READONLY) != 0 {
+            0o444
+        } else {
+            0o644
+        };
+        Ok((
+            Stamp {
+                hash: hash(&bytes),
+                bytes: bytes.len(),
+                mode,
+                uid: 0,
+                gid: 0,
+            },
+            bytes,
+            before_id,
+        ))
+    }
+
+    fn read_at(parent: &PinnedDir, name: &str) -> Result<Option<(Stamp, Vec<u8>)>, String> {
+        validate_entry_name(name)?;
+        parent.verify_unchanged()?;
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_ALL)
+            .custom_flags(NOFOLLOW_FLAGS)
+            .open(parent.final_path.join(name))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io(error)),
+        };
+        let (stamp, bytes, _) = stamp_from_handle(&mut file, parent)?;
+        Ok(Some((stamp, bytes)))
+    }
+
+    fn stamp_at(root: &PinnedDir, path: &str) -> Result<Option<Stamp>, String> {
+        // Missing parents mean an absent file; files/reparse points in their place are errors.
+        root.verify_unchanged()?;
+        let mut dir = PinnedDir::open(&root.final_path).map_err(io)?;
+        let segments: Vec<_> = path.split('/').collect();
+        for part in &segments[..segments.len() - 1] {
+            dir = match dir.open_child_dir(part) {
+                Ok(child) => child,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(io(error)),
+            };
+        }
+        read_at(&dir, segments.last().unwrap()).map(|value| value.map(|(stamp, _)| stamp))
+    }
+
+    fn current_parent(
+        cwd: &str,
+        identity: &str,
+        path: &str,
+        opened: &PinnedDir,
+    ) -> Result<(), String> {
+        opened.verify_unchanged()?;
+        let (root, now) = root(cwd)?;
+        if now != identity {
+            return Err("checkpoint folder moved during restoration".into());
+        }
+        let current = parent(&root, path)?;
+        if opened.identity.volume != current.identity.volume
+            || opened.identity.file_id != current.identity.file_id
+            || opened.final_path != current.final_path
+        {
+            return Err("checkpoint parent moved during restoration; originals retained".into());
+        }
+        Ok(())
+    }
+
+    fn rename_verified_file(
+        parent: &PinnedDir,
+        from_name: &str,
+        to_name: &str,
+        expected: &Stamp,
+    ) -> Result<(), String> {
+        validate_entry_name(from_name)?;
+        validate_entry_name(to_name)?;
+        parent.verify_unchanged()?;
+        // Hold FILE_SHARE_READ only so no concurrent writer or deleter can mutate the verified
+        // handle before SetFileInformationByHandle(FileRenameInfo) commits the move.
+        let mut file = OpenOptions::new()
+            .access_mode(GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(NOFOLLOW_FLAGS)
+            .open(parent.final_path.join(from_name))
+            .map_err(io)?;
+        let (stamp, _, _) = stamp_from_handle(&mut file, parent)?;
+        if stamp != *expected {
+            return Err("file changed before rename".into());
+        }
+        parent.verify_unchanged()?;
+        win_fs::rename_open_handle(&file, &parent.final_path.join(to_name), false).map_err(io)?;
+        Ok(())
+    }
+
+    fn sync_existing_file(
+        parent: &PinnedDir,
+        name: &str,
+        expected: &Stamp,
+        changed_before: &str,
+        changed_while: &str,
+    ) -> Result<(), String> {
+        validate_entry_name(name)?;
+        parent.verify_unchanged()?;
+        let path = parent.final_path.join(name);
+        match OpenOptions::new()
+            .access_mode(GENERIC_READ | GENERIC_WRITE)
+            .share_mode(SHARE_ALL)
+            .custom_flags(NOFOLLOW_FLAGS)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let (before_stamp, _, before_id) = stamp_from_handle(&mut file, parent)?;
+                if before_stamp != *expected {
+                    return Err(changed_before.into());
+                }
+                file.sync_all().map_err(io)?;
+                let (after_stamp, _, after_id) = stamp_from_handle(&mut file, parent)?;
+                drop(file);
+                if before_id != after_id
+                    || after_stamp != *expected
+                    || read_at(parent, name)?.map(|(stamp, _)| stamp).as_ref() != Some(expected)
+                {
+                    return Err(changed_while.into());
+                }
+                Ok(())
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && (expected.mode & 0o222) == 0 =>
+            {
+                // FlushFileBuffers requires GENERIC_WRITE, which Windows denies on
+                // FILE_ATTRIBUTE_READONLY files without altering attributes. Verify the read-only
+                // file's identity and bytes directly without mutating it.
+                if read_at(parent, name)?.map(|(stamp, _)| stamp).as_ref() != Some(expected) {
+                    return Err(changed_before.into());
+                }
+                Ok(())
+            }
+            Err(error) => Err(io(error)),
+        }
+    }
+
+    struct Walk<'a> {
+        owner: &'a Checkpoints,
+        cwd: &'a str,
+        matcher: crate::gear_zero_sync::ignore::Matcher,
+        rules: crate::gear_zero_sync::ignore::Rules,
+        result: Snapshot,
+        count: usize,
+        bytes: usize,
+        deadline: std::time::Instant,
+    }
+
+    impl Walk<'_> {
+        fn visit(
+            &mut self,
+            directory: &PinnedDir,
+            prefix: &str,
+            depth: usize,
+        ) -> Result<(), String> {
+            self.check_deadline()?;
+            if depth > 32 {
+                return Err("checkpoint directory is too deep".into());
+            }
+            directory.verify_unchanged()?;
+            // Load rules through the same pinned directory handles and grant fence as data.
+            let rule_path = join_relative(self.cwd, &format!("{prefix}.gitignore"));
+            futures::executor::block_on(self.owner.authorize(
+                rule_path.to_str().ok_or("invalid rule path")?,
+                None,
+                FsAccess::Read,
+            ))?;
+            if let Some((_, bytes)) = read_at(directory, ".gitignore")? {
+                if bytes.len() > crate::gear_zero_sync::ignore::MAX_BYTES as usize {
+                    return Err("checkpoint ignore rules are too large".into());
+                }
+                self.rules.files.insert(
+                    format!("{prefix}.gitignore"),
+                    String::from_utf8(bytes).map_err(io)?,
+                );
+                self.rules.validate().map_err(|error| error.message)?;
+                self.matcher = crate::gear_zero_sync::ignore::Matcher::new(&self.rules)
+                    .map_err(|error| error.message)?;
+            }
+            for entry in std::fs::read_dir(&directory.final_path).map_err(io)? {
+                self.check_deadline()?;
+                directory.verify_unchanged()?;
+                let entry = entry.map_err(io)?;
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    return Err("checkpoint names must be UTF-8".into());
+                };
+                if matches!(name, "." | "..") {
+                    continue;
+                }
+                self.count += 1;
+                if self.count > 16384 {
+                    return Err("checkpoint contains too many entries".into());
+                }
+                let path = format!("{prefix}{name}");
+                if !safe(&path) {
+                    self.result.omitted.insert(path);
+                    continue;
+                }
+                let full = join_relative(self.cwd, &path);
+                if futures::executor::block_on(self.owner.authorize(
+                    full.to_str().ok_or("invalid checkpoint path")?,
+                    None,
+                    FsAccess::Read,
+                ))
+                .is_err()
+                {
+                    self.result.omitted.insert(path);
+                    continue;
+                }
+                let entry_path = directory.final_path.join(name);
+                let probe = match OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(SHARE_ALL)
+                    .custom_flags(NOFOLLOW_FLAGS)
+                    .open(&entry_path)
+                {
+                    Ok(handle) => handle,
+                    Err(_) => {
+                        self.result.omitted.insert(path);
+                        continue;
+                    }
+                };
+                let Ok(id) = win_fs::handle_identity(&probe) else {
+                    self.result.omitted.insert(path);
+                    continue;
+                };
+                if id.is_reparse_point {
+                    self.result.omitted.insert(path);
+                    continue;
+                }
+                let Ok(entry_final) = win_fs::final_path(&probe) else {
+                    self.result.omitted.insert(path);
+                    continue;
+                };
+                if entry_final.parent() != Some(directory.final_path.as_path()) {
+                    self.result.omitted.insert(path);
+                    continue;
+                }
+                let directory_entry = id.is_dir;
+                drop(probe);
+                if self
+                    .matcher
+                    .excludes(&path, directory_entry)
+                    .map_err(|error| error.message)?
+                {
+                    self.result.omitted.insert(path);
+                    continue;
+                }
+                if directory_entry {
+                    let Ok(child_dir) = directory.open_child_dir(name) else {
+                        self.result.omitted.insert(path);
+                        continue;
+                    };
+                    // A linked worktree or submodule has a .git file; a nested repo has a dir.
+                    if win_fs::physical_identity_raw(&child_dir.final_path.join(".git")).is_ok() {
+                        self.result.omitted.insert(path);
+                        continue;
+                    }
+                    self.visit(&child_dir, &format!("{path}/"), depth + 1)?;
+                } else {
+                    let Some((mut stamp, bytes)) = read_at(directory, name).unwrap_or(None) else {
+                        self.result.omitted.insert(path);
+                        continue;
+                    };
+                    if self.result.files.len() >= MAX_FILES
+                        || self.bytes + bytes.len() > MAX_SNAPSHOT
+                    {
+                        self.result.omitted.insert(path);
+                        continue;
+                    }
+                    self.bytes += bytes.len();
+                    stamp.hash = self.owner.blob(&bytes)?;
+                    self.result.files.insert(path, stamp);
+                }
+            }
+            Ok(())
+        }
+
+        fn check_deadline(&self) -> Result<(), String> {
+            if std::time::Instant::now() >= self.deadline {
+                Err("file checkpoint exceeded its two-second work budget; project files will be kept".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Checkpoints {
+        fn sync_parent(&self, parent: &PinnedDir) -> Result<(), String> {
+            // Windows NTFS does not permit unprivileged FlushFileBuffers on directory handles;
+            // directory metadata is journalled by NTFS alongside per-file FlushFileBuffers.
+            parent.verify_unchanged()
+        }
+
+        fn sync_staging(&self, file: &File) -> Result<(), String> {
+            file.sync_all().map_err(io)?;
+            #[cfg(test)]
+            self.syncs.lock().unwrap().push("staging");
+            Ok(())
+        }
+
+        fn sync_staging_existing(
+            &self,
+            parent: &PinnedDir,
+            name: &str,
+            desired: &Stamp,
+        ) -> Result<(), String> {
+            sync_existing_file(
+                parent,
+                name,
+                desired,
+                "complete restore staging changed before syncing; all bytes were kept",
+                "complete restore staging changed while syncing; all bytes were kept",
+            )?;
+            #[cfg(test)]
+            self.syncs.lock().unwrap().push("staging");
+            Ok(())
+        }
+
+        fn sync_backup(
+            &self,
+            parent: &PinnedDir,
+            name: &str,
+            expected: Option<&Stamp>,
+        ) -> Result<(), String> {
+            let Some(expected) = expected else {
+                return Ok(());
+            };
+            sync_existing_file(
+                parent,
+                name,
+                expected,
+                "displaced original changed before syncing; it was retained",
+                "displaced original changed while syncing; it was retained",
+            )?;
+            #[cfg(test)]
+            self.syncs.lock().unwrap().push("backup");
+            Ok(())
+        }
+
+        fn staging_permissions(file: &File, desired: &Stamp) -> Result<(), String> {
+            let want_readonly = (desired.mode & 0o222) == 0;
+            let mut perms = file.metadata().map_err(io)?.permissions();
+            if perms.readonly() != want_readonly {
+                perms.set_readonly(want_readonly);
+                file.set_permissions(perms).map_err(io)?;
+            }
+            Ok(())
+        }
+
+        pub(super) fn capture_windows(
+            &self,
+            cwd: &str,
+            deadline: std::time::Instant,
+        ) -> Result<Snapshot, String> {
+            let (dir, identity) = root(cwd)?;
+            let rules = crate::gear_zero_sync::ignore::Rules::default();
+            let matcher = crate::gear_zero_sync::ignore::Matcher::new(&rules)
+                .map_err(|error| error.message)?;
+            let mut walk = Walk {
+                owner: self,
+                cwd,
+                matcher,
+                rules,
+                result: Snapshot {
+                    root: identity,
+                    ..Snapshot::default()
+                },
+                count: 0,
+                bytes: 0,
+                deadline,
+            };
+            walk.visit(&dir, "", 0)?;
+            walk.check_deadline()?;
+            Ok(walk.result)
+        }
+
+        pub(super) async fn restore_windows(
+            &self,
+            operation: &str,
+            plan: Plan,
+            selected: &[String],
+            ctx: &ReplyContext,
+            permit: Arc<dyn Fn() -> bool + Send + Sync>,
+        ) -> Result<(), String> {
+            let (root, identity) = root(&plan.cwd)?;
+            if identity != plan.root {
+                return Err("the checkpoint folder was replaced".into());
+            }
+            let operation = hash(operation.as_bytes());
+            let journal_path = self.store.join(format!("restore-{operation}.json"));
+            let journal_exists = win_fs::physical_identity_raw(&journal_path).is_ok();
+            if !journal_exists {
+                // Reserve retained backups and staging bytes. Saturation never deletes originals.
+                let mut reserved = 0u64;
+                let mut operations = 0usize;
+                for entry in std::fs::read_dir(&self.store).map_err(io)? {
+                    let entry = entry.map_err(io)?;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if !name.starts_with("restore-") || !name.ends_with(".json") {
+                        continue;
+                    }
+                    operations += 1;
+                    let bytes = read_stored(&entry.path(), 8 * 1024 * 1024)?;
+                    if bytes.len() > 8 * 1024 * 1024 {
+                        return Err("restore journal exceeds its limit".into());
+                    }
+                    let old: Journal = serde_json::from_slice(&bytes).map_err(io)?;
+                    reserved = reserved.saturating_add(retained_bytes(&old.plan, &old.selected));
+                }
+                if operations >= 1024
+                    || reserved.saturating_add(retained_bytes(&plan, selected)) > MAX_STORE
+                {
+                    return Err("retained file recovery storage is full; backups were kept and no new restore started".into());
+                }
+            }
+            let mut journal = if journal_exists {
+                let bytes = read_stored(&journal_path, 8 * 1024 * 1024)?;
+                if bytes.len() > 8 * 1024 * 1024 {
+                    return Err("restore journal exceeds its limit".into());
+                }
+                let old: Journal = serde_json::from_slice(&bytes).map_err(io)?;
+                if encoded(&old.plan)? != encoded(&plan)? || old.selected != selected {
+                    return Err("this restore operation already has another selection".into());
+                }
+                old
+            } else {
+                Journal {
+                    plan: plan.clone(),
+                    selected: selected.to_vec(),
+                    done: BTreeSet::new(),
+                }
+            };
+            let unique: BTreeSet<_> = selected.iter().collect();
+            if unique.len() != selected.len() {
+                return Err("duplicate file selection".into());
+            }
+            let mut changes = Vec::new();
+            for path in selected {
+                let change = plan
+                    .changes
+                    .iter()
+                    .find(|change| change.path == *path)
+                    .ok_or("selected file was not in the checkpoint preview")?;
+                if change.conflict.is_some() || !safe(path) {
+                    return Err(format!("{path}: this file must be kept"));
+                }
+                if let Some(stamp) = &change.desired {
+                    self.bytes(stamp)?;
+                }
+                // Validate every path before starting any new mutation. A completed journal entry
+                // stays completed even when somebody edited that restored file afterwards.
+                if !journal.done.contains(path) {
+                    let now = stamp_at(&root, path)?;
+                    let mid_swap_recovery =
+                        if now.is_none() && change.expected.is_some() && change.desired.is_some() {
+                            if let Ok(dir) = parent(&root, path) {
+                                let op_hash = hash(format!("{operation}/{path}").as_bytes());
+                                let temp = format!(".cadre-rewind-{op_hash}");
+                                let swap = format!(".cadre-rewind-swap-{op_hash}");
+                                let staged = read_at(&dir, &temp)?.map(|(stamp, _)| stamp);
+                                let swapped = read_at(&dir, &swap)?.map(|(stamp, _)| stamp);
+                                staged == change.expected && swapped == change.desired
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                    if !mid_swap_recovery && now != change.expected && now != change.desired {
+                        return Err(format!(
+                            "{path}: changed since preview; no further files were restored"
+                        ));
+                    }
+                }
+                changes.push(change.clone());
+            }
+            // Reserve the largest journal before touching any project file. Completion repeats
+            // selected names, so checking only the empty done-set would permit an unfinishable restore.
+            let mut completed = journal.clone();
+            completed.done.extend(selected.iter().cloned());
+            self.metadata_bytes(&journal_path, &completed)?;
+            self.save(&journal_path, &journal)?;
+            for change in changes {
+                if journal.done.contains(&change.path) {
+                    continue;
+                }
+                self.authorize(
+                    join_relative(&plan.cwd, &change.path)
+                        .to_str()
+                        .ok_or("invalid file path")?,
+                    Some(ctx),
+                    FsAccess::Write,
+                )
+                .await?;
+                if !permit() {
+                    return Err("file restore cancelled; completed paths and displaced originals are retained".into());
+                }
+                let parent = parent(&root, &change.path)?;
+                current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                let name = change.path.rsplit('/').next().unwrap();
+                let op_hash = hash(format!("{operation}/{}", change.path).as_bytes());
+                let temp = format!(".cadre-rewind-{op_hash}");
+                let swap = format!(".cadre-rewind-swap-{op_hash}");
+                let now = read_at(&parent, name)?.map(|(stamp, _)| stamp);
+                let staged = read_at(&parent, &temp)?.map(|(stamp, _)| stamp);
+                let swapped = read_at(&parent, &swap)?.map(|(stamp, _)| stamp);
+                if now == change.desired
+                    && (staged == change.expected || change.expected.is_none())
+                    && swapped.is_none()
+                {
+                    current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                    self.sync_backup(&parent, &temp, change.expected.as_ref())?;
+                    self.sync_parent(&parent)?;
+                    journal.done.insert(change.path.clone());
+                    self.save(&journal_path, &journal)?;
+                    continue;
+                }
+                let mut handled = false;
+                if let (Some(expected), Some(desired)) = (&change.expected, &change.desired) {
+                    if now.is_none()
+                        && staged.as_ref() == Some(expected)
+                        && swapped.as_ref() == Some(desired)
+                    {
+                        // Crash recovery after Step 3b (original displaced to backup, desired in swap).
+                        self.sync_staging_existing(&parent, &swap, desired)?;
+                        if !permit()
+                            || read_at(&parent, name)?.is_some()
+                            || read_at(&parent, &swap)?.map(|(stamp, _)| stamp).as_ref()
+                                != Some(desired)
+                        {
+                            return Err(
+                                "file or access changed before restore; staging retained".into()
+                            );
+                        }
+                        current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                        rename_verified_file(&parent, &swap, name, desired)?;
+                        handled = true;
+                    } else if now.as_ref() == Some(expected)
+                        && staged.is_none()
+                        && swapped.as_ref() == Some(desired)
+                    {
+                        // Crash recovery after Step 3a (desired moved to swap, original still in place).
+                        self.sync_staging_existing(&parent, &swap, desired)?;
+                        if !permit()
+                            || read_at(&parent, name)?.map(|(stamp, _)| stamp).as_ref()
+                                != Some(expected)
+                            || read_at(&parent, &swap)?.map(|(stamp, _)| stamp).as_ref()
+                                != Some(desired)
+                        {
+                            return Err(
+                                "file or access changed before restore; staging retained".into()
+                            );
+                        }
+                        current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                        if let Err(err) = rename_verified_file(&parent, name, &temp, expected) {
+                            let _ = rename_verified_file(&parent, &swap, &temp, desired);
+                            return Err(format!(
+                                "{}: an editor raced restoration; displaced bytes were preserved ({err})",
+                                change.path
+                            ));
+                        }
+                        rename_verified_file(&parent, &swap, name, desired)?;
+                        handled = true;
+                    }
+                }
+                if !handled {
+                    if swapped.is_some() {
+                        return Err(
+                            "the restore swap file already exists with an uncertain state".into(),
+                        );
+                    }
+                    if now != change.expected {
+                        return Err(format!(
+                            "{}: changed while restoring; backup retained",
+                            change.path
+                        ));
+                    }
+                    if let Some(desired) = &change.desired {
+                        if staged.is_none() {
+                            let mut file = OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .share_mode(0)
+                                .custom_flags(NOFOLLOW_FLAGS)
+                                .open(parent.final_path.join(&temp))
+                                .map_err(io)?;
+                            win_fs::ensure_disk_file(&file).map_err(io)?;
+                            let staging_final = win_fs::final_path(&file).map_err(io)?;
+                            if staging_final.parent() != Some(parent.final_path.as_path()) {
+                                return Err(
+                                    "restore staging escaped its verified parent directory".into(),
+                                );
+                            }
+                            file.write_all(&self.bytes(desired)?).map_err(io)?;
+                            Self::staging_permissions(&file, desired)?;
+                            self.sync_staging(&file)?;
+                        } else if staged.as_ref() == Some(desired) {
+                            self.sync_staging_existing(&parent, &temp, desired)?;
+                        } else {
+                            let (_, partial) =
+                                read_at(&parent, &temp)?.ok_or("restore staging disappeared")?;
+                            let bytes = self.bytes(desired)?;
+                            if !bytes.starts_with(&partial) {
+                                return Err("the restore staging file changed; it was kept".into());
+                            }
+                            let mut file = OpenOptions::new()
+                                .read(true)
+                                .write(true)
+                                .share_mode(FILE_SHARE_READ)
+                                .custom_flags(NOFOLLOW_FLAGS)
+                                .open(parent.final_path.join(&temp))
+                                .map_err(io)?;
+                            let (before_stamp, opened, _) = stamp_from_handle(&mut file, &parent)?;
+                            if opened != partial || Some(before_stamp) != staged {
+                                return Err("the restore staging file changed; it was kept".into());
+                            }
+                            // An interrupted write can only leave a prefix. Append without
+                            // discarding any existing bytes; unrelated staging content is never
+                            // rewritten.
+                            file.seek(SeekFrom::End(0)).map_err(io)?;
+                            file.write_all(&bytes[partial.len()..]).map_err(io)?;
+                            Self::staging_permissions(&file, desired)?;
+                            self.sync_staging(&file)?;
+                            drop(file);
+                            if read_at(&parent, &temp)?.map(|(stamp, _)| stamp) != change.desired {
+                                return Err(
+                                    "restore staging changed while completing it; all bytes were kept"
+                                        .into(),
+                                );
+                            }
+                        }
+                        if !permit()
+                            || read_at(&parent, name)?.map(|(stamp, _)| stamp) != change.expected
+                            || read_at(&parent, &temp)?.map(|(stamp, _)| stamp) != change.desired
+                        {
+                            return Err(
+                                "file or access changed before restore; staging retained".into()
+                            );
+                        }
+                        current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                        if let Some(expected) = &change.expected {
+                            // Windows lacks atomic RENAME_EXCHANGE; perform a non-destructive
+                            // three-step swap using replace=false handle-bound renames so neither
+                            // the displaced original nor any concurrent write is ever overwritten.
+                            rename_verified_file(&parent, &temp, &swap, desired)?;
+                            if let Err(err) = rename_verified_file(&parent, name, &temp, expected) {
+                                let _ = rename_verified_file(&parent, &swap, &temp, desired);
+                                return Err(format!(
+                                    "{}: an editor raced restoration; displaced bytes were preserved ({err})",
+                                    change.path
+                                ));
+                            }
+                            rename_verified_file(&parent, &swap, name, desired)?;
+                        } else {
+                            rename_verified_file(&parent, &temp, name, desired)?;
+                        }
+                    } else {
+                        if staged.is_some() {
+                            return Err(
+                                "the removal backup already exists with an uncertain state".into(),
+                            );
+                        }
+                        if !permit() {
+                            return Err("file restore cancelled before removal".into());
+                        }
+                        current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                        let expected = change
+                            .expected
+                            .as_ref()
+                            .ok_or("missing expected stamp for removal")?;
+                        rename_verified_file(&parent, name, &temp, expected)?;
+                    }
+                }
+                self.sync_parent(&parent)?;
+                // The displaced file is authoritative: an editor may have saved concurrently.
+                // Preserve it, and roll back when the destination is still ours.
+                current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                let displaced = read_at(&parent, &temp)?.map(|(stamp, _)| stamp);
+                if displaced != change.expected {
+                    let ours = read_at(&parent, name)?.map(|(stamp, _)| stamp) == change.desired;
+                    if ours {
+                        current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                        if let (Some(desired), Some(actual_displaced)) =
+                            (&change.desired, &displaced)
+                        {
+                            if rename_verified_file(&parent, name, &swap, desired).is_ok() {
+                                if rename_verified_file(&parent, &temp, name, actual_displaced)
+                                    .is_ok()
+                                {
+                                    let _ = rename_verified_file(&parent, &swap, &temp, desired);
+                                } else {
+                                    let _ = rename_verified_file(&parent, &swap, name, desired);
+                                }
+                            }
+                        } else if let Some(actual_displaced) = &displaced {
+                            let _ = rename_verified_file(&parent, &temp, name, actual_displaced);
+                        }
+                        self.sync_parent(&parent)?;
+                    }
+                    return Err(format!(
+                        "{}: an editor raced restoration; displaced bytes were preserved",
+                        change.path
+                    ));
+                }
+                // Re-check the destination as well as the displaced backup. A writer can recreate
+                // a removed path (or replace restored bytes) after the atomic rename.
+                self.sync_backup(&parent, &temp, change.expected.as_ref())?;
+                if !permit() || read_at(&parent, name)?.map(|(stamp, _)| stamp) != change.desired {
+                    return Err(format!(
+                        "{}: destination or access changed before commit; originals retained",
+                        change.path
+                    ));
+                }
+                current_parent(&plan.cwd, &plan.root, &change.path, &parent)?;
+                journal.done.insert(change.path.clone());
+                self.save(&journal_path, &journal)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
     use cadre_fs::{FsProtectedRoot, FsRootGrant, FsRootKind};
@@ -1415,12 +2440,32 @@ mod tests {
         backend: Arc<Checkpoints>,
         writable: Arc<AtomicBool>,
     }
+    #[cfg(windows)]
+    fn create_junction(link: &Path, target: &Path) {
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+    }
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().join("project");
+            let raw_root = dir.path().join("project");
             let store = dir.path().join("state");
-            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&raw_root).unwrap();
+            #[cfg(windows)]
+            let root = PathBuf::from(cadre_fs::paths::strip_verbatim(
+                &raw_root.canonicalize().unwrap().to_string_lossy(),
+            ));
+            #[cfg(not(windows))]
+            let root = raw_root;
             let grant = root.to_string_lossy().into_owned();
             let writable = Arc::new(AtomicBool::new(true));
             let access = writable.clone();
@@ -1528,12 +2573,19 @@ mod tests {
         let path = f.backend.records_path("session");
         let previous = std::fs::read(&path).unwrap();
         let mut records = f.backend.records("session").unwrap();
+        #[cfg(unix)]
+        let (uid, gid) = (
+            rustix::process::geteuid().as_raw(),
+            rustix::process::getegid().as_raw(),
+        );
+        #[cfg(windows)]
+        let (uid, gid) = (0, 0);
         let stamp = Stamp {
             hash: hash(b"x"),
             bytes: 1,
             mode: 0o600,
-            uid: rustix::process::geteuid().as_raw(),
-            gid: rustix::process::getegid().as_raw(),
+            uid,
+            gid,
         };
         let files: BTreeMap<_, _> = (0..MAX_FILES)
             .map(|index| (format!("{}/{index}", "a".repeat(460)), stamp.clone()))
@@ -1557,8 +2609,16 @@ mod tests {
         let mut preview = f.preview(0).await;
         let mut plan: Plan = serde_json::from_value(preview.private.clone()).unwrap();
         let desired = plan.changes[0].desired.clone();
+        #[cfg(unix)]
         plan.changes.extend((0..3500).map(|index| Change {
             path: format!("{}/{}/{index}", "\"".repeat(200), "\"".repeat(200)),
+            expected: None,
+            desired: desired.clone(),
+            conflict: None,
+        }));
+        #[cfg(windows)]
+        plan.changes.extend((0..6000).map(|index| Change {
+            path: format!("{}/{}/{index}", "x".repeat(250), "y".repeat(250)),
             expected: None,
             desired: desired.clone(),
             conflict: None,
@@ -1597,11 +2657,28 @@ mod tests {
 
     #[tokio::test]
     async fn complete_read_only_staging_can_resume_without_write_access() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new();
         f.write("a", b"original");
+        #[cfg(unix)]
         std::fs::set_permissions(f.root.join("a"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(f.root.join("a")).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(f.root.join("a"), perms).unwrap();
+        }
         f.before(0).await;
+        #[cfg(windows)]
+        {
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                let mut perms = std::fs::metadata(f.root.join("a")).unwrap().permissions();
+                perms.set_readonly(false);
+                std::fs::set_permissions(f.root.join("a"), perms).unwrap();
+            }
+        }
         std::fs::remove_file(f.root.join("a")).unwrap();
         f.write("a", b"answer");
         f.after(0).await;
@@ -1611,13 +2688,23 @@ mod tests {
             hash(format!("{}/a", hash(b"operation")).as_bytes())
         );
         f.write(&temporary, b"original");
+        #[cfg(unix)]
         std::fs::set_permissions(
             f.root.join(&temporary),
             std::fs::Permissions::from_mode(0o444),
         )
         .unwrap();
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(f.root.join(&temporary))
+                .unwrap()
+                .permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(f.root.join(&temporary), perms).unwrap();
+        }
         f.restore(&plan, &["a"]).await.unwrap();
         assert_eq!(f.read("a"), b"original");
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(f.root.join("a"))
                 .unwrap()
@@ -1626,8 +2713,14 @@ mod tests {
                 & 0o777,
             0o444
         );
+        #[cfg(windows)]
+        assert!(std::fs::metadata(f.root.join("a"))
+            .unwrap()
+            .permissions()
+            .readonly());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn special_permission_bits_are_omitted_instead_of_silently_discarded() {
         use std::os::unix::fs::PermissionsExt;
@@ -1938,7 +3031,6 @@ mod tests {
     }
     #[tokio::test]
     async fn secrets_instructions_ignored_paths_nested_repos_and_links_are_excluded() {
-        use std::os::unix::fs::symlink;
         let f = Fixture::new();
         for path in [
             ".env",
@@ -1956,7 +3048,15 @@ mod tests {
             f.write(path, b"original");
         }
         f.write(".gitignore", b"ignored/\n");
-        symlink(f.root.join("visible"), f.root.join("alias")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(f.root.join("visible"), f.root.join("alias")).unwrap();
+        #[cfg(windows)]
+        {
+            let outside = f._dir.path().join("outside-target");
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), b"outside").unwrap();
+            create_junction(&f.root.join("alias"), &outside);
+        }
         std::fs::hard_link(f.root.join("visible"), f.root.join("hard")).unwrap();
         f.before(0).await;
         let records = f.backend.records("session").unwrap();
@@ -2031,7 +3131,6 @@ mod tests {
     }
     #[tokio::test]
     async fn a_symlink_swapped_in_after_preview_does_not_write_outside_the_project() {
-        use std::os::unix::fs::symlink;
         let f = Fixture::new();
         f.write("sub/a", b"before");
         f.before(0).await;
@@ -2042,7 +3141,10 @@ mod tests {
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("a"), b"outside").unwrap();
         std::fs::rename(f.root.join("sub"), f.root.join("old-sub")).unwrap();
-        symlink(&outside, f.root.join("sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, f.root.join("sub")).unwrap();
+        #[cfg(windows)]
+        create_junction(&f.root.join("sub"), &outside);
         assert!(f.restore(&plan, &["sub/a"]).await.is_err());
         assert_eq!(std::fs::read(outside.join("a")).unwrap(), b"outside");
     }
@@ -2098,9 +3200,11 @@ mod tests {
     }
     #[tokio::test]
     async fn executable_bits_and_source_packages_are_checkpointed_without_git() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new();
         f.write("packages/source/run.sh", b"original");
+        #[cfg(unix)]
         std::fs::set_permissions(
             f.root.join("packages/source/run.sh"),
             std::fs::Permissions::from_mode(0o755),
@@ -2108,6 +3212,7 @@ mod tests {
         .unwrap();
         f.before(0).await;
         f.write("packages/source/run.sh", b"changed");
+        #[cfg(unix)]
         std::fs::set_permissions(
             f.root.join("packages/source/run.sh"),
             std::fs::Permissions::from_mode(0o644),
@@ -2117,6 +3222,7 @@ mod tests {
         let plan = f.preview(0).await;
         f.restore(&plan, &["packages/source/run.sh"]).await.unwrap();
         assert_eq!(f.read("packages/source/run.sh"), b"original");
+        #[cfg(unix)]
         assert_ne!(
             std::fs::metadata(f.root.join("packages/source/run.sh"))
                 .unwrap()
@@ -2126,6 +3232,7 @@ mod tests {
             0
         );
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn restoration_preserves_private_and_group_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -2191,6 +3298,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_matching_stage_is_synced_before_publishing() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new();
         f.write("a", b"original");
@@ -2198,22 +3306,27 @@ mod tests {
         f.write("a", b"answer");
         f.after(0).await;
         let plan = f.preview(0).await;
+        #[cfg(unix)]
         let target: Plan = serde_json::from_value(plan.private.clone()).unwrap();
         let temporary = format!(
             ".cadre-rewind-{}",
             hash(format!("{}/a", hash(b"operation")).as_bytes())
         );
         f.write(&temporary, b"original");
+        #[cfg(unix)]
         std::fs::set_permissions(
             f.root.join(&temporary),
             std::fs::Permissions::from_mode(target.changes[0].desired.as_ref().unwrap().mode),
         )
         .unwrap();
         f.restore(&plan, &["a"]).await.unwrap();
+        #[cfg(unix)]
         assert_eq!(
             *f.backend.syncs.lock().unwrap(),
             vec!["staging", "directory", "backup"]
         );
+        #[cfg(windows)]
+        assert_eq!(*f.backend.syncs.lock().unwrap(), vec!["staging", "backup"]);
     }
     #[tokio::test]
     async fn recovered_renames_sync_the_parent_before_recording_completion() {
@@ -2237,10 +3350,13 @@ mod tests {
             .unwrap();
         f.backend.syncs.lock().unwrap().clear();
         f.restore(&plan, &["a"]).await.unwrap();
+        #[cfg(unix)]
         assert_eq!(
             *f.backend.syncs.lock().unwrap(),
             vec!["backup", "directory"]
         );
+        #[cfg(windows)]
+        assert_eq!(*f.backend.syncs.lock().unwrap(), vec!["backup"]);
     }
     #[tokio::test]
     async fn moving_an_open_parent_outside_the_project_refuses_the_write() {
@@ -2443,7 +3559,6 @@ mod tests {
     }
     #[tokio::test]
     async fn linked_ignore_rules_refuse_capture_and_oversize_files_never_enter_blobs() {
-        use std::os::unix::fs::symlink;
         let f = Fixture::new();
         f.write("large", &vec![0; MAX_FILE + 1]);
         f.before(0).await;
@@ -2452,12 +3567,29 @@ mod tests {
             .files
             .is_empty());
         f.write("rules", b"large\n");
-        symlink(f.root.join("rules"), f.root.join(".gitignore")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(f.root.join("rules"), f.root.join(".gitignore")).unwrap();
+        #[cfg(windows)]
+        {
+            let outside = f._dir.path().join("outside-ignore");
+            std::fs::create_dir(&outside).unwrap();
+            create_junction(&f.root.join(".gitignore"), &outside);
+        }
         assert!(f
             .backend
             .before("second", f.cwd(), Some(anchor(0).cut), "do work")
             .await
             .is_err());
+        #[cfg(windows)]
+        {
+            std::fs::remove_dir(f.root.join(".gitignore")).unwrap();
+            std::fs::hard_link(f.root.join("rules"), f.root.join(".gitignore")).unwrap();
+            assert!(f
+                .backend
+                .before("third", f.cwd(), Some(anchor(0).cut), "do work")
+                .await
+                .is_err());
+        }
     }
     #[tokio::test]
     async fn managed_turn_captures_and_applies_real_files_through_the_rewind_transaction() {
@@ -2665,5 +3797,121 @@ mod tests {
         )
         .unwrap();
         assert!(journal.done.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_mid_swap_crash_recovers_after_step_3a_and_step_3b() {
+        for stage in ["after_3a", "after_3b"] {
+            let f = Fixture::new();
+            f.write("a", b"original");
+            f.before(0).await;
+            f.write("a", b"answer");
+            f.after(0).await;
+            let plan = f.preview(0).await;
+            let op_hash = hash(format!("{}/a", hash(b"operation")).as_bytes());
+            let temp = format!(".cadre-rewind-{op_hash}");
+            let swap = format!(".cadre-rewind-swap-{op_hash}");
+            if stage == "after_3a" {
+                // Step 3a moved staged desired bytes into swap; target still has expected bytes.
+                f.write(&swap, b"original");
+            } else {
+                // Step 3b moved original target into backup (temp); target is absent, swap has desired.
+                std::fs::remove_file(f.root.join("a")).unwrap();
+                f.write(&temp, b"answer");
+                f.write(&swap, b"original");
+            }
+            f.restore(&plan, &["a"]).await.unwrap();
+            assert_eq!(f.read("a"), b"original", "{stage}");
+            assert_eq!(f.read(&temp), b"answer", "{stage}");
+            assert!(!f.root.join(&swap).exists(), "{stage}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_readonly_attributes_restore_and_remove_cleanly() {
+        let f = Fixture::new();
+        f.write("ro_to_rw.txt", b"readonly original");
+        {
+            let mut perms = std::fs::metadata(f.root.join("ro_to_rw.txt"))
+                .unwrap()
+                .permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(f.root.join("ro_to_rw.txt"), perms).unwrap();
+        }
+        f.write("rw_to_ro.txt", b"writable original");
+        f.before(0).await;
+        // Turn ro_to_rw writable and edit it.
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut perms = std::fs::metadata(f.root.join("ro_to_rw.txt"))
+                .unwrap()
+                .permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(f.root.join("ro_to_rw.txt"), perms).unwrap();
+        }
+        f.write("ro_to_rw.txt", b"edited writable");
+        // Edit rw_to_ro and mark it read-only.
+        f.write("rw_to_ro.txt", b"edited readonly");
+        {
+            let mut perms = std::fs::metadata(f.root.join("rw_to_ro.txt"))
+                .unwrap()
+                .permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(f.root.join("rw_to_ro.txt"), perms).unwrap();
+        }
+        // Add a brand-new read-only file.
+        f.write("added_ro.txt", b"added readonly");
+        {
+            let mut perms = std::fs::metadata(f.root.join("added_ro.txt"))
+                .unwrap()
+                .permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(f.root.join("added_ro.txt"), perms).unwrap();
+        }
+        f.after(0).await;
+        let plan = f.preview(0).await;
+        f.restore(&plan, &["ro_to_rw.txt", "rw_to_ro.txt", "added_ro.txt"])
+            .await
+            .unwrap();
+        assert_eq!(f.read("ro_to_rw.txt"), b"readonly original");
+        assert!(std::fs::metadata(f.root.join("ro_to_rw.txt"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        assert_eq!(f.read("rw_to_ro.txt"), b"writable original");
+        assert!(!std::fs::metadata(f.root.join("rw_to_ro.txt"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        assert!(!f.root.join("added_ro.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_rejects_dos_names_ads_and_reparse_point_storage() {
+        for bad in [
+            "CON",
+            "sub/nul.txt",
+            "com1",
+            "LPT9.log",
+            "file.txt:ads",
+            "sub/trailing.",
+            "sub/trailing ",
+            "sub\\backslash",
+            "sub/bad<name>",
+        ] {
+            assert!(!safe(bad), "expected unsafe Windows path: {bad}");
+        }
+        let f = Fixture::new();
+        let outside_store = f._dir.path().join("outside-store");
+        std::fs::create_dir(&outside_store).unwrap();
+        create_junction(&f.store, &outside_store);
+        assert!(f
+            .backend
+            .before("session", f.cwd(), Some(anchor(0).cut), "do work")
+            .await
+            .is_err());
     }
 }
