@@ -342,7 +342,7 @@ async fn native_asset_plugins_answer_through_the_daemon() {
         (
             "cadre.gear-zero-assets",
             "cadre-plugin-bridge.gearZero.message.status",
-            if cfg!(target_os = "macos") {
+            if cfg!(any(target_os = "macos", windows)) {
                 "SESSION_REQUIRED"
             } else {
                 "OWNER_UI_REQUIRED"
