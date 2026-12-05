@@ -280,10 +280,10 @@ impl Router {
             crate::gear_zero_input::Selection::Standing(None),
             |inputs| inputs.capture(call.context.session_id.as_deref()),
         );
-        if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
+        if is_relay_connection(ctx.connection_id()) || !cfg!(any(target_os = "macos", windows)) {
             return Err(fail(
                 "LOCAL_MAC_REQUIRED",
-                "A local macOS desktop connection is currently required.",
+                "A local desktop connection is currently required.",
             ));
         }
         if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {
@@ -948,7 +948,42 @@ fn write_asset_checked<G>(
     let _ = unlinkat(&parent, temp.as_str(), AtFlags::empty());
     result
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn write_asset_checked<G>(
+    root: &Path,
+    path: &str,
+    bytes: &[u8],
+    before_commit: impl Fn() -> Result<G>,
+) -> Result<bool> {
+    validate_path(path)?;
+    cadre_daemon_support::win_fs::write_checked_no_replace(
+        root,
+        Path::new(path),
+        bytes,
+        MAX_BYTES as u64,
+        before_commit,
+        |e| fail("IMPORT_IO", &format!("Unable to write to the project: {e}")),
+        || {
+            fail(
+                "PATH_EXISTS",
+                "The destination is not a regular file. Choose another name.",
+            )
+        },
+        || {
+            fail(
+                "PATH_EXISTS",
+                "A file with different content already exists. Choose another filename.",
+            )
+        },
+        || {
+            fail(
+                "PATH_EXISTS",
+                "The destination file was just created. Rename it or retry.",
+            )
+        },
+    )
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 fn write_asset_checked<G>(
     _root: &Path,
     _path: &str,
@@ -957,7 +992,7 @@ fn write_asset_checked<G>(
 ) -> Result<bool> {
     Err(fail(
         "LOCAL_MAC_REQUIRED",
-        "Only local macOS connections are supported.",
+        "Only local macOS or Windows connections are supported.",
     ))
 }
 
@@ -1070,10 +1105,10 @@ impl ServicePlugin for Router {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 #[path = "gear_zero_assets_tests.rs"]
 mod tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 #[path = "gear_zero_generation_tests.rs"]
 mod generation_tests;

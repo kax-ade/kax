@@ -511,11 +511,8 @@ impl Router {
         {
             return Err(fail("PLUGIN_DISABLED", "插件已停用。"));
         }
-        if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
-            return Err(fail(
-                "LOCAL_MAC_REQUIRED",
-                "首版仅支持本机 macOS 桌面连接。",
-            ));
+        if is_relay_connection(ctx.connection_id()) || !cfg!(any(target_os = "macos", windows)) {
+            return Err(fail("LOCAL_MAC_REQUIRED", "首版仅支持本机桌面连接。"));
         }
         self.authorize_method(call)?;
         if self.0.authorizer.role_of(&requester_of(ctx)) != Some(Role::Owner) {

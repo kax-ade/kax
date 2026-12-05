@@ -198,13 +198,18 @@ fn call(root: Option<&Path>, method: &str, view: u64) -> PluginCall {
         ),
     }
 }
+fn canonical_workspace(path: &Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(cadre_fs::paths::strip_verbatim(
+        &path.canonicalize().unwrap().to_string_lossy(),
+    ))
+}
 fn write_asset(root: &Path, path: &str, bytes: &[u8]) -> Result<bool> {
     write_asset_checked(root, path, bytes, || Ok(()))
 }
 #[tokio::test]
 async fn timed_out_import_cannot_publish_when_the_account_lock_is_released() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, _) = fixture(&root).await;
     let auth = router.0.auth_lock.lock().await;
     let phase = Arc::new(Mutex::new(ImportPhase::default()));
@@ -246,16 +251,19 @@ fn reveal_stays_in_the_authorized_project() {
     for path in ["../outside", "/etc/hosts", "missing.glb", "."] {
         assert!(reveal_target(&root, path).is_err());
     }
-    std::os::unix::fs::symlink("/etc/hosts", root.join("escape.glb")).unwrap();
-    assert_eq!(
-        reveal_target(&root, "escape.glb").unwrap_err().code,
-        "INVALID_PATH"
-    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/hosts", root.join("escape.glb")).unwrap();
+        assert_eq!(
+            reveal_target(&root, "escape.glb").unwrap_err().code,
+            "INVALID_PATH"
+        );
+    }
 }
 #[test]
 fn writes_are_atomic_idempotent_and_never_follow_symlinks() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     assert!(write_asset(&root, "assets/one.glb", DATA).unwrap());
     assert!(!write_asset(&root, "assets/one.glb", DATA).unwrap());
     assert_eq!(
@@ -266,10 +274,28 @@ fn writes_are_atomic_idempotent_and_never_follow_symlinks() {
     );
     assert_eq!(std::fs::read(root.join("assets/one.glb")).unwrap(), DATA);
     let outside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
-    assert!(write_asset(&root, "linked/escaped.glb", DATA).is_err());
-    std::os::unix::fs::symlink(root.join("assets/one.glb"), root.join("file.glb")).unwrap();
-    assert!(write_asset(&root, "file.glb", DATA).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+        assert!(write_asset(&root, "linked/escaped.glb", DATA).is_err());
+        std::os::unix::fs::symlink(root.join("assets/one.glb"), root.join("file.glb")).unwrap();
+        assert!(write_asset(&root, "file.glb", DATA).is_err());
+    }
+    #[cfg(windows)]
+    {
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                root.join("linked").to_str().unwrap(),
+                outside.path().to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(write_asset(&root, "linked/escaped.glb", DATA).is_err());
+    }
     assert!(!outside.path().join("escaped.glb").exists());
     for path in [
         "../escape",
@@ -309,7 +335,7 @@ fn writes_are_atomic_idempotent_and_never_follow_symlinks() {
 #[tokio::test]
 async fn import_needs_project_and_checks_hash_pause_and_connection() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     assert!(router
         .answer(&call(None, "assets.detail", 1), &Wire, router.generation())
@@ -380,7 +406,7 @@ async fn import_needs_project_and_checks_hash_pause_and_connection() {
 async fn switching_environment_disabling_or_replacing_credential_cancels_pending_import() {
     for action in ["view", "disable", "credential", "disconnect"] {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_workspace(temp.path());
         let (router, cloud) = fixture(&root).await;
         cloud.pause.store(true, Ordering::SeqCst);
         let worker = router.clone();
@@ -419,7 +445,7 @@ async fn switching_environment_disabling_or_replacing_credential_cancels_pending
 #[tokio::test]
 async fn preview_tokens_bind_to_instance_and_view_and_can_only_be_used_once() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, _) = fixture(&root).await;
     let value = router
         .answer(&call(None, "assets.read", 1), &Wire, router.generation())
@@ -499,7 +525,7 @@ async fn preview_tokens_bind_to_instance_and_view_and_can_only_be_used_once() {
 #[tokio::test]
 async fn credentials_are_shared_but_device_logins_are_independent_and_busy_auth_is_refused() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     let mut sync = router.0.client.clone();
     sync.plugin_id = "cadre.gear-zero-sync";
@@ -589,7 +615,7 @@ async fn thumbnails_and_binary_tickets_enforce_connection_and_revocation() {
         }
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     let mut read = call(None, "assets.read", 1);
     read.params.as_mut().unwrap()["thumbnail"] = json!(true);
@@ -630,7 +656,7 @@ async fn thumbnails_and_binary_tickets_enforce_connection_and_revocation() {
 #[tokio::test]
 async fn generated_account_opens_known_assets_without_automatic_purchases() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     cloud.denied.store(true, Ordering::SeqCst);
     cloud.generates.store(true, Ordering::SeqCst);
@@ -694,7 +720,7 @@ async fn paid_invalid_or_paused_imports_never_download_or_write() {
         (json!(0), true, "REUSE_PAUSED"),
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_workspace(temp.path());
         let (router, cloud) = fixture(&root).await;
         *cloud.price.lock().unwrap() = Some(price);
         cloud.reuse_paused.store(paused, Ordering::SeqCst);
@@ -723,7 +749,7 @@ async fn paid_invalid_or_paused_imports_never_download_or_write() {
 #[tokio::test]
 async fn changed_price_and_mismatched_asset_identity_cannot_commit() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     *cloud.latest_price.lock().unwrap() = Some(json!(4));
     assert_eq!(
@@ -791,7 +817,7 @@ async fn current_production_is_allowlisted_without_moving_legacy_credentials() {
 #[tokio::test]
 async fn generation_permission_preserves_server_asset_authorization_and_revocation() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = canonical_workspace(temp.path());
     let (router, cloud) = fixture(&root).await;
     cloud.denied.store(true, Ordering::SeqCst);
     cloud.generates.store(true, Ordering::SeqCst);
@@ -839,7 +865,7 @@ async fn unknown_or_changed_reuse_never_imports() {
         (json!(true), Some(json!(false))),
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_workspace(temp.path());
         let (router, cloud) = fixture(&root).await;
         *cloud.reuse.lock().unwrap() = Some(initial.clone());
         *cloud.latest_reuse.lock().unwrap() = latest;

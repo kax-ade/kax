@@ -27,13 +27,40 @@ impl Vault for Keychain {
             .map_err(|_| fail("TRIPO_VAULT", "Unlock macOS Keychain to save or forget the Tripo session. No plaintext copy was written."))
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+impl Vault for Keychain {
+    fn read(&self) -> Result<Option<Vec<u8>>> {
+        let target = format!("ai.cadre.tripo:{}", self.0);
+        cadre_daemon_support::win_cred::read_generic(&target).map_err(|_| {
+            fail(
+                "TRIPO_VAULT",
+                "Windows Credential Manager could not be read for your Tripo account.",
+            )
+        })
+    }
+    fn write(&self, value: Option<&[u8]>) -> Result<()> {
+        let target = format!("ai.cadre.tripo:{}", self.0);
+        let result = match value {
+            Some(bytes) => cadre_daemon_support::win_cred::write_generic(&target, &self.0, bytes),
+            None => cadre_daemon_support::win_cred::delete_generic(&target),
+        };
+        result.map_err(|err| {
+            let message = if err.kind() == std::io::ErrorKind::InvalidInput {
+                "Tripo session exceeds Windows Credential Manager's 2,560-byte limit. No plaintext copy was written."
+            } else {
+                "Windows Credential Manager could not save or forget the Tripo session. No plaintext copy was written."
+            };
+            fail("TRIPO_VAULT", message)
+        })
+    }
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 impl Vault for Keychain {
     fn read(&self) -> Result<Option<Vec<u8>>> {
         let _ = &self.0;
         Err(fail(
             "TRIPO_PLATFORM",
-            "Tripo membership sign-in currently requires the local macOS desktop.",
+            "Tripo membership sign-in currently requires the local macOS or Windows desktop.",
         ))
     }
     fn write(&self, _: Option<&[u8]>) -> Result<()> {

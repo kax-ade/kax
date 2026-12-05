@@ -73,7 +73,7 @@ impl GenerationScope {
     fn descriptor(&self) -> Value {
         #[cfg(unix)]
         if let Some(funding) = &self.funding {
-            return json!({"id":funding.identity.run,"owner":funding.identity.owner,"machineId":funding.identity.machine,"project":self.purse.root,"title":funding.title});
+            return json!({"id":funding.identity.run,"owner":funding.identity.owner,"machineId":funding.identity.machine,"project":cadre_fs::paths::strip_verbatim(&self.purse.root),"title":funding.title});
         }
         Value::Null
     }
