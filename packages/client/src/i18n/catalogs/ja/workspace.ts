@@ -48,6 +48,8 @@ export const workspace = {
     titlePurchase: "{{plugin}} の購入を確認",
     effectPurchase: "表示された正確なコイン価格で、このアセットのアカウント所有権を購入します。",
     limitPurchase: "設定にかかわらず、CADRE は購入のたびに確認します。今後の支出は承認されません。",
+    effectArcade: "Gear Zero でプレイ可能なバージョンを公開するか、リミックス権限を変更します。",
+    limitEveryArcade: "設定にかかわらず、CADRE は公開設定を変更するたびに確認します。許可する前に、ゲーム、アカウント、環境、および変更内容を確認してください。",
     title: "{{plugin}} が操作を要求しています",
     effectSendInput: "{{machine}} のチャット「{{chat}}」にこれを送信します。",
     effectWriteFile: "{{machine}} のファイルに書き込みます。",

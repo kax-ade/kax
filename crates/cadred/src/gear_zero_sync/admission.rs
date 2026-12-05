@@ -8,6 +8,7 @@ impl Router {
             fail_language_probe: self.0.fail_language_probe,
             #[cfg(test)]
             capture_result: self.0.capture_result.clone(),
+            arcade: Mutex::new(HashMap::new()),
             plugin_id: HELP_PLUGIN_ID,
             authorizer: self.0.authorizer.clone(),
             state_dir: self.0.state_dir.clone(),
@@ -51,6 +52,10 @@ impl Router {
                         "games.list" | "games.get" | "cover.upload" | "project.unbind"
                     )
             }
+            (PLUGIN_ID, "cadre.gear-zero-sync.arcade") => matches!(
+                method,
+                "arcade.inspect" | "arcade.prepare" | "arcade.commit"
+            ),
             (HELP_PLUGIN_ID, "cadre.gear-zero-help.editor") => {
                 common || method.starts_with("help.")
             }

@@ -3,7 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
+declare global { interface Window { __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -15,6 +15,11 @@ export function installGearZeroSyncFixture() {
     head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
+  // Explicit scenario daemon substitute: fake public effects stay in browser memory.
+  let arcadePublished = false, arcadeRemix = false, arcadeRevision = 0;
+  const arcadeTokens = new Map<string, { action: string; allowRemix?: boolean; revision: number }>();
+  window.__gearZeroArcadeFixture = { calls: [], change() { arcadeRevision++; } };
+  const arcadeSnapshot = () => ({ server: state.server, accountId: "fixture-owner", gameId: state.binding?.gameId, title: "Pond & Plate", uploadedVersion: { id: "v3", number: 3 }, publishedVersion: arcadePublished ? { id: "v3", number: 3 } : { id: "v2", number: 2 }, publicationAvailable: true, remixAvailable: true, remixSettingsAvailable: true, allowRemix: arcadeRemix });
   let active = false;
   let project = ".";
   let uploadBlocker: Reply["uploadBlocker"] = null;
@@ -32,6 +37,21 @@ export function installGearZeroSyncFixture() {
       if (!["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(identity.pluginId)) {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
+      }
+      if (method.startsWith("arcade.")) {
+        window.__gearZeroArcadeFixture!.calls.push(method);
+        if (method === "arcade.inspect") return { ok: true, value: arcadeSnapshot() };
+        if (method === "arcade.prepare") {
+          const p = params as { action: string; allowRemix?: boolean }, token = `arcade-${arcadeTokens.size}-${Date.now()}`;
+          arcadeTokens.set(token, { ...p, revision: arcadeRevision });
+          return { ok: true, value: { token, snapshot: arcadeSnapshot(), action: p.action, allowRemix: p.allowRemix } };
+        }
+        const p = arcadeTokens.get((params as { token: string }).token);
+        arcadeTokens.delete((params as { token: string }).token);
+        if (!p || p.revision !== arcadeRevision) return { ok: false, error: { code: "ARCADE_REVIEW", message: "The game changed. Refresh Arcade and review again." } };
+        if (p.action === "publish") arcadePublished = true; else arcadeRemix = p.allowRemix === true;
+        arcadeRevision++;
+        return { ok: true, value: { committed: true, action: p.action } };
       }
       if (method === "project.directories") {
         const path = (params as { path: string }).path;

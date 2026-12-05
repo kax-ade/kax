@@ -2980,6 +2980,17 @@ Generate an image, model, video or audio operation supported by the server price
 Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
 
 A purse belongs to one server, account and selected chat, build or message scope. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history.
+
+### Publish an uploaded game and review remix permission
+
+Open **Gear Zero Arcade** from the Gear Zero Sync plugin's Store entry. Select the game folder within your current project and refresh. Connect your account and upload a private playable version in Sync first; Arcade displays the checked account, environment, game, uploaded version, public version and remix setting.
+
+Choose **Review public publication** to publish the current uploaded playable version. Gear Cadre asks for confirmation in its own dialog, naming the game, version, environment and account. Player notifications stay off. Uploading in Sync never starts this action automatically.
+
+Choose **Review enabling remix** or **Review disabling remix** to change whether other players may remix the game. The server must advertise remix support and expose that game's setting, and your account must own the game. Help delivery cannot publish or change remix settings.
+
+Each review expires after two minutes and can be used once. If the account, binding, game version, permissions or remix setting changes, refresh and review again. If Gear Zero does not confirm a write, Cadre reports uncertainty; refresh to inspect the actual state before deciding to try again. No public action is automatically retried. OAuth setup remains a separate concern.
+
 When a chat is running in another program, its locked composer shows a lock icon
 and a bold status line. The icon buttons show their action names on hover or
 focus, and the labels close when the pointer leaves. Process details appear

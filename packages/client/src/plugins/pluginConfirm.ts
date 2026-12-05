@@ -232,11 +232,14 @@ export type PluginEffectLabelKey =
   | "plugin.confirm.effectSendInput"
   | "plugin.confirm.effectWriteFile"
   | "plugin.confirm.effectOffMachine"
-  | "plugin.confirm.effectOpenUrl";
+  | "plugin.confirm.effectOpenUrl"
+  | "plugin.confirm.effectArcade";
 
 /** The class a gated method belongs to, and therefore which sentence it gets. */
 export function pluginEffectLabelKey(method: string): PluginEffectLabelKey {
   switch (method) {
+    case "arcade.commit":
+      return "plugin.confirm.effectArcade";
     case "cadre-plugin-bridge.openExternal":
       return "plugin.confirm.effectOpenUrl";
     case "host.sendAgent":

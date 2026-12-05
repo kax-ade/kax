@@ -1,5 +1,8 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
 mod admission;
+mod arcade;
+#[cfg(test)]
+mod arcade_tests;
 mod assistance;
 mod bundle;
 #[cfg(test)]
@@ -87,7 +90,9 @@ pub const METHODS: &[&str] = &[
     "conflict.read",
     "conflict.resolve",
     "recover",
-    "publish",
+    "arcade.inspect",
+    "arcade.prepare",
+    "arcade.commit",
     "open.room",
     "open.play",
 ];
@@ -324,6 +329,7 @@ struct Inner {
     #[cfg(test)]
     #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     capture_result: Arc<Mutex<Option<std::result::Result<Vec<u8>, String>>>>,
+    arcade: Mutex<HashMap<PathBuf, arcade::Pending>>,
     plugin_id: &'static str,
     authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
@@ -360,6 +366,7 @@ impl Router {
             fail_language_probe: false,
             #[cfg(test)]
             capture_result: Arc::new(Mutex::new(None)),
+            arcade: Mutex::new(HashMap::new()),
             plugin_id: PLUGIN_ID,
             authorizer: Arc::new(authorizer),
             state_dir,
@@ -643,6 +650,11 @@ impl Router {
             return Err(fail("INVALID_PATH", "请选择项目目录。"));
         }
         let dir = self.dir(&root, &server);
+        if call.method.starts_with("arcade.") {
+            return self
+                .arcade_call(&root, &dir, &server, &call.method, &params, generation)
+                .await;
+        }
         self.authorize_project(&self.state(&root, &dir, &server)?, &call.method)?;
         if call.method == "task.poll" {
             let mut state = self.state(&root, &dir, &server)?;
@@ -1052,36 +1064,6 @@ impl Router {
             ));
         }
         state.account_id = Some(account_id.into());
-        if call.method == "publish" {
-            let binding = state
-                .binding
-                .as_ref()
-                .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
-            if binding["helpRequestId"].is_string() {
-                return Err(fail(
-                    "HELP_PRIVATE_ONLY",
-                    "协助仅回传私有试玩，由房主决定公开发布。",
-                ));
-            }
-            let result = self
-                .api(
-                    &server,
-                    "POST",
-                    &format!("/games/{}/publish", text(binding, "gameId")?),
-                    Some(json!({"versionId":binding["versionId"]})),
-                    true,
-                )
-                .await?;
-            state.log.push(format!(
-                "已发布：{server}{}",
-                result["pageUrl"].as_str().unwrap_or("")
-            ));
-            if let Some(binding) = state.binding.as_mut() {
-                binding["pageUrl"] = result["pageUrl"].clone();
-            }
-            save(&dir.join("state.json"), &state)?;
-            return Ok(result);
-        }
         if matches!(call.method.as_str(), "open.room" | "open.play") {
             let binding = state
                 .binding
@@ -1359,6 +1341,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
+                self.0.arcade.lock().unwrap().clear();
                 for (_, t, owner) in self.0.tasks.lock().unwrap().values() {
                     if *owner == self.0.plugin_id {
                         t.abort();

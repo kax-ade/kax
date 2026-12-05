@@ -182,3 +182,5 @@ unsent chat drafts also work from the local image and model viewers. See [Game P
 Godot Web upload builds may subset large supported fonts before import in the disposable build
 copy; the task log reports savings or conservative fallbacks, while project/source fonts stay
 unchanged. See [the user guide](docs/user-guide.md#godot-pacing-measurements).
+
+The **Gear Zero Arcade** editor in Gear Zero Sync reviews explicit public publication of an uploaded playable version and owner-controlled remix permission. Every change asks for a host confirmation and fresh account/game/version checks; private uploads remain explicit and separate. See the [user guide](docs/user-guide.md#publish-an-uploaded-game-and-review-remix-permission).
