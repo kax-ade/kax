@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 
 const fixtures = new URL("../../../plugins/game-design/fixtures/fbx/",import.meta.url);
@@ -13,7 +14,7 @@ const sha = (bytes:Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** Actual Node-service IPC. Only the native-authenticated authority boundary is explicitly doubled. */
 async function callService(root:string,method:string,params:unknown):Promise<unknown> {
-  const child = spawn(process.execPath,[service.pathname],{stdio:["pipe","pipe","pipe"]});
+  const child = spawn(process.execPath,[fileURLToPath(service)],{stdio:["pipe","pipe","pipe"]});
   let output = Buffer.alloc(0),stderr = "";
   const timer = setTimeout(() => child.kill(),5000);
   try {
