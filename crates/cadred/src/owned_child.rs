@@ -66,23 +66,6 @@ impl OwnedChild {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(crate) fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
-        self.child.stdin.take()
-    }
-
-    pub(crate) fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    pub(crate) fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
-        self.child.stderr.take()
-    }
-
-    pub(crate) fn id(&self) -> Option<u32> {
-        self.child.id()
-    }
-
     pub(crate) async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         #[cfg(target_os = "macos")]
         if let Some(group) = self.group {

@@ -745,11 +745,7 @@ impl super::ServicePlugin for Router {
     }
 
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
-        reply(
-            ctx,
-            call,
-            Err(StudioError::denied("plugin-disabled", message)),
-        );
+        crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
 
     fn writes(&self, method: &str) -> Option<bool> {

@@ -202,7 +202,6 @@ pub mod environment;
 pub mod executables;
 pub mod folder_vet;
 pub mod fs;
-pub mod game_export;
 mod game_inspect;
 mod gear_zero_allowance;
 mod gear_zero_api;
@@ -213,7 +212,6 @@ pub mod gear_zero_sync;
 mod gear_zero_wallet;
 pub mod git_view;
 pub mod godot_discovery;
-pub mod godot_play;
 pub mod harden;
 pub mod history;
 pub mod host;
@@ -224,7 +222,6 @@ pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
 pub mod models;
-pub mod move_films;
 pub mod native_open;
 pub mod node_runtime;
 pub mod paths;
@@ -252,10 +249,7 @@ pub mod shell;
 pub mod task_output;
 mod timestamps;
 pub mod transcripts;
-pub mod tripo;
 pub mod vcs_status;
-#[cfg(any(target_os = "macos", windows))]
-pub mod web_preview;
 
 pub use daemon::{
     origin_policy_from_env, start_daemon, DaemonHandle, DaemonLogHook, DaemonOptions,
@@ -404,12 +398,8 @@ mod build_stamp_tests {
     }
 }
 
-mod blender_tools;
 #[cfg(target_os = "macos")]
 mod font_subset;
 pub(crate) mod owned_child;
-pub mod scene_assets;
-#[cfg(any(target_os = "macos", windows))]
-mod touch_controls;
 
 mod toolbox_custody;
