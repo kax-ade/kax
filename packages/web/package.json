@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@cadre/crypto": "workspace:*",
-    "i18next": "^27.2.9",
+    "i18next": "^27.2.10",
     "react-i18next": "^18.0.3",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1"
