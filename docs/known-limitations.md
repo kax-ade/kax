@@ -285,8 +285,12 @@ for manual recovery. On macOS/Linux, ordinary permission bits, owner and group a
 (inability to set them refuses restoration), files carrying special permission bits are excluded,
 and files with extended attributes or ACLs — as well as directories with inherited or unreadable
 ACLs — are excluded or refuse restoration. On Windows, the read-only attribute is preserved while
-reparse points (symlinks and junctions), alternate data streams, reserved DOS device names,
-offline/cloud-placeholder files, and multi-hardlink files are excluded or refused. A missing parent
+files with explicit or protected DACLs, named NTFS alternate data streams, reparse points
+(symlinks and junctions), reserved DOS device names, offline/cloud-placeholder files, and
+multi-hardlink files are excluded or refused; case-only renames are flagged as conflicts rather
+than restored independently, and because unprivileged Windows processes cannot flush directory
+handles or read-only file handles, crash-ordering between project renames and the restore journal
+relies on NTFS metadata journaling. A missing parent
 directory disables its files rather than recreating unknown ownership, permissions or inherited
 access settings.
 Checkpoint storage must belong to the daemon user. Its configured state-directory ancestry is

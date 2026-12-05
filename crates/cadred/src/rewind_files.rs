@@ -719,6 +719,26 @@ impl Checkpoints {
             }
         }
         let baseline = records.last().unwrap().after.as_ref().unwrap();
+        #[cfg(windows)]
+        let case_collisions: BTreeSet<String> = {
+            let mut by_lower: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for path in changed
+                .iter()
+                .chain(current.files.keys())
+                .chain(target.files.keys())
+                .chain(baseline.files.keys())
+            {
+                by_lower
+                    .entry(path.to_lowercase())
+                    .or_default()
+                    .insert(path.clone());
+            }
+            by_lower
+                .into_values()
+                .filter(|names| names.len() > 1)
+                .flatten()
+                .collect()
+        };
         let mut changes: Vec<_> = changed
             .into_iter()
             .map(|path| {
@@ -730,11 +750,17 @@ impl Checkpoints {
                 let missing_parent = desired.is_some() && !windows::has_parent(cwd, &path);
                 #[cfg(not(any(unix, windows)))]
                 let missing_parent = false;
+                #[cfg(windows)]
+                let case_collision = case_collisions.contains(&path);
+                #[cfg(not(windows))]
+                let case_collision = false;
                 let conflict = if omitted
                     .iter()
                     .any(|skip| path == *skip || path.starts_with(&format!("{skip}/")))
                 {
                     Some("This path was excluded from a checkpoint.".into())
+                } else if case_collision {
+                    Some("Case-only rename or case-colliding path cannot be restored safely on this filesystem.".into())
                 } else if outside.contains(&path)
                     || current.files.get(&path) != baseline.files.get(&path)
                 {
@@ -1206,8 +1232,7 @@ mod unix {
             }
             let operation = hash(operation.as_bytes());
             let journal_path = self.store.join(format!("restore-{operation}.json"));
-            let journal_exists = win_fs::physical_identity_raw(&journal_path).is_ok();
-            if !journal_exists {
+            if !journal_path.exists() {
                 // Reserve retained backups and staging bytes. Saturation never deletes originals.
                 let mut reserved = 0u64;
                 let mut operations = 0usize;
@@ -1232,7 +1257,7 @@ mod unix {
                     return Err("retained file recovery storage is full; backups were kept and no new restore started".into());
                 }
             }
-            let mut journal = if journal_exists {
+            let mut journal = if journal_path.exists() {
                 let bytes = read_stored(&journal_path, 8 * 1024 * 1024)?;
                 if bytes.len() > 8 * 1024 * 1024 {
                     return Err("restore journal exceeds its limit".into());
@@ -1511,15 +1536,47 @@ mod windows {
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
         FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     const RESERVED_DOS_NAMES: &[&str] = &[
-        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com0",
+        "com1",
+        "com2",
+        "com3",
+        "com4",
+        "com5",
+        "com6",
+        "com7",
+        "com8",
+        "com9",
+        "com\u{00b9}",
+        "com\u{00b2}",
+        "com\u{00b3}",
+        "lpt0",
+        "lpt1",
+        "lpt2",
+        "lpt3",
+        "lpt4",
+        "lpt5",
+        "lpt6",
+        "lpt7",
+        "lpt8",
+        "lpt9",
+        "lpt\u{00b9}",
+        "lpt\u{00b2}",
+        "lpt\u{00b3}",
     ];
     const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // Omitting FILE_SHARE_DELETE while requesting FILE_LIST_DIRECTORY causes NTFS to block
+    // concurrent renames or deletions of the pinned directory and all of its ancestors.
+    const DIR_PIN_ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
+    const DIR_PIN_SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
     const NOFOLLOW_FLAGS: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     const DISALLOWED_FILE_ATTRS: u32 = FILE_ATTRIBUTE_DEVICE
         | FILE_ATTRIBUTE_OFFLINE
@@ -1556,6 +1613,7 @@ mod windows {
 
     struct PinnedDir {
         handle: File,
+        _ancestors: Vec<File>,
         identity: PhysicalIdentity,
         final_path: PathBuf,
     }
@@ -1563,8 +1621,8 @@ mod windows {
     impl PinnedDir {
         fn open(path: &Path) -> std::io::Result<Self> {
             let handle = OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES)
-                .share_mode(SHARE_ALL)
+                .access_mode(DIR_PIN_ACCESS)
+                .share_mode(DIR_PIN_SHARE)
                 .custom_flags(NOFOLLOW_FLAGS)
                 .open(path)?;
             let identity = win_fs::handle_identity(&handle)?;
@@ -1583,6 +1641,7 @@ mod windows {
             let final_path = win_fs::final_path(&handle)?;
             Ok(Self {
                 handle,
+                _ancestors: Vec::new(),
                 identity,
                 final_path,
             })
@@ -1607,15 +1666,31 @@ mod windows {
                 .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
             self.verify_unchanged()
                 .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
-            let child = Self::open(&self.final_path.join(name))?;
+            let mut child = Self::open(&self.final_path.join(name))?;
             if child.final_path.parent() != Some(self.final_path.as_path()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "child directory escaped verified parent",
                 ));
             }
+            if child.final_path.file_name().and_then(|n| n.to_str()) != Some(name) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "child directory case does not match checkpoint path",
+                ));
+            }
             self.verify_unchanged()
                 .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+            // Keep the parent handle pinned inside the child so moving/replacing any intermediate
+            // directory remains blocked at the NTFS kernel level for the child's entire lifetime.
+            if let Ok(pinned_parent) = self.handle.try_clone() {
+                child._ancestors.push(pinned_parent);
+            }
+            for ancestor in &self._ancestors {
+                if let Ok(cloned) = ancestor.try_clone() {
+                    child._ancestors.push(cloned);
+                }
+            }
             Ok(child)
         }
     }
@@ -1657,6 +1732,7 @@ mod windows {
     fn stamp_from_handle(
         file: &mut File,
         parent: &PinnedDir,
+        exact_name: Option<&str>,
     ) -> Result<(Stamp, Vec<u8>, PhysicalIdentity), String> {
         win_fs::ensure_disk_file(file).map_err(io)?;
         let before_id = win_fs::handle_identity(file).map_err(io)?;
@@ -1671,9 +1747,20 @@ mod windows {
         {
             return Err("not a bounded, singly-linked regular file".into());
         }
+        if win_fs::has_named_streams(file).map_err(io)? {
+            return Err("files with named alternate data streams cannot be restored safely".into());
+        }
+        if !win_fs::has_inherited_only_dacl(file).map_err(io)? {
+            return Err("extended file attributes or ACLs cannot be restored safely".into());
+        }
         let opened_final = win_fs::final_path(file).map_err(io)?;
         if opened_final.parent() != Some(parent.final_path.as_path()) {
             return Err("file escaped its verified parent directory".into());
+        }
+        if let Some(expected) = exact_name {
+            if opened_final.file_name().and_then(|n| n.to_str()) != Some(expected) {
+                return Err("filename case on disk does not match checkpoint path".into());
+            }
         }
         parent.verify_unchanged()?;
         file.seek(SeekFrom::Start(0)).map_err(io)?;
@@ -1691,6 +1778,8 @@ mod windows {
             || after_final != opened_final
             || bytes.len() > MAX_FILE
             || bytes.len() as u64 != before_id.size
+            || win_fs::has_named_streams(file).map_err(io)?
+            || !win_fs::has_inherited_only_dacl(file).map_err(io)?
         {
             return Err("file changed while reading".into());
         }
@@ -1712,7 +1801,11 @@ mod windows {
         ))
     }
 
-    fn read_at(parent: &PinnedDir, name: &str) -> Result<Option<(Stamp, Vec<u8>)>, String> {
+    fn read_at_mode(
+        parent: &PinnedDir,
+        name: &str,
+        exact_case: bool,
+    ) -> Result<Option<(Stamp, Vec<u8>)>, String> {
         validate_entry_name(name)?;
         parent.verify_unchanged()?;
         let mut file = match OpenOptions::new()
@@ -1725,8 +1818,12 @@ mod windows {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io(error)),
         };
-        let (stamp, bytes, _) = stamp_from_handle(&mut file, parent)?;
+        let (stamp, bytes, _) = stamp_from_handle(&mut file, parent, exact_case.then_some(name))?;
         Ok(Some((stamp, bytes)))
+    }
+
+    fn read_at(parent: &PinnedDir, name: &str) -> Result<Option<(Stamp, Vec<u8>)>, String> {
+        read_at_mode(parent, name, true)
     }
 
     fn stamp_at(root: &PinnedDir, path: &str) -> Result<Option<Stamp>, String> {
@@ -1782,7 +1879,7 @@ mod windows {
             .custom_flags(NOFOLLOW_FLAGS)
             .open(parent.final_path.join(from_name))
             .map_err(io)?;
-        let (stamp, _, _) = stamp_from_handle(&mut file, parent)?;
+        let (stamp, _, _) = stamp_from_handle(&mut file, parent, Some(from_name))?;
         if stamp != *expected {
             return Err("file changed before rename".into());
         }
@@ -1808,12 +1905,13 @@ mod windows {
             .open(&path)
         {
             Ok(mut file) => {
-                let (before_stamp, _, before_id) = stamp_from_handle(&mut file, parent)?;
+                let (before_stamp, _, before_id) =
+                    stamp_from_handle(&mut file, parent, Some(name))?;
                 if before_stamp != *expected {
                     return Err(changed_before.into());
                 }
                 file.sync_all().map_err(io)?;
-                let (after_stamp, _, after_id) = stamp_from_handle(&mut file, parent)?;
+                let (after_stamp, _, after_id) = stamp_from_handle(&mut file, parent, Some(name))?;
                 drop(file);
                 if before_id != after_id
                     || after_stamp != *expected
@@ -1869,7 +1967,7 @@ mod windows {
                 None,
                 FsAccess::Read,
             ))?;
-            if let Some((_, bytes)) = read_at(directory, ".gitignore")? {
+            if let Some((_, bytes)) = read_at_mode(directory, ".gitignore", false)? {
                 if bytes.len() > crate::gear_zero_sync::ignore::MAX_BYTES as usize {
                     return Err("checkpoint ignore rules are too large".into());
                 }
@@ -1957,9 +2055,13 @@ mod windows {
                         continue;
                     };
                     // A linked worktree or submodule has a .git file; a nested repo has a dir.
-                    if win_fs::physical_identity_raw(&child_dir.final_path.join(".git")).is_ok() {
-                        self.result.omitted.insert(path);
-                        continue;
+                    // Treat only NotFound as absence so unreadable markers still omit the subtree.
+                    match win_fs::physical_identity_raw(&child_dir.final_path.join(".git")) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        _ => {
+                            self.result.omitted.insert(path);
+                            continue;
+                        }
                     }
                     self.visit(&child_dir, &format!("{path}/"), depth + 1)?;
                 } else {
@@ -2141,6 +2243,10 @@ mod windows {
             if unique.len() != selected.len() {
                 return Err("duplicate file selection".into());
             }
+            let unique_ci: BTreeSet<_> = selected.iter().map(|path| path.to_lowercase()).collect();
+            if unique_ci.len() != selected.len() {
+                return Err("case-colliding file selection cannot be restored safely".into());
+            }
             let mut changes = Vec::new();
             for path in selected {
                 let change = plan
@@ -2151,6 +2257,14 @@ mod windows {
                 if change.conflict.is_some() || !safe(path) {
                     return Err(format!("{path}: this file must be kept"));
                 }
+                self.authorize(
+                    join_relative(&plan.cwd, path)
+                        .to_str()
+                        .ok_or("invalid file path")?,
+                    Some(ctx),
+                    FsAccess::Write,
+                )
+                .await?;
                 if let Some(stamp) = &change.desired {
                     self.bytes(stamp)?;
                 }
@@ -2266,7 +2380,19 @@ mod windows {
                                 change.path
                             ));
                         }
-                        rename_verified_file(&parent, &swap, name, desired)?;
+                        if let Err(err) = rename_verified_file(&parent, &swap, name, desired) {
+                            if rename_verified_file(&parent, &temp, name, expected).is_ok() {
+                                let _ = rename_verified_file(&parent, &swap, &temp, desired);
+                                return Err(format!(
+                                    "{}: restore publish failed; original file was restored ({err})",
+                                    change.path
+                                ));
+                            }
+                            return Err(format!(
+                                "{}: restore publish failed and rollback could not restore the live path; original is retained in backup and retry can resume ({err})",
+                                change.path
+                            ));
+                        }
                         handled = true;
                     }
                 }
@@ -2286,21 +2412,30 @@ mod windows {
                         if staged.is_none() {
                             let mut file = OpenOptions::new()
                                 .write(true)
+                                .access_mode(GENERIC_WRITE | DELETE)
                                 .create_new(true)
                                 .share_mode(0)
                                 .custom_flags(NOFOLLOW_FLAGS)
                                 .open(parent.final_path.join(&temp))
                                 .map_err(io)?;
-                            win_fs::ensure_disk_file(&file).map_err(io)?;
-                            let staging_final = win_fs::final_path(&file).map_err(io)?;
-                            if staging_final.parent() != Some(parent.final_path.as_path()) {
-                                return Err(
-                                    "restore staging escaped its verified parent directory".into(),
-                                );
+                            let stage_res = (|| -> Result<(), String> {
+                                win_fs::ensure_disk_file(&file).map_err(io)?;
+                                let staging_final = win_fs::final_path(&file).map_err(io)?;
+                                if staging_final.parent() != Some(parent.final_path.as_path()) {
+                                    return Err(
+                                        "restore staging escaped its verified parent directory"
+                                            .into(),
+                                    );
+                                }
+                                file.write_all(&self.bytes(desired)?).map_err(io)?;
+                                Self::staging_permissions(&file, desired)?;
+                                self.sync_staging(&file)
+                            })();
+                            if stage_res.is_err() {
+                                win_fs::mark_delete_on_close(&file);
                             }
-                            file.write_all(&self.bytes(desired)?).map_err(io)?;
-                            Self::staging_permissions(&file, desired)?;
-                            self.sync_staging(&file)?;
+                            drop(file);
+                            stage_res?;
                         } else if staged.as_ref() == Some(desired) {
                             self.sync_staging_existing(&parent, &temp, desired)?;
                         } else {
@@ -2317,7 +2452,8 @@ mod windows {
                                 .custom_flags(NOFOLLOW_FLAGS)
                                 .open(parent.final_path.join(&temp))
                                 .map_err(io)?;
-                            let (before_stamp, opened, _) = stamp_from_handle(&mut file, &parent)?;
+                            let (before_stamp, opened, _) =
+                                stamp_from_handle(&mut file, &parent, Some(&temp))?;
                             if opened != partial || Some(before_stamp) != staged {
                                 return Err("the restore staging file changed; it was kept".into());
                             }
@@ -2357,7 +2493,19 @@ mod windows {
                                     change.path
                                 ));
                             }
-                            rename_verified_file(&parent, &swap, name, desired)?;
+                            if let Err(err) = rename_verified_file(&parent, &swap, name, desired) {
+                                if rename_verified_file(&parent, &temp, name, expected).is_ok() {
+                                    let _ = rename_verified_file(&parent, &swap, &temp, desired);
+                                    return Err(format!(
+                                        "{}: restore publish failed; original file was restored ({err})",
+                                        change.path
+                                    ));
+                                }
+                                return Err(format!(
+                                    "{}: restore publish failed and rollback could not restore the live path; original is retained in backup and retry can resume ({err})",
+                                    change.path
+                                ));
+                            }
                         } else {
                             rename_verified_file(&parent, &temp, name, desired)?;
                         }
@@ -3370,6 +3518,10 @@ mod tests {
         let moved = f._dir.path().join("displaced");
         let outside = moved.clone();
         let calls = AtomicUsize::new(0);
+        #[cfg(windows)]
+        let rename_blocked = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let rename_blocked_cb = Arc::clone(&rename_blocked);
         let result = f
             .backend
             .restore(
@@ -3379,17 +3531,41 @@ mod tests {
                 &ReplyContext::direct(),
                 Arc::new(move || {
                     if calls.fetch_add(1, Ordering::SeqCst) == 2 {
-                        std::fs::rename(&original, &outside).unwrap();
-                        std::fs::create_dir(&original).unwrap();
-                        std::fs::write(original.join("a"), b"answer").unwrap();
+                        #[cfg(unix)]
+                        {
+                            std::fs::rename(&original, &outside).unwrap();
+                            std::fs::create_dir(&original).unwrap();
+                            std::fs::write(original.join("a"), b"answer").unwrap();
+                        }
+                        #[cfg(windows)]
+                        {
+                            // On Windows, pinning the parent directory without FILE_SHARE_DELETE
+                            // prevents concurrent renames of the open directory at the OS level.
+                            if std::fs::rename(&original, &outside).is_err() {
+                                rename_blocked_cb.store(true, Ordering::SeqCst);
+                            }
+                        }
                     }
                     true
                 }),
             )
             .await;
-        assert!(result.is_err());
-        assert_eq!(std::fs::read(moved.join("a")).unwrap(), b"answer");
-        assert_eq!(f.read("sub/a"), b"answer");
+        #[cfg(unix)]
+        {
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(moved.join("a")).unwrap(), b"answer");
+            assert_eq!(f.read("sub/a"), b"answer");
+        }
+        #[cfg(windows)]
+        {
+            assert!(
+                rename_blocked.load(Ordering::SeqCst),
+                "pinned Windows parent handle must block moving directory outside project"
+            );
+            assert!(result.is_ok());
+            assert!(!moved.exists());
+            assert_eq!(f.read("sub/a"), b"original");
+        }
     }
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -3894,8 +4070,12 @@ mod tests {
         for bad in [
             "CON",
             "sub/nul.txt",
+            "com0",
             "com1",
+            "com\u{00b9}",
+            "LPT0.txt",
             "LPT9.log",
+            "lpt\u{00b2}.bin",
             "file.txt:ads",
             "sub/trailing.",
             "sub/trailing ",
@@ -3913,5 +4093,54 @@ mod tests {
             .before("session", f.cwd(), Some(anchor(0).cut), "do work")
             .await
             .is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_case_only_rename_is_marked_as_conflict_and_preserved() {
+        let f = Fixture::new();
+        f.write("foo.txt", b"unchanged");
+        f.before(0).await;
+        std::fs::rename(f.root.join("foo.txt"), f.root.join("Foo.txt")).unwrap();
+        f.after(0).await;
+        let plan = f.preview(0).await;
+        let files = plan.view["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(
+            files.iter().all(|file| file["conflict"].is_string()),
+            "both spellings of a case-only rename must be marked as conflicts: {files:?}"
+        );
+        assert!(f.restore(&plan, &["foo.txt", "Foo.txt"]).await.is_err());
+        assert!(f.root.join("Foo.txt").exists());
+        assert_eq!(f.read("Foo.txt"), b"unchanged");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_omits_files_with_named_ads_or_explicit_dacl() {
+        let f = Fixture::new();
+        f.write("with_ads.txt", b"primary");
+        let ads_path = format!("{}:secret", f.root.join("with_ads.txt").to_str().unwrap());
+        std::fs::write(&ads_path, b"hidden").unwrap();
+
+        f.write("explicit_acl.txt", b"restricted");
+        let status = cadre_process::command("icacls")
+            .args([
+                f.root.join("explicit_acl.txt").to_str().unwrap(),
+                "/inheritance:d",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls /inheritance:d failed");
+
+        f.write("plain.txt", b"normal");
+        f.before(0).await;
+        let records = f.backend.records("session").unwrap();
+        let captured = &records[0].before;
+        assert!(captured.files.contains_key("plain.txt"));
+        assert!(!captured.files.contains_key("with_ads.txt"));
+        assert!(captured.omitted.contains("with_ads.txt"));
+        assert!(!captured.files.contains_key("explicit_acl.txt"));
+        assert!(captured.omitted.contains("explicit_acl.txt"));
     }
 }

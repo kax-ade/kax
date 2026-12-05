@@ -15,20 +15,56 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_HANDLE_EOF, ERROR_MORE_DATA,
+    ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    AclSizeInformation, GetAce, GetAclInformation, GetSecurityDescriptorControl, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PSECURITY_DESCRIPTOR,
+    SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileDispositionInfo, FileRenameInfo, GetFileInformationByHandle, GetFileType,
-    GetFinalPathNameByHandleW, MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TYPE_DISK, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS, OPEN_EXISTING,
+    CreateFileW, FileDispositionInfo, FileRenameInfo, FileStreamInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, MoveFileExW,
+    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FILE_TYPE_DISK,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS, OPEN_EXISTING,
 };
 
 const RESERVED_DOS_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM0",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{00b9}",
+    "COM\u{00b2}",
+    "COM\u{00b3}",
+    "LPT0",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{00b9}",
+    "LPT\u{00b2}",
+    "LPT\u{00b3}",
 ];
 
 /// Physical volume + file index identity matching Node/libuv `lstatSync({ bigint: true })`
@@ -230,6 +266,167 @@ pub fn physical_identity(path: &Path) -> io::Result<PhysicalIdentity> {
 /// Returns an `InvalidInput` I/O error if `GetFileType` does not report `FILE_TYPE_DISK`.
 pub fn ensure_disk_file(file: &File) -> io::Result<()> {
     ensure_disk_file_handle(file.as_raw_handle())
+}
+
+/// Inspect whether an already-opened [`File`] carries any named NTFS alternate data streams
+/// besides the unnamed default `::$DATA` stream (`GetFileInformationByHandleEx(FileStreamInfo)`).
+///
+/// # Errors
+/// Returns an OS error if stream enumeration fails unexpectedly.
+pub fn has_named_streams(file: &File) -> io::Result<bool> {
+    let default_data: Vec<u16> = "::$DATA".encode_utf16().collect();
+    let mut capacity = 1024usize;
+    loop {
+        let words = capacity.div_ceil(std::mem::size_of::<usize>());
+        let mut storage = vec![0usize; words];
+        let byte_len = u32::try_from(storage.len() * std::mem::size_of::<usize>())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "stream buffer overflow"))?;
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as _,
+                FileStreamInfo,
+                storage.as_mut_ptr().cast(),
+                byte_len,
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(code) if code == ERROR_HANDLE_EOF as i32 => return Ok(false),
+                Some(code) if code == ERROR_MORE_DATA as i32 => {
+                    capacity = capacity
+                        .checked_mul(2)
+                        .filter(|&n| n <= 16 * 1024 * 1024)
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "stream list too large")
+                        })?;
+                    continue;
+                }
+                _ => return Err(err),
+            }
+        }
+        let base = storage.as_ptr().cast::<u8>();
+        let total_bytes = storage.len() * std::mem::size_of::<usize>();
+        let mut offset = 0usize;
+        let name_offset = std::mem::offset_of!(FILE_STREAM_INFO, StreamName);
+        loop {
+            if offset + name_offset > total_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated FILE_STREAM_INFO entry",
+                ));
+            }
+            let entry = unsafe { &*base.add(offset).cast::<FILE_STREAM_INFO>() };
+            let name_bytes = entry.StreamNameLength as usize;
+            if !name_bytes.is_multiple_of(2) || offset + name_offset + name_bytes > total_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid FILE_STREAM_INFO name length",
+                ));
+            }
+            let units = name_bytes / 2;
+            let name_ptr = unsafe { base.add(offset + name_offset).cast::<u16>() };
+            let name = unsafe { std::slice::from_raw_parts(name_ptr, units) };
+            let is_default = name.len() == default_data.len()
+                && name.iter().zip(default_data.iter()).all(|(&a, &b)| {
+                    u8::try_from(a).is_ok_and(|c| u16::from(c.to_ascii_uppercase()) == b)
+                });
+            if !is_default {
+                return Ok(true);
+            }
+            if entry.NextEntryOffset == 0 {
+                return Ok(false);
+            }
+            let next = offset
+                .checked_add(entry.NextEntryOffset as usize)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "stream offset overflow")
+                })?;
+            if next <= offset || next >= total_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid FILE_STREAM_INFO chain",
+                ));
+            }
+            offset = next;
+        }
+    }
+}
+
+/// Inspect whether an already-opened [`File`] (opened with `READ_CONTROL`, included in
+/// `GENERIC_READ`) has an inherited-only DACL: not `SE_DACL_PROTECTED`, non-null DACL, and every
+/// ACE carries `INHERITED_ACE`.
+///
+/// Files with explicit or protected DACLs return `Ok(false)` so callers do not silently widen
+/// permissions by publishing a freshly created staging file with inherited directory permissions.
+///
+/// # Errors
+/// Returns an OS error if the handle's security descriptor cannot be queried.
+pub fn has_inherited_only_dacl(file: &File) -> io::Result<bool> {
+    struct LocalSd(PSECURITY_DESCRIPTOR);
+    impl Drop for LocalSd {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle() as _,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    let _guard = LocalSd(sd);
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    if sd.is_null() || dacl.is_null() {
+        return Ok(false);
+    }
+    let mut control: u16 = 0;
+    let mut revision: u32 = 0;
+    let ok = unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (control & SE_DACL_PROTECTED) != 0 {
+        return Ok(false);
+    }
+    let mut size_info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            std::ptr::addr_of_mut!(size_info).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for index in 0..size_info.AceCount {
+        let mut ace_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let ok = unsafe { GetAce(dacl, index, &mut ace_ptr) };
+        if ok == 0 || ace_ptr.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let header = unsafe { &*ace_ptr.cast::<ACE_HEADER>() };
+        if (u32::from(header.AceFlags) & INHERITED_ACE) == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Inspect physical identity of an already-opened [`File`].
@@ -478,7 +675,7 @@ pub fn rename_open_handle(file: &File, target: &Path, replace: bool) -> io::Resu
 }
 
 /// Mark an already-open temporary file handle for deletion on close via `FileDispositionInfo`.
-fn mark_delete_on_close(file: &File) {
+pub fn mark_delete_on_close(file: &File) {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     let _ = unsafe {
         SetFileInformationByHandle(
@@ -816,5 +1013,51 @@ mod tests {
         assert!(write_atomic(temp.path(), Path::new("linked/escape.txt"), b"x", true).is_err());
         assert!(open_private_file(temp.path(), "linked", false).is_err());
         assert!(!outside.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn named_streams_inherited_dacl_and_pinned_dir_namespace_lock_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let sub = temp.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let plain = sub.join("plain.txt");
+        std::fs::write(&plain, b"data").unwrap();
+        let f = File::open(&plain).unwrap();
+        assert!(!has_named_streams(&f).unwrap());
+        assert!(has_inherited_only_dacl(&f).unwrap());
+        drop(f);
+
+        // Attach a named NTFS alternate data stream and verify detection.
+        let ads_path = format!("{}:secret", plain.to_str().unwrap());
+        std::fs::write(&ads_path, b"hidden stream").unwrap();
+        let f = File::open(&plain).unwrap();
+        assert!(has_named_streams(&f).unwrap());
+        drop(f);
+
+        // Pinning a directory with FILE_LIST_DIRECTORY (0x1) and without FILE_SHARE_DELETE
+        // prevents renaming or deleting it while allowing child file operations inside it.
+        let dir = OpenOptions::new()
+            .access_mode(1) // FILE_LIST_DIRECTORY
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&sub)
+            .unwrap();
+        let moved = temp.path().join("moved");
+        assert!(
+            std::fs::rename(&sub, &moved).is_err(),
+            "pinned directory without FILE_SHARE_DELETE must resist rename"
+        );
+        let target = final_path(&dir).unwrap().join("renamed.txt");
+        let src = OpenOptions::new()
+            .access_mode(GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&plain)
+            .unwrap();
+        rename_open_handle(&src, &target, false).unwrap();
+        drop(src);
+        drop(dir);
+        assert!(!plain.exists());
+        assert_eq!(std::fs::read(sub.join("renamed.txt")).unwrap(), b"data");
     }
 }
