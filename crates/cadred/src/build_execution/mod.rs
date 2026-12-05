@@ -6,15 +6,15 @@ mod engine;
 #[cfg(any(unix, windows))]
 pub(crate) mod funding;
 mod git_actions;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-// Vision execution requires the native Mac capture producer.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+// Vision execution requires the native macOS or Windows capture producer.
 mod judge;
 mod landing_repair;
 mod model;
 mod native;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 mod proof_join;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod proofs;
 mod report;
 pub mod router;

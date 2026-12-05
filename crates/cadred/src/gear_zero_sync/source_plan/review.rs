@@ -189,7 +189,11 @@ fn open(root: &Path, path: &str) -> Result<File> {
     }
     Ok(File::from(dir))
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn open(root: &Path, path: &str) -> Result<File> {
+    cadre_daemon_support::win_fs::open_regular_read(root, Path::new(path)).map_err(project::io)
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 fn open(root: &Path, path: &str) -> Result<File> {
     File::open(project::contained(root, path)?).map_err(project::io)
 }
@@ -582,5 +586,28 @@ mod tests {
             "SYMLINK"
         );
         assert!(!dir.path().join("copy/index.html").exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn junctioned_selected_directory_is_refused_before_reading_outside_bytes() {
+        let (root, _dir, _state, _rules) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+        let linked = root.path().join("linked");
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &linked.to_string_lossy(),
+                &outside.path().to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+        assert!(
+            open(root.path(), "linked/secret.txt").is_err(),
+            "no-follow open must refuse NTFS junctions"
+        );
     }
 }

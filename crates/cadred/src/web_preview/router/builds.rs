@@ -53,15 +53,9 @@ impl Router {
                 .unwrap_or(tool_path);
             let job = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                let root = rustix::fs::open(
+                let root = crate::web_preview::fs_ops::open_dir_nofollow(std::path::Path::new(
                     path.as_str(),
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::DIRECTORY
-                        | rustix::fs::OFlags::NOFOLLOW
-                        | rustix::fs::OFlags::CLOEXEC,
-                    rustix::fs::Mode::empty(),
-                )
-                .map(File::from)
+                ))
                 .map(Arc::new)
                 .map_err(|_| unavailable())?;
                 let plan = build::Plan::inspect(&root, &directory, &entry, &tool_path)?;
@@ -292,7 +286,7 @@ impl Router {
                 #[cfg(test)]
                 runtime.block_on(tests::pause(&router.0.before_build_capture));
                 let confined = crate::web_preview::snapshot::confined_entry_check(build_root).map_err(|_| unavailable())?;
-                let check = |fd: std::os::fd::BorrowedFd<'_>| {
+                let check = |fd: crate::web_preview::fs_ops::EntryRef<'_>| {
                     if exact_checkout.is_some() {
                         // This is the daemon-owned exact checkout, not a live workspace grant.
                         confined(fd)
@@ -303,7 +297,7 @@ impl Router {
                 let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled, &check).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
                 runtime.block_on(router.build_lifecycle(&job))?;
                 if let (Some(checkout),Some(commit))=(&exact_checkout,&job.quote.exact_commit){runtime.block_on(checkout.verify(commit))?;}
-                let requested_root=rustix::fs::getpath(&job.quote.root).map_err(|_|unavailable())?.to_string_lossy().into_owned();
+                let requested_root=crate::web_preview::fs_ops::kernel_path(&job.quote.root).map_err(|_|unavailable())?.to_string_lossy().into_owned();
                 let exact_proof=exact_checkout.as_ref().and_then(|checkout|job.quote.exact_commit.as_ref().map(|commit|crate::web_preview::hidden_playtest::HiddenExactBuild{requested_root:requested_root.clone(),checkout_head:commit.clone(),input_tree:checkout.input_tree.clone(),output_revision:capture.info().revision.clone()}));
                 let mut warning=None;
                 if let Some(hidden)=&router.0.hidden {

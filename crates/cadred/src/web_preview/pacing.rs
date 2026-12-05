@@ -248,7 +248,6 @@ async fn command(
         .args(args)
         .current_dir(project)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("HOME", private)
         .env("TMPDIR", private)
         .env("XDG_DATA_HOME", private.join("data"))
@@ -257,10 +256,34 @@ async fn command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        cmd.env("PATH", "/usr/bin:/bin").process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var_os("SYSTEMROOT")
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let system_drive =
+            std::env::var_os("SystemDrive").unwrap_or_else(|| std::ffi::OsString::from("C:"));
+        let mut path = std::ffi::OsString::from(&system_root);
+        path.push(r"\System32;");
+        path.push(&system_root);
+        cmd.env("SYSTEMROOT", &system_root)
+            .env("WINDIR", &system_root)
+            .env("SystemDrive", system_drive)
+            .env("PATH", path)
+            .env("USERPROFILE", private)
+            .env("TEMP", private)
+            .env("TMP", private)
+            .env("APPDATA", private.join("data"))
+            .env("LOCALAPPDATA", private.join("cache"))
+            .creation_flags(0x0800_0000);
+    }
     // The process-construction crate owns the audited pre-exec hook. These
     // limits bound the managed process; project code still has owner access.
+    #[cfg(target_os = "macos")]
     cadre_process::set_child_resource_limits(
         cmd.as_std_mut(),
         cadre_process::ChildResourceLimits {
@@ -269,11 +292,10 @@ async fn command(
             open_files: 256,
         },
     );
-    let mut child = cmd.spawn().map_err(|_| fail("Godot could not start."))?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let mut child = crate::godot_play::runtime::OwnedChild::new(child)
-        .map_err(|_| fail("Godot process custody failed."))?;
+    let mut child = crate::godot_play::runtime::OwnedChild::spawn(cmd)
+        .map_err(|_| fail("Godot could not start."))?;
+    let stdout = child.take_stdout().unwrap();
+    let stderr = child.take_stderr().unwrap();
     let (status, stdout, _stderr) =
         tokio::try_join!(child.wait(), read_bounded(stdout), read_bounded(stderr))
             .map_err(|_| fail("Godot failed or exceeded its output limit."))?;
@@ -412,5 +434,5 @@ func _finish(capped: bool) -> void:
     get_tree().quit()
 "#;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

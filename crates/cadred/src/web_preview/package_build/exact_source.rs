@@ -1,38 +1,58 @@
 //! Explicit exact-source builds never reuse mutable workspace source/dependency
 //! links. The selected commit is checked out privately, then rechecked after the
 //! quoted build. These are provenance receipts, not a sandbox for project code.
+use super::super::fs_ops;
 use crate::asset_studio::{StudioError, StudioResult};
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, os::unix::fs::MetadataExt, process::Stdio, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{fs::File, io::Read, process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 fn fail(message: impl Into<String>) -> StudioError {
     StudioError::recoverable("BUILD_EXACT_SOURCE", message)
 }
 async fn git(root: &File, args: &[&str], limit: usize) -> StudioResult<Vec<u8>> {
-    let mut command = cadre_process::tokio_command_in_directory("/usr/bin/git", root)
+    #[cfg(windows)]
+    let program = "git";
+    #[cfg(not(windows))]
+    let program = "/usr/bin/git";
+    let mut command = cadre_process::tokio_command_in_directory(program, root)
         .map_err(|e| fail(e.to_string()))?;
     command
         .args(["--no-pager", "--no-optional-locks"])
         .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", "/nonexistent")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(not(windows))]
+    command
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/nonexistent")
         .process_group(0);
-    let mut child = command.spawn().map_err(|e| fail(e.to_string()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| fail("Missing Git output."))?;
+    #[cfg(windows)]
+    {
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        if let Some(sr) = std::env::var_os("SYSTEMROOT") {
+            command.env("SYSTEMROOT", sr);
+        }
+        command.creation_flags(0x0800_0000);
+    }
     let mut child =
-        crate::godot_play::runtime::OwnedChild::new(child).map_err(|e| fail(e.to_string()))?;
+        crate::godot_play::runtime::OwnedChild::spawn(command).map_err(|e| fail(e.to_string()))?;
+    let stdout = child
+        .take_stdout()
+        .ok_or_else(|| fail("Missing Git output."))?;
     let result=tokio::time::timeout(Duration::from_secs(30),async {
         let mut bytes=Vec::new();stdout.take(limit as u64+1).read_to_end(&mut bytes).await.map_err(|e|fail(e.to_string()))?;
         if bytes.len()>limit{return Err(fail("Git source metadata exceeds the exact-build budget."));}
@@ -52,9 +72,18 @@ async fn git(root: &File, args: &[&str], limit: usize) -> StudioResult<Vec<u8>> 
     }
 }
 pub(crate) async fn inspect(root: &File) -> StudioResult<String> {
-    let path = rustix::fs::getpath(root).map_err(|e| fail(e.to_string()))?;
+    let path = fs_ops::kernel_path(root).map_err(|e| fail(e.to_string()))?;
     let top = git(root, &["rev-parse", "--show-toplevel"], 8192).await?;
-    if top.strip_suffix(b"\n") != Some(path.as_bytes()) {
+    let top_text = std::str::from_utf8(&top)
+        .map_err(|_| fail("Invalid repository path."))?
+        .trim_end_matches(['\r', '\n']);
+    let top_canon = std::path::Path::new(top_text).canonicalize().map_err(|_| {
+        fail("Exact builds require the project directory to be the repository root.")
+    })?;
+    let root_canon = path.canonicalize().map_err(|_| {
+        fail("Exact builds require the project directory to be the repository root.")
+    })?;
+    if top_canon != root_canon {
         return Err(fail(
             "Exact builds require the project directory to be the repository root.",
         ));
@@ -121,7 +150,7 @@ impl Checkout {
             .tempdir()
             .map_err(|e| fail(e.to_string()))?;
         let destination = temporary.path().join("source");
-        let path = rustix::fs::getpath(root).map_err(|e| fail(e.to_string()))?;
+        let path = fs_ops::kernel_path(root).map_err(|e| fail(e.to_string()))?;
         git(
             root,
             &[
@@ -132,7 +161,7 @@ impl Checkout {
                 "--no-hardlinks",
                 "--",
                 path.to_str()
-                    .map_err(|_| fail("Invalid repository path."))?,
+                    .ok_or_else(|| fail("Invalid repository path."))?,
                 destination
                     .to_str()
                     .ok_or_else(|| fail("Invalid checkout path."))?,
@@ -140,7 +169,7 @@ impl Checkout {
             65536,
         )
         .await?;
-        let file = File::open(&destination).map_err(|e| fail(e.to_string()))?;
+        let file = fs_ops::open_dir_nofollow(&destination).map_err(|e| fail(e.to_string()))?;
         git(&file, &["checkout", "--quiet", "--detach", commit], 65536).await?;
         if inspect(&file).await? != commit {
             return Err(fail(
@@ -190,47 +219,50 @@ impl Checkout {
             }
         }
         let head = git(&self.root, &["rev-parse", "--verify", "HEAD"], 128).await?;
-        if head.strip_suffix(b"\n") != Some(commit.as_bytes()) {
+        if std::str::from_utf8(&head)
+            .ok()
+            .map(|s| s.trim_end_matches(['\r', '\n']))
+            != Some(commit)
+        {
             return Err(fail("The build changed its checked-out source commit."));
         }
         Ok(())
     }
 }
 fn fingerprint(root: &File, path: &str) -> StudioResult<([u8; 32], u32)> {
-    use rustix::fs::{openat, Mode, OFlags};
-    let mut directory = root.try_clone().map_err(|e| fail(e.to_string()))?;
+    let mut directory = fs_ops::clone_dir(root).map_err(|e| fail(e.to_string()))?;
     let mut parts = path.split('/').peekable();
+    let mut target_file = None;
+    let mut target_meta = None;
     while let Some(part) = parts.next() {
         if part.is_empty() || part == "." || part == ".." {
             return Err(fail("Invalid tracked source component."));
         }
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let fd = openat(
-            &directory,
-            part,
-            if parts.peek().is_some() {
-                flags | OFlags::DIRECTORY
-            } else {
-                flags
-            },
-            Mode::empty(),
-        )
-        .map_err(|e| fail(e.to_string()))?;
-        directory = File::from(fd);
+        if parts.peek().is_some() {
+            directory = fs_ops::open_dir_at(&directory, part).map_err(|e| fail(e.to_string()))?;
+        } else {
+            let (file, meta) =
+                fs_ops::open_entry_at(&directory, part).map_err(|e| fail(e.to_string()))?;
+            target_file = Some(file);
+            target_meta = Some(meta);
+        }
     }
-    let metadata = directory.metadata().map_err(|e| fail(e.to_string()))?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > 128 * 1024 * 1024 {
+    let mut file = target_file.ok_or_else(|| fail("Invalid tracked source path."))?;
+    let meta = target_meta.ok_or_else(|| fail("Invalid tracked source path."))?;
+    if !meta.is_regular || meta.links != 1 || meta.size > 128 * 1024 * 1024 {
         return Err(fail(
             "Tracked inputs must remain bounded regular private files.",
         ));
     }
+    #[cfg(unix)]
+    let mode = file.metadata().map_err(|e| fail(e.to_string()))?.mode() & 0o111;
+    #[cfg(not(unix))]
+    let mode = 0u32;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 65536];
     let mut bytes = 0u64;
     loop {
-        let count = directory
-            .read(&mut buffer)
-            .map_err(|e| fail(e.to_string()))?;
+        let count = file.read(&mut buffer).map_err(|e| fail(e.to_string()))?;
         if count == 0 {
             break;
         }
@@ -240,7 +272,7 @@ fn fingerprint(root: &File, path: &str) -> StudioResult<([u8; 32], u32)> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok((hash.finalize().into(), metadata.mode() & 0o111))
+    Ok((hash.finalize().into(), mode))
 }
 #[cfg(test)]
 mod tests {
@@ -249,7 +281,7 @@ mod tests {
     #[tokio::test]
     async fn exact_checkout_freezes_source_and_refuses_changed_tracked_inputs() {
         let dir = tempfile::tempdir().unwrap();
-        let root = File::open(dir.path()).unwrap();
+        let root = fs_ops::open_dir_nofollow(dir.path()).unwrap();
         git(&root, &["init", "-q"], 65536).await.unwrap();
         git(&root, &["config", "user.name", "Test"], 65536)
             .await
@@ -297,7 +329,7 @@ mod tests {
     #[tokio::test]
     async fn native_fingerprint_rejects_content_hidden_by_git_stat_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let root = File::open(dir.path()).unwrap();
+        let root = crate::web_preview::fs_ops::open_dir_nofollow(dir.path()).unwrap();
         git(&root, &["init", "-q"], 65536).await.unwrap();
         git(&root, &["config", "user.name", "Test"], 65536)
             .await

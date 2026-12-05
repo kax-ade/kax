@@ -1,10 +1,11 @@
 use super::*;
 use crate::web_preview::Capture;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc, Mutex},
 };
@@ -62,7 +63,7 @@ impl Store {
             private_dir(&self.root.join(child))?;
         }
         let file = private_open(&self.root.join("store.lock"), true)?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(err)?;
+        file.lock().map_err(err)?;
         Ok((local, file))
     }
     pub fn hidden_receipts(&self) -> Result<Vec<HiddenReceipt>> {
@@ -142,13 +143,11 @@ impl Store {
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(err)?;
             }
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(destination)
-                .map_err(err)?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            let mut output = opts.open(destination).map_err(err)?;
             let copied =
                 std::io::copy(&mut capture.open(asset).map_err(err)?, &mut output).map_err(err)?;
             if copied != asset.bytes {
@@ -177,13 +176,11 @@ impl Store {
         let _guard = self.lock()?;
         let id = Uuid::new_v4();
         let path = self.root.join("frames").join(format!("{id}.png"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(err)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let mut file = opts.open(&path).map_err(err)?;
         if let Err(error) = file.write_all(bytes) {
             let _ = fs::remove_file(&path);
             return Err(err(error));
@@ -229,8 +226,7 @@ impl Store {
     pub(super) fn custody(&self, id: Uuid) -> Result<File> {
         let _guard = self.lock()?;
         let file = private_open(&self.root.join("custody").join(format!("{id}.lock")), true)?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(err)?;
+        file.try_lock().map_err(err)?;
         Ok(file)
     }
     fn live(&self, id: Uuid) -> Result<bool> {
@@ -239,9 +235,9 @@ impl Store {
             return Ok(false);
         }
         let file = private_open(&path, false)?;
-        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        match file.try_lock() {
             Ok(()) => Ok(false),
-            Err(rustix::io::Errno::WOULDBLOCK) => Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(error) => Err(err(error)),
         }
     }
@@ -392,45 +388,73 @@ pub(super) fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 pub(super) fn private_dir(path: &Path) -> Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(err(e)),
-    }
-    let meta = fs::symlink_metadata(path).map_err(err)?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
+    #[cfg(unix)]
     {
-        return Err("Native state requires a private owner directory.".into());
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(err(e)),
+        }
+        let meta = fs::symlink_metadata(path).map_err(err)?;
+        if !meta.is_dir()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+        {
+            return Err("Native state requires a private owner directory.".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        match fs::DirBuilder::new().create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(err(e)),
+        }
+        let dir = cadre_daemon_support::win_fs::open_dir_handle(path).map_err(err)?;
+        let final_path = cadre_daemon_support::win_fs::final_path(&dir).map_err(err)?;
+        cadre_daemon_support::owner_only::apply_owner_only_acl(&final_path)?;
     }
     Ok(())
 }
 fn private_open_directory(path: &Path) -> Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(path)
-        .map_err(err)
+    crate::web_preview::fs_ops::open_dir_nofollow(path).map_err(err)
 }
 pub(super) fn private_open(path: &Path, create: bool) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(create)
-        .create(create)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(err)?;
-    let meta = file.metadata().map_err(err)?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
+    #[cfg(unix)]
     {
-        return Err("Invalid native private file.".into());
+        let file = OpenOptions::new()
+            .read(true)
+            .write(create)
+            .create(create)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(err)?;
+        let meta = file.metadata().map_err(err)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+        {
+            return Err("Invalid native private file.".into());
+        }
+        Ok(file)
     }
-    Ok(file)
+    #[cfg(windows)]
+    {
+        let parent = path.parent().ok_or("Invalid native private file path.")?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid native private file name.")?;
+        let file =
+            cadre_daemon_support::win_fs::open_private_file(parent, name, create).map_err(err)?;
+        let id = cadre_daemon_support::win_fs::handle_identity(&file).map_err(err)?;
+        if id.is_dir || id.is_reparse_point || id.links != 1 {
+            return Err("Invalid native private file.".into());
+        }
+        Ok(file)
+    }
 }
 fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -480,25 +504,24 @@ impl Quota {
         cadre_process::inherit_custody_files(command, &files).map_err(err)
     }
     pub fn acquire(root: &str) -> Result<Self> {
+        #[cfg(unix)]
         let base = PathBuf::from("/private/tmp").join(format!(
             "cadre-hidden-playtests-{}",
             rustix::process::geteuid().as_raw()
         ));
+        #[cfg(windows)]
+        let base = std::env::temp_dir().join("cadre-hidden-playtests");
         private_dir(&base)?;
         let workspace = private_open(
             &base.join(format!("workspace-{}.lock", hex(root.as_bytes()))),
             true,
         )?;
-        rustix::fs::flock(
-            &workspace,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )
-        .map_err(|_| "Another daemon is checking this workspace.".to_string())?;
+        workspace
+            .try_lock()
+            .map_err(|_| "Another daemon is checking this workspace.".to_string())?;
         for slot in 0..2 {
             let file = private_open(&base.join(format!("slot-{slot}.lock")), true)?;
-            if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-                .is_ok()
-            {
+            if file.try_lock().is_ok() {
                 return Ok(Self {
                     _workspace: workspace,
                     _slot: file,
@@ -525,7 +548,7 @@ mod tests {
         let project = base.join("project");
         fs::create_dir_all(project.join("dist")).unwrap();
         fs::write(project.join("dist/index.html"), "<canvas></canvas>").unwrap();
-        let file = File::open(&project).unwrap();
+        let file = crate::web_preview::fs_ops::open_dir_nofollow(&project).unwrap();
         let capture = Capture::create(
             &file,
             "dist",
@@ -720,6 +743,7 @@ mod tests {
         assert!(receipt.frames.is_empty());
         assert_eq!(fs::read_dir(store.root.join("frames")).unwrap().count(), 0);
     }
+    #[cfg(unix)]
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serializes sync and async Quota tests sharing the per-UID slot directory
     async fn child_keeps_kernel_custody_after_native_admission_drops() {

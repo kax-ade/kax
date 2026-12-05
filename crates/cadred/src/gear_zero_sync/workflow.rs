@@ -201,12 +201,8 @@ pub(super) async fn capture(
         .kill_on_drop(true);
     #[cfg(unix)]
     browser_command.process_group(0);
-    let mut browser = crate::godot_play::runtime::OwnedChild::new(
-        browser_command
-            .spawn()
-            .map_err(|_| fail("SCREENSHOT_CHROME", "请安装 Chrome 后重新上传以补拍截图。"))?,
-    )
-    .map_err(io)?;
+    let mut browser = crate::godot_play::runtime::OwnedChild::spawn(browser_command)
+        .map_err(|_| fail("SCREENSHOT_CHROME", "请安装 Chrome 后重新上传以补拍截图。"))?;
     let port = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
@@ -244,8 +240,7 @@ pub(super) async fn capture(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child =
-        crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?).map_err(io)?;
+    let mut child = crate::godot_play::runtime::OwnedChild::spawn(command).map_err(io)?;
     let status = tokio::time::timeout_at(
         if language_check {
             tokio::time::Instant::now() + Duration::from_secs(110)
@@ -319,8 +314,7 @@ async fn command(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child =
-        crate::godot_play::runtime::OwnedChild::new(cmd.spawn().map_err(io)?).map_err(io)?;
+    let mut child = crate::godot_play::runtime::OwnedChild::spawn(cmd).map_err(io)?;
     let result = tokio::time::timeout(Duration::from_secs(300), child.wait())
         .await
         .map_err(|_| fail("BUILD_TIMEOUT", "构建超时；请检查导出配置或依赖。"))?

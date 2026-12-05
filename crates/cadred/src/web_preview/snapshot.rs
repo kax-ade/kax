@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::fs_ops::{self, EntryRef};
 use crate::touch_controls as touch;
 
 mod source;
@@ -19,10 +18,6 @@ const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 
 /// Provenance for the exact bytes served. This is a content identity, not a
 /// claim that the project's mutable filesystem was captured atomically.
@@ -47,7 +42,7 @@ pub(super) struct Asset {
 /// and every source component are opened relative to pinned directory handles.
 pub struct Capture {
     pub(super) assets: BTreeMap<String, Asset>,
-    pub(super) root: OwnedFd,
+    pub(super) root: File,
     pub(super) info: CaptureInfo,
     source: SourceWatch,
     _directory: tempfile::TempDir,
@@ -66,11 +61,9 @@ impl Capture {
         directory: &str,
         entry: &str,
         cancelled: &AtomicBool,
-        authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
+        authorize: &dyn Fn(EntryRef<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::capture_entries(
-            workspace, directory, entry, cancelled, false, MAX_TOTAL, authorize,
-        )
+        Self::capture_entries(workspace, directory, entry, cancelled, false, authorize)
     }
 
     /// A Godot project uses the same confined, bounded source custody. It is
@@ -87,7 +80,6 @@ impl Capture {
             "project.godot",
             cancelled,
             true,
-            MAX_TOTAL,
             &check,
         )
     }
@@ -98,8 +90,7 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
         project: bool,
-        max_total_bytes: u64,
-        authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
+        authorize: &dyn Fn(EntryRef<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let components = relative(directory, true)?;
@@ -107,26 +98,26 @@ impl Capture {
         if !project && !entry.to_ascii_lowercase().ends_with(".html") {
             return Err(invalid("Choose an HTML entry in the built directory"));
         }
-        if FileType::from_raw_mode(rustix::fs::fstat(workspace)?.st_mode) != FileType::Directory {
+        if !fs_ops::is_directory(workspace)? {
             return Err(invalid(
                 "Authorization must supply an open workspace directory",
             ));
         }
-        let mut source = openat(workspace, ".", DIRECTORY, Mode::empty())?;
-        authorize(source.as_fd())?;
+        let mut source = fs_ops::clone_dir(workspace)?;
+        authorize(fs_ops::entry_ref(&source))?;
         for component in components {
-            source = openat(&source, component, DIRECTORY, Mode::empty())?;
-            authorize(source.as_fd())?;
+            source = fs_ops::open_dir_at(&source, component)?;
+            authorize(fs_ops::entry_ref(&source))?;
         }
         let temporary = tempfile::Builder::new()
             .prefix("cadre-web-preview-")
             .tempdir()?;
-        let root = openat(CWD, temporary.path(), DIRECTORY, Mode::empty())?;
+        let root = fs_ops::open_dir_nofollow(temporary.path())?;
         let mut builder = Builder {
             root: &root,
             assets: BTreeMap::new(),
             bytes: 0,
-            max_total_bytes,
+            max_total_bytes: MAX_TOTAL,
             entries: 0,
             sources: BTreeMap::new(),
             cancelled,
@@ -142,7 +133,7 @@ impl Capture {
             builder.apply_touch_controls(entry)?;
         }
         builder.bytes = builder.assets.values().map(|asset| asset.bytes).sum();
-        if builder.bytes > max_total_bytes {
+        if builder.bytes > MAX_TOTAL {
             return Err(invalid("Preview capture exceeds its byte limit"));
         }
         let mut hash = Sha256::new();
@@ -184,14 +175,9 @@ impl Capture {
         let directory = tempfile::Builder::new()
             .prefix("cadre-web-frozen-")
             .tempdir()?;
-        let root = openat(CWD, directory.path(), DIRECTORY, Mode::empty())?;
+        let root = fs_ops::open_dir_nofollow(directory.path())?;
         for asset in self.assets.values() {
-            let mut output = File::from(openat(
-                &root,
-                &asset.slot,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )?);
+            let mut output = fs_ops::create_file_excl_at(&root, &asset.slot)?;
             if io::copy(&mut self.open(asset)?, &mut output)? != asset.bytes {
                 return Err(invalid("Frozen capture changed"));
             }
@@ -255,23 +241,18 @@ impl Capture {
     pub(super) fn open(&self, asset: &Asset) -> io::Result<File> {
         // Independent opens, not dup/try_clone: concurrent ranges must not share
         // a seek cursor. Slots are generated integers in a private directory.
-        Ok(openat(
-            &self.root,
-            &asset.slot,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?
-        .into())
+        fs_ops::open_file_read_at(&self.root, &asset.slot)
     }
 }
 
 /// Retained daemon-owned sources have no live grant, but must stay within their pinned root.
+#[cfg(unix)]
 pub(super) fn confined_entry_check(
     root: &File,
-) -> io::Result<impl for<'fd> Fn(BorrowedFd<'fd>) -> io::Result<()> + '_> {
+) -> io::Result<impl for<'fd> Fn(EntryRef<'fd>) -> io::Result<()> + '_> {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
     let path = rustix::fs::getpath(root)?;
-    Ok(move |entry: BorrowedFd<'_>| {
+    Ok(move |entry: EntryRef<'_>| {
         let entry_path = rustix::fs::getpath(entry)?;
         if rustix::fs::getpath(root)? != path
             || !Path::new(OsStr::from_bytes(entry_path.as_bytes()))
@@ -286,15 +267,34 @@ pub(super) fn confined_entry_check(
     })
 }
 
+/// Retained daemon-owned sources have no live grant, but must stay within their pinned root.
+#[cfg(windows)]
+pub(super) fn confined_entry_check(
+    root: &File,
+) -> io::Result<impl for<'fd> Fn(EntryRef<'fd>) -> io::Result<()> + '_> {
+    let path = cadre_daemon_support::win_fs::final_path(root)?;
+    Ok(move |entry: EntryRef<'_>| {
+        let entry_path = cadre_daemon_support::win_fs::final_path(entry)?;
+        if cadre_daemon_support::win_fs::final_path(root)? != path || !entry_path.starts_with(&path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "preview entry left its pinned source",
+            ));
+        }
+        Ok(())
+    })
+}
+
 struct Builder<'a> {
-    root: &'a OwnedFd,
+    root: &'a File,
     assets: BTreeMap<String, Asset>,
     bytes: u64,
     max_total_bytes: u64,
     entries: usize,
-    sources: BTreeMap<String, source::Stamp>,
+    sources: BTreeMap<String, fs_ops::Stamp>,
     cancelled: &'a AtomicBool,
-    authorize: &'a dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
+    authorize: &'a dyn Fn(EntryRef<'_>) -> io::Result<()>,
 }
 
 impl Builder<'_> {
@@ -347,42 +347,30 @@ impl Builder<'_> {
         if asset.bytes > maximum {
             return Err(invalid("A touch controls asset exceeds its size limit"));
         }
-        let mut input: File = openat(
-            self.root,
-            &asset.slot,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?
-        .into();
+        let mut input = fs_ops::open_file_read_at(self.root, &asset.slot)?;
         let mut bytes = Vec::with_capacity(asset.bytes as usize);
         input.read_to_end(&mut bytes)?;
         Ok(Some(bytes))
     }
 
-    fn visit(&mut self, directory: &OwnedFd, prefix: &str, depth: usize) -> io::Result<()> {
+    fn visit(&mut self, directory: &File, prefix: &str, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("The built directory is too deeply nested"));
         }
         self.sources
-            .insert(prefix.into(), source::stamp(&rustix::fs::fstat(directory)?));
-        let mut entries = Dir::read_from(directory)?;
+            .insert(prefix.into(), fs_ops::file_stamp(directory)?);
         let mut names = BTreeSet::new();
-        while let Some(entry) = entries.read() {
+        fs_ops::for_each_dir_entry(directory, |name| {
             check_cancelled(self.cancelled)?;
-            let entry = entry?;
             self.entries += 1;
             if self.entries > MAX_ENTRIES {
                 return Err(invalid("Too many directory entries"));
             }
-            let name = entry
-                .file_name()
-                .to_str()
-                .map_err(|_| invalid("Asset names must be UTF-8"))?;
             if name.starts_with('.') {
-                continue;
+                return Ok(std::ops::ControlFlow::Continue(()));
             }
-            relative(name, false)?;
-            if matches!(name, "node_modules" | "target" | "vendor") {
+            relative(&name, false)?;
+            if matches!(name.as_str(), "node_modules" | "target" | "vendor") {
                 return Err(invalid(
                     "Choose a built output directory without dependency trees",
                 ));
@@ -395,82 +383,61 @@ impl Builder<'_> {
             if path.len() > 4096 {
                 return Err(invalid("Asset path is too long"));
             }
-            // Keep the directory entry's original identity and link count: unlinking its public
-            // hard link after open can make the outside inode look singly linked to fstat.
-            let observed = statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            // NONBLOCK prevents a swapped FIFO from hanging before fstat. The
-            // no-follow open is authoritative, not readdir's advisory d_type.
-            let fd = openat(
-                directory,
-                name,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                Mode::empty(),
-            )?;
-            let stat = rustix::fs::fstat(&fd)?;
-            validate_opened_asset(&observed, &stat)?;
-            (self.authorize)(fd.as_fd())?;
-            match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory => self.visit(&fd, &format!("{path}/"), depth + 1)?,
-                FileType::RegularFile => {
-                    self.sources.insert(path.clone(), source::stamp(&stat));
-                    if stat.st_size < 0 || stat.st_size as u64 > MAX_FILE {
-                        return Err(invalid("A preview asset exceeds 128 MiB"));
-                    }
-                    if self.assets.len() >= MAX_FILES {
-                        return Err(invalid("Too many preview assets"));
-                    }
-                    let slot = self.assets.len().to_string();
-                    let mut output: File = openat(
-                        self.root,
-                        &slot,
-                        OFlags::WRONLY
-                            | OFlags::CREATE
-                            | OFlags::EXCL
-                            | OFlags::NOFOLLOW
-                            | OFlags::CLOEXEC,
-                        Mode::RUSR | Mode::WUSR,
-                    )?
-                    .into();
-                    let mut input: File = fd.into();
-                    let mut hash = Sha256::new();
-                    let mut bytes = 0;
-                    // Keep recursive directory traversal's stack bounded even
-                    // on the blocking pool's default stack at MAX_DEPTH.
-                    let mut buffer = vec![0u8; 64 * 1024];
-                    loop {
-                        check_cancelled(self.cancelled)?;
-                        let count = input.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        bytes += count as u64;
-                        self.bytes += count as u64;
-                        if bytes > MAX_FILE || self.bytes > self.max_total_bytes {
-                            return Err(invalid("Preview capture exceeds its byte limit"));
-                        }
-                        hash.update(&buffer[..count]);
-                        output.write_all(&buffer[..count])?;
-                    }
-                    self.assets.insert(
-                        path,
-                        Asset {
-                            slot,
-                            bytes,
-                            digest: hash
-                                .finalize()
-                                .iter()
-                                .map(|byte| format!("{byte:02x}"))
-                                .collect(),
-                        },
-                    );
+            let (mut file, meta) = fs_ops::open_entry_at(directory, &name)?;
+            (self.authorize)(fs_ops::entry_ref(&file))?;
+            if meta.is_dir {
+                self.visit(&file, &format!("{path}/"), depth + 1)?;
+            } else if meta.is_regular {
+                if meta.links != 1 {
+                    return Err(invalid("Hard-linked assets are not supported"));
                 }
-                _ => {
-                    return Err(invalid(
-                        "Only regular files and directories can be previewed",
-                    ))
+                self.sources.insert(path.clone(), meta.stamp);
+                if meta.size > MAX_FILE {
+                    return Err(invalid("A preview asset exceeds 128 MiB"));
                 }
+                if self.assets.len() >= MAX_FILES {
+                    return Err(invalid("Too many preview assets"));
+                }
+                let slot = self.assets.len().to_string();
+                let mut output = fs_ops::create_file_excl_at(self.root, &slot)?;
+                let mut hash = Sha256::new();
+                let mut bytes = 0;
+                // Keep recursive directory traversal's stack bounded even
+                // on the blocking pool's default stack at MAX_DEPTH.
+                let mut buffer = vec![0u8; 64 * 1024];
+                loop {
+                    check_cancelled(self.cancelled)?;
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    bytes += count as u64;
+                    self.bytes += count as u64;
+                    if bytes > MAX_FILE || self.bytes > self.max_total_bytes {
+                        return Err(invalid("Preview capture exceeds its byte limit"));
+                    }
+                    hash.update(&buffer[..count]);
+                    output.write_all(&buffer[..count])?;
+                }
+                self.assets.insert(
+                    path,
+                    Asset {
+                        slot,
+                        bytes,
+                        digest: hash
+                            .finalize()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect(),
+                    },
+                );
+            } else {
+                return Err(invalid(
+                    "Only regular files and directories can be previewed",
+                ));
             }
-        }
+            Ok(std::ops::ControlFlow::Continue(()))
+        })?;
         Ok(())
     }
 }
@@ -482,32 +449,21 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn write_new_asset(root: &OwnedFd, slot: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut output: File = openat(
-        root,
-        slot,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?
-    .into();
+fn write_new_asset(root: &File, slot: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut output = fs_ops::create_file_excl_at(root, slot)?;
     output.write_all(bytes)
 }
 
-fn replace_asset(root: &OwnedFd, asset: &mut Asset, bytes: &[u8]) -> io::Result<()> {
-    let mut output: File = openat(
-        root,
-        &asset.slot,
-        OFlags::WRONLY | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?
-    .into();
-    output.write_all(bytes)?;
+fn replace_asset(root: &File, asset: &mut Asset, bytes: &[u8]) -> io::Result<()> {
+    fs_ops::replace_file_at(root, &asset.slot, bytes)?;
     asset.bytes = bytes.len() as u64;
     asset.digest = digest(bytes);
     Ok(())
 }
 
-fn validate_opened_asset(observed: &Stat, opened: &Stat) -> io::Result<()> {
+#[cfg(all(test, unix))]
+fn validate_opened_asset(observed: &rustix::fs::Stat, opened: &rustix::fs::Stat) -> io::Result<()> {
+    use rustix::fs::FileType;
     if observed.st_dev != opened.st_dev || observed.st_ino != opened.st_ino {
         return Err(invalid(
             "An asset changed while its directory entry was opened",
@@ -556,5 +512,57 @@ fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+
+    #[test]
+    fn capture_rejects_ntfs_junction_and_source_watch_detects_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "<h1>game</h1>").unwrap();
+
+        let root_file = fs_ops::open_dir_nofollow(dir.path()).unwrap();
+        let capture = Capture::create(
+            &root_file,
+            "dist",
+            "index.html",
+            &AtomicBool::new(false),
+            &|_| Ok(()),
+        )
+        .unwrap();
+        assert!(!capture.source.changed(&AtomicBool::new(false)).unwrap());
+
+        // Mutating the captured file marks SourceWatch stale while frozen capture stays intact.
+        std::fs::write(dist.join("index.html"), "<h1>updated game</h1>").unwrap();
+        assert!(capture.source.changed(&AtomicBool::new(false)).unwrap());
+
+        // Adding an NTFS directory junction inside dist must be refused by Capture::create.
+        let junction = dist.join("linked");
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &outside.path().to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+        let err = Capture::create(
+            &root_file,
+            "dist",
+            "index.html",
+            &AtomicBool::new(false),
+            &|_| Ok(()),
+        );
+        assert!(err.is_err(), "Capture::create must refuse NTFS junctions");
+    }
+}

@@ -25,14 +25,15 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileDispositionInfo, FileIdType, FileRenameInfo, FileStreamInfo,
+    CreateFileW, FileBasicInfo, FileDispositionInfo, FileIdType, FileRenameInfo, FileStreamInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    GetFinalPathNameByHandleW, MoveFileExW, OpenFileById, SetFileInformationByHandle,
+    GetFinalPathNameByHandleW, MoveFileExW, OpenFileById, ReplaceFileW, SetFileInformationByHandle,
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
-    FILE_TYPE_DISK, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS, OPEN_EXISTING,
+    FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_STREAM_INFO, FILE_TYPE_DISK, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    OPEN_ALWAYS, OPEN_EXISTING, REPLACEFILE_IGNORE_MERGE_ERRORS,
 };
 
 const RESERVED_DOS_NAMES: &[&str] = &[
@@ -446,6 +447,69 @@ pub fn final_path(file: &File) -> io::Result<PathBuf> {
     final_path_from_raw(file.as_raw_handle())
 }
 
+/// Open a non-reparse directory as a [`File`] handle (suitable for pinning with `final_path`
+/// and `handle_identity`).
+///
+/// # Errors
+/// Returns an I/O error if `path` is missing, a reparse point, or not a directory.
+pub fn open_dir_handle(path: &Path) -> io::Result<File> {
+    let (owned, _, _) = open_dir_nofollow(path)?;
+    Ok(File::from(owned))
+}
+
+/// Open a regular disk file or directory without following a symlink or junction.
+///
+/// # Errors
+/// Returns an I/O error if `path` cannot be opened, is a reparse point, or is not a disk file/directory.
+pub fn open_entry_nofollow(path: &Path) -> io::Result<(File, PhysicalIdentity)> {
+    let wide = wide_null(path)?;
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_handle(handle as _) };
+    let id = handle_identity(&file)?;
+    if id.is_reparse_point {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "reparse points and symbolic links are not allowed",
+        ));
+    }
+    if !id.is_dir {
+        ensure_disk_file_handle(file.as_raw_handle())?;
+    }
+    Ok((file, id))
+}
+
+/// Create a brand-new regular file directly inside a verified directory handle without following
+/// reparse points.
+///
+/// # Errors
+/// Returns an I/O error if `name` is invalid, already exists, or escapes `parent`.
+pub fn create_file_excl(parent: &File, name: &str) -> io::Result<File> {
+    validate_component(OsStr::new(name))?;
+    let parent_final = final_path(parent)?;
+    let target = parent_final.join(name);
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&target)?;
+    let child_final = final_path(&file)?;
+    ensure_contained(&child_final, &parent_final)?;
+    Ok(file)
+}
+
 fn relative_parts(relative: &Path) -> io::Result<Vec<&str>> {
     let mut out = Vec::new();
     for component in relative.components() {
@@ -830,6 +894,65 @@ pub fn move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+/// Return `(last_write_time, change_time)` in 100ns NTFS ticks via
+/// `GetFileInformationByHandleEx(FileBasicInfo)`, providing true metadata/content change time
+/// (`ChangeTime`, equivalent to POSIX `st_ctime`).
+///
+/// # Errors
+/// Returns an I/O error if `GetFileInformationByHandleEx` fails.
+pub fn file_basic_timestamps(file: &File) -> io::Result<(i64, i64)> {
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileBasicInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.LastWriteTime, info.ChangeTime))
+}
+
+/// Atomically replace an existing file `target` with `replacement` via `ReplaceFileW`,
+/// preserving the destination's DACL, attributes, creation time, and object ID.
+///
+/// # Errors
+/// Returns an I/O error if either path is invalid or `ReplaceFileW` fails.
+pub fn replace_file_preserving_metadata(target: &Path, replacement: &Path) -> io::Result<()> {
+    let dst = wide_null(target)?;
+    let src = wide_null(replacement)?;
+    let ok = unsafe {
+        ReplaceFileW(
+            dst.as_ptr(),
+            src.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Open a regular file at `relative` under `root` without following reparse points and verify
+/// the opened handle's kernel path remains inside `root`.
+///
+/// # Errors
+/// Returns an I/O error if any component is invalid, a reparse point, not a regular disk file,
+/// or escapes `root`.
+pub fn open_regular_read(root: &Path, relative: &Path) -> io::Result<File> {
+    let verified = ensure_safe_parent(root, relative, false)?;
+    let (file, _) = open_regular_nofollow(&verified.target_path())?;
+    verified.verify_child(file.as_raw_handle())?;
+    Ok(file)
 }
 
 /// Read a bounded regular file under `root` without traversing reparse points.

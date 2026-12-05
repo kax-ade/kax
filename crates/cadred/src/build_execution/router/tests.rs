@@ -1829,12 +1829,18 @@ async fn deadline_before_first_dispatch_charges_reserved_preparation_before_clos
     assert!(run.sessions.is_empty() && h.script.starts.lock().unwrap().is_empty());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[tokio::test]
 async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_scoped_and_single_use(
 ) {
     use crate::web_preview::hidden_playtest::Store as Captures;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    let exact_dir = if cfg!(windows) {
+        r"C:\private\exact-build\dist"
+    } else {
+        "/private/exact-build/dist"
+    };
     let mut h = Harness::new();
     let captures = Captures::new(&h.router.0.authority);
     let providers = Arc::new(crate::providers::ProvidersStore::new(
@@ -1868,7 +1874,7 @@ async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_sc
         .as_millis() as u64;
     let mut receipt_data = json!({"id":receipt,"scope":{"projectRoot":root,"ownerId":"owner","machineId":"machine","sessionId":null},
         "source":{"artifactId":Uuid::new_v4(),"originRoot":root,"exactBuild":{"requestedRoot":root,"checkoutHead":record.origin_head,"inputTree":git(&h.root,&["rev-parse","HEAD^{tree}"]),"outputRevision":"b".repeat(64)},
-            "revision":"b".repeat(64),"gitCommit":record.origin_head,"observedHead":record.origin_head,"directory":"/private/exact-build/dist","entry":"index.html","files":1,"bytes":1},
+            "revision":"b".repeat(64),"gitCommit":record.origin_head,"observedHead":record.origin_head,"directory":exact_dir,"entry":"index.html","files":1,"bytes":1},
         "state":"completed","startedAt":now,"finishedAt":now,"frames":[{"id":frame,"sha256":super::super::judge::sha(&png),"bytes":png.len(),"width":844,"height":390,"capturedAt":now,"actionIndex":0}],"latestFrame":frame,"actions":[],"observations":[],"report":null,"error":null});
     let receipt_path = h
         .router
@@ -1882,6 +1888,7 @@ async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_sc
         .join(format!("hidden-playtests/frames/{frame}.png"));
     let write = |path: &std::path::Path, bytes: &[u8]| {
         std::fs::write(path, bytes).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     };
     write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());
@@ -1957,10 +1964,7 @@ async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_sc
         settled.judgments[0].actual_model.as_deref(),
         Some("actual-model")
     );
-    assert_eq!(
-        settled.judgments[0].build.source_directory,
-        "/private/exact-build/dist"
-    );
+    assert_eq!(settled.judgments[0].build.source_directory, exact_dir);
     settled.validate().unwrap();
     receipt_data["scope"]["ownerId"] = json!("another-owner");
     write(&receipt_path, &serde_json::to_vec(&receipt_data).unwrap());

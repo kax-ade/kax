@@ -44,7 +44,7 @@ const METHODS: &[&str] = &[
 ];
 #[cfg(test)]
 type ClockBoundary = (Phase, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 type JudgeBoundary = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[derive(Clone)]
 pub struct Router(pub(super) Arc<Inner>);
@@ -60,13 +60,13 @@ pub(super) struct Inner {
     pub admissions: tokio::sync::RwLock<()>,
     pub funding_dispatch: Mutex<()>,
     pub actors: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub proofs: Option<super::proofs::Proofs>,
     #[cfg(test)]
     pub clock_boundary: Mutex<Option<ClockBoundary>>,
     #[cfg(test)]
     pub landing_clock: Mutex<Option<std::time::Duration>>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub judge_boundary: Mutex<Option<JudgeBoundary>>,
 }
 pub(super) struct Services {
@@ -93,13 +93,13 @@ impl Router {
             admissions: tokio::sync::RwLock::new(()),
             funding_dispatch: Mutex::new(()),
             actors: Mutex::new(HashMap::new()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             proofs: None,
             #[cfg(test)]
             clock_boundary: Mutex::new(None),
             #[cfg(test)]
             landing_clock: Mutex::new(None),
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(target_os = "macos", windows)))]
             judge_boundary: Mutex::new(None),
         }))
     }
@@ -355,14 +355,14 @@ impl Router {
             return serde_json::to_value(record).map_err(|e| failure(&err(e)));
         }
         if call.method.starts_with("proof.") || call.method.starts_with("judge.") {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             return self
                 .proof_action(&services, record, call, &params, ctx, generation)
                 .await
                 .map_err(|e| failure(&e));
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             return Err(failure(
-                "Native capture and vision judging require the local Mac daemon.",
+                "Native capture and vision judging require the local macOS or Windows daemon.",
             ));
         }
         let revision = params["revision"]
@@ -405,7 +405,7 @@ impl crate::plugins::ServicePlugin for Router {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
         if !enabled {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if let Some(proofs) = &self.0.proofs {
                 proofs.stop();
             }

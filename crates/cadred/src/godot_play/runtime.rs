@@ -21,13 +21,18 @@ const LOG_CHUNK_BYTES: usize = 4096;
 /// Only this owner can reap the process-group leader. On macOS, observe exit
 /// without reaping it, kill the remaining group, and only then release the PID.
 /// A saved numeric PID used after `Child::wait` would be eligible for reuse.
+/// On Windows, bind the child and its descendants to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// Job Object so cancellation, timeout, exit, or drop terminates the entire process tree.
 pub(crate) struct OwnedChild {
     child: Child,
     #[cfg(target_os = "macos")]
     group: Option<rustix::process::Pid>,
+    #[cfg(windows)]
+    job: Option<cadre_daemon_support::win_job::JobObject>,
 }
 
 impl OwnedChild {
+    #[cfg(not(windows))]
     pub(crate) fn new(child: Child) -> io::Result<Self> {
         #[cfg(target_os = "macos")]
         let group = child
@@ -41,6 +46,46 @@ impl OwnedChild {
             #[cfg(target_os = "macos")]
             group: Some(group),
         })
+    }
+
+    /// Spawn `command` under process-tree custody. On Windows, starts the child
+    /// suspended (`CREATE_NO_WINDOW | CREATE_SUSPENDED`), assigns it to a fresh
+    /// Job Object, and resumes its threads so no descendant can escape before assignment.
+    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let job = cadre_daemon_support::win_job::JobObject::new()?;
+            command.creation_flags(cadre_daemon_support::win_job::SUSPENDED_NO_WINDOW_FLAGS);
+            let mut child = command.spawn()?;
+            let raw = child
+                .raw_handle()
+                .ok_or_else(|| io::Error::other("Child has no Windows process handle"))?;
+            let pid = child
+                .id()
+                .ok_or_else(|| io::Error::other("Child has no Windows PID"))?;
+            if let Err(err) = job.assign_and_resume(raw, pid) {
+                let _ = child.start_kill();
+                return Err(err);
+            }
+            Ok(Self {
+                child,
+                job: Some(job),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Self::new(command.spawn()?)
+        }
+    }
+
+    pub(crate) fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        self.child.stdin.take()
+    }
+    pub(crate) fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+    pub(crate) fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.child.stderr.take()
     }
     pub(crate) fn id(&self) -> Option<u32> {
         self.child.id()
@@ -71,13 +116,20 @@ impl OwnedChild {
                 }
             }
         }
-        self.child.wait().await
+        let status = self.child.wait().await?;
+        #[cfg(windows)]
+        self.kill_group();
+        Ok(status)
     }
 
     pub(crate) fn kill_group(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(group) = self.group.take() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            let _ = job.terminate(1);
         }
     }
 }
@@ -493,14 +545,14 @@ impl Run {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
-        if let Some(stdout) = child.stdout.take() {
+        let mut child = OwnedChild::spawn(command).map_err(|e| e.to_string())?;
+        if let Some(stdout) = child.take_stdout() {
             drain(stdout, Arc::clone(self), "stdout");
         }
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(stderr) = child.take_stderr() {
             drain(stderr, Arc::clone(self), "stderr");
         }
-        OwnedChild::new(child).map_err(|error| error.to_string())
+        Ok(child)
     }
 }
 /// Accept the first connection to `listener` whose client end is held by the Godot process `godot`
@@ -1017,5 +1069,47 @@ mod tests {
             .logs
             .iter()
             .all(|entry| entry["text"].as_str().unwrap().len() <= 4096));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn owned_child_win_job_terminates_grandchild_process_tree() {
+        let mut command = cadre_process::tokio_command("powershell");
+        command
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$p = Start-Process -FilePath ping -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Start-Sleep -Seconds 30",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = OwnedChild::spawn(command).unwrap();
+        let stdout = child.take_stdout().unwrap();
+        let mut reader = tokio::io::BufReader::new(stdout);
+        let mut line = String::new();
+        tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
+            .await
+            .unwrap();
+        let grandchild_pid: u32 = line.trim().parse().expect("grandchild PID printed");
+        let active = child.job.as_ref().unwrap().active_pids().unwrap();
+        assert!(
+            active.contains(&grandchild_pid),
+            "grandchild PID {grandchild_pid} should be tracked inside OwnedChild's Job Object: {active:?}"
+        );
+        child.kill_group();
+        let _ = child.wait().await;
+        // Verify grandchild is terminated by checking tasklist/Get-Process.
+        let check = cadre_process::command("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("if (Get-Process -Id {grandchild_pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"),
+            ])
+            .status()
+            .unwrap();
+        assert!(
+            check.success(),
+            "grandchild PID {grandchild_pid} must be terminated when OwnedChild::kill_group runs"
+        );
     }
 }
