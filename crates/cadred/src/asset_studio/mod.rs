@@ -6,7 +6,6 @@ use serde::Serialize;
 
 mod activity;
 pub mod authz;
-pub(crate) mod native_files;
 pub mod router;
 pub mod supervisor;
 
