@@ -1,8 +1,19 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import html from "../../../../crates/cadred/src/web_preview/phone.html?raw";
 
-const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
+const phoneHtmlPath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../../plugins/web-preview-native/src/web_preview/phone.html",
+);
+const hasPlugins = existsSync(phoneHtmlPath);
+if (!hasPlugins && process.env.CADRE_REQUIRE_PLUGINS === "1") {
+  throw new Error(`Missing required plugin fixture: ${phoneHtmlPath}`);
+}
+const html = hasPlugins ? readFileSync(phoneHtmlPath, "utf8") : "";
+const script = hasPlugins ? html.match(/<script>([\s\S]*?)<\/script>/)![1] : "";
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 type Sample = { sequence: number; frames: number; slowFrames: number; maxFrameMs: number; closed: boolean; errors: string[] };
 const cleanups: (() => void)[] = [];
@@ -56,7 +67,7 @@ function wrapper() {
   };
 }
 
-describe("shipped phone browser wrapper", () => {
+describe.skipIf(!hasPlugins)("shipped phone browser wrapper", () => {
   it("excludes a hidden interval even when no animation callback runs in the background", () => {
     const page = wrapper();
     page.frame(1000);

@@ -333,22 +333,15 @@ async fn native_asset_plugins_answer_through_the_daemon() {
     use serde_json::json;
 
     let state = tempfile::tempdir().expect("state dir");
-    let plugins = [
-        (
-            "cadre.tripo",
-            "cadre-plugin-bridge.tripo.auth.start",
-            "OWNER_UI_REQUIRED",
-        ),
-        (
-            "cadre.gear-zero-assets",
-            "cadre-plugin-bridge.gearZero.message.status",
-            if cfg!(any(target_os = "macos", windows)) {
-                "SESSION_REQUIRED"
-            } else {
-                "OWNER_UI_REQUIRED"
-            },
-        ),
-    ];
+    let plugins = [(
+        "cadre.gear-zero-assets",
+        "cadre-plugin-bridge.gearZero.message.status",
+        if cfg!(any(target_os = "macos", windows)) {
+            "SESSION_REQUIRED"
+        } else {
+            "OWNER_UI_REQUIRED"
+        },
+    )];
     for (id, _, _) in plugins {
         let package = paths::plugin_package_dir(state.path(), id, "1.0.0");
         std::fs::create_dir_all(&package).unwrap();

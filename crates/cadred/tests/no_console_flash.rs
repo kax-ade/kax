@@ -29,14 +29,6 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
-        "cadred/src/blender_editors.rs",
-        "the only process spawn is LaunchServices open in a #[cfg(target_os = \"macos\")] function; other hosts cannot spawn a Windows console",
-    ),
-    (
-        "cadred/src/move_films/mod.rs",
-        "Native move capture explicitly refuses non-macOS hosts before creating a job or process; its owned process groups run only on a Mac",
-    ),
-    (
         "cadred/src/gear_zero_assets.rs",
         "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
     ),
@@ -77,15 +69,6 @@ const ALLOWED: &[(&str, &str)] = &[
          #[cfg(not(windows))]",
     ),
     (
-        "cadred/src/scene_assets.rs",
-        "Scene extraction refuses non-macOS hosts before starting the script-free Godot worker",
-    ),
-    (
-        "cadred/src/godot_play/projects.rs",
-        "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before probing an engine \
-         on non-macOS hosts; this cannot spawn a Windows console",
-    ),
-    (
         "cadre-daemon-support/src/loopback_peer.rs",
         "the only spawns are `bash` in its #[cfg(test)] live tests, which are \
          #[cfg(any(target_os = \"linux\", target_os = \"macos\"))]; the shipped code spawns nothing",
@@ -94,27 +77,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "cadre-process/src/lib.rs",
         "the constructor every other spawn goes through (#1526); hiding the console is each \
          caller's decision, and this scan holds each caller to it",
-    ),
-    (
-        "cadred/src/godot_play/runtime.rs",
-        "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before creating a run \
-         on non-macOS hosts; these owned process groups only run on macOS",
-    ),
-    (
-        "cadred/src/web_preview/hidden_playtest/runner.rs",
-        "the web_preview module is #[cfg(target_os = \"macos\")]; it never compiles or spawns on Windows",
-    ),
-    (
-        "cadred/src/web_preview/hidden_playtest/store.rs",
-        "the web_preview module is #[cfg(target_os = \"macos\")], and the only spawn is /bin/cat in #[cfg(test)]",
-    ),
-    (
-        "cadred/src/web_preview/values_file.rs",
-        "the web_preview module is #[cfg(target_os = \"macos\")], and the only spawn is mkfifo in #[cfg(test)]",
-    ),
-    (
-        "cadred/src/web_preview/pacing.rs",
-        "the web_preview module is #[cfg(target_os = \"macos\")]; it never compiles or spawns on Windows",
     ),
     (
         "cadred/src/build_execution/checks.rs",
