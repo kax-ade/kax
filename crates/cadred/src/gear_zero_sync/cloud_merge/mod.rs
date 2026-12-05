@@ -33,9 +33,13 @@ impl Basis {
             source_paths: state.source_paths.clone(),
         }
     }
-    fn restore(&self, state: &mut State) {
+    fn restore(&self, state: &mut State, observed_cloud_head: Option<&str>) {
         state.head = self.head.clone();
-        state.cloud_head = self.head.clone();
+        if let Some(cloud_head) = observed_cloud_head {
+            state.cloud_head = Some(cloud_head.to_owned());
+        } else if state.cloud_head.is_none() {
+            state.cloud_head = self.head.clone();
+        }
         state.base_snapshot = self.base_snapshot.clone();
         state.build = self.build.clone();
         state.source_paths = self.source_paths.clone();
@@ -214,10 +218,16 @@ pub(super) fn pending(dir: &Path, state: &State) -> bool {
     let Some(summary) = &state.cloud_merge else {
         return false;
     };
-    load::<Record>(&record_path(&dir.join(&summary.operation_id))).is_ok_and(|record| {
-        matches!(record.review.phase.as_str(), "applying" | "undoing")
-            || record.review.phase != summary.phase
-    })
+    let path = record_path(&dir.join(&summary.operation_id));
+    match load::<Record>(&path) {
+        Ok(record) => {
+            matches!(record.review.phase.as_str(), "applying" | "undoing")
+                || record.review.phase != summary.phase
+        }
+        // Fail closed when the merge record is present on disk (or a partial journal exists)
+        // so recovery never falls back to the non-merge local snapshot during an interrupted Undo.
+        Err(_) => path.exists() || dir.join(&summary.operation_id).join("apply.json").exists(),
+    }
 }
 
 pub(super) fn recover(root: &Path, dir: &Path, state: &mut State) -> Result<bool> {
@@ -230,7 +240,12 @@ pub(super) fn recover(root: &Path, dir: &Path, state: &mut State) -> Result<bool
     let op = dir.join(&summary.operation_id);
     let mut record: Record = match load(&record_path(&op)) {
         Ok(record) => record,
-        Err(_) => return Ok(false),
+        Err(_) => {
+            return Err(fail(
+                "STATE_READ",
+                "The cloud merge record could not be read. Retained snapshots are preserved; no files were overwritten.",
+            ));
+        }
     };
     if !matches!(
         record.review.phase.as_str(),
@@ -269,8 +284,8 @@ pub(super) fn recover(root: &Path, dir: &Path, state: &mut State) -> Result<bool
             .after
             .as_ref()
             .ok_or_else(|| fail("STATE_READ", "Missing merge completion record."))?
-            .restore(state),
-        "review" | "undone" => record.before.restore(state),
+            .restore(state, Some(&record.review.head)),
+        "review" | "undone" => record.before.restore(state, Some(&record.review.head)),
         _ => unreachable!(),
     }
     persist(&op, &record)?;
@@ -741,9 +756,13 @@ impl Router {
             return Err(error);
         }
         if undo {
-            record.before.restore(state);
+            record.before.restore(state, Some(&record.review.head));
         } else {
-            record.after.as_ref().unwrap().restore(state);
+            record
+                .after
+                .as_ref()
+                .unwrap()
+                .restore(state, Some(&record.review.head));
         }
         record.review.phase = if undo { "undone" } else { "applied" }.into();
         persist(&op, &record)?;

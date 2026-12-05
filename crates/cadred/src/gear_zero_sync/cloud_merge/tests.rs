@@ -640,3 +640,50 @@ async fn conflict_choices_use_the_selected_snapshot_spelling_without_leaving_a_s
         );
     }
 }
+
+#[tokio::test]
+async fn unreadable_merge_record_fails_closed_without_falling_back_to_local_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _cloud, root, dir, mut state) = fixture(temp.path());
+    router
+        .prepare_cloud_merge(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    let params = approval(&state);
+    router
+        .finish_cloud_merge(&root, &dir, &mut state, &params, false)
+        .await
+        .unwrap();
+    let op = operation_dir(&dir, &state).unwrap();
+    let applied_bytes = std::fs::read(root.join("game.js")).unwrap();
+    std::fs::write(op.join("apply.json"), b"{\"kind\":\"interrupted\"}").unwrap();
+    std::fs::write(record_path(&op), b"{corrupt-json").unwrap();
+    assert!(pending(&dir, &state));
+    let err = recover(&root, &dir, &mut state).unwrap_err();
+    assert_eq!(err.code, "STATE_READ");
+    assert_eq!(std::fs::read(root.join("game.js")).unwrap(), applied_bytes);
+    assert!(op.join("apply.json").exists());
+}
+
+#[tokio::test]
+async fn undo_preserves_observed_cloud_head_distinct_from_restored_local_base() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _cloud, root, dir, mut state) = fixture(temp.path());
+    router
+        .prepare_cloud_merge(&root, &dir, &mut state, false)
+        .await
+        .unwrap();
+    let params = approval(&state);
+    router
+        .finish_cloud_merge(&root, &dir, &mut state, &params, false)
+        .await
+        .unwrap();
+    assert_eq!(state.head.as_deref(), Some(HEAD));
+    assert_eq!(state.cloud_head.as_deref(), Some(HEAD));
+    router
+        .finish_cloud_merge(&root, &dir, &mut state, &params, true)
+        .await
+        .unwrap();
+    assert_eq!(state.head.as_deref(), Some(BASE));
+    assert_eq!(state.cloud_head.as_deref(), Some(HEAD));
+}
