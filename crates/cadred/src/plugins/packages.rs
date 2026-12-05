@@ -295,6 +295,24 @@ impl LoadedPackage {
         }
     }
 
+    /// The native service contribution's `(package_dir, entry)` when the package declares a
+    /// `runtime: "native"` service.
+    #[must_use]
+    pub fn native_service_entry(&self) -> Option<(PathBuf, String)> {
+        self.manifest
+            .contributions
+            .iter()
+            .find_map(|contribution| match contribution {
+                PluginContribution::PluginContributionService(service)
+                    if service.runtime == Some(PluginServiceRuntime::Native) =>
+                {
+                    let entry = service.entry.clone()?;
+                    Some((self.dir.clone(), entry))
+                }
+                _ => None,
+            })
+    }
+
     /// The service contribution's script, when the package has one that names an entry.
     ///
     /// A `daemon` service may name an entry too (its compiled-in router supervises a Node child),
@@ -579,7 +597,11 @@ fn check_package_with(
                 }
                 if matches!(service.runtime, None | Some(PluginServiceRuntime::Node)) {
                     let place = format!("contributions[{index}] ({})", service.id);
-                    if service.entry.is_none() {
+                    if !service
+                        .entry
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("service/"))
+                    {
                         return Err(PackageRefusal::malformed(format!(
                             "{place}: a node service must name its entry under service/"
                         )));
@@ -589,8 +611,38 @@ fn check_package_with(
                             "{place}: a node service must list the methods the router may admit"
                         )));
                     }
-                }
-                if let Some(entry) = service.entry.as_deref() {
+                    if let Some(entry) = service.entry.as_deref() {
+                        named.push(entry);
+                    }
+                } else if service.runtime == Some(PluginServiceRuntime::Native) {
+                    let place = format!("contributions[{index}] ({})", service.id);
+                    let Some(entry) = service.entry.as_deref().filter(|e| e.starts_with("bin/"))
+                    else {
+                        return Err(PackageRefusal::malformed(format!(
+                            "{place}: a native service must name its executable under bin/"
+                        )));
+                    };
+                    if service.methods.is_none() {
+                        return Err(PackageRefusal::malformed(format!(
+                            "{place}: a native service must list the methods the router may admit"
+                        )));
+                    }
+                    if verify_native_bins {
+                        cadre_plugin_host::NativeExecutablePin::resolve_in_package(dir, entry)
+                            .map_err(|err| {
+                                let reason = match err {
+                                    cadre_plugin_host::PinError::Missing(_) => {
+                                        PluginUnreadableReason::MissingFile
+                                    }
+                                    _ => PluginUnreadableReason::MalformedManifest,
+                                };
+                                PackageRefusal::new(reason, format!("{place}: {err}"))
+                            })?;
+                    } else {
+                        cadre_plugin_host::normalize_native_entry(entry)
+                            .map_err(|err| PackageRefusal::malformed(format!("{place}: {err}")))?;
+                    }
+                } else if let Some(entry) = service.entry.as_deref() {
                     named.push(entry);
                 }
                 check_agent_tools(index, service)?;
@@ -634,8 +686,11 @@ fn check_agent_tools(
     let Some(tools) = &service.tools else {
         return Ok(());
     };
-    let declared = matches!(service.runtime, None | Some(PluginServiceRuntime::Node))
-        .then(|| service.methods.clone().unwrap_or_default());
+    let declared = matches!(
+        service.runtime,
+        None | Some(PluginServiceRuntime::Node | PluginServiceRuntime::Native)
+    )
+    .then(|| service.methods.clone().unwrap_or_default());
     let mut seen = std::collections::BTreeSet::new();
     for tool in tools {
         let place = format!("contributions[{index}] ({}) tool {}", service.id, tool.name);

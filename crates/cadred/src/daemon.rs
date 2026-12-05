@@ -827,6 +827,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         },
         Arc::clone(&node_runtime),
     );
+    let native_services = plugins_shared.attach_native_services(|| {
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        )
+    });
     // Said once at boot, because the symptom of a package that did not load is a plugin that is
     // simply absent -- from the Store, and from every `plugin.call` answer ("This machine has no
     // plugin") -- and a developer in a checkout without built `dist/` needs to be told why rather
@@ -838,8 +844,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         } else {
             node_services.join(", ")
         };
+        let attached_native = if native_services.is_empty() {
+            "none".to_string()
+        } else {
+            native_services.join(", ")
+        };
         eprintln!(
-            "[cadre] plugins: node services attached: {attached}; {} package(s) did not load",
+            "[cadre] plugins: node services attached: {attached}; native services attached: {attached_native}; {} package(s) did not load",
             broken.len()
         );
         for entry in &broken {

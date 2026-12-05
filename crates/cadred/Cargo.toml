@@ -63,6 +63,9 @@ httparse = "1.10.1"
 percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
+# Microkernel plugin host: spatiotemporal ServiceGraph, PluginScope LIFO teardown, ServiceBus,
+# and native Plugin IPC v2 worker supervision.
+cadre-plugin-host = { path = "../cadre-plugin-host" }
 cadre-adapter = { path = "../cadre-adapter" }
 # The supervised native provider workers (`cadre-provider-{claude,codex,gemini}` and any configured
 # third-party worker). `cadre-acp`, `cadre-provider-codex`, and `cadre-provider-claude` live in
