@@ -165,6 +165,7 @@ struct Inner {
     enabled: AtomicBool,
     generation: AtomicU64,
     live: Mutex<Option<LiveWorker>>,
+    live_handle: std::sync::Mutex<Option<NativePluginWorker>>,
 }
 
 /// Generic router driving one `runtime: "native"` plugin package over `cadre-plugin-host`.
@@ -216,6 +217,7 @@ impl Router {
                 enabled: AtomicBool::new(true),
                 generation: AtomicU64::new(1),
                 live: Mutex::new(None),
+                live_handle: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -343,6 +345,15 @@ impl Router {
                     .register_hook(&scope, hook.clone(), Arc::new(worker.clone()));
             }
         }
+        if let Ok(mut h) = self.inner.live_handle.lock() {
+            *h = Some(worker.clone());
+        }
+        let clear_handle = Arc::clone(&self.inner);
+        scope.on_dispose(move || {
+            if let Ok(mut h) = clear_handle.live_handle.lock() {
+                *h = None;
+            }
+        });
         *guard = Some(LiveWorker { scope, worker });
         Ok(())
     }
@@ -405,6 +416,8 @@ impl Router {
         let caller = CallerContext {
             session_id: call.context.session_id.clone(),
             connection_id: Some(ctx.connection_id().to_owned()),
+            instance_id: call.instance_id.clone(),
+            contribution_id: Some(call.contribution_id.clone()),
             role,
             is_relay,
             settings,
@@ -426,7 +439,15 @@ impl Router {
                 chunk_sink: None,
             })
             .await
-            .map_err(|err| StudioError::new(err.code, err.message))?;
+            .map_err(|err| {
+                if let Some(reason) = err.code.strip_prefix("DENIED:") {
+                    StudioError::denied(reason, &err.message)
+                } else if err.retryable {
+                    StudioError::recoverable(err.code, err.message)
+                } else {
+                    StudioError::new(err.code, err.message)
+                }
+            })?;
         Ok(res.value)
     }
 
@@ -448,6 +469,30 @@ impl Router {
 }
 
 impl super::ServicePlugin for Router {
+    fn has_active_work(&self) -> bool {
+        if !self.inner.enabled.load(Ordering::Acquire) {
+            return false;
+        }
+        self.inner
+            .live_handle
+            .lock()
+            .ok()
+            .and_then(|h| h.as_ref().map(NativePluginWorker::has_active_work))
+            .unwrap_or(false)
+    }
+
+    fn on_disconnect(&self, connection_id: &str) {
+        if let Ok(guard) = self.inner.live_handle.lock() {
+            if let Some(worker) = guard.as_ref() {
+                worker.deliver_event(
+                    "connection.closed",
+                    "cadre.kernel",
+                    &serde_json::json!({ "connectionId": connection_id }),
+                );
+            }
+        }
+    }
+
     fn generation(&self) -> u64 {
         Self::generation(self)
     }

@@ -7,7 +7,7 @@
 //! with `caller_plugin = Some(plugin_id)`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,6 +93,8 @@ struct WorkerInner {
     call_timeout: Duration,
     tx: mpsc::UnboundedSender<V2Frame>,
     next_id: AtomicU64,
+    active_work: AtomicBool,
+    shutting_down: AtomicBool,
     pending_calls: Mutex<HashMap<u64, PendingCall>>,
     pending_hooks: Mutex<HashMap<u64, oneshot::Sender<HookDecision>>>,
     child: Mutex<Option<Child>>,
@@ -218,6 +220,8 @@ impl NativePluginWorker {
             call_timeout: config.call_timeout,
             tx: tx.clone(),
             next_id: AtomicU64::new(1),
+            active_work: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             pending_calls: Mutex::new(HashMap::new()),
             pending_hooks: Mutex::new(HashMap::new()),
             child: Mutex::new(Some(child)),
@@ -269,6 +273,13 @@ impl NativePluginWorker {
                         }
                     }
                     V2Message::EventPublish { topic, payload } => {
+                        if topic == "cadre.activity"
+                            && !reader_inner.shutting_down.load(Ordering::SeqCst)
+                        {
+                            if let Some(active) = payload.get("active").and_then(Value::as_bool) {
+                                reader_inner.active_work.store(active, Ordering::SeqCst);
+                            }
+                        }
                         reader_bus.publish_event(&topic, &reader_inner.plugin_id, &payload);
                     }
                     V2Message::HostCall {
@@ -334,6 +345,8 @@ impl NativePluginWorker {
                 }
             }
             // Fail all in-flight calls if stdout closes unexpectedly.
+            reader_inner.shutting_down.store(true, Ordering::SeqCst);
+            reader_inner.active_work.store(false, Ordering::SeqCst);
             let mut calls = reader_inner.pending_calls.lock().await;
             for (_, pending) in calls.drain() {
                 let _ = pending.reply.send(Err(BusError::unavailable(format!(
@@ -350,6 +363,8 @@ impl NativePluginWorker {
         // Tie worker lifecycle to `scope` so `scope.dispose()` terminates the child cleanly.
         let shutdown_inner = Arc::clone(&inner);
         scope.on_dispose(move || {
+            shutdown_inner.shutting_down.store(true, Ordering::SeqCst);
+            shutdown_inner.active_work.store(false, Ordering::SeqCst);
             let _ = shutdown_inner.tx.send(V2Frame::new(V2Message::Shutdown));
             if let Ok(mut guard) = shutdown_inner.child.try_lock() {
                 if let Some(mut child) = guard.take() {
@@ -385,6 +400,13 @@ impl NativePluginWorker {
         &self.inner.hooks
     }
 
+    /// Whether the worker has advertised active supervised background work via `cadre.activity`.
+    #[must_use]
+    pub fn has_active_work(&self) -> bool {
+        !self.inner.shutting_down.load(Ordering::SeqCst)
+            && self.inner.active_work.load(Ordering::SeqCst)
+    }
+
     /// Deliver a subscribed event onto the worker's stdin.
     pub fn deliver_event(&self, topic: &str, source_plugin: &str, payload: &Value) {
         let _ = self.inner.tx.send(V2Frame::new(V2Message::EventDeliver {
@@ -404,6 +426,8 @@ impl NativePluginWorker {
 
     /// Gracefully shut down the worker process.
     pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.active_work.store(false, Ordering::SeqCst);
         let _ = self.inner.tx.send(V2Frame::new(V2Message::Shutdown));
         if let Some(mut child) = self.inner.child.lock().await.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;

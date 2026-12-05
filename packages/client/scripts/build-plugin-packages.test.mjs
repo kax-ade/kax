@@ -283,3 +283,42 @@ test("game design runtime boards run through the generated standalone service pa
   const length = result.stdout.readUInt32BE(0);
   assert.equal(JSON.parse(result.stdout.subarray(8, 8 + length)).ok.value.gameId, "packaged");
 });
+
+test("nativeBinaryEntries collects native binaries from both service and agentProvider contributions", () => {
+  assert.deepEqual(
+    pluginPackages.nativeBinaryEntries({
+      id: "cadre.claude",
+      contributions: [
+        {
+          kind: "agentProvider",
+          id: "cadre.claude.provider",
+          provider: {
+            drivers: [
+              { id: "claude", kind: "session", runtime: "native", entry: "bin/cadre-provider-claude" },
+              { id: "claude-pty", kind: "session" },
+            ],
+          },
+        },
+        { kind: "service", runtime: "native", entry: "bin/cadre-plugin-helper" },
+        { kind: "service", runtime: "node", entry: "service/service.mjs" },
+      ],
+    }),
+    ["bin/cadre-provider-claude", "bin/cadre-plugin-helper"],
+  );
+  for (const badEntry of ["bin/../evil", "bin/foo:bar", "other/bin", ""]) {
+    assert.throws(
+      () =>
+        pluginPackages.nativeBinaryEntries({
+          id: "cadre.bad",
+          contributions: [
+            {
+              kind: "agentProvider",
+              id: "cadre.bad.provider",
+              provider: { drivers: [{ id: "bad", kind: "session", runtime: "native", entry: badEntry }] },
+            },
+          ],
+        }),
+      /cadre\.bad/,
+    );
+  }
+});

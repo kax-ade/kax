@@ -1525,6 +1525,31 @@ pub fn resolve_provider_worker_executable(
                     }
                 }
             }
+            // In a debug checkout where provider plugins live in the `plugins/` Cargo workspace,
+            // look in `<repo>/plugins/<vendor>/dist/bin/` and `<repo>/plugins/target/{debug,release}/`.
+            #[cfg(debug_assertions)]
+            {
+                let vendor_dir = cadre_protocol::binding::vendor_wire_name(vendor);
+                for ancestor in exe_dir.ancestors().take(6) {
+                    let plugins_dir = ancestor.join("plugins");
+                    if !plugins_dir.join("Cargo.toml").is_file() {
+                        continue;
+                    }
+                    for candidate in [
+                        plugins_dir
+                            .join(vendor_dir)
+                            .join("dist")
+                            .join("bin")
+                            .join(&bin_name),
+                        plugins_dir.join("target").join("debug").join(&bin_name),
+                        plugins_dir.join("target").join("release").join(&bin_name),
+                    ] {
+                        if candidate.is_file() {
+                            return Ok(candidate);
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -39,7 +39,25 @@ fn target_debug_dir() -> PathBuf {
 }
 
 fn provider_binary_path(stem: &str) -> PathBuf {
-    target_debug_dir().join(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
+    let file_name = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    let debug_dir = target_debug_dir();
+    let direct = debug_dir.join(&file_name);
+    if direct.is_file() {
+        return direct;
+    }
+    for ancestor in debug_dir.ancestors().take(6) {
+        let plugins_dir = ancestor.join("plugins");
+        if !plugins_dir.join("Cargo.toml").is_file() {
+            continue;
+        }
+        for profile in ["debug", "release"] {
+            let candidate = plugins_dir.join("target").join(profile).join(&file_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    direct
 }
 
 fn temp_dir(label: &str) -> PathBuf {
