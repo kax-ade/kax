@@ -1189,9 +1189,18 @@ impl SessionManager {
         // *lazily* (Codex mints it only once the thread starts), and `record_live_pty` needs the
         // terminal handle. Neither is reachable from state, and both are needed after the guard.
         let agent = Arc::clone(&started.session);
-        let opened = self.inner.with_state(|state| {
+        let (opened, summary, persist_kept) = self.inner.with_state(|state| {
+            let mut persist_kept = false;
             if let Some(native_id) = &native_id {
                 state.claimed_native_ids.insert(native_id.clone());
+                // Antigravity ACP writes no client marker or `history.jsonl` entry, so remember
+                // CADRE-managed Gemini native ids as `kept` to keep them visible across restarts.
+                if p.vendor == Vendor::Gemini {
+                    persist_kept = state.session_meta.set_kept(native_id, &started_at);
+                    if persist_kept {
+                        state.reconcile_kept_descendants();
+                    }
+                }
             }
             let mut summary = spawned_summary(
                 session_id,
@@ -1297,9 +1306,11 @@ impl SessionManager {
             );
             let published = summary.clone();
             state.register(session_id, summary, started, p.binding_id.clone(), None);
-            (conversation_id, published)
+            (conversation_id, published, persist_kept)
         });
-        let (opened, summary) = opened;
+        if persist_kept {
+            self.persist_session_meta(session_id).await;
+        }
         // Outside the guard, because it awaits — the rule this crate is built on. The binding row is
         // metadata: a store that fails must not take the live session down with it, so the failure
         // goes into the session's own stream and the agent keeps running.
@@ -1493,6 +1504,7 @@ impl SessionManager {
             // which is why the metadata was loaded at boot rather than read from the database here.
             state.apply_session_meta(&mut summary);
             state.summaries.insert(session_id.to_string(), summary);
+            state.reconcile_kept_descendants();
             if let Some(binding_id) = binding_id {
                 state
                     .session_bindings
@@ -4517,7 +4529,11 @@ impl SessionManager {
             // "hidden" (#977). Before the resume, like the claim above: what matters is that a person
             // chose it, not whether the resume then took.
             let now = state.now();
-            state.session_meta.set_kept(session_id, &now)
+            let changed = state.session_meta.set_kept(session_id, &now);
+            if changed {
+                state.reconcile_kept_descendants();
+            }
+            changed
         });
         if kept {
             self.persist_session_meta(session_id).await;

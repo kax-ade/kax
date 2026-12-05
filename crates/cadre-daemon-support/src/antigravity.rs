@@ -110,6 +110,44 @@ pub fn read_conversation_summaries(db_path: &Path) -> Option<HashMap<String, Ant
     Some(out)
 }
 
+/// Test helper for seeding a `conversation_summaries.db` using the real schema without requiring
+/// downstream test suites to depend directly on `rusqlite`.
+#[doc(hidden)]
+pub fn seed_conversation_summaries_for_test(
+    db_path: &Path,
+    rows: &[AntigravitySummary],
+) -> Result<(), String> {
+    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "CREATE TABLE conversation_summaries (
+             conversation_id TEXT PRIMARY KEY,
+             title TEXT NOT NULL DEFAULT '',
+             workspace_uris TEXT NOT NULL DEFAULT '',
+             parent_conversation_id TEXT NOT NULL DEFAULT '',
+             agent_name TEXT NOT NULL DEFAULT '',
+             nesting_depth INTEGER NOT NULL DEFAULT 0
+         );",
+    )
+    .map_err(|e| e.to_string())?;
+    for row in rows {
+        conn.execute(
+            "INSERT INTO conversation_summaries \
+             (conversation_id, title, workspace_uris, parent_conversation_id, agent_name, nesting_depth) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (
+                row.conversation_id.as_str(),
+                row.title.as_str(),
+                row.workspace_uris.as_str(),
+                row.parent_conversation_id.as_str(),
+                row.agent_name.as_str(),
+                row.nesting_depth,
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -147,6 +147,24 @@ describe("automated sessions in the list", () => {
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
     expect(screen.getByText("Taken over run")).toBeDefined();
   });
+
+  it("hides headless Gemini sessions while keeping interactive and restarted kept ones visible", () => {
+    const store = seeded();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [
+        session("g-cli", "Interactive Antigravity CLI", { vendor: "gemini", spawnSource: "gemini-cli" }),
+        session("g-ide", "Interactive Antigravity IDE", { vendor: "gemini", spawnSource: "gemini-desktop" }),
+        session("g-headless", "Agent agy -p run", { vendor: "gemini", spawnSource: "gemini-headless", automated: true }),
+        session("g-kept", "CADRE Gemini after restart", { vendor: "gemini", spawnSource: "gemini-headless", automated: false, tracked: false }),
+      ],
+    });
+    renderWith(store, <ChatList onOpenSession={vi.fn()} />);
+    expect(screen.getByText("Interactive Antigravity CLI")).toBeDefined();
+    expect(screen.getByText("Interactive Antigravity IDE")).toBeDefined();
+    expect(screen.getByText("CADRE Gemini after restart")).toBeDefined();
+    expect(screen.queryByText("Agent agy -p run")).toBeNull();
+  });
 });
 
 describe("the saved preference", () => {

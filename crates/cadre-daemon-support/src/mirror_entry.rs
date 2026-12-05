@@ -118,7 +118,11 @@ pub struct MirrorEntryRecord {
 ///
 /// **3** (2026-09-26, #977): `codex exec` / `mcp` rollouts, refused until now, are adopted and
 /// classified as automated, and every located row gains a spawn source it was cached without.
-pub const LOCATE_RULES: u32 = 4;
+///
+/// **5** (2026-12-05): Antigravity (`gemini-tail`) transcripts are classified into interactive
+/// (`gemini-cli`, `gemini-desktop`) vs agent-generated/headless (`gemini-headless`), so cached
+/// Gemini rows with `spawn_source = NULL` must be located again once.
+pub const LOCATE_RULES: u32 = 5;
 
 impl MirrorEntryRecord {
     /// Whether this row still describes the file on disk **under the rules this build applies**.
