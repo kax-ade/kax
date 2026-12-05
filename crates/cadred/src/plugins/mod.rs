@@ -1673,15 +1673,16 @@ impl PluginsShared {
         authorizer: impl Fn() -> crate::asset_studio::StudioAuthorizer,
     ) -> Vec<String> {
         let mut attached = Vec::new();
-        for (id, package) in self.store().roster().packages {
-            if self.service(&id).is_some() {
+        let roster = self.roster_cached();
+        for (id, package) in &roster.packages {
+            if self.service(id).is_some() {
                 continue;
             }
-            let Some(router) = self.native_router(&package, &authorizer) else {
+            let Some(router) = self.native_router(package, &authorizer) else {
                 continue;
             };
             self.set_service(id.clone(), router);
-            attached.push(id);
+            attached.push(id.clone());
         }
         attached
     }

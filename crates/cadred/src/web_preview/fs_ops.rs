@@ -130,7 +130,7 @@ mod imp {
         let mut entries = Dir::read_from(dir)?;
         while let Some(entry) = entries.read() {
             let entry = entry?;
-            let name = entry.file_name().to_str().ok_or_else(|| {
+            let name = entry.file_name().to_str().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidInput, "Asset names must be UTF-8")
             })?;
             if name == "." || name == ".." {

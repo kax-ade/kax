@@ -198,7 +198,7 @@ pub(crate) struct Harness {
     wire: Arc<Wire>,
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>) {
     let h = Harness::new();
     h.script.keep_workers.store(true, Ordering::SeqCst);
@@ -236,7 +236,7 @@ pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>)
     (h, record.id, workers)
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(any(target_os = "macos", windows))]
 impl Harness {
     pub(crate) async fn stop_funding(&self, id: Uuid) {
         self.answer("run.stop", json!({"id":id,"revision":0}))

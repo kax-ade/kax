@@ -63,7 +63,9 @@ impl Capture {
         cancelled: &AtomicBool,
         authorize: &dyn Fn(EntryRef<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, entry, cancelled, false, authorize)
+        Self::capture_entries(
+            workspace, directory, entry, cancelled, false, MAX_TOTAL, authorize,
+        )
     }
 
     /// A Godot project uses the same confined, bounded source custody. It is
@@ -80,6 +82,7 @@ impl Capture {
             "project.godot",
             cancelled,
             true,
+            MAX_TOTAL,
             &check,
         )
     }
@@ -90,6 +93,7 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
         project: bool,
+        max_total_bytes: u64,
         authorize: &dyn Fn(EntryRef<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
@@ -117,7 +121,7 @@ impl Capture {
             root: &root,
             assets: BTreeMap::new(),
             bytes: 0,
-            max_total_bytes: MAX_TOTAL,
+            max_total_bytes,
             entries: 0,
             sources: BTreeMap::new(),
             cancelled,

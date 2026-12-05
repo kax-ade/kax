@@ -269,7 +269,9 @@ test("game design runtime boards run through the generated standalone service pa
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = new URL("../../../plugins/game-design/", import.meta.url);
   const pkg = JSON.parse(readFileSync(new URL("package.json", source)));
-  for (const name of pkg.files.filter(name => name.endsWith(".mjs"))) cpSync(new URL(name, source), join(dir, name));
+  for (const name of pkg.files.filter(name => name.endsWith(".mjs") || name.replace(/\/+$/, "") === "motions")) {
+    cpSync(new URL(name, source), join(dir, name), { recursive: true });
+  }
   writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
   const manifest = { id: "cadre.game-design", contributions: [{ kind: "service", runtime: "node", entry: "service/service.mjs" }] };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
