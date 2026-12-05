@@ -129,7 +129,10 @@ struct Inner {
     input_manager: Option<cadre_daemon::SessionManager>,
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
-    tripo: Option<crate::tripo::Router>,
+    tripo_bus: Option<(
+        cadre_plugin_host::ServiceBus,
+        Arc<dyn Fn() -> bool + Send + Sync>,
+    )>,
     #[cfg(any(unix, windows))]
     builds: Option<crate::build_execution::router::Router>,
 }
@@ -147,7 +150,7 @@ impl Router {
             input_manager: None,
             input_reviews: Mutex::new(HashMap::new()),
             auto_reviews: Mutex::new(HashMap::new()),
-            tripo: None,
+            tripo_bus: None,
             #[cfg(any(unix, windows))]
             builds: None,
             authorizer,
@@ -183,10 +186,14 @@ impl Router {
         }));
         self
     }
-    pub(crate) fn with_tripo(mut self, tripo: crate::tripo::Router) -> Self {
+    pub(crate) fn with_tripo_bus(
+        mut self,
+        bus: cadre_plugin_host::ServiceBus,
+        tripo_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
         Arc::get_mut(&mut self.0)
-            .expect("attach Tripo gate before sharing assets")
-            .tripo = Some(tripo);
+            .expect("attach Tripo bus before sharing assets")
+            .tripo_bus = Some((bus, tripo_enabled));
         self
     }
     #[cfg(any(unix, windows))]

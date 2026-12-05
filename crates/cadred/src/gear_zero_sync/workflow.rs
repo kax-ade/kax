@@ -201,7 +201,7 @@ pub(super) async fn capture(
         .kill_on_drop(true);
     #[cfg(unix)]
     browser_command.process_group(0);
-    let mut browser = crate::godot_play::runtime::OwnedChild::spawn(browser_command)
+    let mut browser = crate::owned_child::OwnedChild::spawn(browser_command)
         .map_err(|_| fail("SCREENSHOT_CHROME", "请安装 Chrome 后重新上传以补拍截图。"))?;
     let port = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -240,7 +240,7 @@ pub(super) async fn capture(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = crate::godot_play::runtime::OwnedChild::spawn(command).map_err(io)?;
+    let mut child = crate::owned_child::OwnedChild::spawn(command).map_err(io)?;
     let status = tokio::time::timeout_at(
         if language_check {
             tokio::time::Instant::now() + Duration::from_secs(110)
@@ -314,7 +314,7 @@ async fn command(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = crate::godot_play::runtime::OwnedChild::spawn(cmd).map_err(io)?;
+    let mut child = crate::owned_child::OwnedChild::spawn(cmd).map_err(io)?;
     let result = tokio::time::timeout(Duration::from_secs(300), child.wait())
         .await
         .map_err(|_| fail("BUILD_TIMEOUT", "构建超时；请检查导出配置或依赖。"))?
@@ -379,9 +379,9 @@ fn imported_theme_can_reload(root: &Path) -> bool {
     let mut reader = std::io::BufReader::new(file);
     let mut line = String::new();
     let exists = |resource: &str| {
-        resource.strip_prefix("res://").is_some_and(|path| {
-            crate::godot_play::projects::contained(root, path).is_ok_and(|path| path.is_file())
-        })
+        resource
+            .strip_prefix("res://")
+            .is_some_and(|path| contained_godot_path(root, path).is_ok_and(|path| path.is_file()))
     };
     let mut missing_import = false;
     let mut custom_theme = false;
@@ -609,7 +609,7 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
                     "请创建名称为 Web 的 Godot Web 导出预设。",
                 ));
             }
-            let (engine, version) = crate::godot_play::projects::engine(godot).await?;
+            let (engine, version) = resolve_godot_engine(godot).await?;
             state.log.push(format!(
                 "Godot {version}；云端兼容基线为 4.7.1，请使用匹配的 Web templates。"
             ));
@@ -2107,4 +2107,62 @@ impl Router {
         phase(dir, state, "applying", "上传成功，保存本地共同版本")?;
         writeback_upload(root, dir, op, state, text(&result, "head")?)
     }
+}
+
+fn contained_godot_path(root: &Path, relative: &str) -> crate::asset_studio::StudioResult<PathBuf> {
+    let rel = Path::new(relative);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(fail("INVALID_PATH", "Path must stay inside the workspace."));
+    }
+    let root_canon = root.canonicalize().map_err(io)?;
+    let full = root.join(rel).canonicalize().map_err(io)?;
+    if !full.starts_with(&root_canon) {
+        return Err(fail("INVALID_PATH", "Path escapes the workspace."));
+    }
+    Ok(full)
+}
+
+async fn resolve_godot_engine(
+    configured: Option<&str>,
+) -> crate::asset_studio::StudioResult<(PathBuf, String)> {
+    let paths = match configured.filter(|p| !p.trim().is_empty()) {
+        Some(path) => vec![PathBuf::from(path)],
+        None => crate::godot_discovery::system_search_paths(),
+    };
+    for mut path in paths {
+        if path.extension().is_some_and(|ext| ext == "app") {
+            path = path.join("Contents/MacOS/Godot");
+        }
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        let mut cmd = cadre_process::tokio_command(&path);
+        cmd.args(["--headless", "--version"]).kill_on_drop(true);
+        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let major = version
+                .split('.')
+                .next()
+                .and_then(|s| s.parse::<u32>().ok());
+            if output.status.success() && major == Some(4) {
+                return Ok((path, version));
+            }
+        }
+    }
+    Err(fail(
+        "GODOT_NOT_FOUND",
+        "Install Godot 4 or set its path in plugin settings.",
+    ))
 }

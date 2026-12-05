@@ -64,9 +64,6 @@ use cadre_transport::tls::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 
-#[path = "http_stream.rs"]
-mod stream;
-
 /// How long a request may make **no progress at all** before it is abandoned.
 ///
 /// # Why an idle window and not a total deadline

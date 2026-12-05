@@ -1833,7 +1833,7 @@ async fn deadline_before_first_dispatch_charges_reserved_preparation_before_clos
 #[tokio::test]
 async fn native_capture_quote_admission_exact_images_and_completed_ledger_are_scoped_and_single_use(
 ) {
-    use crate::web_preview::hidden_playtest::Store as Captures;
+    use super::super::proofs::HiddenReceiptStore as Captures;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let exact_dir = if cfg!(windows) {

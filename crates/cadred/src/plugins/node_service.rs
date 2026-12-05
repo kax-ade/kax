@@ -135,13 +135,6 @@ impl ServiceSpec {
     /// name in `dispatch` regardless, and a read is the narrower thing to have asked for first.
     #[must_use]
     pub fn access_of(&self, method: &str) -> FsAccess {
-        if let Some(write) = crate::move_films::Manager::writes(&self.plugin_id, method) {
-            return if write {
-                FsAccess::Write
-            } else {
-                FsAccess::Read
-            };
-        }
         match self.method(method) {
             Some(MethodSpec { write: true, .. }) => FsAccess::Write,
             _ => FsAccess::Read,
@@ -172,7 +165,6 @@ struct Inner {
     authorizer: StudioAuthorizer,
     supervisor: Arc<Supervisor>,
     state_dir: PathBuf,
-    move_films: crate::move_films::Manager,
     sweeper: std::sync::OnceLock<()>,
     /// The installed-Godot search; a parameter so a test can name what is installed.
     godot: Box<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -244,7 +236,6 @@ impl Router {
         let state_dir = state_dir.into();
         Self {
             inner: Arc::new(Inner {
-                move_films: crate::move_films::Manager::new(state_dir.clone()),
                 spec,
                 authorizer,
                 supervisor,
@@ -294,13 +285,11 @@ impl Router {
 
     /// The plugin was turned off: stop the child now, and refuse the call in flight. Files stay.
     pub fn disable(&self) {
-        self.inner.move_films.cancel_all();
         self.inner.supervisor.disable();
     }
 
     pub fn set_enabled(&self, enabled: bool) {
         if enabled {
-            self.inner.move_films.enable();
             self.inner.supervisor.enable()
         } else {
             self.disable()
@@ -421,31 +410,6 @@ impl Router {
             ));
         };
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
-        if crate::move_films::Manager::handles(&spec.plugin_id, &call.method) {
-            if caller.generation != self.generation() {
-                return Err(StudioError::new(
-                    "PLUGIN_DISABLED",
-                    "Game Design changed while the call was pending.",
-                ));
-            }
-            let value = self
-                .inner
-                .move_films
-                .call(
-                    &caller.workspace.root,
-                    caller.workspace.role == cadre_protocol::generated::Role::Owner,
-                    &call.method,
-                    params,
-                )
-                .await?;
-            if caller.generation != self.generation() {
-                return Err(StudioError::new(
-                    "PLUGIN_DISABLED",
-                    "Game Design changed while the call was pending.",
-                ));
-            }
-            return Ok(value);
-        }
         let mut config = crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id);
         with_detected_godot(&mut config, spec.detects_godot, &self.inner.godot);
         let config = serde_json::Value::Object(config);

@@ -663,52 +663,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
     plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
-    let asset_studio = crate::asset_studio::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        state_dir.clone(),
-        Arc::clone(&node_runtime),
-        // `Weak`, not `Arc`: the shared half holds this router (below), so a strong reference back
-        // would be a cycle that kept the supervisor -- and a `kill_on_drop` child -- alive past the
-        // daemon's teardown. The hosts hold it strongly for as long as a spawn can be asked for.
-        {
-            let shared = Arc::downgrade(&plugins_shared);
-            Arc::new(move || {
-                shared
-                    .upgrade()?
-                    .service_entry(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID)
-            })
-        },
-    )
-    .with_credentials(crate::asset_studio::StudioCredentials::with_store(
-        Arc::clone(&providers),
-        Arc::new(crate::asset_studio::ProcessEnv),
-    ));
-    let godot_play = crate::godot_play::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        state_dir.clone(),
-    );
-    let scene_assets = crate::scene_assets::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        state_dir.clone(),
-    );
-    plugins_shared.set_service(
-        crate::game_export::PLUGIN_ID,
-        Arc::new(crate::game_export::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ),
-        )),
-    );
     let gear_zero_sync = crate::gear_zero_sync::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
@@ -724,43 +678,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
     ));
     plugins_shared.set_peer(peer_caller as Arc<dyn crate::peer::PeerCalls>);
-    // Every daemon-runtime service's router, attached under its id. One router per plugin, attached
-    // once; `set_service` keeps the first, so nothing below can swap one out from under a live call.
-    plugins_shared.set_service(
-        crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
-        Arc::new(asset_studio.clone()),
-    );
-    plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
     #[cfg(any(target_os = "macos", windows))]
-    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
-    #[cfg(any(target_os = "macos", windows))]
-    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        hidden_store.clone(),
-        node_runtime.clone(),
-        {
-            let weak = Arc::downgrade(&plugins_shared);
-            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
-        },
-        stamped_machine_id.clone(),
-    );
-    #[cfg(any(target_os = "macos", windows))]
-    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
-    #[cfg(any(target_os = "macos", windows))]
-    plugins_shared.set_service(
-        crate::web_preview::PLUGIN_ID,
-        Arc::new(
-            crate::web_preview::Router::new(crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ))
-            .with_writer_manager(manager.clone())
-            .with_hidden_playtests(hidden_playtests.clone()),
-        ),
-    );
+    let hidden_store = crate::build_execution::proofs::HiddenReceiptStore::new(&config_dir);
     #[cfg(any(unix, windows))]
     let builds = {
         let builds = crate::build_execution::router::Router::new(
@@ -793,16 +712,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();
-    let tripo = crate::tripo::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        &state_dir,
-        http.clone(),
-    );
-    plugins_shared.set_service(crate::tripo::PLUGIN_ID, Arc::new(tripo.clone()));
-    let gear_zero_assets = gear_zero_sync.assets_router().with_tripo(tripo);
+    let gear_zero_assets =
+        gear_zero_sync
+            .assets_router()
+            .with_tripo_bus(plugins_shared.service_bus().clone(), {
+                let shared = Arc::downgrade(&plugins_shared);
+                Arc::new(move || {
+                    shared
+                        .upgrade()
+                        .is_some_and(|p| p.plugin_enabled("cadre.tripo"))
+                })
+            });
     #[cfg(any(unix, windows))]
     let gear_zero_assets = gear_zero_assets.with_builds(builds);
     let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
@@ -815,7 +735,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         crate::gear_zero_assets::PLUGIN_ID,
         Arc::new(gear_zero_assets),
     );
-    plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
     // And a generic router for every `node` service the roster holds (UI Studio, today): the same
     // session -> workspace -> role chain in front of a supervised child whose method list is the
     // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
@@ -1302,8 +1221,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // starts on the local socket and is cancelled over the relay refers to the same entry.
         // Two managers would compile and would silently disagree about which writes are in flight.
         .with_fs(fs.clone())
-        // Cloned for the reason `fs` is: one token table and one supervised service per machine.
-        .with_asset_studio(asset_studio.clone())
         .with_shells(Arc::clone(&shells))
         // The same service the relay chain gets, for the reason `fs` above is cloned rather than
         // rebuilt: one instance means one mirror index and one set of ceilings.

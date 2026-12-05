@@ -300,7 +300,7 @@ fn invalid_utf8_oversized_text_and_cancel_preserve_fonts() {
 
 #[test]
 fn cff_font_bytes_are_retained_with_explicit_unsupported_report() {
-    let original = include_bytes!("../../game_export/fixtures/NotoSansCJKsc-Regular-Subset.otf");
+    let original = include_bytes!("fixtures/NotoSansCJKsc-Regular-Subset.otf");
     let root = project(r#"var title = "掷骰子""#);
     fs::remove_file(root.path().join("game.ttf")).unwrap();
     fs::write(root.path().join("original.otf"), original).unwrap();
@@ -330,7 +330,7 @@ fn official_godot_imports_and_shapes_subset_with_original_metrics() {
     fs::write(root.path().join("original.ttf"), FONT).unwrap();
     fs::write(
         root.path().join("retained.otf"),
-        include_bytes!("../../game_export/fixtures/NotoSansCJKsc-Regular-Subset.otf"),
+        include_bytes!("fixtures/NotoSansCJKsc-Regular-Subset.otf"),
     )
     .unwrap();
     fs::write(

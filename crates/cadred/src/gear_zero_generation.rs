@@ -991,20 +991,77 @@ impl Router {
                 {
                     return Err(fail("ALLOWANCE_REQUIRED", "Review a finite allowance for this budget and current account login before generating."));
                 }
-                let tripo_gate = match self.0.tripo.as_ref().filter(|_| operation == "tripo.text") {
-                    Some(tripo) => Some(
-                        tripo
-                            .coin_gate(
-                                invocation.call,
-                                invocation.ctx,
-                                params,
-                                invocation.server,
-                                account_id,
-                            )
-                            .await?,
-                    ),
-                    None => None,
-                };
+                if operation == "tripo.text" {
+                    if let Some((bus, tripo_enabled)) = self.0.tripo_bus.as_ref() {
+                        if tripo_enabled() {
+                            let caller_role =
+                                self.0.authorizer.role_of(&requester_of(invocation.ctx));
+                            let role_str = match caller_role {
+                                Some(cadre_protocol::generated::Role::Owner) => Some("owner"),
+                                Some(cadre_protocol::generated::Role::Collaborator) => {
+                                    Some("collaborator")
+                                }
+                                Some(cadre_protocol::generated::Role::Observer) => Some("observer"),
+                                None => None,
+                            };
+                            let can_write = matches!(
+                                caller_role,
+                                Some(
+                                    cadre_protocol::generated::Role::Owner
+                                        | cadre_protocol::generated::Role::Collaborator
+                                )
+                            );
+                            let bus_call = cadre_plugin_host::BusCall {
+                                service: "cadre.tripo.coin-gate".to_owned(),
+                                method: "coin.gate.check".to_owned(),
+                                params: json!({
+                                    "params": params,
+                                    "server": invocation.server,
+                                    "accountId": account_id,
+                                    "context": invocation.call.context,
+                                }),
+                                workspace: invocation
+                                    .call
+                                    .context
+                                    .workspace_path
+                                    .clone()
+                                    .unwrap_or_default(),
+                                can_write,
+                                secret: None,
+                                blob: Vec::new(),
+                                caller_plugin: Some(crate::gear_zero_assets::PLUGIN_ID.to_owned()),
+                                caller: cadre_plugin_host::CallerContext {
+                                    is_relay: invocation.ctx.connection_id().starts_with("relay:"),
+                                    role: role_str.map(str::to_owned),
+                                    connection_id: Some(invocation.ctx.connection_id().to_owned()),
+                                    user_id: invocation
+                                        .ctx
+                                        .identity()
+                                        .map(|who| who.user_id.clone()),
+                                    session_id: invocation.call.context.session_id.clone(),
+                                    agent_session_id: invocation
+                                        .ctx
+                                        .agent_session()
+                                        .map(str::to_owned),
+                                    instance_id: invocation.call.instance_id.clone(),
+                                    contribution_id: Some(invocation.call.contribution_id.clone()),
+                                    ..Default::default()
+                                },
+                                chunk_sink: None,
+                            };
+                            let resp = bus
+                                .dispatch(bus_call)
+                                .await
+                                .map_err(|err| fail(&err.code, &err.message))?;
+                            if resp.value.get("allowed") != Some(&Value::Bool(true)) {
+                                return Err(fail(
+                                    "TRIPO_GATE_REFUSED",
+                                    "Tripo coin gate did not admit this generation.",
+                                ));
+                            }
+                        }
+                    }
+                }
                 let (wallet, price) = self
                     .generation_price(invocation.server, &operation, &body["parameters"])
                     .await?;
@@ -1034,9 +1091,6 @@ impl Router {
                     None
                 };
                 let pending = {
-                    if let Some(gate) = &tripo_gate {
-                        gate.check(invocation.ctx)?;
-                    }
                     let _standing_guard = scope
                         .standing
                         .as_ref()
@@ -1163,9 +1217,6 @@ impl Router {
                     .map(|funding| funding.dispatch_guard());
                 let dispatch = (|| {
                     invocation.check(self, &scope)?;
-                    if let Some(gate) = &tripo_gate {
-                        gate.check(invocation.ctx)?;
-                    }
                     let standing_guard = scope
                         .standing
                         .as_ref()
@@ -1188,9 +1239,6 @@ impl Router {
                                 guard.check()?;
                             }
                             invocation.check_without_manager(self, &scope)?;
-                            if let Some(gate) = &tripo_gate {
-                                gate.check_without_manager(invocation.ctx)?;
-                            }
                             crate::toolbox_custody::check(Path::new(&scope.cwd), params)
                         },
                     )
