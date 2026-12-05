@@ -629,3 +629,16 @@ uses `GODOT_BIN`, `PATH` and the standard Mac Godot application locations.
 Reading pace targets runs no project code. Measuring requires a separate local
 owner confirmation because Godot executes the project's scripts and bot with
 that owner's access. See [Game Preview](user-guide.md#game-preview).
+
+## Review cloud source updates
+
+Gear Zero Sync also offers **Merge cloud changes (review first)** for an existing
+private project with a known source base. It prepares a three-way merge in a
+private snapshot; resolve any conflicts and review the file list before choosing
+**Apply reviewed merge**. This changes local files only. **Undo this merge** restores
+the saved local files and source base while they still match the applied result;
+a later successful upload ends this undo option. New local edits, stale cloud
+versions or changed permissions require another review. Interrupted writes must
+be recovered before another operation. Folder names that differ only by case
+across versions require a consistent local rename before merging. The feature
+requires an updated daemon and source service, and is unavailable in Help delivery.
