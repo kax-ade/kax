@@ -130,7 +130,7 @@ struct Inner {
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
     tripo: Option<crate::tripo::Router>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     builds: Option<crate::build_execution::router::Router>,
 }
 #[derive(Clone)]
@@ -148,7 +148,7 @@ impl Router {
             input_reviews: Mutex::new(HashMap::new()),
             auto_reviews: Mutex::new(HashMap::new()),
             tripo: None,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             builds: None,
             authorizer,
             client,
@@ -189,7 +189,7 @@ impl Router {
             .tripo = Some(tripo);
         self
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn with_builds(mut self, builds: crate::build_execution::router::Router) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("attach build funding before sharing assets")

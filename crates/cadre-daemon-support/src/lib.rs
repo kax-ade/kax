@@ -62,6 +62,8 @@ pub mod turn_attribution;
 pub mod win_cred;
 #[cfg(windows)]
 pub mod win_fs;
+#[cfg(windows)]
+pub mod win_job;
 
 #[cfg(test)]
 mod testing;

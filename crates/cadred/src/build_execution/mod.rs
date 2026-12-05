@@ -1,9 +1,9 @@
 //! Real coordinated execution over durable custody and attributed native worktree sessions.
 //! Configured check evidence is distinct from gameplay, judge scores and a guarded landing.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod checks;
 mod engine;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) mod funding;
 mod git_actions;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

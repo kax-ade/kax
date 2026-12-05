@@ -116,7 +116,14 @@ impl Native for ManagerNative {
         if let Some(model) = &record.request.model {
             args["model"] = serde_json::json!(model);
         }
-        let spawn: SessionSpawn=serde_json::from_value(serde_json::json!({"type":"session.spawn","machineId":record.machine_id,"vendor":record.request.vendor,"cwd":task.thread.as_ref().ok_or("Task worktree was not admitted.")?.worktree,"requestId":task.id.to_string(),"args":args})).map_err(|e|e.to_string())?;
+        let worktree_cwd = crate::coordinator::tool_path(
+            &task
+                .thread
+                .as_ref()
+                .ok_or("Task worktree was not admitted.")?
+                .worktree,
+        )?;
+        let spawn: SessionSpawn=serde_json::from_value(serde_json::json!({"type":"session.spawn","machineId":record.machine_id,"vendor":record.request.vendor,"cwd":worktree_cwd,"requestId":task.id.to_string(),"args":args})).map_err(|e|e.to_string())?;
         let native_ctx = cadre_daemon::ReplyContext {
             connection_id: ctx.connection_id().into(),
             identity: ctx.identity().map(|who| Viewer {

@@ -757,7 +757,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_hidden_playtests(hidden_playtests.clone()),
         ),
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let builds = {
         let builds = crate::build_execution::router::Router::new(
             crate::asset_studio::StudioAuthorizer::new(
@@ -799,7 +799,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     plugins_shared.set_service(crate::tripo::PLUGIN_ID, Arc::new(tripo.clone()));
     let gear_zero_assets = gear_zero_sync.assets_router().with_tripo(tripo);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let gear_zero_assets = gear_zero_assets.with_builds(builds);
     let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
     plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));

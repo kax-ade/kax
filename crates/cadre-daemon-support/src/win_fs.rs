@@ -25,13 +25,14 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileDispositionInfo, FileRenameInfo, FileStreamInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, MoveFileExW,
-    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FILE_TYPE_DISK,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS, OPEN_EXISTING,
+    CreateFileW, FileDispositionInfo, FileIdType, FileRenameInfo, FileStreamInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+    GetFinalPathNameByHandleW, MoveFileExW, OpenFileById, SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
+    FILE_TYPE_DISK, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS, OPEN_EXISTING,
 };
 
 const RESERVED_DOS_NAMES: &[&str] = &[
@@ -687,6 +688,121 @@ pub fn mark_delete_on_close(file: &File) {
     };
 }
 
+/// Delete a regular non-reparse file by its NTFS `(volume, file_id)` identity using
+/// `OpenFileById` + `SetFileInformationByHandle(FileDispositionInfo)`.
+///
+/// Follows the physical file even if its parent directory was renamed on the same volume, and
+/// refuses to touch a recreated file at the old path (which has a different `file_id`).
+///
+/// # Errors
+/// Returns an I/O error if the volume anchor cannot be opened.
+pub fn delete_file_by_id(volume_anchor: &Path, volume: u64, file_id: u64) -> io::Result<bool> {
+    let mut anchor_root = PathBuf::new();
+    for component in volume_anchor.components() {
+        match component {
+            Component::Prefix(p) => anchor_root.push(p.as_os_str()),
+            Component::RootDir => {
+                anchor_root.push(component.as_os_str());
+                break;
+            }
+            _ => break,
+        }
+    }
+    let anchor_path = if anchor_root.as_os_str().is_empty() {
+        volume_anchor
+    } else {
+        anchor_root.as_path()
+    };
+    let wide = wide_null(anchor_path)?;
+    let vol_handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if vol_handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let vol_owned = unsafe { OwnedHandle::from_raw_handle(vol_handle as _) };
+    let desc = FILE_ID_DESCRIPTOR {
+        dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: FileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 {
+            FileId: file_id as i64,
+        },
+    };
+    let raw = unsafe {
+        OpenFileById(
+            vol_owned.as_raw_handle() as _,
+            &desc,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Ok(false);
+    }
+    let by_id = unsafe { File::from_raw_handle(raw as _) };
+    let Ok(id) = handle_identity(&by_id) else {
+        return Ok(false);
+    };
+    if id.is_dir || id.is_reparse_point || id.volume != volume || id.file_id != file_id {
+        return Ok(false);
+    }
+    // NTFS does not support FileDispositionInfo on an OpenFileById handle directly (it is not
+    // bound to a directory entry). Resolve its current normalized path via the kernel handle,
+    // reopen that path without following reparse points, re-verify the exact physical identity,
+    // and mark that path-bound handle delete-on-close.
+    let current_path = final_path(&by_id)?;
+    drop(by_id);
+    let current_wide = wide_null(&current_path)?;
+    let del_raw = unsafe {
+        CreateFileW(
+            current_wide.as_ptr(),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if del_raw == INVALID_HANDLE_VALUE {
+        return Ok(false);
+    }
+    let named = unsafe { File::from_raw_handle(del_raw as _) };
+    let Ok(named_id) = handle_identity(&named) else {
+        return Ok(false);
+    };
+    if named_id.is_dir
+        || named_id.is_reparse_point
+        || named_id.volume != volume
+        || named_id.file_id != file_id
+    {
+        return Ok(false);
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            named.as_raw_handle() as _,
+            FileDispositionInfo,
+            std::ptr::addr_of!(info).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
 /// Move `from` to `to` via Win32 `MoveFileExW` (`MOVEFILE_WRITE_THROUGH`, optional replace).
 ///
 /// # Errors
@@ -1059,5 +1175,22 @@ mod tests {
         drop(dir);
         assert!(!plain.exists());
         assert_eq!(std::fs::read(sub.join("renamed.txt")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn delete_file_by_id_follows_renamed_parent_without_touching_recreated_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let original_dir = temp.path().join("meta");
+        let moved_dir = temp.path().join("meta-backup");
+        std::fs::create_dir(&original_dir).unwrap();
+        let lock = original_dir.join("index.lock");
+        std::fs::write(&lock, b"ours").unwrap();
+        let id = physical_identity(&lock).unwrap();
+        std::fs::rename(&original_dir, &moved_dir).unwrap();
+        std::fs::create_dir(&original_dir).unwrap();
+        std::fs::write(&lock, b"other").unwrap();
+        assert!(delete_file_by_id(&lock, id.volume, id.file_id).unwrap());
+        assert!(!moved_dir.join("index.lock").exists());
+        assert_eq!(std::fs::read(&lock).unwrap(), b"other");
     }
 }
