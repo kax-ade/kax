@@ -16,7 +16,10 @@ import { selectLocalMachineId } from "./store/context.js";
 
 let daemon: RunningDaemon | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
+let controller: ReturnType<typeof createController> | undefined;
 afterEach(async () => {
+  controller?.dispose?.();
+  controller = undefined;
   await engine?.disconnect();
   engine = undefined;
   await daemon?.stop();
@@ -29,7 +32,7 @@ describe("the Node runtime through a real daemon", () => {
     const store = createSessionStore();
     store.getState().setDaemonUrl(daemon.url);
     engine = createEngine();
-    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+    controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
     await controller.connect();
     // The daemon's own id, adopted by the local row when `daemon.info.result` lands on connect.
     const machineId = selectLocalMachineId(store.getState()) ?? "local";

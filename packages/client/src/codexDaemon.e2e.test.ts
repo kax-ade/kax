@@ -18,10 +18,11 @@ describe("Codex daemon restart through a real daemon", () => {
     await writeFile(executable, script, { mode: 0o700 });
     const daemon = await startDaemon({ fake: { vendor: "codex" } });
     const engine = createEngine();
+    let controller: ReturnType<typeof createController> | undefined;
     try {
       const store = createSessionStore();
       store.getState().setDaemonUrl(daemon.url);
-      const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+      controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
       await controller.connect();
       const machineId = selectLocalMachineId(store.getState()) ?? "local";
       await controller.writeMachineProviderExecutable(machineId, "codex", { method: "path", path: executable });
@@ -36,6 +37,7 @@ describe("Codex daemon restart through a real daemon", () => {
       await writeFile(executable, unsupported, { mode: 0o700 });
       await expect(controller.restartMachineCodexDaemon(machineId)).rejects.toThrow("unrecognized subcommand daemon");
     } finally {
+      controller?.dispose?.();
       await engine.disconnect();
       await daemon.stop();
       await rm(directory, { recursive: true, force: true });

@@ -112,6 +112,7 @@ it("the desktop sees a CLI send, and both clients read the same conversation his
       expect(resumed.events.filter((event) => event.type === "session.event" && event.seq >= 0)[0]).toEqual(live);
     } finally { await resumed.stop(); }
   } finally {
+    controller.dispose?.();
     await engine.disconnect();
     await daemon?.stop();
     await rm(home, { recursive: true, force: true });

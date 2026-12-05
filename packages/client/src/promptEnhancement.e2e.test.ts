@@ -21,7 +21,11 @@ import { selectLocalMachineId } from "./store/context.js";
 
 let daemon: RunningDaemon | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
+let controller: ReturnType<typeof createController> | undefined;
 afterEach(async () => {
+  // Stop reconnect subscriptions before engine teardown can publish a disconnect.
+  controller?.dispose?.();
+  controller = undefined;
   await engine?.disconnect();
   engine = undefined;
   await daemon?.stop();
@@ -34,7 +38,7 @@ describe("prompt enhancement through a real daemon", () => {
     const store = createSessionStore();
     store.getState().setDaemonUrl(daemon.url);
     engine = createEngine();
-    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+    controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
     await controller.connect();
     const machineId = selectLocalMachineId(store.getState()) ?? "local";
 
