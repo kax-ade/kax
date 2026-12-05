@@ -351,6 +351,21 @@ fn pgid_of(_pid: u32) -> Option<u32> {
     None
 }
 
+fn posix_kill_args(pid: u32, signal_group: bool, force: bool) -> [String; 3] {
+    [
+        if force { "-KILL" } else { "-TERM" }.to_string(),
+        // `--` is load-bearing on Linux (`procps-ng 4.0.4`, Ubuntu 24.04): without it,
+        // `kill -KILL -<pid>` parses the negative process-group id as an option and kills
+        // unrelated processes in the container/session instead of `-<pid>`.
+        "--".to_string(),
+        if signal_group {
+            format!("-{pid}")
+        } else {
+            pid.to_string()
+        },
+    ]
+}
+
 pub fn kill_process_tree(pid: u32, force: bool) {
     let target = if cfg!(windows) {
         windows_kill_target(pid)
@@ -371,13 +386,8 @@ pub fn kill_process_tree(pid: u32, force: bool) {
         c
     } else {
         let mut c = cadre_process::command("kill");
-        c.arg(if force { "-KILL" } else { "-TERM" });
         // The negative pid names the group - **only when this pid leads one.** See `kill_target`.
-        c.arg(if signal_group {
-            format!("-{pid}")
-        } else {
-            pid.to_string()
-        });
+        c.args(posix_kill_args(pid, signal_group, force));
         c
     };
     // Output discarded, status ignored: "the group is already gone" is the outcome asked for, and a
@@ -780,6 +790,13 @@ mod tests {
         let env = env_of(&[("SystemRoot", r"C:\Windows")]);
         let second_only = |path: &std::path::Path| path.to_string_lossy().contains("WMI");
         assert!(is_elevated(Platform::Windows, &env, &second_only));
+    }
+
+    #[test]
+    fn posix_kill_args_terminates_options_before_negative_pgid() {
+        assert_eq!(posix_kill_args(4242, true, true), ["-KILL", "--", "-4242"]);
+        assert_eq!(posix_kill_args(4242, true, false), ["-TERM", "--", "-4242"]);
+        assert_eq!(posix_kill_args(4242, false, true), ["-KILL", "--", "4242"]);
     }
 
     #[tokio::test]
