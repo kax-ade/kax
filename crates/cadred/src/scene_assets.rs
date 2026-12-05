@@ -1408,7 +1408,7 @@ mod tests {
         assert!(
             blender_refusal(Role::Owner, "relay:remote", 1, false, "blender.probe")
                 .await
-                .contains("local Mac")
+                .contains("local desktop")
         );
         assert!(
             blender_refusal(Role::Owner, "local-one", 0, false, "blender.probe")
@@ -1438,7 +1438,7 @@ mod tests {
             assert!(
                 blender_refusal(Role::Owner, "relay:remote", 1, false, method)
                     .await
-                    .contains("local Mac")
+                    .contains("local desktop")
             );
             assert!(blender_refusal(Role::Owner, "local-one", 0, false, method)
                 .await
