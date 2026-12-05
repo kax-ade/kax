@@ -122,6 +122,16 @@ func (h *accountHarness) assertOneReuseLine(t *testing.T, since int, userID, dev
 	if line["deviceId"] != deviceID {
 		t.Errorf("reuse line deviceId = %v, want %q", line["deviceId"], deviceID)
 	}
+	familyID, ok := line["familyId"].(string)
+	if !ok || familyID == "" {
+		t.Errorf("reuse line familyId = %v, want a non-empty string", line["familyId"])
+	}
+	if familyID == rawToken || familyID == hashBearerToken(rawToken) {
+		t.Errorf("reuse line familyId leaked token material")
+	}
+	if _, hasRevokedCount := line["familyRevoked"].(float64); !hasRevokedCount {
+		t.Errorf("reuse line familyRevoked = %v, want a number", line["familyRevoked"])
+	}
 	h.assertTokenNotLogged(t, rawToken)
 }
 
@@ -903,33 +913,34 @@ func TestTwoSimultaneousRedemptionsOfOneRefreshTokenYieldOneSession(t *testing.T
 			"legitimate one produces a second live session.", len(successors), statuses)
 	}
 
-	// Exactly one live token remains, and it is the successor the winner was handed.
+	// Under issue #95 (Option A), the losing concurrent request detected reuse of the rotated
+	// token and revoked the entire family -- including the winner's successor -- so neither party
+	// keeps a live rotation chain.
 	var live int
 	if err := h.database.Reader.QueryRowContext(h.ctx,
 		`SELECT count(*) FROM public."RefreshToken" WHERE "revokedAt" IS NULL`).Scan(&live); err != nil {
 		t.Fatalf("counting live refresh tokens: %v", err)
 	}
-	if live != 1 {
-		t.Errorf("%d live refresh tokens after one rotation, want 1", live)
+	if live != 0 {
+		t.Errorf("%d live refresh tokens after a concurrent replay, want 0 (family revoked)", live)
 	}
-	// The loser was a reuse, and issue #95 makes it a noticed one: one line, not two, and not
-	// zero. A password-login token has no device binding, hence the empty deviceId.
+	// The loser was a reuse, and issue #95 makes it both refused (family revoked) and noticed:
+	// one line, not two, and not zero. A password-login token has no device binding, hence the
+	// empty deviceId.
 	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
+	if got := h.logs.reuseLines(t)[0]["familyRevoked"]; got != float64(1) {
+		t.Errorf("concurrent replay familyRevoked = %v, want 1", got)
+	}
 	if recorder := h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": successors[0],
-	}); recorder.Code != http.StatusOK {
-		t.Errorf("the surviving successor was refused: %d %s", recorder.Code, recorder.Body.String())
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("the winner's successor survived a concurrent replay: %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 
-// The sequential replay, which the relay refuses too (`existing.revokedAt !== undefined`) --
-// asserted here so a change to the freshness check cannot silently drop it.
-//
-// The conservative half is asserted with it: the *family* is left alone. Revoking every
-// descendant on a detected replay is what OAuth's rotation guidance recommends and it is also a
-// denial-of-service anyone holding one stale token can perform, and it needs a `family` column
-// the schema does not have. The choice is deliberate and the question is still open -- see issue
-// #93 and the handler's comment.
+// The sequential replay (#93 + #95 Option A): replaying an already-rotated token returns 401,
+// writes the audit line, and revokes every still-live descendant in that token's family so a
+// thief who refreshed first is evicted too.
 func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 	h := newAccountHarness(t, "acct_reuse", harnessOptions{})
 	logged := h.registerAndLogin(t, "reuse@example.com")
@@ -948,16 +959,194 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 			"  This is issue #93: the relay discards revokeRefreshToken's return value and hands "+
 			"out a second session.", replayed.Code, replayed.Body.String())
 	}
-	// Issue #95: the replay is refused *and noticed*.
+	// Issue #95: the replay is refused, the family is revoked, and it is noticed.
 	h.assertOneReuseLine(t, 0, logged.UserID, "", logged.RefreshToken)
+	if got := h.logs.reuseLines(t)[0]["familyRevoked"]; got != float64(1) {
+		t.Errorf("first replay familyRevoked = %v, want 1", got)
+	}
 
-	// Conservative: the family survives. The successor issued by the legitimate rotation is
-	// still usable, so a stale token is not a way to log somebody out of everything.
+	// Issue #95 Option A: the successor issued by the first rotation was revoked with the family.
 	if recorder := h.post(t, "/auth/refresh", "", map[string]any{
 		"refreshToken": first.RefreshToken,
-	}); recorder.Code != http.StatusOK {
-		t.Errorf("the legitimate successor was revoked by somebody else's replay: %d %s",
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("the successor survived a replay of its predecessor: %d %s",
 			recorder.Code, recorder.Body.String())
+	}
+	// Replaying again once the family is already dead still answers 401 and logs familyRevoked=0.
+	since := len(h.logs.reuseLines(t))
+	if recorder := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": logged.RefreshToken,
+	}); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("a second replay answered %d, want 401", recorder.Code)
+	}
+	h.assertOneReuseLine(t, since, logged.UserID, "", logged.RefreshToken)
+	if got := h.logs.reuseLines(t)[since]["familyRevoked"]; got != float64(0) {
+		t.Errorf("replay of an already-dead family logged familyRevoked = %v, want 0", got)
+	}
+}
+
+// Issue #95 Option A across multiple hops and concurrent sessions: replaying the earliest ancestor
+// revokes the latest descendant in that rotation chain, while a separate login of the same account
+// (even unbound, with deviceId NULL) carries its own familyId and keeps working.
+func TestRefreshReplayRevokesDeepChainAndLeavesOtherLoginsAlone(t *testing.T) {
+	h := newAccountHarness(t, "acct_reuse_family_isolation", harnessOptions{})
+	sessionA := h.registerAndLogin(t, "multi@example.com")
+	sessionB := decode[loginBody](t, h.post(t, "/auth/login", "", map[string]any{
+		"email": "multi@example.com", "password": "hunter2-Long-enough",
+	}), http.StatusOK)
+
+	hop2 := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": sessionA.RefreshToken,
+	}), http.StatusOK)
+	hop3 := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": hop2.RefreshToken,
+	}), http.StatusOK)
+
+	// Replay the original ancestor (two hops behind hop3).
+	if rec := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": sessionA.RefreshToken,
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ancestor replay answered %d, want 401", rec.Code)
+	}
+	h.assertOneReuseLine(t, 0, sessionA.UserID, "", sessionA.RefreshToken)
+	if got := h.logs.reuseLines(t)[0]["familyRevoked"]; got != float64(1) {
+		t.Errorf("ancestor replay familyRevoked = %v, want 1", got)
+	}
+
+	// hop3 (same family) is dead.
+	if rec := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": hop3.RefreshToken,
+	}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("descendant two hops down survived ancestor replay: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// sessionB (same user, separate unbound login -> distinct familyId) is untouched.
+	if rec := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": sessionB.RefreshToken,
+	}); rec.Code != http.StatusOK {
+		t.Errorf("a separate login session was revoked by another family's replay: %d %s",
+			rec.Code, rec.Body.String())
+	}
+}
+
+// Race 2 on #95 Option A: an in-flight rotation of RT2 -> RT3 must not escape a concurrent replay
+// of RT1. Without LockAccountForRevocation in revokeRefreshFamily, the replay's READ COMMITTED
+// UPDATE would miss uncommitted RT3 and leave it live after the rotation commits.
+func TestRefreshReplayWaitsForInFlightDescendantRotationAndRevokesItsSuccessor(t *testing.T) {
+	h := newAccountHarness(t, "acct_reuse_inflight_race", harnessOptions{})
+	logged := h.registerAndLogin(t, "inflight@example.com")
+	rt2 := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": logged.RefreshToken,
+	}), http.StatusOK)
+
+	handlers := &accountWriteHandlers{routes: h.routes, log: h.routes.Logger}
+	writer := accounts.NewWriter(h.database.Writer)
+	rotating := make(chan refreshResponse, 1)
+	release := make(chan struct{})
+	rotated := make(chan error, 1)
+	go func() {
+		rotated <- writer.Do(h.ctx, func(ctx context.Context, s *accounts.Session) error {
+			resp, err := handlers.rotate(ctx, s, rt2.RefreshToken)
+			if err != nil {
+				return err
+			}
+			rotating <- resp
+			<-release
+			return nil
+		})
+	}()
+	var rt3 refreshResponse
+	select {
+	case rt3 = <-rotating:
+	case err := <-rotated:
+		t.Fatalf("in-flight rotation failed before it could be held open: %v", err)
+	}
+
+	// Replay RT1 while RT2 -> RT3 is open (holding FOR SHARE on User, RT3 uncommitted).
+	replayed := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		replayed <- h.post(t, "/auth/refresh", "", map[string]any{
+			"refreshToken": logged.RefreshToken,
+		})
+	}()
+	h.waitForALockWaiter(t)
+	close(release)
+
+	if err := <-rotated; err != nil {
+		t.Fatalf("in-flight rotation: %v", err)
+	}
+	rec := <-replayed
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replay answered %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+	// RT3 must have been revoked once the in-flight rotation committed.
+	if rec := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": rt3.RefreshToken,
+	}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("successor RT3 of an in-flight rotation survived concurrent ancestor replay: %d %s",
+			rec.Code, rec.Body.String())
+	}
+}
+
+// Deadlock regression test for #95 Option A: three simultaneous redemptions of the same live token
+// all hold FOR SHARE on User before the winner commits; releasing tx 1 before running
+// revokeRefreshFamily in tx 2 ensures the two losers do not deadlock upgrading FOR SHARE to
+// FOR NO KEY UPDATE.
+func TestThreeSimultaneousRedemptionsOfOneRefreshTokenDoNotDeadlock(t *testing.T) {
+	h := newAccountHarness(t, "acct_reuse_three_way", harnessOptions{})
+	logged := h.registerAndLogin(t, "threeway@example.com")
+
+	blocker, err := h.database.Writer.BeginTx(h.ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	presented := hashBearerToken(logged.RefreshToken)
+	if _, err := blocker.ExecContext(h.ctx,
+		`SELECT "userId" FROM public."RefreshToken" WHERE "tokenHash" = $1 FOR UPDATE`,
+		presented); err != nil {
+		_ = blocker.Rollback()
+		t.Fatalf("taking blocking lock: %v", err)
+	}
+
+	const racers = 3
+	results := make(chan *httptest.ResponseRecorder, racers)
+	for range racers {
+		go func() {
+			results <- h.post(t, "/auth/refresh", "", map[string]any{
+				"refreshToken": logged.RefreshToken,
+			})
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := blocker.Rollback(); err != nil {
+		t.Fatalf("releasing blocking lock: %v", err)
+	}
+
+	var okCount, unauthCount int
+	var winner string
+	for range racers {
+		rec := <-results
+		switch rec.Code {
+		case http.StatusOK:
+			okCount++
+			var body refreshBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal 200 body: %v", err)
+			}
+			winner = body.RefreshToken
+		case http.StatusUnauthorized:
+			unauthCount++
+		default:
+			t.Errorf("unexpected status %d (deadlock or 500?): %s", rec.Code, rec.Body.String())
+		}
+	}
+	if okCount != 1 || unauthCount != racers-1 {
+		t.Fatalf("got %d 200s and %d 401s, want 1 and %d", okCount, unauthCount, racers-1)
+	}
+	if rec := h.post(t, "/auth/refresh", "", map[string]any{
+		"refreshToken": winner,
+	}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("winner's successor survived 3-way race: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
