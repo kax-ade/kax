@@ -177,9 +177,9 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         std::fs::create_dir(&root).unwrap();
-        let root = Arc::new(Mutex::new(
-            root.canonicalize().unwrap().to_string_lossy().into_owned(),
-        ));
+        let root = Arc::new(Mutex::new(cadre_fs::paths::strip_verbatim(
+            &root.canonicalize().unwrap().to_string_lossy(),
+        )));
         let state = temp.path().join("state");
         let role = Arc::new(AtomicBool::new(true));
         let vault = Arc::new(MemoryVault::default());

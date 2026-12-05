@@ -1967,8 +1967,8 @@ async fn custom_cover_upload_preserves_full_payload_and_checks_account() {
             "contentBase64":"aW1hZ2U=", "expectedAccountId":"owner"}),
         ),
     };
-    // Non-macOS must reject before touching the cloud; macOS exercises the upload below.
-    if !cfg!(target_os = "macos") {
+    // Non-desktop OSes must reject before touching the cloud; macOS/Windows exercise the upload below.
+    if !cfg!(any(target_os = "macos", windows)) {
         assert_eq!(
             router
                 .answer(&call, &Local, router.generation())

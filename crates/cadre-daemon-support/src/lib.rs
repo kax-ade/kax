@@ -58,6 +58,10 @@ pub mod session_meta;
 pub mod timestamps;
 pub mod timing;
 pub mod turn_attribution;
+#[cfg(windows)]
+pub mod win_cred;
+#[cfg(windows)]
+pub mod win_fs;
 
 #[cfg(test)]
 mod testing;

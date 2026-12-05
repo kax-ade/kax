@@ -52,13 +52,17 @@ impl StudioAuthorizer {
         requester: &FsRequester,
         expected_root: &str,
     ) -> StudioResult<()> {
+        let expected = cadre_fs::paths::strip_verbatim(expected_root);
+        let expected_path = std::path::Path::new(&expected);
         if self.fs.role_of(requester) != Some(Role::Owner)
             || self
                 .sessions
                 .cwd_of(session_id)
                 .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+                .and_then(|path| path.to_str().map(cadre_fs::paths::strip_verbatim))
+                .map(std::path::PathBuf::from)
                 .as_deref()
-                != Some(std::path::Path::new(expected_root))
+                != Some(expected_path)
         {
             return Err(StudioError::recoverable(
                 "WORKSPACE_CHANGED",

@@ -700,7 +700,7 @@ impl Journal {
         }
         Ok(None)
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub fn reserve(&self, scope: &Scope, request: Request, wallet_balance: u64) -> Result<Request> {
         self.reserve_automatic(scope, request, wallet_balance, None)
     }
@@ -726,7 +726,7 @@ impl Journal {
         })
     }
     /// The closure must synchronously verify current native authority. No provider IO here.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub fn dispatch(
         &self,
         scope: &Scope,
@@ -817,8 +817,7 @@ impl Journal {
     }
 }
 
-// The generation service is local-macOS only; these durability tests require directory fsync.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
     mod automatic_tests {

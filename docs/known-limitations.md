@@ -1124,7 +1124,7 @@ Finite chat and build generation allowances, message funding, and automatic spen
 trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
 handled separately.
 
-Tripo Membership sign-in and Gear Zero generation require the local macOS desktop. When Tripo
+Tripo Membership sign-in and Gear Zero generation require the local macOS or Windows desktop. When Tripo
 Membership is enabled and the connected account has credits or an unknown balance, a new Gear
 Zero text-model request needs explicit owner approval to use Gear Zero coins. Tripo credits
 and Gear Zero coins are billed separately.
@@ -1136,7 +1136,7 @@ not change source download, upload or recovery semantics.
 
 Gear Zero generation remains server-authoritative: prices, balances, capability grants, ownership and refund facts come from Gear Zero. Finite chat/build allowances, message funding and automatic spending each require their own reviewed scope. Ambiguous submissions remain retained and are never automatically replayed without a known job ID; agent tool approvals still apply. Validation uses fake server/fixture billing and does not claim production paid-generation coverage.
 
-Gear Zero Arcade publication and remix controls currently require the local macOS owner, an existing personal Sync binding and fresh server owner/capability checks. They run in a separate editor; Help delivery and private Sync do not gain public-write methods. Publication targets the currently uploaded playable version with player notifications disabled. No automatic upload-to-publication flow is provided.
+Gear Zero Arcade publication and remix controls currently require the local macOS or Windows owner, an existing personal Sync binding and fresh server owner/capability checks. They run in a separate editor; Help delivery and private Sync do not gain public-write methods. Publication targets the currently uploaded playable version with player notifications disabled. No automatic upload-to-publication flow is provided.
 
 A review is single-use and expires after two minutes. The daemon rechecks account, credentials, binding, owner role, versions and remix permissions before writing. Gear Zero's API does not expose a compare-and-swap field for published version or remix permission, so another client's change after the final read can still race this request. A missing write response is uncertain and requires refresh rather than an automatic retry. Tests use fake HTTP and host/scenario substitutes; they make no real public-content writes. OAuth is excluded.
 

@@ -6,10 +6,12 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
+#[cfg(not(windows))]
+use std::{fs::OpenOptions, io::Write};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,11 +37,24 @@ impl Scope {
             identity,
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn new(session: &str, root: &str) -> Result<Self> {
+        let id = cadre_daemon_support::win_fs::physical_identity(Path::new(root))
+            .map_err(|_| changed())?;
+        if !id.is_dir {
+            return Err(changed());
+        }
+        Ok(Self {
+            session: session.into(),
+            root: root.into(),
+            identity: format!("{}:{}", id.volume, id.file_id),
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
     pub fn new(_session: &str, _root: &str) -> Result<Self> {
         Err(fail(
             "TRIPO_PLATFORM",
-            "Tripo membership jobs require the local macOS desktop.",
+            "Tripo membership jobs require the local macOS or Windows desktop.",
         ))
     }
     pub fn check(&self) -> Result<()> {
@@ -284,20 +299,39 @@ impl Journal {
         Ok(JournalLock(file))
     }
     fn open(&self, path: &Path, create: bool) -> Result<File> {
-        let mut options = OpenOptions::new();
-        options.read(true).write(create).create(create);
-        #[cfg(unix)]
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let name = path
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .ok_or_else(corrupt)?;
+            cadre_daemon_support::win_fs::open_private_file(&self.root, name, create).map_err(
+                |err| {
+                    if err.kind() == std::io::ErrorKind::InvalidInput {
+                        corrupt()
+                    } else {
+                        io(err)
+                    }
+                },
+            )
         }
-        let file = options.open(path).map_err(io)?;
-        if !file.metadata().map_err(io)?.is_file() {
-            return Err(corrupt());
+        #[cfg(not(windows))]
+        {
+            let mut options = OpenOptions::new();
+            options.read(true).write(create).create(create);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = options.open(path).map_err(io)?;
+            if !file.metadata().map_err(io)?.is_file() {
+                return Err(corrupt());
+            }
+            Ok(file)
         }
-        Ok(file)
     }
     fn with<T>(&self, f: impl FnOnce(&mut Data) -> Result<T>, write: bool) -> Result<T> {
         self.directory()?;
@@ -396,26 +430,39 @@ impl Journal {
         Ok(result)
     }
     fn publish(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let path = self.root.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
+        #[cfg(windows)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let result = (|| {
-            let mut file = options.open(&path).map_err(io)?;
-            file.write_all(bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(io)?;
-            std::fs::rename(&path, self.root.join(name)).map_err(io)?;
-            File::open(&self.root)
-                .and_then(|dir| dir.sync_all())
+            cadre_daemon_support::win_fs::write_atomic(&self.root, Path::new(name), bytes, true)
                 .map_err(io)
-        })();
-        let _ = std::fs::remove_file(path);
-        result
+        }
+        #[cfg(not(windows))]
+        {
+            let path = self.root.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            let result = (|| {
+                let mut file = options.open(&path).map_err(io)?;
+                file.write_all(bytes)
+                    .and_then(|_| file.sync_all())
+                    .map_err(io)?;
+                drop(file);
+                std::fs::rename(&path, self.root.join(name)).map_err(io)?;
+                #[cfg(unix)]
+                {
+                    File::open(&self.root)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(io)?;
+                }
+                Ok(())
+            })();
+            let _ = std::fs::remove_file(path);
+            result
+        }
     }
     pub fn list(&self, scope: &Scope, account: &str) -> Result<Vec<Job>> {
         self.with(
