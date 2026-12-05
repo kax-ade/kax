@@ -29,6 +29,7 @@ mod screenshot;
 #[cfg(test)]
 mod screenshot_tests;
 pub(crate) mod source;
+mod source_plan;
 #[cfg(test)]
 mod source_tests;
 #[cfg(test)]
@@ -147,6 +148,8 @@ pub struct LocalSyncResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    #[serde(default)]
+    pub source_plan: Option<source_plan::Review>,
     #[serde(default)]
     pub cloud_merge: Option<cloud_merge::Review>,
     #[serde(default)]
@@ -295,6 +298,7 @@ impl State {
             frozen_upload: false,
             upload_conflict: false,
             cloud_merge: None,
+            source_plan: None,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -720,7 +724,7 @@ impl Router {
                 "本地项目已关联到其他任务或账号，请重新打开当前任务。",
             ));
         }
-        if state.phase == "scope"
+        if matches!(state.phase.as_str(), "scope" | "source-plan")
             && matches!(call.method.as_str(), "project.configure" | "project.unbind")
         {
             return Err(fail(
@@ -739,6 +743,9 @@ impl Router {
             && state.frozen_upload
         {
             return Err(fail("TASK_PENDING", "本轮已固定源码、构建和上传配置。请重试当前任务；上传新修改或更改配置前，请先取消本轮任务。"));
+        }
+        if call.method == "scope.confirm" && state.phase == "source-plan" {
+            return source_plan::confirm(&root, &dir, &mut state, &params);
         }
         if call.method == "scope.confirm" {
             if !params["choice"].is_null() {
@@ -796,19 +803,48 @@ impl Router {
                     )
                 }
             };
-            let files =
-                project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules)?;
+            let source_plan = source_plan::inspect(&root, &state, &rules)?;
+            let files: Vec<project::File> = source_plan
+                .taken
+                .iter()
+                .map(|f| project::File {
+                    path: f.path.clone(),
+                    size: f.bytes,
+                    sha256: String::new(),
+                    mode: "100644".into(),
+                })
+                .collect();
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
-            let previous = if base.exists() {
-                project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules)?
+            let changed = if source_plan.held_back.is_empty() && source_plan.over.is_none() {
+                let current = project::scan_scoped_strict(
+                    &root,
+                    &state.build,
+                    false,
+                    &state.source_paths,
+                    &rules,
+                )?;
+                let previous = if base.exists() {
+                    project::scan_scoped_strict(
+                        &base,
+                        &state.build,
+                        false,
+                        &state.source_paths,
+                        &rules,
+                    )?
+                } else {
+                    vec![]
+                };
+                Some(
+                    current.iter().filter(|f| !previous.contains(f)).count()
+                        + previous
+                            .iter()
+                            .filter(|f| !current.iter().any(|n| n.path == f.path))
+                            .count(),
+                )
             } else {
-                vec![]
+                // A plan with held-back/over-limit files is metadata only.
+                None
             };
-            let changed = files.iter().filter(|f| !previous.contains(f)).count()
-                + previous
-                    .iter()
-                    .filter(|f| !files.iter().any(|n| n.path == f.path))
-                    .count();
             let cloud = if let Some(binding) = &state.binding {
                 let mut route =
                     assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?));
@@ -839,7 +875,7 @@ impl Router {
             }
             save(&dir.join("state.json"), &state)?;
             return Ok(
-                json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"sourcePlan":source_plan,"gitignores":rules.files,"uploadBlocker":source_plan::blocker(&source_plan),"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -919,8 +955,9 @@ impl Router {
                     )
                 }
             };
+            let source_plan = source_plan::inspect(&root, &state, &rules)?;
             return Ok(
-                json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files,"uploadBlocker":null}),
+                json!({"state":state,"files":source_plan.taken.iter().map(|f|json!({"path":f.path,"size":f.bytes})).collect::<Vec<_>>(),"sourcePlan":source_plan,"gitignores":rules.files,"uploadBlocker":source_plan::blocker(&source_plan)}),
             );
         }
         if call.method == "project.bind" {
@@ -1179,7 +1216,7 @@ impl Router {
                 return self.spawn_task(root, dir, state, generation, SyncTask::Recapture);
             }
 
-            if state.phase == "scope" && action != "resume" {
+            if matches!(state.phase.as_str(), "scope" | "source-plan") && action != "resume" {
                 return Err(fail(
                     "SCOPE_PENDING",
                     "请确认当前同步范围，或取消后重新检查。",
@@ -1276,6 +1313,7 @@ impl Router {
                     action
                 }
                 .into();
+                state.source_plan = None;
                 state.local_sync_result = None;
                 state.language_check = None;
                 state.screenshot = None;

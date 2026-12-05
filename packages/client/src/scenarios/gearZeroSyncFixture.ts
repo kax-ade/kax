@@ -3,7 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroMergeCalls?: { method: string; params: unknown }[]; __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
+declare global { interface Window { __gearZeroSourcePlanCalls?: { method: string; params: unknown }[]; __gearZeroMergeCalls?: { method: string; params: unknown }[]; __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -21,6 +21,7 @@ export function installGearZeroSyncFixture() {
   window.__gearZeroArcadeFixture = { calls: [], change() { arcadeRevision++; } };
   const arcadeSnapshot = () => ({ server: state.server, accountId: "fixture-owner", gameId: state.binding?.gameId, title: "Pond & Plate", uploadedVersion: { id: "v3", number: 3 }, publishedVersion: arcadePublished ? { id: "v3", number: 3 } : { id: "v2", number: 2 }, publicationAvailable: true, remixAvailable: true, remixSettingsAvailable: true, allowRemix: arcadeRemix });
   window.__gearZeroMergeCalls = [];
+  window.__gearZeroSourcePlanCalls = [];
   let active = false;
   let project = ".";
   let uploadBlocker: Reply["uploadBlocker"] = null;
@@ -90,6 +91,7 @@ export function installGearZeroSyncFixture() {
         { gameId: "game_cloud_cube", title: "Color Cube", engine: "threejs", updatedAt: "2026-09-08T08:00:00Z", hasSource: true, busy: false },
         { gameId: "game_cloud_busy", title: "森林冒险", engine: "godot", updatedAt: "2026-09-08T07:00:00Z", hasSource: true, busy: true },
       ] } };
+      if (method === "scope.confirm" && (params as {sourcePlanRevision?:string}).sourcePlanRevision && state.sourcePlan) state.sourcePlan.confirmed = true;
       if (method === "task.start" && (params as { action: string }).action === "download") Object.assign(state, {
         projectId: (params as { project: string }).project, action: "download", configured: false,
         title: "鱼塘小馆 · 云端原作", presentation: null, build: { kind: "godot", outputDir: "build" },
@@ -100,6 +102,8 @@ export function installGearZeroSyncFixture() {
       if (method === "project.bind") state.binding = { gameId: (params as { gameId: string }).gameId, title: "Color Cube", roomPath: "/coop/cube", head: "cloud-head" };
       if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation, content: (params as State).content, cover: (params as State).cover });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
+      if (state.phase === "source-plan" && ["scope.confirm", "task.start"].includes(method)) window.__gearZeroSourcePlanCalls!.push({ method, params: structuredClone(params) });
+      if (method === "scope.confirm" && (params as {sourcePlanRevision?:string}).sourcePlanRevision && state.sourcePlan) state.sourcePlan.confirmed = true;
       if (method === "task.start" && (params as {action:string}).action === "merge") {
         window.__gearZeroMergeCalls!.push({method,params:structuredClone(params)});
         Object.assign(state, { action: "merge", operation: "fixture-merge", phase: "merge-review", accountId:"fixture-owner",
@@ -113,7 +117,7 @@ export function installGearZeroSyncFixture() {
         state.phase = "ready";
       }
       if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
-      return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
+      return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), ...(method === "scope.confirm" ? {confirmed:true} : {}), active, localChanges: 0, cloudChanged: false,
         ...(["project.inspect", "project.configure"].includes(method) ? { uploadBlocker, gitignores: { ".gitignore": "/artifacts/\n" } } : {}),
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
     },

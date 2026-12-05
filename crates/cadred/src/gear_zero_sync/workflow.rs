@@ -1409,11 +1409,18 @@ impl Router {
                 }
             }
             phase(dir, state, "snapshot", "检查并复制本地源码")?;
-            project::copy_snapshot(
-                root,
-                &local,
-                &project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?,
-            )?;
+            if state.action == "upload" {
+                if !source_plan::prepare(root, dir, state, &rules)? {
+                    return Ok(());
+                }
+                source_plan::snapshot(root, &local, dir, state, &rules)?;
+            } else {
+                project::copy_snapshot(
+                    root,
+                    &local,
+                    &project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?,
+                )?;
+            }
             if ignore::Rules::read_fixed(root, &state.build, &state.source_paths, &local_rules)?
                 != local_rules
             {

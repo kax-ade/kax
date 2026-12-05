@@ -25,6 +25,9 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 > session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is
 > lost, so is the session's history.
 
+Gear Zero plugins support the current Production origin and account-scoped asset access; see
+[account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
+Source uploads also [review upload limits and local-only references](./docs/user-guide.md#review-source-upload-limits).
 ## Download
 
 **[CADRE downloads](https://cadre-release.tc-imba.com/)**

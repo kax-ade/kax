@@ -84,7 +84,7 @@ impl Router {
             let mut metadata = load(&op.join("source-metadata.json"))?;
             self.reentered_cloud_rules(root, dir, state, &mut metadata, &mut scope)
                 .await?;
-            self.scope_paths(root, state, &metadata, &mut scope)?;
+            Self::scope_paths(root, state, &metadata, &mut scope)?;
             let ready = scope.confirmed && !scope.conflict;
             state.scope = Some(scope);
             save(&dir.join("state.json"), state)?;
@@ -153,7 +153,7 @@ impl Router {
                     && scope.rules == scope.base
                     && scope.rules == scope.local
                     && scope.rules == scope.cloud));
-        self.scope_paths(root, state, &metadata, &mut scope)?;
+        Self::scope_paths(root, state, &metadata, &mut scope)?;
         if matches!(state.action.as_str(), "upload" | "push") && !scope.excluded_paths.is_empty() {
             scope.confirmed = false;
         }
@@ -315,13 +315,7 @@ impl Router {
         Ok(())
     }
 
-    fn scope_paths(
-        &self,
-        root: &Path,
-        state: &State,
-        metadata: &Value,
-        scope: &mut Scope,
-    ) -> Result<()> {
+    fn scope_paths(root: &Path, state: &State, metadata: &Value, scope: &mut Scope) -> Result<()> {
         if scope.conflict {
             return Ok(());
         }
@@ -351,11 +345,18 @@ impl Router {
         }
         let mut previous = ignore::Matcher::new(&scope.base)?;
         scope.added_paths.clear();
-        for path in
-            project::scan_scoped(root, &state.build, false, &state.source_paths, &scope.rules)?
-                .into_iter()
-                .map(|f| f.path)
-                .chain(cloud_paths)
+        // Scope compares paths only. Reading/hashing here would reject large
+        // references before the source planner can offer an explicit selection.
+        let held = state
+            .source_paths
+            .iter()
+            .cloned()
+            .chain(cloud_paths.iter().cloned())
+            .collect();
+        for path in project::inventory_scoped(root, &state.build, &held, &scope.rules)?
+            .into_iter()
+            .map(|f| f.path)
+            .chain(cloud_paths)
         {
             if previous.excludes(&path, false)? && !current.excludes(&path, false)? {
                 scope.added_paths.push(path);
@@ -417,7 +418,7 @@ impl Router {
             let mut metadata = load(&operation_dir(dir, state)?.join("source-metadata.json"))?;
             self.reentered_cloud_rules(root, dir, state, &mut metadata, &mut scope)
                 .await?;
-            self.scope_paths(root, state, &metadata, &mut scope)?;
+            Self::scope_paths(root, state, &metadata, &mut scope)?;
             // Rule selection only prepares a review. Confirmation is a separate click.
         } else {
             if scope.conflict {
@@ -449,4 +450,41 @@ pub(super) fn pending_scope(state: &State, params: &Value) -> Result<Scope> {
         ));
     }
     Ok(scope)
+}
+
+#[cfg(test)]
+mod planner_tests {
+    use super::*;
+    #[test]
+    fn scope_reaches_review_without_reading_oversized_references() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("references/chat")).unwrap();
+        std::fs::File::create(root.path().join("references/chat/large.png"))
+            .unwrap()
+            .set_len(project::MAX_FILE + 1)
+            .unwrap();
+        let mut state = State::new(root.path(), "https://example.invalid".into());
+        state.action = "push".into();
+        let empty = Rules::default();
+        let mut scope = Scope {
+            revision: "test".into(),
+            rules: empty.clone(),
+            local: empty.clone(),
+            cloud: empty,
+            base: Rules {
+                files: BTreeMap::from([(".gitignore".into(), "references/\n".into())]),
+            },
+            conflict: false,
+            rule_conflicts: vec![],
+            confirmed: false,
+            excluded_paths: vec![],
+            added_paths: vec![],
+            head: None,
+        };
+        Router::scope_paths(root.path(), &state, &json!({"paths":[]}), &mut scope).unwrap();
+        assert_eq!(scope.added_paths, vec!["references/chat/large.png"]);
+        let plan = source_plan::inspect(root.path(), &state, &scope.rules).unwrap();
+        assert_eq!(plan.held_back[0].path, "references/chat/large.png");
+        assert!(plan.over.is_none());
+    }
 }

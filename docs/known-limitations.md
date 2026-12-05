@@ -1136,3 +1136,18 @@ versions or changed permissions require another review. Interrupted writes must
 be recovered before another operation. Folder names that differ only by case
 across versions require a consistent local rename before merging. The feature
 requires an updated daemon and source service, and is unavailable in Help delivery.
+
+
+## Source upload planning
+
+Source upload plans measure metadata before reading selected content and never trim required
+source to hide a limit. Only expendable references can stay local, after explicit consent.
+Inventory is bounded to 100,000 entries, 4 MiB of path names, 512 bytes per path and 32 directory
+levels; projects beyond those bounds require narrower explicit scope. The current upload
+contract replaces cloud source rather than carrying cloud-only bytes into the new source tree.
+Content-change counts are unavailable when inspection reports held-back or over-limit files.
+The no-follow source snapshot route is supported on macOS; this does not add other platforms.
+
+Legacy services without cloud path metadata keep all references included; they cannot safely
+trim a path that may already exist in the cloud. File identity and change stamps are checked
+on consent and snapshot, including same-size edits.

@@ -66,13 +66,15 @@ impl Router {
             .as_ref()
             .map(|s| s.local.clone())
             .unwrap_or_default();
+        if !source_plan::prepare(root, dir, state, &rules)? {
+            return Ok(());
+        }
         phase(dir, state, "snapshot", "准备源码快照")?;
         let merged = op.join("merged");
         if merged.exists() {
             std::fs::remove_dir_all(&merged).map_err(project::io)?;
         }
-        let files = project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?;
-        project::copy_snapshot(root, &merged, &files)?;
+        source_plan::snapshot(root, &merged, dir, state, &rules)?;
         if ignore::Rules::read_fixed(root, &state.build, &state.source_paths, &local_rules)?
             != local_rules
         {
