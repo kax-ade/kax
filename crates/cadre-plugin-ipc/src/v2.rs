@@ -26,6 +26,23 @@ use crate::{read_frame, write_frame, Frame};
 /// Wire version negotiated in [`V2Message::Hello`] / [`V2Message::HelloOk`].
 pub const PROTOCOL_VERSION_V2: u32 = 2;
 
+/// Kernel-authenticated caller context attached to every [`V2Message::ServiceCall`] and
+/// inherited automatically by outbound [`V2Message::HostCall`]s via `parentCallId`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub is_relay: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub settings: Value,
+}
+
 /// Outcome returned by a middleware hook (`service.before`, `tool.before`, etc.).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -85,6 +102,8 @@ pub enum V2Message {
             skip_serializing_if = "Option::is_none"
         )]
         caller_plugin: Option<String>,
+        #[serde(default)]
+        caller: CallerContext,
     },
     /// Worker -> Kernel streaming progress or binary chunk for an in-flight `ServiceCall`.
     ServiceChunk { id: u64, seq: u64, meta: Value },
@@ -161,6 +180,7 @@ impl std::fmt::Debug for V2Message {
                 params,
                 secret,
                 caller_plugin,
+                caller,
             } => f
                 .debug_struct("ServiceCall")
                 .field("id", id)
@@ -170,6 +190,7 @@ impl std::fmt::Debug for V2Message {
                 .field("params", params)
                 .field("secret", &secret.as_ref().map(|_| "[REDACTED]"))
                 .field("caller_plugin", caller_plugin)
+                .field("caller", caller)
                 .finish(),
             Self::Hello {
                 protocol_version,
@@ -370,6 +391,13 @@ mod tests {
                 params: json!({ "name": "hero.png" }),
                 secret: Some("sk-super-secret".into()),
                 caller_plugin: Some("cadre.asset-studio".into()),
+                caller: CallerContext {
+                    session_id: Some("s-1".into()),
+                    connection_id: Some("c-1".into()),
+                    role: Some("owner".into()),
+                    is_relay: false,
+                    settings: json!({ "share": "owner" }),
+                },
             },
             vec![0x89, b'P', b'N', b'G'],
         );
