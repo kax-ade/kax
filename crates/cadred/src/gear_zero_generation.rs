@@ -49,7 +49,7 @@ struct GenerationScope {
     standing: Option<crate::gear_zero_input::Standing>,
     automatic: Option<allowance::Automatic>,
     history_offset: usize,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     funding: Option<crate::build_execution::funding::Funding>,
 }
 impl std::ops::Deref for GenerationScope {
@@ -60,18 +60,18 @@ impl std::ops::Deref for GenerationScope {
 }
 impl GenerationScope {
     fn check_funding(&self, admit: bool) -> Result<()> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(funding) = &self.funding {
             funding
                 .check(admit)
                 .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?;
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = admit;
         Ok(())
     }
     fn descriptor(&self) -> Value {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(funding) = &self.funding {
             return json!({"id":funding.identity.run,"owner":funding.identity.owner,"machineId":funding.identity.machine,"project":cadre_fs::paths::strip_verbatim(&self.purse.root),"title":funding.title});
         }
@@ -231,7 +231,7 @@ impl Router {
         } else {
             None
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let funding = if let Some(builds) = &self.0.builds {
             if is_relay_connection(invocation.ctx.connection_id()) {
                 return Err(fail(
@@ -273,11 +273,11 @@ impl Router {
             }
             None
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         if selected.is_some() {
             return Err(fail(
                 "BUILD_ALLOWANCE_UNAVAILABLE",
-                "Native build funding requires macOS or Linux.",
+                "Native build funding requires macOS, Linux, or Windows.",
             ));
         }
         let mut purse = allowance::Scope {
@@ -290,11 +290,11 @@ impl Router {
             automatic: None,
         };
         let has_build = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             {
                 funding.is_some()
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 false
             }
@@ -365,7 +365,7 @@ impl Router {
                 ));
             }
             let lookup = {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if let Some(funding) = &funding {
                     allowance::Scope {
                         session: format!("build:{}", funding.identity.run),
@@ -385,7 +385,7 @@ impl Router {
                 } else {
                     purse.clone()
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 purse.clone()
             };
             retained = Some(self.0.generations.journal.original_scope(&lookup, id)?);
@@ -498,7 +498,7 @@ impl Router {
         } else {
             None
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let purse = if let Some(funding) = &funding {
             allowance::Scope {
                 session: format!("build:{}", funding.identity.run),
@@ -546,7 +546,7 @@ impl Router {
             standing,
             automatic,
             history_offset,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             funding,
         };
         invocation.check(self, &scope)?;
@@ -574,7 +574,7 @@ impl Router {
                 FsAccess::Read,
             )
             .await?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(builds) = &self.0.builds {
             let owner = invocation
                 .ctx
@@ -583,12 +583,11 @@ impl Router {
                 .ok_or_else(|| {
                     fail("OWNER_UI_REQUIRED", "Reconnect as the local machine owner.")
                 })?;
+            let root = Path::new(&workspace.root)
+                .canonicalize()
+                .map_err(|_| fail("WORKSPACE_CHANGED", "The native workspace is unavailable."))?;
             let rows = builds
-                .funding_builds(
-                    Path::new(&workspace.root),
-                    owner,
-                    &invocation.call.context.machine_id,
-                )
+                .funding_builds(&root, owner, &invocation.call.context.machine_id)
                 .map_err(|e| fail("BUILD_ALLOWANCE_UNAVAILABLE", &e))?;
             return Ok(json!({"builds":rows}));
         }
@@ -896,7 +895,7 @@ impl Router {
                     ));
                 }
                 invocation.check(self, &scope)?;
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let _build_lease = if let Some(funding) = &scope.funding {
                     Some(
                         funding
@@ -907,7 +906,7 @@ impl Router {
                 } else {
                     None
                 };
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let _dispatch_guard = scope
                     .funding
                     .as_ref()
@@ -1023,7 +1022,7 @@ impl Router {
                 }
                 self.generation_scope(&invocation, account_id, params)
                     .await?;
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let reserve_lease = if let Some(funding) = &scope.funding {
                     Some(
                         funding
@@ -1069,7 +1068,7 @@ impl Router {
                         scope.automatic.as_ref(),
                     )?
                 };
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 drop(reserve_lease);
                 let mut uploads = Vec::new();
                 if let Some(local) = local {
@@ -1141,7 +1140,7 @@ impl Router {
                         }
                     }
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let _build_lease = if let Some(funding) = &scope.funding {
                     match funding.lease().await {
                         Ok(lease) => Some(lease),
@@ -1157,7 +1156,7 @@ impl Router {
                 } else {
                     None
                 };
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let dispatch_guard = scope
                     .funding
                     .as_ref()
@@ -1196,7 +1195,7 @@ impl Router {
                         },
                     )
                 })();
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 drop(dispatch_guard);
                 if let Err(error) = dispatch {
                     // Only a still-Reserved entry may be released; a flush error may already

@@ -196,7 +196,7 @@ async fn automatic_disable_during_price_read_blocks_the_paid_post() {
     );
     assert!(f.cloud.posts.lock().unwrap().is_empty());
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn automatic_build_workers_use_native_shared_scope_and_stop_custody() {
     let (h, id, workers, f) = build_fixture().await;

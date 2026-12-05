@@ -112,7 +112,14 @@ mod tests {
         let record = record(directory.path());
         let mut fact = fact();
         fact.project_root = record.root.canonical.to_string_lossy().into();
-        fact.source_directory = "/private/checkouts/build/dist".into();
+        #[cfg(unix)]
+        {
+            fact.source_directory = "/private/checkouts/build/dist".into();
+        }
+        #[cfg(windows)]
+        {
+            fact.source_directory = r"C:\private\checkouts\build\dist".into();
+        }
         fact.origin_root = fact.project_root.clone();
         assert!(capture(&record, &fact));
         fact.git_commit = "9".repeat(40);
@@ -121,7 +128,14 @@ mod tests {
         fact.owner_id = "someone-else".into();
         assert!(!capture(&record, &fact));
         fact.owner_id = record.owner.clone();
-        fact.origin_root = "/another-project".into();
+        #[cfg(unix)]
+        {
+            fact.origin_root = "/another-project".into();
+        }
+        #[cfg(windows)]
+        {
+            fact.origin_root = r"C:\another-project".into();
+        }
         assert!(!capture(&record, &fact));
     }
     #[test]

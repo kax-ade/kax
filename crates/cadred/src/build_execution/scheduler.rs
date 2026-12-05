@@ -108,14 +108,25 @@ impl Drop for Budget {
 pub(super) fn continuous() -> Result<Duration> {
     // Darwin CLOCK_MONOTONIC includes system sleep (clock_gettime(3)); Linux needs BOOTTIME.
     #[cfg(target_os = "linux")]
-    let clock = rustix::time::ClockId::Boottime;
-    #[cfg(not(target_os = "linux"))]
-    let clock = rustix::time::ClockId::Monotonic;
-    let sample = rustix::time::clock_gettime(clock);
-    Ok(Duration::new(
-        u64::try_from(sample.tv_sec).map_err(err)?,
-        u32::try_from(sample.tv_nsec).map_err(err)?,
-    ))
+    {
+        let sample = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+        Ok(Duration::new(
+            u64::try_from(sample.tv_sec).map_err(err)?,
+            u32::try_from(sample.tv_nsec).map_err(err)?,
+        ))
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let sample = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        Ok(Duration::new(
+            u64::try_from(sample.tv_sec).map_err(err)?,
+            u32::try_from(sample.tv_nsec).map_err(err)?,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        cadre_daemon_support::win_job::continuous_uptime().map_err(err)
+    }
 }
 impl Router {
     pub(super) async fn drive(
@@ -718,23 +729,32 @@ fn find_task(record: &mut Record, id: Uuid) -> Result<&mut Task> {
         .ok_or("Task unavailable.".into())
 }
 fn read_json<T: serde::de::DeserializeOwned>(root: &Path, name: &str) -> Result<T> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut options = std::fs::OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file = options.open(root.join(name)).map_err(err)?;
-    let metadata = file.metadata().map_err(err)?;
-    if !metadata.is_file() || metadata.len() > 128_000 {
-        return Err("Lead response must be one bounded regular JSON file.".into());
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(root.join(name)).map_err(err)?;
+        let metadata = file.metadata().map_err(err)?;
+        if !metadata.is_file() || metadata.len() > 128_000 {
+            return Err("Lead response must be one bounded regular JSON file.".into());
+        }
+        let mut bytes = vec![];
+        file.take(128_001).read_to_end(&mut bytes).map_err(err)?;
+        if bytes.len() > 128_000 {
+            return Err("Lead response exceeded its JSON bound.".into());
+        }
+        serde_json::from_slice(&bytes).map_err(err)
     }
-    let mut bytes = vec![];
-    file.take(128_001).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.len() > 128_000 {
-        return Err("Lead response exceeded its JSON bound.".into());
+    #[cfg(windows)]
+    {
+        let bytes = cadre_daemon_support::win_fs::read_bounded(root, Path::new(name), 128_000)
+            .map_err(err)?;
+        serde_json::from_slice(&bytes).map_err(err)
     }
-    serde_json::from_slice(&bytes).map_err(err)
 }
 fn lead_prompt(record: &Record, role: TaskRole) -> Result<String> {
     let checks = record.request.checks.iter().map(|check| {

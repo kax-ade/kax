@@ -124,7 +124,7 @@ impl Fixture {
             .chain(
                 extra
                     .into_iter()
-                    .map(|path| path.to_string_lossy().into_owned()),
+                    .map(|path| cadre_fs::paths::strip_verbatim(&path.to_string_lossy())),
             )
             .collect::<Vec<_>>();
         let sessions = Arc::new(Sessions::default());
@@ -665,9 +665,9 @@ async fn reviewed_account_and_bounded_descriptors_fail_before_generation() {
     assert_eq!(refused.code, "SERVER_RESPONSE");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct BuildAgent<'a>(&'a str);
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl ReplyContext for BuildAgent<'_> {
     fn connection_id(&self) -> &str {
         "local-generation-build-agent"
@@ -680,7 +680,7 @@ impl ReplyContext for BuildAgent<'_> {
     }
     fn reply(&self, _: DaemonEvent) {}
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Fixture {
     async fn build_agent(&self, session: &str, method: &str, params: Value) -> Result<Value> {
         let mut call = self.call(session, method, params);
@@ -712,7 +712,7 @@ impl Fixture {
         .await
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn build_fixture() -> (
     crate::build_execution::router::tests::Harness,
     uuid::Uuid,
@@ -724,14 +724,19 @@ async fn build_fixture() -> (
     roots.extend(workers.iter().map(|(_, root)| root.clone()));
     let mut f = Fixture::with_roots(roots).await;
     f.router = f.router.with_builds(h.router.clone());
-    f.sessions.0.lock().unwrap().extend(
-        workers
-            .iter()
-            .map(|(session, root)| (session.clone(), root.to_string_lossy().into_owned())),
-    );
+    f.sessions
+        .0
+        .lock()
+        .unwrap()
+        .extend(workers.iter().map(|(session, root)| {
+            (
+                session.clone(),
+                cadre_fs::paths::strip_verbatim(&root.to_string_lossy()),
+            )
+        }));
     (h, id, workers, f)
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn native_build_workers_share_one_finite_non_text_purse_and_never_take_chat_funds() {
     let (h, id, workers, f) = build_fixture().await;
@@ -828,7 +833,7 @@ async fn native_build_workers_share_one_finite_non_text_purse_and_never_take_cha
     assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn native_build_stop_or_disable_during_price_read_prevents_a_paid_post() {
     for disable in [false, true] {

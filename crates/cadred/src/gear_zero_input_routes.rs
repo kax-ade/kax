@@ -90,7 +90,7 @@ impl Router {
         let who = ctx
             .identity()
             .ok_or_else(|| fail("OWNER_UI_REQUIRED", "Reconnect as the local owner."))?;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(builds) = &self.0.builds {
             if builds
                 .funding(

@@ -187,6 +187,7 @@ impl Coordinator {
         locked.save()?;
         let result: Result<Thread> = async {
             git::preserve(root, id, "turn/1/before", &before).await?;
+            let worktree_arg = tool_path(&worktree)?;
             git::run(
                 root,
                 &[
@@ -194,7 +195,7 @@ impl Coordinator {
                     "add",
                     "-b",
                     &thread.branch,
-                    worktree.to_str().ok_or("The worktree path is not UTF-8.")?,
+                    &worktree_arg,
                     &before,
                 ],
             )

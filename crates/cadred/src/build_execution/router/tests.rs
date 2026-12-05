@@ -25,7 +25,7 @@ impl ReplyContext for Wire {
 struct Scripted {
     states: Arc<Mutex<HashMap<String, Activity>>>,
     starts: Mutex<Vec<(Uuid, TaskRole)>>,
-    peak: AtomicUsize,
+    peak: Arc<AtomicUsize>,
     keep_workers: AtomicBool,
     keep_reviews: AtomicBool,
     stop_error: AtomicBool,
@@ -116,8 +116,24 @@ impl Native for Scripted {
         drop(states);
         if worker && !self.keep_workers.load(Ordering::SeqCst) {
             let states = self.states.clone();
+            let peak = self.peak.load(Ordering::SeqCst);
+            let peak_ref = self.peak.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                // Keep the first worker running long enough for a second parallel worker to be
+                // dispatched even when Git worktree creation is slow (e.g. Windows), then
+                // settle once parallel overlap has been observed or the fallback bound elapses.
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(if cfg!(windows) { 10_000 } else { 2_000 });
+                while std::time::Instant::now() < deadline {
+                    if peak_ref.load(Ordering::SeqCst) >= 2 && peak < 2 {
+                        break;
+                    }
+                    if peak >= 2 {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
                 if let Some(state) = states.lock().unwrap().get_mut(&session) {
                     *state = Activity::Idle;
                 }
@@ -162,7 +178,7 @@ fn part(id: &str) -> Part {
 fn git(root: &std::path::Path, args: &[&str]) -> String {
     let result = cadre_process::command("git")
         .args(args)
-        .current_dir(root)
+        .current_dir(crate::coordinator::strip_verbatim_path(root))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
@@ -182,7 +198,7 @@ pub(crate) struct Harness {
     wire: Arc<Wire>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(unix, windows))]
 pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>) {
     let h = Harness::new();
     h.script.keep_workers.store(true, Ordering::SeqCst);
@@ -220,7 +236,7 @@ pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>)
     (h, record.id, workers)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(unix, windows))]
 impl Harness {
     pub(crate) async fn stop_funding(&self, id: Uuid) {
         self.answer("run.stop", json!({"id":id,"revision":0}))
@@ -381,10 +397,18 @@ impl Harness {
         self.start_with_landing(true).await
     }
     async fn start_with_landing(&self, automatic: bool) -> Record {
-        self.start_with_check(automatic, "/usr/bin/true").await
+        #[cfg(unix)]
+        let (program, args): (&str, &[&str]) = ("/usr/bin/true", &[]);
+        #[cfg(windows)]
+        let (program, args): (&str, &[&str]) = ("cmd", &["/C", "exit", "0"]);
+        self.start_with_check_args(automatic, program, args).await
     }
+    #[cfg(unix)]
     async fn start_with_check(&self, automatic: bool, program: &str) -> Record {
-        serde_json::from_value(self.answer("run.start",json!({"operationId":Uuid::new_v4(),"title":"Build two required features","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":60_000,"wrapMs":10_000,"parallelWorkers":2,"mode":"goal","automaticLanding":automatic,"checks":[{"id":"smoke","title":"Explicit owner check","program":program,"args":[],"timeoutMs":1000}]})).await.unwrap()).unwrap()
+        self.start_with_check_args(automatic, program, &[]).await
+    }
+    async fn start_with_check_args(&self, automatic: bool, program: &str, args: &[&str]) -> Record {
+        serde_json::from_value(self.answer("run.start",json!({"operationId":Uuid::new_v4(),"title":"Build two required features","prompt":"Implement both required features","vendor":"codex","model":null,"totalMs":60_000,"wrapMs":10_000,"parallelWorkers":2,"mode":"goal","automaticLanding":automatic,"checks":[{"id":"smoke","title":"Explicit owner check","program":program,"args":args,"timeoutMs":1000}]})).await.unwrap()).unwrap()
     }
     async fn wait(&self, id: Uuid, predicate: impl Fn(&Record) -> bool) -> Record {
         let services = self.router.services().unwrap();
@@ -447,7 +471,12 @@ impl Harness {
 #[tokio::test]
 async fn wrap_with_failed_checks_cleanly_pauses_without_replaying_or_spinning() {
     let h = Harness::new();
+    #[cfg(unix)]
     let record = h.start_with_check(false, "/usr/bin/false").await;
+    #[cfg(windows)]
+    let record = h
+        .start_with_check_args(false, "cmd", &["/C", "exit", "1"])
+        .await;
     h.approve(record.id).await;
     let waiting = h
         .wait(record.id, |record| {
@@ -1630,7 +1659,12 @@ async fn resume_integrates_a_retained_completed_worker_before_the_fresh_lead() {
 async fn wrapped_pause_resume_keeps_wrap_and_never_admits_forbidden_repairs() {
     let h = Harness::new();
     h.script.keep_workers.store(true, Ordering::SeqCst);
+    #[cfg(unix)]
     let record = h.start_with_check(false, "/usr/bin/false").await;
+    #[cfg(windows)]
+    let record = h
+        .start_with_check_args(false, "cmd", &["/C", "exit", "1"])
+        .await;
     h.approve(record.id).await;
     let active = h
         .wait(record.id, |record| record.active_workers() == 2)

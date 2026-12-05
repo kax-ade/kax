@@ -1,7 +1,9 @@
 use super::*;
 use sha2::{Digest as _, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
+#[cfg(unix)]
+use std::io::Write as _;
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -42,8 +44,7 @@ impl Store {
         {
             return Err("Coordinator authority must be a real private directory.".into());
         }
-        private_dir(authority)?;
-        let authority = authority.canonicalize().map_err(message)?;
+        let authority = private_dir_canonical(authority)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         secure(&mut options);
@@ -249,18 +250,36 @@ impl Locked {
         if bytes.len() > MAX_BYTES {
             return Err("Coordinator storage bound reached; no record was discarded.".into());
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.authority).map_err(message)?;
         #[cfg(unix)]
         {
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.authority).map_err(message)?;
             use std::os::unix::fs::PermissionsExt as _;
             tmp.as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o600))
                 .map_err(message)?;
+            tmp.write_all(&bytes).map_err(message)?;
+            tmp.as_file().sync_all().map_err(message)?;
+            tmp.persist(&self.file).map_err(|e| message(e.error))?;
+            File::open(&self.authority)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| {
+                    format!("State replaced but directory durability is uncertain; refresh before retrying: {e}")
+                })?;
         }
-        tmp.write_all(&bytes).map_err(message)?;
-        tmp.as_file().sync_all().map_err(message)?;
-        tmp.persist(&self.file).map_err(|e| message(e.error))?;
-        #[cfg(unix)] File::open(&self.authority).and_then(|f| f.sync_all()).map_err(|e| format!("State replaced but directory durability is uncertain; refresh before retrying: {e}"))?;
+        #[cfg(windows)]
+        {
+            let name = self
+                .file
+                .file_name()
+                .ok_or("Missing coordinator state filename.")?;
+            cadre_daemon_support::win_fs::write_atomic(
+                &self.authority,
+                Path::new(name),
+                &bytes,
+                true,
+            )
+            .map_err(message)?;
+        }
         Ok(())
     }
 }
@@ -277,8 +296,14 @@ pub(super) fn secure(_options: &mut OpenOptions) {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        _options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
 }
-pub(super) fn private_dir(path: &Path) -> Result<()> {
+pub(super) fn private_dir_canonical(path: &Path) -> Result<PathBuf> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -291,7 +316,19 @@ pub(super) fn private_dir(path: &Path) -> Result<()> {
         };
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    private(&options.open(path).map_err(message)?, true)
+    let dir = options.open(path).map_err(message)?;
+    private(&dir, true)?;
+    #[cfg(windows)]
+    {
+        cadre_daemon_support::win_fs::final_path(&dir).map_err(message)
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().map_err(message)
+    }
+}
+pub(super) fn private_dir(path: &Path) -> Result<()> {
+    private_dir_canonical(path).map(|_| ())
 }
 pub(super) fn private(file: &File, directory: bool) -> Result<()> {
     let m = file.metadata().map_err(message)?;
@@ -300,10 +337,17 @@ pub(super) fn private(file: &File, directory: bool) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt as _;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        if directory && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("Coordinator directories must not be reparse points.".into());
+        let id = cadre_daemon_support::win_fs::handle_identity(file).map_err(message)?;
+        if id.is_reparse_point {
+            return Err("Coordinator state must not use reparse points.".into());
+        }
+        if !directory {
+            cadre_daemon_support::win_fs::ensure_disk_file(file).map_err(message)?;
+            if id.is_dir || id.links != 1 {
+                return Err(
+                    "Coordinator state must be a regular private file without links.".into(),
+                );
+            }
         }
     }
     #[cfg(unix)]

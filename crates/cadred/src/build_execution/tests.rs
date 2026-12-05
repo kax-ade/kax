@@ -315,9 +315,177 @@ async fn argv_checks_record_real_exit_timeout_output_and_tracked_mutation() {
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn argv_checks_record_real_exit_timeout_output_and_tracked_mutation_windows() {
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = cadre_process::command("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "Build Test"]);
+    git(&["config", "user.email", "build@example.test"]);
+    std::fs::write(dir.path().join("game.txt"), "base").unwrap();
+    git(&["add", "game.txt"]);
+    git(&[
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-m",
+        "base",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    let check = Check {
+        id: "smoke".into(),
+        title: "Explicit owner check".into(),
+        program: "powershell".into(),
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "[Console]::Write('checked'); exit 7".into(),
+        ],
+        timeout_ms: 5_000,
+    };
+    let result = super::checks::run(
+        dir.path(),
+        &commit,
+        &check,
+        Duration::from_secs(15),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.exit_code, Some(7));
+    assert_eq!(result.output, "checked");
+    assert!(!result.passed());
+
+    let descendant = Check {
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -WindowStyle Hidden -PassThru; Set-Content -Path child.pid -Value $p.Id -NoNewline; exit 0".into(),
+        ],
+        ..check.clone()
+    };
+    let descendant_result = super::checks::run(
+        dir.path(),
+        &commit,
+        &descendant,
+        Duration::from_secs(15),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .unwrap();
+    assert!(descendant_result.passed());
+    let child_pid = std::fs::read_to_string(dir.path().join("child.pid"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let probe = cadre_process::command("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"),
+        ])
+        .status()
+        .unwrap();
+    assert!(
+        probe.success(),
+        "a detached grandchild {child_pid} remained alive after its check leader exited"
+    );
+    std::fs::remove_file(dir.path().join("child.pid")).unwrap();
+
+    let mutation = Check {
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "Set-Content -Path game.txt -Value 'changed' -NoNewline".into(),
+        ],
+        ..check.clone()
+    };
+    let result = super::checks::run(
+        dir.path(),
+        &commit,
+        &mutation,
+        Duration::from_secs(15),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .unwrap();
+    assert!(!result.unchanged);
+    git(&["checkout", "--", "game.txt"]);
+
+    let hidden_mutation = Check {
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "git update-index --assume-unchanged game.txt; Set-Content -Path game.txt -Value 'hidden' -NoNewline".into(),
+        ],
+        ..check.clone()
+    };
+    let result = super::checks::run(
+        dir.path(),
+        &commit,
+        &hidden_mutation,
+        Duration::from_secs(15),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !result.unchanged,
+        "index flags hid changed tracked bytes from command evidence"
+    );
+    git(&["update-index", "--no-assume-unchanged", "game.txt"]);
+    assert!(!result.passed());
+    std::fs::write(dir.path().join("game.txt"), "base").unwrap();
+
+    let timeout = Check {
+        args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "Start-Sleep -Seconds 10".into(),
+        ],
+        timeout_ms: 300,
+        ..check
+    };
+    let started = std::time::Instant::now();
+    let result = super::checks::run(
+        dir.path(),
+        &commit,
+        &timeout,
+        Duration::from_secs(15),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .unwrap();
+    assert!(result.timed_out);
+    assert!(!result.passed());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
 #[test]
 fn authority_replacement_and_linked_records_do_not_reuse_the_old_runtime_lock() {
-    use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let authority = root.path().join("authority");
     let store = Store::open(&authority).unwrap();
@@ -328,12 +496,37 @@ fn authority_replacement_and_linked_records_do_not_reuse_the_old_runtime_lock() 
     std::fs::hard_link(&original, &alias).unwrap();
     assert!(store.read(r.id).is_err());
     std::fs::remove_file(&alias).unwrap();
-    std::fs::rename(&authority, root.path().join("retained-authority")).unwrap();
-    std::fs::create_dir(&authority).unwrap();
-    assert!(store.read(r.id).is_err());
-    assert!(store.save(&r, None).is_err());
-    std::fs::remove_dir(&authority).unwrap();
-    symlink(root.path().join("retained-authority"), &authority).unwrap();
-    assert!(store.list().is_err());
-    assert!(Store::open(&authority).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::rename(&authority, root.path().join("retained-authority")).unwrap();
+        std::fs::create_dir(&authority).unwrap();
+        assert!(store.read(r.id).is_err());
+        assert!(store.save(&r, None).is_err());
+        std::fs::remove_dir(&authority).unwrap();
+        symlink(root.path().join("retained-authority"), &authority).unwrap();
+        assert!(store.list().is_err());
+        assert!(Store::open(&authority).is_err());
+    }
+    #[cfg(windows)]
+    {
+        // NTFS refuses renaming a directory while runtime.lock is open inside it.
+        // Drop the live handle, relocate the authority directory, and confirm a
+        // directory junction at the authority path is refused on open.
+        drop(store);
+        let retained = root.path().join("retained-authority");
+        std::fs::rename(&authority, &retained).unwrap();
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                authority.to_str().unwrap(),
+                retained.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(Store::open(&authority).is_err());
+    }
 }

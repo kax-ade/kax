@@ -9,14 +9,18 @@ fn png() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=").unwrap()
 }
 pub(in crate::build_execution) fn capture() -> CaptureFact {
+    #[cfg(unix)]
+    let root = "/project";
+    #[cfg(windows)]
+    let root = r"C:\project";
     CaptureFact {
         receipt_id: Uuid::new_v4(),
         frame_id: Uuid::new_v4(),
         artifact_id: Uuid::new_v4(),
-        project_root: "/project".into(),
-        origin_root: "/project".into(),
+        project_root: root.into(),
+        origin_root: root.into(),
         input_tree: "3".repeat(40),
-        source_directory: "/project".into(),
+        source_directory: root.into(),
         owner_id: "owner".into(),
         machine_id: "machine".into(),
         session_id: None,
