@@ -1,8 +1,8 @@
 # Code owners for the security-sensitive paths (#740).
 #
-# This file routes review; it does not enforce it on its own. A change here only *blocks* a merge
-# once branch protection (or a ruleset) on `main` turns on "Require review from Code Owners",
-# which this plan cannot do while the repository is private. Until then it auto-requests review.
+# This file routes review; it does not enforce it on its own. This repository remains private on
+# GitHub's free plan where branch-protection enforcement is unavailable, so CODEOWNERS is used for
+# automatic review routing rather than hard merge blocking.
 #
 # Only paths where a mistake is a security defect are listed, so an owner request means "read
 # this one carefully" rather than noise on every PR. Keep it that way: add a path when it starts

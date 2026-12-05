@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement privately, through GitHub: open a private report with [GitHub private vulnerability reporting](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new) and say in its title that it is a Code of Conduct report. Only the maintainers can see it. Please do not describe an incident in a public issue; if the private route is unavailable to you, open a public issue that only asks a maintainer to contact you, with no details. There is no email address for reports. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement (`@tc-imba`) via direct internal organization channels. Please do not describe an incident in a public issue; if you do not have a direct channel to a maintainer, open a details-free issue asking `@tc-imba` to establish a direct contact channel. There is no public email address for reports. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
