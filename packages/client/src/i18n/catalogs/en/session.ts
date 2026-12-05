@@ -652,6 +652,9 @@ export const session = {
     spawnSourceCodexCli: "Codex CLI",
     spawnSourceCodexDesktop: "Codex app or IDE",
     spawnSourceCodexExec: "Codex CLI (exec)",
+    spawnSourceGeminiCli: "Antigravity CLI",
+    spawnSourceGeminiDesktop: "Antigravity IDE",
+    spawnSourceGeminiHeadless: "Antigravity CLI (headless / print)",
     /** A program the daemon saw but does not recognise; `detail` is the vendor's own word for it. */
     spawnSourceOther: "another program ({{detail}})",
     spawnSourceOtherBare: "another program",

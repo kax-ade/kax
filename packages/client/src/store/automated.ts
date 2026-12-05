@@ -12,7 +12,9 @@ import type { SessionSummary } from "@cadre/protocol";
  */
 export function isAutomatedSession(session: Pick<SessionSummary, "automated" | "tracked" | "spawnSource">): boolean {
   return session.tracked !== true && (session.automated ??
-    (session.spawnSource === "claude-sdk" || session.spawnSource === "codex-exec"));
+    (session.spawnSource === "claude-sdk"
+      || session.spawnSource === "codex-exec"
+      || session.spawnSource === "gemini-headless"));
 }
 
 /**

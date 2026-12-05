@@ -11,7 +11,7 @@ pub mod transcript;
 pub use human_input::{
     extract_claude_human_input, extract_codex_human_input, HumanInput, InjectedSpan, InjectionKind,
 };
-pub use spawn_source::{claude_spawn_origin, codex_spawn_origin, SpawnOrigin};
+pub use spawn_source::{claude_spawn_origin, codex_spawn_origin, gemini_spawn_origin, SpawnOrigin};
 pub use tail::{start, FileTailer, FileTailerOptions, TailerHandle};
 pub use transcript::{human_turn, report_unknown, unclassified_record, TranscriptNormalizeOptions};
 

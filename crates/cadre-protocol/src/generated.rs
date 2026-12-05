@@ -12966,6 +12966,12 @@ pub enum SessionSpawnSource {
     CodexDesktop,
     /// `codex-exec`
     CodexExec,
+    /// `gemini-cli`
+    GeminiCli,
+    /// `gemini-desktop`
+    GeminiDesktop,
+    /// `gemini-headless`
+    GeminiHeadless,
     /// `other`
     Other,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
@@ -12980,7 +12986,7 @@ pub enum SessionSpawnSource {
 
 impl SessionSpawnSource {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["cadre", "claude-cli", "claude-desktop", "claude-sdk", "codex-cli", "codex-desktop", "codex-exec", "other"];
+    pub const KNOWN: &'static [&'static str] = &["cadre", "claude-cli", "claude-desktop", "claude-sdk", "codex-cli", "codex-desktop", "codex-exec", "gemini-cli", "gemini-desktop", "gemini-headless", "other"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -12993,6 +12999,9 @@ impl SessionSpawnSource {
             Self::CodexCli => "codex-cli",
             Self::CodexDesktop => "codex-desktop",
             Self::CodexExec => "codex-exec",
+            Self::GeminiCli => "gemini-cli",
+            Self::GeminiDesktop => "gemini-desktop",
+            Self::GeminiHeadless => "gemini-headless",
             Self::Other => "other",
             Self::Unknown(member) => member.as_str(),
         }
@@ -13015,6 +13024,9 @@ impl From<String> for SessionSpawnSource {
             "codex-cli" => Self::CodexCli,
             "codex-desktop" => Self::CodexDesktop,
             "codex-exec" => Self::CodexExec,
+            "gemini-cli" => Self::GeminiCli,
+            "gemini-desktop" => Self::GeminiDesktop,
+            "gemini-headless" => Self::GeminiHeadless,
             "other" => Self::Other,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }

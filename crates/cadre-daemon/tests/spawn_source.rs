@@ -125,7 +125,8 @@ async fn a_taken_over_sdk_run_is_no_longer_automated_and_keeps_its_origin() {
     let listed = row(&h, "agent-run");
     assert_eq!(listed.tracked, Some(true));
     assert_eq!(
-        listed.automated, None,
+        listed.automated,
+        Some(false),
         "a taken-over session is never hidden"
     );
     assert_eq!(listed.spawn_source, Some(SessionSpawnSource::ClaudeSdk));
@@ -217,7 +218,7 @@ async fn a_taken_over_sdk_run_stays_visible_after_a_restart() {
             )
             .await;
         h.settle().await;
-        assert_eq!(row(&h, "agent-run").automated, None);
+        assert_eq!(row(&h, "agent-run").automated, Some(false));
         store.close().await.expect("close");
     }
 
@@ -232,10 +233,142 @@ async fn a_taken_over_sdk_run_stays_visible_after_a_restart() {
     let listed = row(&next, "agent-run");
     assert_eq!(listed.tracked, Some(false), "nothing runs it on this boot");
     assert_eq!(
-        listed.automated, None,
-        "but somebody took it over, so it is not hidden"
+        listed.automated,
+        Some(false),
+        "but somebody took it over, so it is not hidden even when spawnSource is automated"
     );
     assert_eq!(listed.spawn_source, Some(SessionSpawnSource::ClaudeSdk));
+    store.close().await.expect("close");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Antigravity ACP leaves no client marker or `history.jsonl` entry on disk, so a CADRE-spawned
+/// Gemini session rediscovers as `gemini-headless` after a daemon restart. Marking its native id
+/// `kept` in `session_meta` keeps both the session and its subagents visible across restarts.
+#[tokio::test]
+async fn a_cadre_spawned_gemini_session_and_its_subagent_stay_visible_after_a_restart() {
+    use cadre_daemon::MirrorParent;
+    use cadre_daemon_support::conversation::{ConversationStore, SqliteConversationStore};
+    use cadre_daemon_support::session_meta::SessionMetaStore;
+
+    let dir = std::env::temp_dir().join(format!(
+        "cadre-spawn-source-gemini-restart-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("cadre.db");
+    let native_id = "8fc93b2f-7eb4-46fb-94d5-c4c3f3481f3d";
+    let subagent_id = "99999999-7eb4-46fb-94d5-c4c3f3481f3d";
+    let grandchild_id = "aaaaaaaa-7eb4-46fb-94d5-c4c3f3481f3d";
+
+    {
+        let store = Arc::new(SqliteConversationStore::new(&path));
+        let h = Harness::build(HarnessOptions {
+            session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+            vendor_session_id: Some(native_id.to_string()),
+            ..HarnessOptions::default()
+        });
+        h.manager.hydrate_session_meta().await;
+        let mut spawn = match spawn_command() {
+            ClientCommand::SessionSpawn(s) => s,
+            _ => unreachable!(),
+        };
+        spawn.vendor = Vendor::Gemini;
+        h.manager
+            .handle(
+                ClientCommand::SessionSpawn(spawn),
+                &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+            )
+            .await;
+        h.settle().await;
+        store.close().await.expect("close");
+    }
+
+    let store = Arc::new(SqliteConversationStore::new(&path));
+    let next = Harness::build(HarnessOptions {
+        session_meta_store: Some(Arc::clone(&store) as Arc<dyn SessionMetaStore>),
+        session_ids: vec!["s-2"],
+        ..HarnessOptions::default()
+    });
+    next.manager.hydrate_session_meta().await;
+    let headless = || {
+        Some(MirrorSpawnOrigin {
+            source: SessionSpawnSource::GeminiHeadless,
+            detail: Some("non-interactive".to_string()),
+        })
+    };
+    // Register the grandchild *before* its intermediate parent to exercise out-of-order
+    // reconciliation once the child links it back to the kept root.
+    next.manager.register_deferred_mirror_with_origin(
+        grandchild_id,
+        "local",
+        Vendor::Gemini,
+        "/x",
+        factory(next.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        Some(MirrorParent {
+            native_id: subagent_id.to_string(),
+            tool_call_id: None,
+            subagent_path: Some("research".to_string()),
+        }),
+        SessionStatus::Ended,
+        headless(),
+    );
+    next.manager.register_deferred_mirror_with_origin(
+        native_id,
+        "local",
+        Vendor::Gemini,
+        "/x",
+        factory(next.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Ended,
+        headless(),
+    );
+    next.manager.register_deferred_mirror_with_origin(
+        subagent_id,
+        "local",
+        Vendor::Gemini,
+        "/x",
+        factory(next.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        Some(MirrorParent {
+            native_id: native_id.to_string(),
+            tool_call_id: None,
+            subagent_path: Some("research".to_string()),
+        }),
+        SessionStatus::Ended,
+        headless(),
+    );
+    let parent = row(&next, native_id);
+    assert_eq!(parent.tracked, Some(false));
+    assert_eq!(
+        parent.automated,
+        Some(false),
+        "CADRE-spawned Gemini session must stay visible after restart"
+    );
+    let child = row(&next, subagent_id);
+    assert_eq!(
+        child.automated,
+        Some(false),
+        "subagent of a kept session must stay visible after restart"
+    );
+    let grandchild = row(&next, grandchild_id);
+    assert_eq!(
+        grandchild.automated,
+        Some(false),
+        "out-of-order grandchild of a kept session must be reconciled once its parent registers"
+    );
     store.close().await.expect("close");
     let _ = std::fs::remove_dir_all(&dir);
 }

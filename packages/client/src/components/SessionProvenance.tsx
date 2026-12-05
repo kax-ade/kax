@@ -12,6 +12,9 @@ const SOURCE_KEYS: Readonly<Record<Exclude<SessionSpawnSource, "cadre" | "other"
   "codex-cli": "session.chatList.spawnSourceCodexCli",
   "codex-desktop": "session.chatList.spawnSourceCodexDesktop",
   "codex-exec": "session.chatList.spawnSourceCodexExec",
+  "gemini-cli": "session.chatList.spawnSourceGeminiCli",
+  "gemini-desktop": "session.chatList.spawnSourceGeminiDesktop",
+  "gemini-headless": "session.chatList.spawnSourceGeminiHeadless",
 };
 
 type Translate = ReturnType<typeof useT>;

@@ -16,6 +16,13 @@ describe("isAutomatedSession (#977)", () => {
     expect(isAutomatedSession(s("c", { automated: false }))).toBe(false);
     expect(isAutomatedSession(s("sdk", { spawnSource: "claude-sdk" }))).toBe(true);
     expect(isAutomatedSession(s("cli", { spawnSource: "codex-cli" }))).toBe(false);
+    expect(isAutomatedSession(s("gem-headless", { spawnSource: "gemini-headless" }))).toBe(true);
+    expect(isAutomatedSession(s("gem-cli", { spawnSource: "gemini-cli" }))).toBe(false);
+    expect(isAutomatedSession(s("gem-ide", { spawnSource: "gemini-desktop" }))).toBe(false);
+    // Explicit `automated: false` from the daemon (e.g. a kept/taken-over or CADRE-spawned
+    // Gemini session after restart) overrides an automated `spawnSource`.
+    expect(isAutomatedSession(s("kept-after-restart", { spawnSource: "gemini-headless", automated: false, tracked: false }))).toBe(false);
+    expect(isAutomatedSession(s("taken-over-restart", { spawnSource: "claude-sdk", automated: false, tracked: false }))).toBe(false);
   });
 
   it("never hides a conversation CADRE tracks, whatever the transcript said", () => {

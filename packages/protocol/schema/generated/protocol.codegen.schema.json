@@ -14571,6 +14571,9 @@
         "codex-cli",
         "codex-desktop",
         "codex-exec",
+        "gemini-cli",
+        "gemini-desktop",
+        "gemini-headless",
         "other"
       ]
     },
