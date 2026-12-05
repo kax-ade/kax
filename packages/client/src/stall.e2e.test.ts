@@ -18,7 +18,10 @@ import { sessionActivity } from "./components/transcript/activity.js";
 
 let daemon: RunningDaemon | undefined;
 let engine: Engine | undefined;
+let controller: ReturnType<typeof createController> | undefined;
 afterEach(async () => {
+  controller?.dispose?.();
+  controller = undefined;
   await engine?.disconnect();
   engine = undefined;
   await daemon?.stop();
@@ -34,7 +37,7 @@ describe("interrupt and continue, end to end (#1396)", () => {
     store.getState().setUserId("u-solo");
     store.getState().setName("Solo");
     engine = createEngine();
-    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+    controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
     await controller.connect();
     controller.spawn("local", "claude", process.cwd());
     await waitFor(() => store.getState().sessions.size === 1, "no session was ever created");
