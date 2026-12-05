@@ -71,8 +71,9 @@ switches affect only prompts prepared in this plugin. Packaged skill switches af
 chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
 prepared instructions and do not imply that checks ran. The separate project-scoped
 [Run Game Build](./user-guide.md#coordinated-build-execution) editor executes native coordinated
-builds on macOS/Linux for the local owner; it requires clean named Git branches and rejects nested
-repositories. Managed shutdown receipts and owned check process groups do not isolate programs
+builds on macOS, Linux, and Windows for the local owner; it requires clean named Git branches and
+supports consented nested repository adoption (rejecting unadopted nested repositories). Managed
+shutdown receipts and owned check process groups/job objects do not isolate programs
 from your OS account or guarantee deliberately escaped descendants stopped. Ownership is checked
 when integrating committed changes; it is not filesystem confinement. Ownership uses ASCII paths
 only. Unknown provider errors/reset times require explicit reconciliation; no reset is inferred
@@ -87,7 +88,7 @@ Explicitly selected native runs expose joined execution/custody facts, frozen-co
 retained passing commits and text morning exports for registered local-owner projects. Reads fail
 closed when scope or journal identities change. The reported spendable sample is not new spending
 authority. Native capture evidence and exact retained playable handoff currently require macOS;
-coordinated execution itself also supports Linux. Live worker images require matching running native
+coordinated execution and nested repository adoption support macOS, Linux, and Windows. Live worker images require matching running native
 task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
 build came from that commit; exact provenance requires the native private-checkout build path.
 Vision judging supports Claude only, requires an explicit model and fresh confirmation for each

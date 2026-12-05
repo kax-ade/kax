@@ -10,12 +10,12 @@ pub(crate) async fn run_index(root: &Path, index: &Path, args: &[&str]) -> Resul
     run_with_index(root, args, Some(index)).await
 }
 async fn run_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, any(unix, windows)))]
     test_barriers::wait(root, args).await;
     use tokio::io::AsyncReadExt as _;
     let mut command = git_command();
     command
-        .current_dir(root)
+        .current_dir(strip_verbatim_path(root))
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
@@ -49,7 +49,7 @@ async fn run_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Res
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
+        command.env("GIT_INDEX_FILE", strip_verbatim_path(index));
     }
     let mut child = command.spawn().map_err(message)?;
     let stdout = child.stdout.take().ok_or("Missing Git output.")?;
@@ -274,7 +274,7 @@ pub(crate) async fn no_nested(root: &Path) -> Result<()> {
 /// Lock HEAD and its branch before touching the index. Git's prepared ref transaction fences
 /// symbolic HEAD changes as well as ref updates; cancellation aborts the transaction and retains
 /// the durable uncertainty marker. A failed index update never publishes a new commit.
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) async fn fast_forward(
     root: &Path,
     before: &str,
@@ -283,7 +283,7 @@ pub(crate) async fn fast_forward(
 ) -> Result<()> {
     fast_forward_admitted(root, before, after, expected_branch, None).await
 }
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) async fn fast_forward_admitted(
     root: &Path,
     before: &str,
@@ -306,7 +306,7 @@ pub(crate) async fn fast_forward_converted_admitted(
     let mut command = git_command();
     command
         .args(["-c", "core.hooksPath=/dev/null", "update-ref", "--stdin"])
-        .current_dir(root)
+        .current_dir(strip_verbatim_path(root))
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
@@ -451,7 +451,7 @@ fn git_command() -> tokio::process::Command {
 
 /// A per-root scheduling barrier for race regressions. It does not change Git's production
 /// flags (notably disabled hooks/fsmonitor), command result, filesystem or process environment.
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) mod test_barriers {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -476,7 +476,7 @@ pub(crate) mod test_barriers {
         state: Arc<State>,
     }
     impl Barrier {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         pub fn install(root: &Path, nth_status: usize) -> Self {
             Self::install_command(root, "status", nth_status)
         }

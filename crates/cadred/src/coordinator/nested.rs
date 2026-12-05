@@ -1,5 +1,5 @@
 //! Consented file-bearing forks. Original nested histories change only at explicit landing.
-use super::{git, message, store, DirectoryIdentity, Result, MAX_BYTES};
+use super::{git, join_relative, message, store, tool_path, DirectoryIdentity, Result, MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::fs::{File, OpenOptions};
@@ -7,7 +7,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests;
 
 const BACKUP: &str = ".git.cadre-backup";
@@ -50,10 +50,38 @@ impl MetadataIdentity {
                 git_file,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let id = cadre_daemon_support::win_fs::physical_identity_raw(path).map_err(message)?;
+            if id.is_reparse_point {
+                return Err(
+                    "Nested Git metadata must be a real file or directory, not a link.".into(),
+                );
+            }
+            let git_file = if !id.is_dir {
+                if id.size > 4096 {
+                    return Err("The nested Git file exceeds its inspection bound.".into());
+                }
+                let parent = path.parent().ok_or("Nested Git metadata has no parent.")?;
+                let name = path.file_name().ok_or("Nested Git metadata has no name.")?;
+                let bytes =
+                    cadre_daemon_support::win_fs::read_bounded(parent, Path::new(name), 4096)
+                        .map_err(message)?;
+                Some(String::from_utf8(bytes).map_err(message)?)
+            } else {
+                None
+            };
+            Ok(Self {
+                device: id.volume,
+                inode: id.file_id,
+                directory: id.is_dir,
+                git_file,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
-            Err("Nested repository adoption currently requires macOS or Linux.".into())
+            Err("Nested repository adoption currently requires macOS, Linux, or Windows.".into())
         }
     }
 }
@@ -156,33 +184,51 @@ impl Drop for Locked {
     }
 }
 struct OriginalIndexLock {
-    file: File,
+    file: Option<File>,
     path: Option<PathBuf>,
 }
 impl Drop for OriginalIndexLock {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(file) = self.file.take() {
+                if self.path.is_some() {
+                    cadre_daemon_support::win_fs::mark_delete_on_close(&file);
+                }
+                drop(file);
+                return;
+            }
+        }
+        drop(self.file.take());
         if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 // Git writer locks plus a regular-file worktrees namespace gate, held through relocation.
-// Directory descriptors follow a renamed .git, so cleanup never targets a recreated path.
+// Directory descriptors follow a renamed .git on Unix; on Windows we record physical identity
+// and release handles so NTFS allows relocating .git, then delete by verified identity on drop.
 struct NestedGitLock {
+    #[cfg(unix)]
     _file: File,
     #[cfg(unix)]
     directory: File,
     #[cfg(unix)]
     name: std::ffi::OsString,
+    #[cfg(windows)]
+    name: std::ffi::OsString,
+    #[cfg(windows)]
+    path: PathBuf,
+    #[cfg(windows)]
+    volume: u64,
+    #[cfg(windows)]
+    file_id: u64,
 }
 impl NestedGitLock {
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, any(unix, windows)))]
     fn acquire(path: &Path) -> Result<Self> {
         let parent = path.parent().ok_or("A nested Git lock has no parent.")?;
-        let mut options = OpenOptions::new();
-        options.read(true);
-        store::secure(&mut options);
-        let directory = options.open(parent).map_err(message)?;
+        let directory = open_dir_nofollow(parent)?;
         Self::acquire_in(path, directory)
     }
     fn owns(&self, path: &Path) -> bool {
@@ -201,7 +247,16 @@ impl NestedGitLock {
                             && held.ino() == current.ino()
                     })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            path.file_name() == Some(self.name.as_os_str())
+                && cadre_daemon_support::win_fs::physical_identity(path).is_ok_and(|current| {
+                    !current.is_dir
+                        && current.volume == self.volume
+                        && current.file_id == self.file_id
+                })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
             false
@@ -231,10 +286,69 @@ impl NestedGitLock {
                 name,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            let dir_id =
+                cadre_daemon_support::win_fs::handle_identity(&directory).map_err(message)?;
+            if !dir_id.is_dir || dir_id.is_reparse_point {
+                return Err("A nested Git lock parent is not a real directory.".into());
+            }
+            let dir_final =
+                cadre_daemon_support::win_fs::final_path(&directory).map_err(message)?;
+            let target = dir_final.join(&name);
+            let file = OpenOptions::new()
+                .write(true)
+                .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&target)
+                .map_err(|e| {
+                    format!(
+                        "Nested Git writer lock is held or unavailable: {}: {e}. No metadata was converted.",
+                        path.display()
+                    )
+                })?;
+            let id =
+                match (|| -> Result<(cadre_daemon_support::win_fs::PhysicalIdentity, PathBuf)> {
+                    cadre_daemon_support::win_fs::ensure_disk_file(&file).map_err(message)?;
+                    let id =
+                        cadre_daemon_support::win_fs::handle_identity(&file).map_err(message)?;
+                    if id.is_dir || id.is_reparse_point {
+                        return Err("Nested Git lock must be a regular file.".into());
+                    }
+                    let final_p =
+                        cadre_daemon_support::win_fs::final_path(&file).map_err(message)?;
+                    if !final_p.starts_with(&dir_final) {
+                        return Err("Nested Git lock escaped its administration directory.".into());
+                    }
+                    Ok((id, final_p))
+                })() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        cadre_daemon_support::win_fs::mark_delete_on_close(&file);
+                        return Err(e);
+                    }
+                };
+            drop(file);
+            drop(directory);
+            Ok(Self {
+                name,
+                path: id.1,
+                volume: id.0.volume,
+                file_id: id.0.file_id,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (directory, name);
-            Err("Nested Git writer custody requires macOS or Linux.".into())
+            Err("Nested Git writer custody requires macOS, Linux, or Windows.".into())
         }
     }
 }
@@ -242,7 +356,33 @@ impl Drop for NestedGitLock {
     fn drop(&mut self) {
         #[cfg(unix)]
         let _ = rustix::fs::unlinkat(&self.directory, &self.name, rustix::fs::AtFlags::empty());
+        #[cfg(windows)]
+        let _ =
+            cadre_daemon_support::win_fs::delete_file_by_id(&self.path, self.volume, self.file_id);
     }
+}
+fn open_dir_nofollow(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    store::secure(&mut options);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let directory = options.open(path).map_err(message)?;
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::handle_identity(&directory).map_err(message)?;
+        if !id.is_dir || id.is_reparse_point {
+            return Err("Nested Git directory must be a real non-reparse directory.".into());
+        }
+    }
+    Ok(directory)
 }
 fn nested_lock_parent(
     snapshot: &Snapshot,
@@ -307,10 +447,65 @@ fn nested_lock_parent(
         }
         Ok(directory)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let parent = path.parent().ok_or("A nested Git lock has no parent.")?;
+        let anchor = snapshot
+            .repositories
+            .iter()
+            .flat_map(|r| [&r.administration, &r.common])
+            .filter(|identity| parent.starts_with(&identity.canonical))
+            .max_by_key(|identity| identity.canonical.components().count())
+            .ok_or("The nested Git lock escaped recorded administration.")?;
+        anchor.check()?;
+        let mut directory = open_dir_nofollow(&anchor.canonical)?;
+        let id = cadre_daemon_support::win_fs::handle_identity(&directory).map_err(message)?;
+        if id.volume != anchor.device || id.file_id != anchor.inode {
+            return Err("Nested Git lock administration changed identity.".into());
+        }
+        let mut current_final =
+            cadre_daemon_support::win_fs::final_path(&directory).map_err(message)?;
+        for component in parent
+            .strip_prefix(&anchor.canonical)
+            .map_err(message)?
+            .components()
+        {
+            let Component::Normal(name) = component else {
+                return Err("An invalid nested Git lock path was retained.".into());
+            };
+            let next_path = current_final.join(name);
+            let next_dir = match open_dir_nofollow(&next_path) {
+                Ok(dir) => dir,
+                Err(_)
+                    if std::fs::symlink_metadata(&next_path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    if let Some(admit) = admission {
+                        admit()?;
+                    }
+                    match std::fs::create_dir(&next_path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(message(e)),
+                    }
+                    open_dir_nofollow(&next_path)?
+                }
+                Err(error) => return Err(error),
+            };
+            let next_final =
+                cadre_daemon_support::win_fs::final_path(&next_dir).map_err(message)?;
+            if !next_final.starts_with(&current_final) {
+                return Err("Nested Git lock parent escaped recorded administration.".into());
+            }
+            directory = next_dir;
+            current_final = next_final;
+        }
+        Ok(directory)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (snapshot, path, admission);
-        Err("Nested Git writer custody requires macOS or Linux.".into())
+        Err("Nested Git writer custody requires macOS, Linux, or Windows.".into())
     }
 }
 fn nested_lock_paths(snapshot: &Snapshot, moved: bool) -> Vec<PathBuf> {
@@ -325,7 +520,10 @@ fn nested_lock_paths(snapshot: &Snapshot, moved: bool) -> Vec<PathBuf> {
         // worktrees before custody. Never replace any preexisting namespace.
         paths.insert(repository.common.canonical.join("worktrees"));
         if let Some(branch) = &repository.branch {
-            paths.insert(repository.common.canonical.join(format!("{branch}.lock")));
+            paths.insert(join_relative(
+                &repository.common.canonical,
+                &format!("{branch}.lock"),
+            ));
         }
     }
     paths
@@ -343,12 +541,10 @@ fn terminal_locks_clear(snapshot: &Snapshot, moved: bool) -> Result<()> {
     let mut paths = nested_lock_paths(snapshot, moved);
     paths.push(snapshot.administration.canonical.join("index.lock"));
     paths.push(snapshot.administration.canonical.join("HEAD.lock"));
-    paths.push(
-        snapshot
-            .repository
-            .canonical
-            .join(format!("{}.lock", snapshot.branch)),
-    );
+    paths.push(join_relative(
+        &snapshot.repository.canonical,
+        &format!("{}.lock", snapshot.branch),
+    ));
     for path in paths {
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
@@ -391,15 +587,34 @@ impl Locked {
         if bytes.len() > MAX_BYTES {
             return Err("Nested adoption storage is full. No history was discarded.".into());
         }
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.authority).map_err(message)?;
-        temporary.write_all(&bytes).map_err(message)?;
-        temporary.as_file().sync_all().map_err(message)?;
-        temporary
-            .persist(&self.file)
-            .map_err(|e| message(e.error))?;
-        File::open(&self.authority)
-            .and_then(|f| f.sync_all())
-            .map_err(message)
+        #[cfg(unix)]
+        {
+            let mut temporary =
+                tempfile::NamedTempFile::new_in(&self.authority).map_err(message)?;
+            temporary.write_all(&bytes).map_err(message)?;
+            temporary.as_file().sync_all().map_err(message)?;
+            temporary
+                .persist(&self.file)
+                .map_err(|e| message(e.error))?;
+            File::open(&self.authority)
+                .and_then(|f| f.sync_all())
+                .map_err(message)?;
+        }
+        #[cfg(windows)]
+        {
+            let name = self
+                .file
+                .file_name()
+                .ok_or("Missing nested adoption history filename.")?;
+            cadre_daemon_support::win_fs::write_atomic(
+                &self.authority,
+                Path::new(name),
+                &bytes,
+                true,
+            )
+            .map_err(message)?;
+        }
+        Ok(())
     }
     fn phase(&mut self, phase: Phase) -> Result<()> {
         self.active_mut()?.phase = phase;
@@ -433,13 +648,14 @@ impl Authority {
             return Err("Nested adoption authority must be a real private directory.".into());
         }
         store::private_dir(&self.path)?;
+        let authority = self.path.canonicalize().map_err(message)?;
         let canonical = root.canonicalize().map_err(message)?;
         let key = hex(&Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         store::secure(&mut options);
         let lock = options
-            .open(self.path.join(format!("{key}.lock")))
+            .open(authority.join(format!("{key}.lock")))
             .map_err(message)?;
         store::private(&lock, false)?;
         let admission = if write {
@@ -448,7 +664,7 @@ impl Authority {
             lock.try_lock_shared()
         };
         admission.map_err(|_| "Another G10/G14 nested-repository operation holds this project. Refresh after it settles.")?;
-        let file = self.path.join(format!("{key}.json"));
+        let file = authority.join(format!("{key}.json"));
         let mut options = OpenOptions::new();
         options.read(true);
         store::secure(&mut options);
@@ -477,14 +693,14 @@ impl Authority {
                             || s.repositories.len() > MAX_REPOSITORIES
                             || !git::sha(&s.before)
                             || s.commit.as_ref().is_some_and(|c| !git::sha(c))
-                            || s.worktree != self.path.join(format!("snapshot-{}", s.id.simple()))
+                            || s.worktree != authority.join(format!("snapshot-{}", s.id.simple()))
                             || s.worktree_identity
                                 .as_ref()
                                 .is_some_and(|w| w.canonical != s.worktree)
                             || s.intent.as_ref().is_some_and(|i| {
                                 !git::sha(&i.source)
                                     || i.original_index
-                                        != self.path.join(format!("{}.index", s.id.simple()))
+                                        != authority.join(format!("{}.index", s.id.simple()))
                                     || i.original_index_sha256.len() != 64
                                     || !i
                                         .original_index_sha256
@@ -514,7 +730,7 @@ impl Authority {
             Err(e) => return Err(message(e)),
         };
         Ok(Locked {
-            authority: self.path.clone(),
+            authority,
             file,
             _lock: lock,
             history,
@@ -550,7 +766,7 @@ impl Authority {
             before: git::head(root).await?,
             branch: git::branch(root).await?,
             repositories,
-            worktree: self.path.join(format!("snapshot-{}", id.simple())),
+            worktree: locked.authority.join(format!("snapshot-{}", id.simple())),
             worktree_identity: None,
             commit: None,
             intent: None,
@@ -559,6 +775,7 @@ impl Authority {
         locked.history.snapshots.push(snapshot.clone());
         locked.history.active = Some(id);
         locked.save()?;
+        let snapshot_worktree_arg = tool_path(&snapshot.worktree)?;
         git::run(
             root,
             &[
@@ -566,10 +783,7 @@ impl Authority {
                 "add",
                 "--detach",
                 "--no-checkout",
-                snapshot
-                    .worktree
-                    .to_str()
-                    .ok_or("Non-UTF-8 snapshot path.")?,
+                &snapshot_worktree_arg,
                 &snapshot.before,
             ],
         )
@@ -582,6 +796,7 @@ impl Authority {
         for repository in &snapshot.repositories {
             // Only the reviewed absolute local checkout is a transport target. No remote,
             // recursive submodule fetch, hooks, maintenance, or FETCH_HEAD update is allowed.
+            let checkout_arg = tool_path(&repository.checkout.canonical)?;
             git::run(
                 root,
                 &[
@@ -599,11 +814,7 @@ impl Authority {
                     "--no-auto-maintenance",
                     "--no-write-fetch-head",
                     "--no-recurse-submodules",
-                    repository
-                        .checkout
-                        .canonical
-                        .to_str()
-                        .ok_or("Non-UTF-8 nested path.")?,
+                    &checkout_arg,
                     &repository.head,
                 ],
             )
@@ -811,18 +1022,32 @@ impl Authority {
         if bytes.len() > MAX_BYTES {
             return Err("The original index exceeds its recovery backup bound.".into());
         }
-        let original_index = self.path.join(format!("{}.index", snapshot.id.simple()));
+        let index_filename = format!("{}.index", snapshot.id.simple());
+        let original_index = locked.authority.join(&index_filename);
         // Publish a completely flushed backup without overwrite. A crash before the
         // intent receipt may leave this exact file while consent is still Accepted;
         // retry can reuse only byte-identical private custody, never a partial/newer file.
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.path).map_err(message)?;
-        temporary
-            .write_all(&bytes)
-            .and_then(|_| temporary.as_file().sync_all())
-            .map_err(message)?;
-        match temporary.persist_noclobber(&original_index) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+        #[cfg(unix)]
+        let publish_result: std::result::Result<(), std::io::Error> = (|| {
+            let mut temporary = tempfile::NamedTempFile::new_in(&locked.authority)?;
+            temporary.write_all(&bytes)?;
+            temporary.as_file().sync_all()?;
+            temporary
+                .persist_noclobber(&original_index)
+                .map(|_| ())
+                .map_err(|e| e.error)
+        })();
+        #[cfg(windows)]
+        let publish_result: std::result::Result<(), std::io::Error> =
+            cadre_daemon_support::win_fs::write_atomic(
+                &locked.authority,
+                Path::new(&index_filename),
+                &bytes,
+                false,
+            );
+        match publish_result {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let mut options = OpenOptions::new();
                 options.read(true);
                 store::secure(&mut options);
@@ -840,9 +1065,10 @@ impl Authority {
                     return Err("A retained index backup differs from this exact original. It was not overwritten.".into());
                 }
             }
-            Err(error) => return Err(message(error.error)),
+            Err(error) => return Err(message(error)),
         }
-        File::open(&self.path)
+        #[cfg(unix)]
+        File::open(&locked.authority)
             .and_then(|f| f.sync_all())
             .map_err(message)?;
         fault(root, "index-backup-created")?;
@@ -965,12 +1191,23 @@ impl Landing {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         store::secure(&mut options);
-        #[cfg(all(test, unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Foundation::GENERIC_WRITE;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            };
+            options
+                .access_mode(GENERIC_WRITE | DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
+        #[cfg(all(test, any(unix, windows)))]
         tests::before_index_lock(root).await;
         let mut custody = OriginalIndexLock {
-            file: options.open(&index_lock).map_err(|e| {
+            file: Some(options.open(&index_lock).map_err(|e| {
                 format!("The original Git index is locked; no metadata was converted: {e}")
-            })?,
+            })?),
             path: Some(index_lock.clone()),
         };
         let mut nested_custody = Vec::new();
@@ -1000,10 +1237,7 @@ impl Landing {
         let parent = exclude
             .parent()
             .ok_or("The Git exclusion directory is missing.")?;
-        let mut options = OpenOptions::new();
-        options.read(true);
-        store::secure(&mut options);
-        let directory = options.open(parent).map_err(message)?;
+        let directory = open_dir_nofollow(parent)?;
         if !directory.metadata().map_err(message)?.is_dir() {
             return Err("The Git exclusion parent is not a real directory.".into());
         }
@@ -1021,13 +1255,16 @@ impl Landing {
         file.write_all(format!("\n{BACKUP}\n").as_bytes())
             .and_then(|_| file.sync_all())
             .map_err(message)?;
+        #[cfg(unix)]
         directory.sync_all().map_err(message)?;
+        drop(file);
+        drop(directory);
         fault(root, "exclude-written")?;
         verify_backup_protection(root, &snapshot, &self.source.canonical, false).await?;
         // Deepest first: an outer standalone repository may hold its inner submodule's
         // actual Git directory. Its identity is retained and remapped, never followed.
         for repository in snapshot.repositories.iter().rev() {
-            let directory = root.join(&repository.path);
+            let directory = join_relative(root, &repository.path);
             if MetadataIdentity::read(&directory.join(".git"))? != repository.metadata {
                 return Err(
                     "Nested metadata changed before its backup. The landing remains held.".into(),
@@ -1037,6 +1274,7 @@ impl Landing {
                 admit()?;
             }
             move_nested_git_backup(&directory)?;
+            #[cfg(unix)]
             File::open(&directory)
                 .and_then(|f| f.sync_all())
                 .map_err(message)?;
@@ -1044,13 +1282,34 @@ impl Landing {
         }
         self.locked.phase(Phase::BackupsMoved)?;
         fault(root, "backups-moved")?;
-        custody
-            .file
-            .write_all(&converted_index)
-            .and_then(|_| custody.file.sync_all())
-            .map_err(message)?;
+        {
+            let lock_file = custody
+                .file
+                .as_mut()
+                .ok_or("Missing original index lock.")?;
+            lock_file
+                .write_all(&converted_index)
+                .and_then(|_| lock_file.sync_all())
+                .map_err(message)?;
+        }
+        #[cfg(unix)]
         std::fs::rename(&index_lock, original_index).map_err(message)?;
-        custody.path = None;
+        #[cfg(windows)]
+        {
+            let lock_file = custody
+                .file
+                .as_ref()
+                .ok_or("Missing original index lock.")?;
+            cadre_daemon_support::win_fs::rename_open_handle(lock_file, original_index, true)
+                .map_err(message)?;
+            custody.path = None;
+            drop(custody.file.take());
+        }
+        #[cfg(unix)]
+        {
+            custody.path = None;
+        }
+        #[cfg(unix)]
         File::open(
             original_index
                 .parent()
@@ -1103,8 +1362,32 @@ fn open_conversion_exclusion(_directory: &File) -> Result<File> {
         }
         Ok(file)
     }
-    #[cfg(not(unix))]
-    Err("Nested conversion requires macOS or Linux.".into())
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        let dir_final = cadre_daemon_support::win_fs::final_path(_directory).map_err(message)?;
+        let target = dir_final.join("exclude");
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&target)
+            .map_err(message)?;
+        cadre_daemon_support::win_fs::ensure_disk_file(&file).map_err(message)?;
+        let id = cadre_daemon_support::win_fs::handle_identity(&file).map_err(message)?;
+        let file_final = cadre_daemon_support::win_fs::final_path(&file).map_err(message)?;
+        if id.is_dir || id.is_reparse_point || id.links != 1 || !file_final.starts_with(&dir_final)
+        {
+            return Err(
+                "The Git exclusion file must be an owner-controlled regular file with one link."
+                    .into(),
+            );
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    Err("Nested conversion requires macOS, Linux, or Windows.".into())
 }
 
 #[cfg(unix)]
@@ -1119,9 +1402,15 @@ fn move_nested_git_backup(directory: &Path) -> Result<()> {
     .map_err(message)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn move_nested_git_backup(directory: &Path) -> Result<()> {
+    cadre_daemon_support::win_fs::move_file(&directory.join(".git"), &directory.join(BACKUP), false)
+        .map_err(message)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn move_nested_git_backup(_directory: &Path) -> Result<()> {
-    Err("Nested metadata conversion requires macOS or Linux.".into())
+    Err("Nested metadata conversion requires macOS, Linux, or Windows.".into())
 }
 
 async fn inspect_locked(root: &Path, locked: &Locked) -> Result<Inspection> {
@@ -1162,7 +1451,7 @@ async fn inspect_locked(root: &Path, locked: &Locked) -> Result<Inspection> {
             .map(|r| {
                 (
                     r.path.clone(),
-                    root.join(&r.path).join(BACKUP),
+                    join_relative(root, &r.path).join(BACKUP),
                     remap_administration(&r.administration.canonical, snapshot),
                 )
             })
@@ -1192,38 +1481,39 @@ async fn verify_installed(root: &Path, snapshot: &Snapshot) -> Result<()> {
     git::clean(root).await?;
     git::no_nested(root).await?;
     for repository in &snapshot.repositories {
-        let original = root.join(&repository.path).join(".git");
+        let original = join_relative(root, &repository.path).join(".git");
         if original.symlink_metadata().is_ok() {
             return Err(
                 "A nested .git is still present or was recreated; metadata custody is mixed."
                     .into(),
             );
         }
-        let backup = root.join(&repository.path).join(BACKUP);
+        let backup = join_relative(root, &repository.path).join(BACKUP);
         if MetadataIdentity::read(&backup)? != repository.metadata {
             return Err(
                 "An original nested metadata backup changed identity or Git-file bytes.".into(),
             );
         }
         let retained = remap_administration(&repository.administration.canonical, snapshot);
-        let retained = retained
-            .to_str()
-            .ok_or("Non-UTF-8 retained administration path.")?;
+        let retained = tool_path(&retained)?;
         let head = git::run(
             root,
             &[
                 "--git-dir",
-                retained,
+                &retained,
                 "rev-parse",
                 "--verify",
                 "HEAD^{commit}",
             ],
         )
         .await?;
-        let branch = git::run(root, &["--git-dir", retained, "symbolic-ref", "-q", "HEAD"])
-            .await
-            .ok()
-            .map(|b| b.trim().to_owned());
+        let branch = git::run(
+            root,
+            &["--git-dir", &retained, "symbolic-ref", "-q", "HEAD"],
+        )
+        .await
+        .ok()
+        .map(|b| b.trim().to_owned());
         if head.trim() != repository.head || branch != repository.branch {
             return Err("The retained nested history HEAD or branch changed.".into());
         }
@@ -1289,14 +1579,11 @@ fn remap_administration(path: &Path, snapshot: &Snapshot) -> PathBuf {
         .iter()
         .filter(|r| r.metadata.directory)
         .filter_map(|r| {
-            let original = snapshot.root.canonical.join(&r.path).join(".git");
+            let original = join_relative(&snapshot.root.canonical, &r.path).join(".git");
             path.strip_prefix(&original).ok().map(|suffix| {
                 (
                     original.components().count(),
-                    snapshot
-                        .root
-                        .canonical
-                        .join(&r.path)
+                    join_relative(&snapshot.root.canonical, &r.path)
                         .join(BACKUP)
                         .join(suffix),
                 )
@@ -1314,7 +1601,7 @@ async fn refuse_collisions(root: &Path, converted: &str, source: &str) -> Result
             return Err("A landing candidate introduced an invisible nested gitlink.".into());
         }
         if !before.iter().any(|old| old.path == entry.path)
-            && root.join(&entry.path).symlink_metadata().is_ok()
+            && join_relative(root, &entry.path).symlink_metadata().is_ok()
         {
             return Err(format!("The landing would replace an existing untracked or ignored path: {}. It was retained.", entry.path));
         }
@@ -1324,7 +1611,9 @@ async fn refuse_collisions(root: &Path, converted: &str, source: &str) -> Result
             .skip(1)
             .filter(|p| !p.as_os_str().is_empty())
         {
-            if let Ok(metadata) = root.join(ancestor).symlink_metadata() {
+            if let Ok(metadata) =
+                join_relative(root, &ancestor.to_string_lossy()).symlink_metadata()
+            {
                 if !metadata.is_dir() && !before.iter().any(|old| Path::new(&old.path) == ancestor)
                 {
                     return Err(
@@ -1516,7 +1805,7 @@ async fn discover_with_custody(root: &Path, custody: &[NestedGitLock]) -> Result
             if !relative(&relative_path) {
                 return Err("Unsupported nested path or nesting depth.".into());
             }
-            let nested = root.join(&relative_path);
+            let nested = join_relative(root, &relative_path);
             let identity = DirectoryIdentity::read(&nested)?;
             if identity.canonical != nested {
                 return Err("Nested repository paths cannot traverse symlink directories.".into());
@@ -1558,10 +1847,13 @@ async fn discover_with_custody(root: &Path, custody: &[NestedGitLock]) -> Result
                 .filter_map(|field| field.strip_prefix("worktree "))
                 .collect::<Vec<_>>();
             // Git reports a submodule's primary checkout as its common admin path.
+            let registered_canonical = registered
+                .first()
+                .and_then(|p| std::fs::canonicalize(p).ok());
             if registered.len() != 1
-                || (Path::new(registered[0]) != nested
+                || (registered_canonical.as_deref() != Some(nested.as_path())
                     && !(metadata.git_file.is_some()
-                        && Path::new(registered[0]) == common.canonical))
+                        && registered_canonical.as_deref() == Some(common.canonical.as_path())))
             {
                 return Err("A nested repository has shared or linked worktrees. Moving its metadata could break another checkout; use explicit manual adoption instead.".into());
             }
@@ -1690,7 +1982,7 @@ async fn verify_ignored_compatibility(
 ) -> Result<()> {
     for repository in &snapshot.repositories {
         let ignored = git::run(
-            &root.join(&repository.path),
+            &join_relative(root, &repository.path),
             &[
                 "ls-files",
                 "--others",
@@ -1729,7 +2021,7 @@ async fn verify_backup_protection(
     // original and candidate rules before relocation, including any negations.
     let mut planned = tempfile::NamedTempFile::new().map_err(message)?;
     writeln!(planned, "{BACKUP}").map_err(message)?;
-    let configuration = format!("core.excludesFile={}", planned.path().display());
+    let configuration = format!("core.excludesFile={}", tool_path(planned.path())?);
     for checkout in [root, candidate] {
         for repository in &snapshot.repositories {
             let backup = format!(
@@ -1789,7 +2081,7 @@ async fn verify_snapshot_bytes(root: &Path, snapshot: &Snapshot, commit: &str) -
             .iter()
             .any(|r| entry.path.starts_with(&format!("{}/", r.path)))
         {
-            let path = root.join(&entry.path);
+            let path = join_relative(root, &entry.path);
             let metadata = std::fs::symlink_metadata(&path).map_err(message)?;
             if entry.mode == "120000" {
                 // Git's hash-object follows symlinks. Compare symlink blob bytes separately.
@@ -1833,7 +2125,7 @@ async fn verify_entry(root: &Path, entry: &TreeEntry) -> Result<()> {
     if !matches!(entry.mode.as_str(), "100644" | "100755" | "120000") {
         return Err("An installed candidate has an unsupported mode or gitlink.".into());
     }
-    let path = root.join(&entry.path);
+    let path = join_relative(root, &entry.path);
     let metadata = std::fs::symlink_metadata(&path).map_err(message)?;
     if entry.mode == "120000" {
         if !metadata.file_type().is_symlink()
@@ -1870,11 +2162,11 @@ async fn verify_entry(root: &Path, entry: &TreeEntry) -> Result<()> {
 // Faults are keyed by the disposable checkout; concurrent tests never share a process-wide
 // environment switch. Each models loss of the caller immediately after a durable effect.
 pub(super) fn fault(root: &Path, boundary: &str) -> Result<()> {
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, any(unix, windows)))]
     {
         tests::fault(root, boundary)
     }
-    #[cfg(not(all(test, unix)))]
+    #[cfg(not(all(test, any(unix, windows))))]
     {
         let _ = (root, boundary);
         Ok(())

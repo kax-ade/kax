@@ -38,6 +38,10 @@ impl Fixture {
     }
 }
 pub(super) fn git_cmd(root: &Path, args: &[&str]) -> String {
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| cadre_fs::paths::strip_verbatim(arg))
+        .collect();
     let result = cadre_process::command("git")
         .args([
             "-c",
@@ -45,8 +49,8 @@ pub(super) fn git_cmd(root: &Path, args: &[&str]) -> String {
             "-c",
             "commit.gpgSign=false",
         ])
-        .args(args)
-        .current_dir(root)
+        .args(&args)
+        .current_dir(super::strip_verbatim_path(root))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()

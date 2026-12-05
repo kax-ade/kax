@@ -13,10 +13,12 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 pub const STOPPED: &str = "Build stopped; the check process group was settled.";
 
+#[cfg(unix)]
 struct Process {
     child: tokio::process::Child,
     group: Option<rustix::process::Pid>,
 }
+#[cfg(unix)]
 impl Process {
     fn new(child: tokio::process::Child) -> Result<Self> {
         let group = child
@@ -78,6 +80,7 @@ impl Process {
         self.child.wait().await.map_err(|e| e.to_string())
     }
 }
+#[cfg(unix)]
 impl Drop for Process {
     fn drop(&mut self) {
         if let Some(group) = self.group {
@@ -86,6 +89,61 @@ impl Drop for Process {
     }
 }
 
+#[cfg(windows)]
+struct Process {
+    child: tokio::process::Child,
+    job: cadre_daemon_support::win_job::JobObject,
+    terminated: bool,
+}
+#[cfg(windows)]
+impl Process {
+    fn new(child: tokio::process::Child) -> Result<Self> {
+        let job = cadre_daemon_support::win_job::JobObject::new()
+            .map_err(|e| format!("Check process job creation failed: {e}"))?;
+        let raw = child
+            .raw_handle()
+            .ok_or("Check process has no owned handle.")?;
+        job.assign_process(raw)
+            .map_err(|e| format!("Check process could not join job object: {e}"))?;
+        Ok(Self {
+            child,
+            job,
+            terminated: false,
+        })
+    }
+    async fn kill(&mut self) -> Result<()> {
+        if self.terminated {
+            return Ok(());
+        }
+        self.job
+            .terminate(1)
+            .map_err(|e| format!("Check job termination did not settle: {e}"))?;
+        let started = Instant::now();
+        loop {
+            if self
+                .job
+                .active_pids()
+                .map_err(|e| format!("Check job inspection failed: {e}"))?
+                .is_empty()
+            {
+                self.terminated = true;
+                return Ok(());
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                return Err("Check process group still has a live or unobservable member; custody remains held.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    async fn wait(&mut self) -> Result<std::process::ExitStatus> {
+        let status = self.child.wait().await.map_err(|e| e.to_string())?;
+        // Terminate any lingering descendants that outlived the primary check process.
+        self.kill().await?;
+        Ok(status)
+    }
+}
+
+#[cfg(unix)]
 async fn zombie_group(group: rustix::process::Pid) -> Result<bool> {
     // Retaining our unreaped group leader prevents PGID reuse. Inspect all members,
     // including pipe-less descendants, before reaping it and releasing custody.
@@ -201,16 +259,19 @@ pub async fn run(
     let mut command = cadre_process::tokio_command(&check.program);
     command
         .args(&check.args)
-        .current_dir(root)
+        .current_dir(crate::coordinator::strip_verbatim_path(root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .process_group(0)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR");
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     if cancel.load(Ordering::SeqCst) || admission_started.elapsed() >= ceiling {
         return Err(STOPPED.into());
     }
@@ -298,7 +359,10 @@ async fn tracked_fingerprint(
     ceiling: Duration,
     cancel: &AtomicBool,
 ) -> Result<[u8; 32]> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt as _;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt as _;
     let index = git::run(root, &["ls-files", "--stage", "-z"]).await?;
     let mut hash = Sha256::new();
     hash.update(index.as_bytes());
@@ -316,9 +380,12 @@ async fn tracked_fingerprint(
         if !stage.ends_with(" 0") || stage.starts_with("160000 ") {
             return Err("Unmerged or nested tracked content cannot be checked.".into());
         }
-        let path = root.join(name);
+        let path = crate::coordinator::join_relative(root, name);
         let meta = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
         hash.update(meta.mode().to_le_bytes());
+        #[cfg(windows)]
+        hash.update(meta.file_attributes().to_le_bytes());
         hash.update(meta.len().to_le_bytes());
         if meta.file_type().is_symlink() {
             hash.update(

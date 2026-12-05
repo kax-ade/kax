@@ -24,10 +24,10 @@ pub struct DirectoryIdentity {
 }
 impl DirectoryIdentity {
     pub fn read(path: &Path) -> Result<Self> {
+        let canonical = path.canonicalize().map_err(message)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let canonical = path.canonicalize().map_err(message)?;
             let metadata = std::fs::symlink_metadata(&canonical).map_err(message)?;
             if !metadata.is_dir() {
                 return Err("The project directory is unavailable.".into());
@@ -38,10 +38,23 @@ impl DirectoryIdentity {
                 inode: metadata.ino(),
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = path;
-            Err("Project Coordinator currently requires macOS or Linux.".into())
+            let id =
+                cadre_daemon_support::win_fs::physical_identity(&canonical).map_err(message)?;
+            if !id.is_dir {
+                return Err("The project directory is unavailable.".into());
+            }
+            Ok(Self {
+                canonical,
+                device: id.volume,
+                inode: id.file_id,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = canonical;
+            Err("Project Coordinator currently requires macOS, Linux, or Windows.".into())
         }
     }
     pub fn check(&self) -> Result<()> {
@@ -260,11 +273,33 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-#[cfg(all(test, unix))]
+pub(crate) fn strip_verbatim_path(path: &Path) -> PathBuf {
+    path.to_str()
+        .map(cadre_fs::paths::strip_verbatim)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+pub(crate) fn tool_path(path: &Path) -> Result<String> {
+    let raw = path.to_str().ok_or("Path is not valid UTF-8.")?;
+    Ok(cadre_fs::paths::strip_verbatim(raw))
+}
+
+pub(crate) fn join_relative(base: &Path, relative: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for segment in relative.split('/') {
+        if !segment.is_empty() {
+            out.push(segment);
+        }
+    }
+    out
+}
+
+#[cfg(all(test, any(unix, windows)))]
 mod tests;
 
-#[cfg(all(test, not(unix)))]
-mod windows_tests {
+#[cfg(all(test, not(any(unix, windows))))]
+mod unsupported_platform_tests {
     use super::DirectoryIdentity;
 
     #[test]
@@ -273,7 +308,7 @@ mod windows_tests {
         let err = DirectoryIdentity::read(dir.path()).unwrap_err();
         assert_eq!(
             err,
-            "Project Coordinator currently requires macOS or Linux."
+            "Project Coordinator currently requires macOS, Linux, or Windows."
         );
     }
 }

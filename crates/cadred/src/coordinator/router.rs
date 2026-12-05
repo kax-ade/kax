@@ -329,7 +329,8 @@ impl Router {
                     let reserved=engine.reserve_dispatch(&root,id,revision).await?;
                     self.admitted(generation,&pending).map_err(|e| e.message)?;
                     let mut args=json!({}); if let Some(model)=&thread.model {args["model"]=json!(model);}
-                    let spawn:SessionSpawn=serde_json::from_value(json!({"type":"session.spawn","machineId":call.context.machine_id,"vendor":thread.vendor,"cwd":thread.worktree,"requestId":turn.id.to_string(),"args":args})).map_err(message)?;
+                    let worktree_cwd = tool_path(&thread.worktree)?;
+                    let spawn:SessionSpawn=serde_json::from_value(json!({"type":"session.spawn","machineId":call.context.machine_id,"vendor":thread.vendor,"cwd":worktree_cwd,"requestId":turn.id.to_string(),"args":args})).map_err(message)?;
                     let native_ctx=native_context(ctx.clone());
                     // Both durable stores know the concrete native target before spawning.
                     // A crash or publication failure can never hide an already-running worker.
@@ -598,5 +599,5 @@ impl crate::plugins::ServicePlugin for Router {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests;

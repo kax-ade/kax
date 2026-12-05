@@ -1,6 +1,8 @@
 use super::model::{Record, Result, MAX_BYTES, MAX_RUNS};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
+#[cfg(unix)]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,7 +40,7 @@ impl Store {
         {
             return Err("Build execution authority must be a real private directory.".into());
         }
-        private(&File::open(directory).map_err(error)?, true)?;
+        private_dir(directory)?;
         let directory = directory.canonicalize().map_err(error)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -123,19 +125,33 @@ impl Store {
         if bytes.len() > MAX_BYTES {
             return Err("Build execution record is full; no work was removed.".into());
         }
-        let mut temp = tempfile::NamedTempFile::new_in(&self.directory).map_err(error)?;
         #[cfg(unix)]
         {
+            let mut temp = tempfile::NamedTempFile::new_in(&self.directory).map_err(error)?;
             use std::os::unix::fs::PermissionsExt as _;
             temp.as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o600))
                 .map_err(error)?;
+            temp.write_all(&bytes).map_err(error)?;
+            temp.as_file().sync_all().map_err(error)?;
+            self.identity.check()?;
+            temp.persist(path).map_err(|e| error(e.error))?;
+            File::open(&self.directory).and_then(|dir| dir.sync_all()).map_err(|e| format!("Build record replaced but directory durability is uncertain. Refresh without replaying execution: {e}"))?;
         }
-        temp.write_all(&bytes).map_err(error)?;
-        temp.as_file().sync_all().map_err(error)?;
-        self.identity.check()?;
-        temp.persist(path).map_err(|e| error(e.error))?;
-        File::open(&self.directory).and_then(|dir| dir.sync_all()).map_err(|e| format!("Build record replaced but directory durability is uncertain. Refresh without replaying execution: {e}"))?;
+        #[cfg(windows)]
+        {
+            self.identity.check()?;
+            let name = path
+                .file_name()
+                .ok_or("Missing build execution record filename.")?;
+            cadre_daemon_support::win_fs::write_atomic(
+                &self.directory,
+                Path::new(name),
+                &bytes,
+                true,
+            )
+            .map_err(error)?;
+        }
         Ok(())
     }
 }
@@ -147,6 +163,27 @@ fn secure(options: &mut OpenOptions) {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+}
+fn private_dir(path: &Path) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    secure(&mut options);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    private(&options.open(path).map_err(error)?, true)
 }
 fn private(file: &File, directory: bool) -> Result<()> {
     let metadata = file.metadata().map_err(error)?;
@@ -156,6 +193,19 @@ fn private(file: &File, directory: bool) -> Result<()> {
         !metadata.is_file()
     } {
         return Err("Build authority must use real files/directories.".into());
+    }
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::handle_identity(file).map_err(error)?;
+        if id.is_reparse_point {
+            return Err("Build authority must not use reparse points.".into());
+        }
+        if !directory {
+            cadre_daemon_support::win_fs::ensure_disk_file(file).map_err(error)?;
+            if id.is_dir || id.links != 1 {
+                return Err("Build authority must use real regular files without links.".into());
+            }
+        }
     }
     #[cfg(unix)]
     {

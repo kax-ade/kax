@@ -76,7 +76,7 @@ impl Native {
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
             fs.clone(),
         ));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let builds = crate::build_execution::router::Router::new(
                 StudioAuthorizer::new(
