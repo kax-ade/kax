@@ -1283,6 +1283,7 @@ pub(super) fn writeback_upload(
     state.server_job = None;
     state.local_apply_status = Some("applied".into());
     state.recovery_required = false;
+    state.cloud_merge = None;
     phase(dir, state, "ready", "源码已上传，本地版本完整覆盖云端。")
 }
 
@@ -1296,6 +1297,9 @@ impl Router {
     ) -> Result<()> {
         if state.action == "push" {
             return self.push_source(root, dir, state).await;
+        }
+        if state.action == "merge" {
+            return self.prepare_cloud_merge(root, dir, state, resume).await;
         }
         let op = operation_dir(dir, state)?;
         std::fs::create_dir_all(&op).map_err(io)?;
@@ -1405,11 +1409,18 @@ impl Router {
                 }
             }
             phase(dir, state, "snapshot", "检查并复制本地源码")?;
-            project::copy_snapshot(
-                root,
-                &local,
-                &project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?,
-            )?;
+            if state.action == "upload" {
+                if !source_plan::prepare(root, dir, state, &rules)? {
+                    return Ok(());
+                }
+                source_plan::snapshot(root, &local, dir, state, &rules)?;
+            } else {
+                project::copy_snapshot(
+                    root,
+                    &local,
+                    &project::scan_scoped(root, &state.build, false, &state.source_paths, &rules)?,
+                )?;
+            }
             if ignore::Rules::read_fixed(root, &state.build, &state.source_paths, &local_rules)?
                 != local_rules
             {

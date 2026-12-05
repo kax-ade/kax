@@ -17,6 +17,7 @@ import { PluginStorePage } from "./PluginStorePage.js";
 import { WorkspaceDialogHost } from "./WorkspaceDialogHost.js";
 import { createRegistryClient, type RegistryClient } from "../../plugins/registryClient.js";
 import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
+import gearZeroSyncManifest from "../../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" with { type: "json" };
 
 const localBridge = vi.hoisted(() => ({ create: vi.fn() }));
@@ -836,6 +837,23 @@ describe("PluginStorePage", () => {
       supportsProjectContext ? expect.not.objectContaining({ sessionId: "s-1" }) : expect.objectContaining({ sessionId: "s-1" }),
       "m-1", "Asset Studio",
     );
+  });
+
+  it("names both Sync editors and opens Arcade in the current project", async () => {
+    const plugin: MachinePluginStateMsg = { manifest: gearZeroSyncManifest as MachinePluginStateMsg["manifest"], enabled: true };
+    const store = seed({ plugins: [plugin], session: true });
+    store.getState().applyEvent({ type: "project.list.result", projects: [{
+      projectId: "p-1", machineId: "m-1", name: "Game", path: "/work/game", health: "ok",
+      vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false,
+        merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" },
+    }] });
+    store.getState().setMachinePlugins("m-1", [plugin], true);
+    openPluginStore("m-1"); mount(store);
+    expect((await screen.findByRole("button", { name: "Open Gear Zero Sync" })).textContent).toBe("Gear Zero Sync");
+    const arcade = await screen.findByRole("button", { name: "Open Gear Zero Arcade" });
+    expect(arcade.textContent).toBe("Gear Zero Arcade");
+    await userEvent.setup().click(arcade);
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "cadre.gear-zero-sync.arcade", machineId: "m-1", workspacePath: "/work/game" }), "m-1", "Gear Zero Arcade");
   });
 
   it("does not open a captured session after registration outlives the route and session", async () => {

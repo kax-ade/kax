@@ -1118,3 +1118,36 @@ line/value merge editor or durable mine/cloud conflict resolution. The account/a
 not change source download, upload or recovery semantics.
 
 Gear Zero generation remains server-authoritative: prices, balances, capability grants, ownership and refund facts come from Gear Zero. Finite chat/build allowances, message funding and automatic spending each require their own reviewed scope. Ambiguous submissions remain retained and are never automatically replayed without a known job ID; agent tool approvals still apply. Validation uses fake server/fixture billing and does not claim production paid-generation coverage.
+
+Gear Zero Arcade publication and remix controls currently require the local macOS owner, an existing personal Sync binding and fresh server owner/capability checks. They run in a separate editor; Help delivery and private Sync do not gain public-write methods. Publication targets the currently uploaded playable version with player notifications disabled. No automatic upload-to-publication flow is provided.
+
+A review is single-use and expires after two minutes. The daemon rechecks account, credentials, binding, owner role, versions and remix permissions before writing. Gear Zero's API does not expose a compare-and-swap field for published version or remix permission, so another client's change after the final read can still race this request. A missing write response is uncertain and requires refresh rather than an automatic retry. Tests use fake HTTP and host/scenario substitutes; they make no real public-content writes. OAuth is excluded.
+
+
+## Review cloud source updates
+
+Gear Zero Sync also offers **Merge cloud changes (review first)** for an existing
+private project with a known source base. It prepares a three-way merge in a
+private snapshot; resolve any conflicts and review the file list before choosing
+**Apply reviewed merge**. This changes local files only. **Undo this merge** restores
+the saved local files and source base while they still match the applied result;
+a later successful upload ends this undo option. New local edits, stale cloud
+versions or changed permissions require another review. Interrupted writes must
+be recovered before another operation. Folder names that differ only by case
+across versions require a consistent local rename before merging. The feature
+requires an updated daemon and source service, and is unavailable in Help delivery.
+
+
+## Source upload planning
+
+Source upload plans measure metadata before reading selected content and never trim required
+source to hide a limit. Only expendable references can stay local, after explicit consent.
+Inventory is bounded to 100,000 entries, 4 MiB of path names, 512 bytes per path and 32 directory
+levels; projects beyond those bounds require narrower explicit scope. The current upload
+contract replaces cloud source rather than carrying cloud-only bytes into the new source tree.
+Content-change counts are unavailable when inspection reports held-back or over-limit files.
+The no-follow source snapshot route is supported on macOS; this does not add other platforms.
+
+Legacy services without cloud path metadata keep all references included; they cannot safely
+trim a path that may already exist in the cloud. File identity and change stamps are checked
+on consent and snapshot, including same-size edits.

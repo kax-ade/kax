@@ -1,9 +1,13 @@
 //! Local-owner Gear Zero publishing. Secrets and file bytes stay in the daemon.
 mod admission;
+mod arcade;
+#[cfg(test)]
+mod arcade_tests;
 mod assistance;
 mod bundle;
 #[cfg(test)]
 mod bundle_tests;
+mod cloud_merge;
 mod download;
 #[cfg(test)]
 mod download_tests;
@@ -25,6 +29,7 @@ mod screenshot;
 #[cfg(test)]
 mod screenshot_tests;
 pub(crate) mod source;
+mod source_plan;
 #[cfg(test)]
 mod source_tests;
 #[cfg(test)]
@@ -87,7 +92,11 @@ pub const METHODS: &[&str] = &[
     "conflict.read",
     "conflict.resolve",
     "recover",
-    "publish",
+    "merge.apply",
+    "merge.undo",
+    "arcade.inspect",
+    "arcade.prepare",
+    "arcade.commit",
     "open.room",
     "open.play",
 ];
@@ -139,6 +148,10 @@ pub struct LocalSyncResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    #[serde(default)]
+    pub source_plan: Option<source_plan::Review>,
+    #[serde(default)]
+    pub cloud_merge: Option<cloud_merge::Review>,
     #[serde(default)]
     pub language_check: Option<LanguageCheck>,
     #[serde(default)]
@@ -284,6 +297,8 @@ impl State {
             screenshot: None,
             frozen_upload: false,
             upload_conflict: false,
+            cloud_merge: None,
+            source_plan: None,
             phase: "idle".into(),
             error: None,
             log: vec![],
@@ -324,6 +339,7 @@ struct Inner {
     #[cfg(test)]
     #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     capture_result: Arc<Mutex<Option<std::result::Result<Vec<u8>, String>>>>,
+    arcade: Mutex<HashMap<PathBuf, arcade::Pending>>,
     plugin_id: &'static str,
     authorizer: Arc<StudioAuthorizer>,
     state_dir: PathBuf,
@@ -360,6 +376,7 @@ impl Router {
             fail_language_probe: false,
             #[cfg(test)]
             capture_result: Arc::new(Mutex::new(None)),
+            arcade: Mutex::new(HashMap::new()),
             plugin_id: PLUGIN_ID,
             authorizer: Arc::new(authorizer),
             state_dir,
@@ -580,7 +597,7 @@ impl Router {
                 };
                 return Ok(
                     json!({"server":server,"connected":!account.is_null(),"name":account["name"],"accountId":account["id"],
-                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"playableUpload":account["capabilities"]["sourcePush"] == true,"environmentSelection":true,"emptyDirectoryDownload":self.0.plugin_id == PLUGIN_ID}),
+                           "canAssistRooms":account["canAssistRooms"],"capabilities":account["capabilities"],"sourcePush":account["capabilities"]["sourcePush"],"playableUpload":account["capabilities"]["sourcePush"] == true,"environmentSelection":true,"sourceMerge":self.0.plugin_id == PLUGIN_ID,"emptyDirectoryDownload":self.0.plugin_id == PLUGIN_ID}),
                 );
             }
             "games.list" => {
@@ -643,6 +660,11 @@ impl Router {
             return Err(fail("INVALID_PATH", "请选择项目目录。"));
         }
         let dir = self.dir(&root, &server);
+        if call.method.starts_with("arcade.") {
+            return self
+                .arcade_call(&root, &dir, &server, &call.method, &params, generation)
+                .await;
+        }
         self.authorize_project(&self.state(&root, &dir, &server)?, &call.method)?;
         if call.method == "task.poll" {
             let mut state = self.state(&root, &dir, &server)?;
@@ -669,8 +691,9 @@ impl Router {
                     }
                 };
             }
-            state.recovery_required = state.operation.is_some()
-                && operation_dir(&dir, &state)?.join("apply.json").exists();
+            state.recovery_required = cloud_merge::pending(&dir, &state)
+                || state.operation.is_some()
+                    && operation_dir(&dir, &state)?.join("apply.json").exists();
             return Ok(
                 json!({"state":state,"path":root,"active":self.active(&dir),"environmentSelection":true}),
             );
@@ -701,7 +724,7 @@ impl Router {
                 "本地项目已关联到其他任务或账号，请重新打开当前任务。",
             ));
         }
-        if state.phase == "scope"
+        if matches!(state.phase.as_str(), "scope" | "source-plan")
             && matches!(call.method.as_str(), "project.configure" | "project.unbind")
         {
             return Err(fail(
@@ -713,10 +736,16 @@ impl Router {
             call.method.as_str(),
             "project.configure" | "project.unbind" | "project.bind"
         ) || call.method == "task.start"
-            && matches!(params["action"].as_str(), Some("upload" | "push" | "pull")))
+            && matches!(
+                params["action"].as_str(),
+                Some("upload" | "push" | "pull" | "merge")
+            ))
             && state.frozen_upload
         {
             return Err(fail("TASK_PENDING", "本轮已固定源码、构建和上传配置。请重试当前任务；上传新修改或更改配置前，请先取消本轮任务。"));
+        }
+        if call.method == "scope.confirm" && state.phase == "source-plan" {
+            return source_plan::confirm(&root, &dir, &mut state, &params);
         }
         if call.method == "scope.confirm" {
             if !params["choice"].is_null() {
@@ -774,19 +803,48 @@ impl Router {
                     )
                 }
             };
-            let files =
-                project::scan_scoped(&root, &state.build, false, &state.source_paths, &rules)?;
+            let source_plan = source_plan::inspect(&root, &state, &rules)?;
+            let files: Vec<project::File> = source_plan
+                .taken
+                .iter()
+                .map(|f| project::File {
+                    path: f.path.clone(),
+                    size: f.bytes,
+                    sha256: String::new(),
+                    mode: "100644".into(),
+                })
+                .collect();
             let base = dir.join(state.base_snapshot.as_deref().unwrap_or("base"));
-            let previous = if base.exists() {
-                project::scan_scoped(&base, &state.build, false, &state.source_paths, &rules)?
+            let changed = if source_plan.held_back.is_empty() && source_plan.over.is_none() {
+                let current = project::scan_scoped_strict(
+                    &root,
+                    &state.build,
+                    false,
+                    &state.source_paths,
+                    &rules,
+                )?;
+                let previous = if base.exists() {
+                    project::scan_scoped_strict(
+                        &base,
+                        &state.build,
+                        false,
+                        &state.source_paths,
+                        &rules,
+                    )?
+                } else {
+                    vec![]
+                };
+                Some(
+                    current.iter().filter(|f| !previous.contains(f)).count()
+                        + previous
+                            .iter()
+                            .filter(|f| !current.iter().any(|n| n.path == f.path))
+                            .count(),
+                )
             } else {
-                vec![]
+                // A plan with held-back/over-limit files is metadata only.
+                None
             };
-            let changed = files.iter().filter(|f| !previous.contains(f)).count()
-                + previous
-                    .iter()
-                    .filter(|f| !files.iter().any(|n| n.path == f.path))
-                    .count();
             let cloud = if let Some(binding) = &state.binding {
                 let mut route =
                     assistance::route(binding, &format!("/games/{}", text(binding, "gameId")?));
@@ -817,7 +875,7 @@ impl Router {
             }
             save(&dir.join("state.json"), &state)?;
             return Ok(
-                json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"gitignores":rules.files,"uploadBlocker":null,"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
+                json!({"state":state,"path":root,"workspaceName":Path::new(&workspace.root).file_name().map(|s| s.to_string_lossy()),"files":files,"sourcePlan":source_plan,"gitignores":rules.files,"uploadBlocker":source_plan::blocker(&source_plan),"localChanges":changed,"cloudChanged":cloud["head"].as_str()!=state.head.as_deref()}),
             );
         }
         if matches!(call.method.as_str(), "project.configure" | "project.unbind")
@@ -897,8 +955,9 @@ impl Router {
                     )
                 }
             };
+            let source_plan = source_plan::inspect(&root, &state, &rules)?;
             return Ok(
-                json!({"state":state,"files":project::scan_scoped(&root,&state.build,false, &state.source_paths, &rules)?,"gitignores":rules.files,"uploadBlocker":null}),
+                json!({"state":state,"files":source_plan.taken.iter().map(|f|json!({"path":f.path,"size":f.bytes})).collect::<Vec<_>>(),"sourcePlan":source_plan,"gitignores":rules.files,"uploadBlocker":source_plan::blocker(&source_plan)}),
             );
         }
         if call.method == "project.bind" {
@@ -953,6 +1012,9 @@ impl Router {
             let root_lock = self.lock(&root);
             let _root_guard = root_lock.lock().await;
             let op = operation_dir(&dir, &state)?;
+            if cloud_merge::recover(&root, &dir, &mut state)? {
+                return Ok(json!({"recovered":true,"state":state}));
+            }
             project::recover(&root, &op.join("local"), &op)?;
             state.recovery_required = false;
             state.local_apply_status = (state.action == "upload"
@@ -971,7 +1033,15 @@ impl Router {
             let op = operation_dir(&dir, &state)?;
             if call.method == "conflict.read" {
                 let value = |name: &str| {
-                    let data = std::fs::read(op.join(name).join(path)).ok();
+                    let file = if state.action == "merge" {
+                        cloud_merge::snapshot_path(&op, name, path)
+                    } else {
+                        op.join(name).join(path)
+                    };
+                    let data = std::fs::metadata(&file)
+                        .ok()
+                        .filter(|meta| meta.len() <= 1024 * 1024)
+                        .and_then(|_| std::fs::read(file).ok());
                     data.and_then(|d| {
                         if d.len() <= 1024 * 1024 && !d.contains(&0) {
                             String::from_utf8(d).ok()
@@ -992,19 +1062,40 @@ impl Router {
                     .as_ref()
                     .map(|s| s.rules.clone())
                     .unwrap_or(ignore::Rules::read(&op.join("merged"))?);
-                project::choose_tree_scoped(
-                    &op.join("merged"),
-                    &op.join(choice),
-                    path,
-                    &state.build,
-                    &state.source_paths,
-                    &rules,
-                )?;
+                if state.action == "merge" {
+                    cloud_merge::choose(&dir, &state, path, choice)?;
+                } else {
+                    project::choose_tree_scoped(
+                        &op.join("merged"),
+                        &op.join(choice),
+                        path,
+                        &state.build,
+                        &state.source_paths,
+                        &rules,
+                    )?;
+                }
                 state
                     .conflicts
                     .retain(|p| p != path && !p.starts_with(&format!("{path}/")));
+                cloud_merge::refresh(&dir, &mut state)?;
                 save(&dir.join("state.json"), &state)?;
                 return Ok(json!({"state":state}));
+            }
+            if state.action == "merge"
+                && params["choice"] == "manual"
+                && params["content"].as_str().is_some_and(|text| {
+                    text.lines().any(|line| {
+                        line.starts_with("<<<<<<< ")
+                            || line == "======="
+                            || line.starts_with(">>>>>>> ")
+                            || line.starts_with("||||||| ")
+                    })
+                })
+            {
+                return Err(fail(
+                    "CONFLICT_MARKERS",
+                    "Remove conflict markers before accepting manual content.",
+                ));
             }
             let content = match text(&params, "choice")? {
                 "delete" => None,
@@ -1034,6 +1125,7 @@ impl Router {
                 .conflicts
                 .retain(|p| p != path && !p.starts_with(&format!("{path}/")));
             project::clear_conflict_artifacts(&op.join("merged"), path)?;
+            cloud_merge::refresh(&dir, &mut state)?;
             save(&dir.join("state.json"), &state)?;
             return Ok(json!({"state":state}));
         }
@@ -1052,35 +1144,16 @@ impl Router {
             ));
         }
         state.account_id = Some(account_id.into());
-        if call.method == "publish" {
-            let binding = state
-                .binding
-                .as_ref()
-                .ok_or_else(|| fail("UPLOAD_FIRST", "请先上传游戏。"))?;
-            if binding["helpRequestId"].is_string() {
-                return Err(fail(
-                    "HELP_PRIVATE_ONLY",
-                    "协助仅回传私有试玩，由房主决定公开发布。",
-                ));
-            }
-            let result = self
-                .api(
-                    &server,
-                    "POST",
-                    &format!("/games/{}/publish", text(binding, "gameId")?),
-                    Some(json!({"versionId":binding["versionId"]})),
-                    true,
+        if matches!(call.method.as_str(), "merge.apply" | "merge.undo") {
+            return self
+                .finish_cloud_merge(
+                    &root,
+                    &dir,
+                    &mut state,
+                    &params,
+                    call.method == "merge.undo",
                 )
-                .await?;
-            state.log.push(format!(
-                "已发布：{server}{}",
-                result["pageUrl"].as_str().unwrap_or("")
-            ));
-            if let Some(binding) = state.binding.as_mut() {
-                binding["pageUrl"] = result["pageUrl"].clone();
-            }
-            save(&dir.join("state.json"), &state)?;
-            return Ok(result);
+                .await;
         }
         if matches!(call.method.as_str(), "open.room" | "open.play") {
             let binding = state
@@ -1124,7 +1197,9 @@ impl Router {
             return Ok(json!({"opened":true}));
         }
         if call.method == "task.start" {
-            if state.operation.is_some() && operation_dir(&dir, &state)?.join("apply.json").exists()
+            if cloud_merge::pending(&dir, &state)
+                || state.operation.is_some()
+                    && operation_dir(&dir, &state)?.join("apply.json").exists()
             {
                 return Err(fail(
                     "RECOVERY_REQUIRED",
@@ -1141,7 +1216,7 @@ impl Router {
                 return self.spawn_task(root, dir, state, generation, SyncTask::Recapture);
             }
 
-            if state.phase == "scope" && action != "resume" {
+            if matches!(state.phase.as_str(), "scope" | "source-plan") && action != "resume" {
                 return Err(fail(
                     "SCOPE_PENDING",
                     "请确认当前同步范围，或取消后重新检查。",
@@ -1156,10 +1231,16 @@ impl Router {
             if state.action == "download" && state.head.is_none() && action != "resume" {
                 return Err(fail("DOWNLOAD_PENDING", "请继续或取消当前下载。"));
             }
-            if !matches!(action, "upload" | "push" | "pull" | "resume") {
+            if !matches!(action, "upload" | "push" | "pull" | "merge" | "resume") {
                 return Err(fail("ACTION", "请选择上传或拉取。"));
             }
             self.authorize_action(&state, action)?;
+            if action == "merge" && params["expectedHead"].as_str() != state.head.as_deref() {
+                return Err(fail(
+                    "MERGE_REVIEW",
+                    "The local source base changed. Refresh and review again.",
+                ));
+            }
             if matches!(action, "upload" | "push") {
                 ignore::require_upload(&root)?;
             }
@@ -1181,7 +1262,8 @@ impl Router {
                     "没有待继续的任务，请选择上传或拉取。",
                 ));
             }
-            if state.phase == "conflicts" && matches!(action, "upload" | "push" | "pull") {
+            if state.phase == "conflicts" && matches!(action, "upload" | "push" | "pull" | "merge")
+            {
                 // Legacy three-way conflict records remain on disk for recovery, but
                 // a new explicit overwrite direction starts a fresh operation.
                 state
@@ -1231,6 +1313,7 @@ impl Router {
                     action
                 }
                 .into();
+                state.source_plan = None;
                 state.local_sync_result = None;
                 state.language_check = None;
                 state.screenshot = None;
@@ -1359,6 +1442,7 @@ impl crate::plugins::ServicePlugin for Router {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             if !enabled {
+                self.0.arcade.lock().unwrap().clear();
                 for (_, t, owner) in self.0.tasks.lock().unwrap().values() {
                     if *owner == self.0.plugin_id {
                         t.abort();
