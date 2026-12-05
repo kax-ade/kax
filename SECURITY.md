@@ -1,9 +1,5 @@
 # Security policy
 
-<!-- Owner, before the repository goes public (#740): turn on private vulnerability reporting
-     (Settings > Code security). Until it is on, the reporting route below does not work. By owner
-     decision (#753, 2026-09-25) it is the only route: no security email address is published. -->
-
 CADRE is a control plane for coding agents: the daemon can start agents, run shell commands and
 read files on the machine it runs on, and the relay carries end-to-end encrypted traffic between
 people and machines. A flaw in any of that can hand someone else your machine, so we treat
@@ -11,14 +7,19 @@ security reports as the highest-priority work in the project.
 
 ## Reporting a vulnerability
 
-**Please do not open a public issue, discussion or pull request for a security problem.**
+**Please do not post vulnerability details in a public forum, public release tracker, or fork.**
 
-Report it privately through **GitHub private vulnerability reporting**. On this repository, open
-the **Security** tab and choose **Report a vulnerability**
-([direct link](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new)). The report is
-visible only to the maintainers, and we can discuss it, credit you and publish the fix from the same
-advisory. This is the only reporting route. It requires a GitHub account with access to the
-repository and private vulnerability reporting enabled.
+This source repository is private on GitHub's free plan, where GitHub private vulnerability
+reporting (`/security/advisories/new`) is not available, and no public security email is published
+(#753). To report a vulnerability:
+
+- **Collaborators with access to this repository:** contact the repository maintainer (`@tc-imba`)
+  via internal organization channels, or open a details-free issue here asking `@tc-imba` to follow
+  up through a direct channel. Do not post live credentials or exploit payloads in an issue.
+- **External reporters (release users):** open a details-free issue on
+  [DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/issues) asking
+  `@tc-imba` to establish a direct contact channel, and wait for that channel before sharing
+  technical details.
 
 A useful report says:
 
@@ -45,10 +46,9 @@ We keep you informed at each step and, if the 90-day target cannot be met, we te
 agree a new date with you rather than letting it lapse silently. We will credit you in the
 advisory unless you ask us not to.
 
-If you do not hear back within the acknowledgement window, please add a short follow-up comment to
-your advisory: a report that has not been acknowledged has not been received. If that goes
-unanswered too, open a public issue that only asks the maintainers to check the security advisory
-queue. Put **no details of the vulnerability** in it.
+If you do not hear back within the acknowledgement window, please follow up with `@tc-imba` or open
+a details-free reminder issue asking the maintainers to check the pending security report. Put **no
+details of the vulnerability** in any public issue.
 
 ## Supported versions
 
