@@ -199,7 +199,12 @@ impl Router {
             let meta = std::fs::metadata(root).map_err(io)?;
             (meta.dev(), meta.ino())
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let physical = {
+            let id = cadre_daemon_support::win_fs::physical_identity(root).map_err(io)?;
+            (id.volume, id.file_id)
+        };
+        #[cfg(not(any(unix, windows)))]
         let physical = (0u64, 0u64);
         if serde_json::to_string(&(physical, hash(root.as_os_str().as_encoded_bytes())))
             .map_err(io)?
@@ -219,13 +224,13 @@ impl Router {
         cancelled: Arc<AtomicBool>,
     ) -> StudioResult<Value> {
         self.admitted(generation, &cancelled)?;
-        if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
+        if is_relay_connection(ctx.connection_id()) || !cfg!(any(target_os = "macos", windows)) {
             return Err(StudioError::new(
                 "LOCAL_MAC_REQUIRED",
                 if call.method.starts_with("blender.") {
-                    "Fixed Blender tools currently require a local Mac connection"
+                    "Fixed Blender tools require a local desktop connection"
                 } else {
-                    "Godot scene assets currently require a local Mac connection"
+                    "Godot scene assets require a local desktop connection"
                 },
             ));
         }
@@ -331,7 +336,12 @@ impl Router {
                 use std::os::unix::fs::MetadataExt;
                 (root_identity.dev(), root_identity.ino())
             };
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            let physical = {
+                let id = cadre_daemon_support::win_fs::physical_identity(&root).map_err(io)?;
+                (id.volume, id.file_id)
+            };
+            #[cfg(not(any(unix, windows)))]
             let physical = (0u64, 0u64);
             let root_key = serde_json::to_string(&(
                 physical,
@@ -351,9 +361,12 @@ impl Router {
                         "Install official Blender from its owner-confirmed program controls.",
                     ));
                 }
-                if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                if !cfg!(any(
+                    all(target_os = "macos", target_arch = "aarch64"),
+                    all(windows, target_arch = "x86_64")
+                )) {
                     return Err(error(
-                        "Official Blender installation requires Apple Silicon macOS.",
+                        "Official Blender installation requires Apple Silicon macOS or Windows x64.",
                     ));
                 }
                 let operation = text(&p, "operationId")?;
@@ -651,6 +664,16 @@ impl Router {
                             ));
                         }
                     }
+                    #[cfg(windows)]
+                    {
+                        let id =
+                            cadre_daemon_support::win_fs::physical_identity(&root).map_err(io)?;
+                        if (id.volume, id.file_id) != physical {
+                            return Err(error(
+                                "The workspace directory changed during Blender export.",
+                            ));
+                        }
+                    }
                     if blender::hash(&blender::snapshot(&root, text(&p, "path")?)?)
                         != p["expectedVersion"].as_str().unwrap_or("")
                     {
@@ -713,6 +736,15 @@ impl Router {
                     use std::os::unix::fs::MetadataExt;
                     let now = std::fs::metadata(&root).map_err(io)?;
                     if now.dev() != root_identity.dev() || now.ino() != root_identity.ino() {
+                        return Err(error(
+                            "The workspace directory changed during Blender execution.",
+                        ));
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let now = cadre_daemon_support::win_fs::physical_identity(&root).map_err(io)?;
+                    if (now.volume, now.file_id) != physical {
                         return Err(error(
                             "The workspace directory changed during Blender execution.",
                         ));
@@ -1285,12 +1317,8 @@ mod tests {
             fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
         }
         let root = tempfile::tempdir().unwrap();
-        let path = root
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let path =
+            cadre_fs::paths::strip_verbatim(&root.path().canonicalize().unwrap().to_string_lossy());
         let authorizer = FsAuthorizer::new(
             Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
             Arc::new(move |_| Some(role)),
@@ -1300,7 +1328,9 @@ mod tests {
             root.path().join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
-        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":method,"params":{"executable":"/does/not/exist/Blender"}})).unwrap();
+        let ws =
+            cadre_fs::paths::strip_verbatim(&root.path().canonicalize().unwrap().to_string_lossy());
+        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":ws},"method":method,"params":{"executable":if cfg!(windows) { r"C:\does\not\exist\blender.exe" } else { "/does/not/exist/Blender" }}})).unwrap();
         router
             .answer(
                 &call,
@@ -1335,19 +1365,19 @@ mod tests {
         .await;
         assert_eq!(relay.code, "LOCAL_MAC_REQUIRED");
         assert!(!relay.recoverable);
-        assert!(relay.message.contains("local Mac"));
+        assert!(relay.message.contains("local desktop"));
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let local =
                 blender_refusal_error(Role::Owner, "local-one", 1, false, "blender.editor.saves")
                     .await;
             assert_eq!(local.code, "LOCAL_MAC_REQUIRED");
             assert!(!local.recoverable);
-            assert!(local.message.contains("local Mac"));
+            assert!(local.message.contains("local desktop"));
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let collaborator = blender_refusal_error(
                 Role::Collaborator,

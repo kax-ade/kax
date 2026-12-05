@@ -135,8 +135,8 @@ new cubic animation remains unsupported.
 
 ## Fixed Blender mesh tools
 
-[Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS
-connections and user-installed Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
+[Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS and Windows
+desktop connections with user-installed Blender 4.2–5.x (or the owner-confirmed private official Blender 5.2.1 install on Apple Silicon macOS and Windows x64). Static, self-contained GLBs up to 4 MiB are
 accepted; skins, morph targets, animations and extensions are refused. Read-only inspection returns bounded
 measurements without retaining an output; simplify/repair/fit produce a separate
 reviewable file. They do not bind a thing, update code or establish game-runtime correctness.

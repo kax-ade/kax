@@ -10,7 +10,6 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 const LIMIT: usize = 4 * 1024 * 1024;
-#[cfg(unix)]
 const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-tools.py"));
 pub const METHODS: &[&str] = &[
     "blender.editor.open",
@@ -67,18 +66,72 @@ pub mod installer;
 #[path = "blender_programs.rs"]
 pub mod programs;
 
+pub(crate) fn is_blender_executable_name(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("blender.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.file_name().and_then(|s| s.to_str()) == Some("Blender")
+    }
+}
+
+fn default_executable_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(found) = programs::default_windows_installs().into_iter().next() {
+            return found.0;
+        }
+        PathBuf::from(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/Applications/Blender.app/Contents/MacOS/Blender")
+    }
+}
+
 pub fn executable(params: &Value) -> StudioResult<PathBuf> {
-    let selected = params["executable"]
+    let default_path;
+    let path = match params["executable"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() < 4096)
-        .unwrap_or("/Applications/Blender.app/Contents/MacOS/Blender");
-    let path = Path::new(selected);
-    if !path.is_absolute() || path.file_name().and_then(|s| s.to_str()) != Some("Blender") {
-        return Err(error(
-            "Choose the absolute Blender executable inside Blender.app (macOS only).",
-        ));
+    {
+        Some(selected) => Path::new(selected),
+        None => {
+            default_path = default_executable_path();
+            default_path.as_path()
+        }
+    };
+    if !path.is_absolute() || !is_blender_executable_name(path) {
+        return Err(error(if cfg!(windows) {
+            "Choose the absolute blender.exe executable path."
+        } else {
+            "Choose the absolute Blender executable inside Blender.app."
+        }));
     }
-    let canonical = path.canonicalize().map_err(|_| error("Blender was not found. Install Blender 4.2–5.x from blender.org, then enter its executable path."))?;
+    #[cfg(windows)]
+    {
+        let raw_id = cadre_daemon_support::win_fs::physical_identity(path).map_err(|_| {
+            error("Blender was not found. Install Blender 4.2–5.x from blender.org, then enter its executable path.")
+        })?;
+        if raw_id.is_dir {
+            return Err(error("The selected Blender is not a regular executable."));
+        }
+    }
+    let canonical = path.canonicalize().map_err(|_| {
+        error("Blender was not found. Install Blender 4.2–5.x from blender.org, then enter its executable path.")
+    })?;
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::physical_identity(&canonical).map_err(io)?;
+        if id.is_dir {
+            return Err(error("The selected Blender is not a regular executable."));
+        }
+    }
+    #[cfg(not(windows))]
     if !std::fs::metadata(&canonical).map_err(io)?.is_file() {
         return Err(error("The selected Blender is not a regular executable."));
     }
@@ -325,9 +378,30 @@ pub fn snapshot(root: &Path, relative: &str) -> StudioResult<Vec<u8>> {
     validate(&bytes)?;
     Ok(bytes)
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn snapshot(root: &Path, relative: &str) -> StudioResult<Vec<u8>> {
+    use std::path::Component;
+    if relative.len() > 512
+        || !relative.ends_with(".glb")
+        || !(relative.starts_with("assets/") || relative.starts_with("public/assets/"))
+        || relative.contains('\\')
+    {
+        return Err(error("Choose a .glb inside assets or public/assets."));
+    }
+    let parts: Vec<_> = Path::new(relative).components().collect();
+    if parts.iter().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(error("Invalid model path."));
+    }
+    let bytes = cadre_daemon_support::win_fs::read_bounded(root, Path::new(relative), LIMIT as u64)
+        .map_err(io)?;
+    validate(&bytes)?;
+    Ok(bytes)
+}
+#[cfg(not(any(unix, windows)))]
 pub fn snapshot(_: &Path, _: &str) -> StudioResult<Vec<u8>> {
-    Err(error("Fixed Blender tools currently require macOS."))
+    Err(error(
+        "Fixed Blender tools currently require macOS or Windows.",
+    ))
 }
 
 async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> StudioResult<Vec<u8>> {
@@ -354,14 +428,34 @@ pub(super) async fn process(
         .env_clear()
         .env("HOME", job)
         .env("TMPDIR", job)
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("BLENDER_USER_RESOURCES", job.join("resources"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(not(windows))]
+    command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    {
+        let system_root = std::env::var_os("SYSTEMROOT")
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let system_drive =
+            std::env::var_os("SystemDrive").unwrap_or_else(|| std::ffi::OsString::from("C:"));
+        let mut path = std::ffi::OsString::from(&system_root);
+        path.push(r"\System32;");
+        path.push(&system_root);
+        command
+            .env("SYSTEMROOT", &system_root)
+            .env("WINDIR", &system_root)
+            .env("SystemDrive", system_drive)
+            .env("PATH", path)
+            .env("USERPROFILE", job)
+            .env("TEMP", job)
+            .env("TMP", job)
+            .env("APPDATA", job)
+            .env("LOCALAPPDATA", job)
+            .creation_flags(0x0800_0000);
+    }
     let mut child = command.spawn().map_err(io)?;
     let out = capture(child.stdout.take().unwrap());
     let err = capture(child.stderr.take().unwrap());
@@ -423,7 +517,7 @@ pub(super) async fn probe_with_timeout(
 ) -> StudioResult<String> {
     version(&process(engine, scratch, &["--version"], seconds, check).await?)
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub async fn run(
     engine: &Path,
     scratch: &Path,
@@ -463,28 +557,35 @@ pub async fn run(
         check,
     )
     .await?;
-    fn bounded(path: &Path, limit: u64) -> StudioResult<Vec<u8>> {
-        use rustix::fs::{open, Mode, OFlags};
-        let fd = open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io)?;
-        let file = std::fs::File::from(fd);
-        if !file.metadata().map_err(io)?.is_file() {
-            return Err(error("Blender returned a special file."));
+    fn bounded(scratch: &Path, name: &str, limit: u64) -> StudioResult<Vec<u8>> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{open, Mode, OFlags};
+            let fd = open(
+                scratch.join(name),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io)?;
+            let file = std::fs::File::from(fd);
+            if !file.metadata().map_err(io)?.is_file() {
+                return Err(error("Blender returned a special file."));
+            }
+            let mut bytes = Vec::new();
+            file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
+            if bytes.len() as u64 > limit {
+                return Err(error("Blender returned an oversized file."));
+            }
+            Ok(bytes)
         }
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
-        if bytes.len() as u64 > limit {
-            return Err(error("Blender returned an oversized file."));
+        #[cfg(windows)]
+        {
+            cadre_daemon_support::win_fs::read_bounded(scratch, Path::new(name), limit).map_err(io)
         }
-        Ok(bytes)
     }
-    let output = bounded(&scratch.join("output.glb"), LIMIT as u64)?;
+    let output = bounded(scratch, "output.glb", LIMIT as u64)?;
     validate(&output)?;
-    let thumbnail = bounded(&scratch.join("thumbnail.png"), 512 * 1024)?;
+    let thumbnail = bounded(scratch, "thumbnail.png", 512 * 1024)?;
     if thumbnail.len() < 24
         || &thumbnail[..8] != b"\x89PNG\r\n\x1a\n"
         || &thumbnail[12..16] != b"IHDR"
@@ -494,12 +595,12 @@ pub async fn run(
         return Err(error("Blender returned an invalid thumbnail."));
     }
     let report: Value =
-        serde_json::from_slice(&bounded(&scratch.join("report.json"), 4096)?).map_err(io)?;
+        serde_json::from_slice(&bounded(scratch, "report.json", 4096)?).map_err(io)?;
     check()?;
     Ok((output, thumbnail, report))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub async fn run(
     _: &Path,
     _: &Path,
@@ -507,7 +608,9 @@ pub async fn run(
     _: &Value,
     _: &(dyn Fn() -> StudioResult<()> + Send + Sync),
 ) -> StudioResult<(Vec<u8>, Vec<u8>, Value)> {
-    Err(error("Fixed Blender tools currently require macOS."))
+    Err(error(
+        "Fixed Blender tools currently require macOS or Windows.",
+    ))
 }
 
 #[cfg(all(test, unix))]
@@ -671,5 +774,133 @@ mod tests {
             cancel_err.message
         );
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn triangle_glb() -> Vec<u8> {
+        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut bin = Vec::with_capacity(36);
+        for value in positions {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let doc = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
+            "accessors": [{
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0.0, 0.0, 0.0],
+                "max": [1.0, 1.0, 0.0]
+            }]
+        });
+        let mut json_bytes = serde_json::to_vec(&doc).unwrap();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4e4f534au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004e4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn windows_snapshot_reads_valid_glb_and_refuses_junctions_and_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let model = triangle_glb();
+        std::fs::create_dir_all(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join("assets/crate.glb"), &model).unwrap();
+        std::fs::write(outside.path().join("escape.glb"), &model).unwrap();
+        assert_eq!(snapshot(root.path(), "assets/crate.glb").unwrap(), model);
+        assert!(snapshot(root.path(), "../escape.glb").is_err());
+        assert!(snapshot(root.path(), "assets\\crate.glb").is_err());
+        let junction = root.path().join("assets").join("linked");
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                outside.path().to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(snapshot(root.path(), "assets/linked/escape.glb").is_err());
+        assert!(version(b"Blender 5.2.1 LTS\n").is_ok());
+    }
+
+    #[tokio::test]
+    async fn windows_real_blender_probe_run_and_editor_convert_when_installed() {
+        let mut candidates = programs::default_windows_installs()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>();
+        candidates.push(PathBuf::from(
+            r"D:\Blender\blender-5.2.1-windows-x64\blender.exe",
+        ));
+        let Some(engine) = candidates.into_iter().find(|p| p.is_file()) else {
+            eprintln!("SKIPPED live Windows Blender test: no local blender.exe installed.");
+            return;
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let ver = probe(&engine, scratch.path(), &|| Ok(())).await.unwrap();
+        assert!(ver.starts_with("Blender "), "unexpected version: {ver}");
+        if HELPER.is_empty() {
+            eprintln!("SKIPPED live Windows Blender run: plugins/ not checked out.");
+            return;
+        }
+        let model = triangle_glb();
+        let run_dir = tempfile::tempdir().unwrap();
+        let (out_glb, thumb, report) = run(
+            &engine,
+            run_dir.path(),
+            &model,
+            &options(&json!({"operation":"repair"})).unwrap(),
+            &|| Ok(()),
+        )
+        .await
+        .unwrap();
+        validate(&out_glb).unwrap();
+        assert_eq!(&thumb[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(report.is_object());
+
+        let edit_dir = tempfile::tempdir().unwrap();
+        let (blend_bytes, create_report) =
+            editors::convert(&engine, edit_dir.path(), &model, false, &|| Ok(()))
+                .await
+                .unwrap();
+        assert!(blend_bytes.starts_with(b"BLENDER"));
+        assert!(create_report.is_object());
+
+        let export_dir = tempfile::tempdir().unwrap();
+        let (exported_glb, export_report) =
+            editors::convert(&engine, export_dir.path(), &blend_bytes, true, &|| Ok(()))
+                .await
+                .unwrap();
+        validate(&exported_glb).unwrap();
+        assert!(export_report.is_object());
     }
 }
