@@ -2,7 +2,7 @@
 //! The official Godot binary runs out of process; its shared layer is rendered in Tauri.
 //! GODOT selects the executable; CADRE_GODOT_PROBE_INPUT=1 runs fixed AppKit input events.
 #[cfg(target_os = "macos")]
-#[path = "../../../../crates/cadred/src/godot_play/codec.rs"]
+#[path = "../src/godot_play/codec.rs"]
 #[allow(dead_code)]
 mod codec;
 // The app's own module, shared rather than copied. The probe drives a subset of it (no cursor
