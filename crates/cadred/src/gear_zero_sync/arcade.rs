@@ -111,7 +111,7 @@ impl Router {
         let pending = if method == "arcade.commit" {
             let token = text(params, "token")?;
             let mut all = self.0.arcade.lock().unwrap();
-            if !all.get(dir).is_some_and(|p| p.token == token) {
+            if all.get(dir).is_none_or(|p| p.token != token) {
                 return Err(fail("ARCADE_REVIEW", "Review this Arcade change again."));
             }
             Some(all.remove(dir).unwrap())
