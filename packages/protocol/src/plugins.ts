@@ -1105,6 +1105,43 @@ export const PluginError = z.object({
 export type PluginErrorMsg = z.infer<typeof PluginError>;
 
 /**
+ * A namespaced topic for plugin-owned protocol messages (`plugin.message` and `plugin.event`).
+ * Lets plugins exchange custom domain messages over CADRE's transport without extending the
+ * closed core protocol union (#120).
+ */
+export const PluginTopic = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/);
+
+/**
+ * A plugin-owned client->daemon custom message routed through the plugin's authorized service
+ * worker (`#120`). Carries the same context and identity envelope as {@link PluginCall}.
+ */
+export const PluginMessage = z.object({
+  type: z.literal("plugin.message"),
+  context: PluginContextRef,
+  pluginId: PluginId,
+  contributionId: PluginContributionId,
+  instanceId: PluginInstanceId.optional(),
+  topic: PluginTopic,
+  payload: z.unknown().optional(),
+  requestId: RequestId.optional(),
+});
+export type PluginMessageMsg = z.infer<typeof PluginMessage>;
+
+/**
+ * A plugin-owned daemon->client push event broadcast to authorized viewers of `context` (`#120`).
+ * The daemon stamps `pluginId` from the authenticated worker so a plugin cannot spoof another
+ * plugin's event namespace.
+ */
+export const PluginEvent = z.object({
+  type: z.literal("plugin.event"),
+  context: PluginContextRef,
+  pluginId: PluginId,
+  topic: PluginTopic,
+  payload: z.unknown().optional(),
+});
+export type PluginEventMsg = z.infer<typeof PluginEvent>;
+
+/**
  * Read every bundled plugin the local machine knows about and whether each is enabled there.
  */
 export const MachinePluginsReadCmd = z.object({

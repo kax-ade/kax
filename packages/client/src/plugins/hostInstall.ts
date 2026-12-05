@@ -504,6 +504,10 @@ function hostConfirmNonce(): string {
       getState: () => store.getState() as unknown as ReturnType<PluginDataDeps["getState"]>,
       ...(data ?? EMPTY_DATA_READERS),
       isPluginInstalled: (pluginId) => isPluginInstalled(store.getState().installedPlugins, pluginId),
+      getPluginPermissions: (pluginId, machineId) => {
+        const entry = machinePlugin(machineId, pluginId);
+        return entry ? (entry.manifest.permissions ?? []) : undefined;
+      },
     });
 
   /**

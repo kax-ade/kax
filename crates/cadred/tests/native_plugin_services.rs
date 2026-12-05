@@ -447,3 +447,124 @@ async fn kernel_bridge_services_and_profile_composition_work_on_service_bus() {
 
     scope.dispose();
 }
+
+#[tokio::test]
+async fn plugin_message_and_plugin_event_roundtrip_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let bundled = dir.path().join("bundled");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let pkg_dist = bundled.join("echo").join("dist");
+    let bin_dir = pkg_dist.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let exe_src = echo_plugin_exe();
+    let exe_dst = bin_dir.join(exe_src.file_name().unwrap());
+    std::fs::copy(&exe_src, &exe_dst).unwrap();
+
+    let manifest = json!({
+        "id": "cadre.echo",
+        "name": "Echo Native",
+        "version": "1.0.0",
+        "engines": { "cadre": ">=0.2.0" },
+        "permissions": [],
+        "contributions": [
+            {
+                "kind": "service",
+                "id": "cadre.echo.service",
+                "name": "Echo Service",
+                "scope": { "min": "project", "max": "session" },
+                "runtime": "native",
+                "entry": "bin/cadre-echo-plugin",
+                "methods": [
+                    { "name": "echo", "access": "read" }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        pkg_dist.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    cadred::paths::set_plugin_enabled(&state_dir, "cadre.echo", true).unwrap();
+
+    let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+        cadred::adapters::create_adapter_registry(),
+    )));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _unsub = manager.on_event(move |ev| {
+        let _ = tx.send(ev);
+    });
+    let roots = PackageRoots {
+        bundled: Some(bundled),
+        builtin: None,
+        state_dir: state_dir.clone(),
+    };
+    let shared = Arc::new(PluginsShared::with_roots(roots, manager.clone()));
+    shared.set_machine_id("m-msg-test");
+    let ws_str = workspace.to_string_lossy().into_owned();
+    let ws_for_grant = ws_str.clone();
+    let mgr_for_auth = manager.clone();
+    shared.attach_native_services(move || {
+        let ws = ws_for_grant.clone();
+        StudioAuthorizer::new(
+            Arc::new(ManagerSessions(mgr_for_auth.clone())),
+            Arc::new(FsAuthorizer::new(
+                Arc::new(move || {
+                    vec![FsRootGrant {
+                        id: "p-1".into(),
+                        kind: FsRootKind::Project,
+                        path: ws.clone(),
+                        name: Some("workspace".into()),
+                    }]
+                }),
+                Arc::new(|_| Some(Role::Owner)),
+            )),
+        )
+    });
+
+    let router = shared.service("cadre.echo").expect("echo router attached");
+    let ctx = Arc::new(CollectReply::new());
+    let msg = cadre_protocol::generated::PluginMessage {
+        r#type: cadre_protocol::generated::PluginMessage::TYPE.to_owned(),
+        context: PluginContextRef {
+            machine_id: "m-msg-test".into(),
+            session_id: None,
+            workspace_path: Some(workspace.to_string_lossy().into_owned()),
+        },
+        plugin_id: "cadre.echo".into(),
+        contribution_id: "cadre.echo.service".into(),
+        instance_id: Some("inst-1".into()),
+        topic: "ping".into(),
+        payload: Some(json!({ "hello": "world" })),
+        request_id: Some("req-msg-1".into()),
+    };
+    router
+        .handle_message(msg, ctx.clone(), router.generation())
+        .await;
+    assert!(
+        ctx.events.lock().unwrap().is_empty(),
+        "unexpected refusal on handle_message: {:?}",
+        ctx.events.lock().unwrap()
+    );
+
+    // Wait for `DaemonEvent::PluginEvent` pushed by `cadre-echo-plugin` via `ctx.emit_client_event`.
+    let pushed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(DaemonEvent::PluginEvent(ev)) = rx.recv().await {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for PluginEvent");
+
+    assert_eq!(pushed.plugin_id, "cadre.echo");
+    assert_eq!(pushed.context.machine_id, "m-msg-test");
+    assert_eq!(pushed.topic, "pong");
+    assert_eq!(pushed.payload.unwrap()["echoed"]["hello"], "world");
+    router.set_enabled(false);
+}

@@ -1625,6 +1625,8 @@ pub enum ClientCommand {
     MachinePluginsUninstallCmd(MachinePluginsUninstallCmd),
     /// `type`: `plugin.call`
     PluginCall(PluginCall),
+    /// `type`: `plugin.message`
+    PluginMessage(PluginMessage),
     /// `type`: `machine.node.read`
     MachineNodeReadCmd(MachineNodeReadCmd),
     /// `type`: `machine.node.write`
@@ -2009,6 +2011,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("plugin.call") => serde_json::from_value(value)
                 .map(Self::PluginCall)
+                .map_err(D::Error::custom),
+            Some("plugin.message") => serde_json::from_value(value)
+                .map(Self::PluginMessage)
                 .map_err(D::Error::custom),
             Some("machine.node.read") => serde_json::from_value(value)
                 .map(Self::MachineNodeReadCmd)
@@ -2585,6 +2590,8 @@ pub enum DaemonEvent {
     PluginResult(PluginResult),
     /// `type`: `plugin.error`
     PluginError(PluginError),
+    /// `type`: `plugin.event`
+    PluginEvent(PluginEvent),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
     /// `type`: `machine.computerUse.result`
@@ -2814,6 +2821,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("plugin.error") => serde_json::from_value(value)
                 .map(Self::PluginError)
+                .map_err(D::Error::custom),
+            Some("plugin.event") => serde_json::from_value(value)
+                .map(Self::PluginEvent)
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
@@ -8231,6 +8241,25 @@ impl PluginError {
     pub const TYPE: &'static str = "plugin.error";
 }
 
+/// `#/$defs/PluginEvent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginEvent {
+    pub context: PluginContextRef,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub payload: Option<serde_json::Value>,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+    pub topic: PluginTopic,
+    pub r#type: String,
+}
+
+impl PluginEvent {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "plugin.event";
+}
+
 /// `#/$defs/PluginExtensionMode`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PluginExtensionMode {
@@ -8503,6 +8532,31 @@ pub struct PluginManifest {
     #[serde(rename = "vcsStatus", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vcs_status: Option<PluginVcsStatus>,
     pub version: PluginVersion,
+}
+
+/// `#/$defs/PluginMessage`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginMessage {
+    pub context: PluginContextRef,
+    #[serde(rename = "contributionId")]
+    pub contribution_id: PluginContributionId,
+    #[serde(rename = "instanceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub instance_id: Option<PluginInstanceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub payload: Option<serde_json::Value>,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: PluginId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub topic: PluginTopic,
+    pub r#type: String,
+}
+
+impl PluginMessage {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "plugin.message";
 }
 
 /// `#/$defs/PluginPackageDirectory`
@@ -8811,6 +8865,9 @@ pub struct PluginThemeSurface {
     #[serde(rename = "popShadow", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub pop_shadow: Option<PluginThemeLength>,
 }
+
+/// `#/$defs/PluginTopic`
+pub type PluginTopic = String;
 
 /// `#/$defs/PluginTurnOrigin`
 ///

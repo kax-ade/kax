@@ -121,6 +121,27 @@ export const PLUGIN_DATA_UPSTREAM: Readonly<Record<string, string>> = {
   [PLUGIN_DATA_METHODS.vcsRemote]: "vcs.remote",
 };
 
+/**
+ * Manifest permission required to invoke each `plugin.data.*` member (#120 permission enforcement).
+ * Enforced whenever the host supplies `getPluginPermissions`; callers that omit the required
+ * permission from their manifest are refused before touching the store or forwarding to the daemon.
+ */
+export const PLUGIN_DATA_PERMISSIONS: Readonly<Record<PluginDataMethod, string>> = {
+  [PLUGIN_DATA_METHODS.machine]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsList]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsSummary]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsSubagents]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsRounds]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsEvents]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsPlan]: "data:sessions",
+  [PLUGIN_DATA_METHODS.sessionsLoop]: "data:sessions",
+  [PLUGIN_DATA_METHODS.presence]: "data:sessions",
+  [PLUGIN_DATA_METHODS.vcsStatus]: "data:git",
+  [PLUGIN_DATA_METHODS.vcsSummary]: "data:git",
+  [PLUGIN_DATA_METHODS.vcsDiff]: "data:git",
+  [PLUGIN_DATA_METHODS.vcsRemote]: "data:git",
+};
+
 /** What a data call may take from the client's state, and how much of it is redacted. */
 export interface PluginDataRedaction {
   /** Replace an absolute path with its last segment, keeping the shape a reader needs. */
@@ -166,6 +187,12 @@ export interface PluginDataDeps {
   readSessionHistory?(sessionId: string, before: string | undefined, maxBytes: number): Promise<unknown>;
   /** Whether this plugin is enabled on this machine, when the client knows. Absent reads as enabled. */
   isPluginInstalled?(pluginId: string): boolean;
+  /**
+   * Declared manifest permissions for `pluginId` on `machineId`, when the host knows its manifest.
+   * When present and the manifest omits the required permission for a `plugin.data.*` method, the
+   * call is refused before reading store state or forwarding to the daemon.
+   */
+  getPluginPermissions?(pluginId: string, machineId: string): readonly string[] | undefined;
 }
 
 /**
@@ -217,6 +244,15 @@ async function answer(
   const refusal = checkPluginDataParams(params, identity);
   if (refusal !== undefined) throw new Error(refusal);
   if (deps.isPluginInstalled?.(identity.pluginId) === false) throw new Error("this plugin is not enabled on this machine");
+  if (deps.getPluginPermissions !== undefined) {
+    const requiredPermission = PLUGIN_DATA_PERMISSIONS[method];
+    const declaredPermissions = deps.getPluginPermissions(identity.pluginId, identity.machineId);
+    // Fail closed whenever the host supplies `getPluginPermissions`: an unknown or uninstalled
+    // manifest (`undefined`) is refused rather than bypassing per-method permission enforcement.
+    if (declaredPermissions === undefined || !declaredPermissions.includes(requiredPermission)) {
+      throw new Error(`permission denied: ${identity.pluginId} must declare "${requiredPermission}" to call ${method}`);
+    }
+  }
   if (pluginDataScope(identity, state.active.contextId) === undefined) throw new Error("this call is not bound to a usable machine or chat");
   const args = asRecord(params);
   /*

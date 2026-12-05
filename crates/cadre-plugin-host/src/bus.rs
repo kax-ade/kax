@@ -368,6 +368,22 @@ impl ServiceBus {
         });
     }
 
+    /// Register a permanent kernel-owned event listener on `topic` (for daemon-wide bridges such
+    /// as `client.event` -> `DaemonEvent::PluginEvent` broadcasting).
+    pub fn subscribe_kernel_event(&self, topic: impl Into<String>, listener: EventListener) {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.next_id += 1;
+        let id = st.next_id;
+        st.event_subs.push(RegisteredEventSub {
+            id,
+            topic: topic.into(),
+            listener,
+        });
+    }
+
     /// Publish an event to all matching subscribers.
     pub fn publish_event(&self, topic: &str, source_plugin: &str, payload: &Value) {
         let listeners: Vec<EventListener> = {

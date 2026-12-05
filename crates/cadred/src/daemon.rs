@@ -653,6 +653,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .apply_profile(options.profile.as_deref())
         .map_err(StartError::Profile)?;
     agent_tools.set_plugins(&plugins_shared);
+    {
+        let tools_ref = Arc::downgrade(&agent_tools);
+        plugins_shared.set_on_tools_changed(Arc::new(move || {
+            if let Some(tools) = tools_ref.upgrade() {
+                tools.notify_tools_changed();
+            }
+        }));
+    }
     plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
     let asset_studio = crate::asset_studio::Router::new(

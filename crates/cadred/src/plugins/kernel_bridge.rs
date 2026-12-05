@@ -21,7 +21,10 @@ use base64::Engine as _;
 use cadre_daemon::{AdapterRegistry, ApprovalScope, Decision, SessionManager, SpawnOptions};
 use cadre_fs::{FsAccess, FsRequester};
 use cadre_plugin_host::{BusCall, BusError, BusResponse, ServiceHandler};
-use cadre_protocol::generated::{EventKind, Vendor};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, EventKind, PluginTurnOrigin, SessionInput, SessionSpawn, Vendor,
+    Viewer,
+};
 use futures::StreamExt as _;
 use serde_json::{json, Value};
 use tokio::sync::OwnedRwLockWriteGuard;
@@ -158,19 +161,25 @@ struct WorktreeLease {
 }
 
 /// Kernel `cadre.sessions` service: workspace-confined session inspection, owner worktree leases,
-/// checked stops, and native input-binding provenance lookups.
+/// checked stops, reserved native spawns, input dispatch, and native input-binding lookups.
 pub struct KernelSessionsService {
     manager: SessionManager,
     config_dir: Arc<OnceLock<PathBuf>>,
+    machine_id: Arc<OnceLock<String>>,
     leases: Mutex<HashMap<String, WorktreeLease>>,
 }
 
 impl KernelSessionsService {
     #[must_use]
-    pub fn new(manager: SessionManager, config_dir: Arc<OnceLock<PathBuf>>) -> Self {
+    pub fn new(
+        manager: SessionManager,
+        config_dir: Arc<OnceLock<PathBuf>>,
+        machine_id: Arc<OnceLock<String>>,
+    ) -> Self {
         Self {
             manager,
             config_dir,
+            machine_id,
             leases: Mutex::new(HashMap::new()),
         }
     }
@@ -392,6 +401,228 @@ impl ServiceHandler for KernelSessionsService {
                     })
                 });
                 Ok(BusResponse::json(json!({ "binding": binding })))
+            }
+            "spawn_reserved" => {
+                if !is_local_owner(&call) || !call.can_write {
+                    return Err(BusError::forbidden(
+                        "cadre.sessions.spawn_reserved requires local owner write authority",
+                    ));
+                }
+                let Some(owner_plugin) = call.caller_plugin.as_deref() else {
+                    return Err(BusError::forbidden(
+                        "cadre.sessions.spawn_reserved requires a plugin caller",
+                    ));
+                };
+                let session_id = call
+                    .params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| BusError::new("INVALID_PARAMS", "missing `sessionId`"))?
+                    .to_owned();
+                let vendor = parse_vendor(call.params.get("vendor").and_then(Value::as_str))?;
+                let cwd = call
+                    .params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| BusError::new("INVALID_PARAMS", "missing `cwd`"))?;
+                if !self.path_allowed_for_worktree_lock(cwd, &call.workspace) {
+                    return Err(BusError::forbidden(
+                        "spawn_reserved cwd must stay within the authorized workspace or managed worktree root",
+                    ));
+                }
+                let machine_id = self
+                    .machine_id
+                    .get()
+                    .cloned()
+                    .or_else(|| {
+                        call.params
+                            .get("machineId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "local".to_owned());
+                let request_id = call
+                    .params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let mut args = match call.params.get("args") {
+                    Some(Value::Object(map)) => map.clone(),
+                    Some(Value::Null) | None => serde_json::Map::new(),
+                    Some(_) => {
+                        return Err(BusError::new(
+                            "INVALID_PARAMS",
+                            "`args` must be a JSON object",
+                        ));
+                    }
+                };
+                if let Some(model) = call
+                    .params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    args.insert("model".to_owned(), Value::String(model.to_owned()));
+                }
+                let spawn: SessionSpawn = serde_json::from_value(json!({
+                    "type": "session.spawn",
+                    "machineId": machine_id,
+                    "vendor": vendor,
+                    "cwd": cwd,
+                    "requestId": request_id,
+                    "args": Value::Object(args),
+                }))
+                .map_err(|err| BusError::new("INVALID_PARAMS", err.to_string()))?;
+                let native_ctx = cadre_daemon::ReplyContext {
+                    connection_id: call
+                        .caller
+                        .connection_id
+                        .clone()
+                        .unwrap_or_else(|| format!("plugin:{owner_plugin}")),
+                    identity: call.caller.user_id.as_ref().map(|user_id| Viewer {
+                        user_id: user_id.clone(),
+                        name: String::new(),
+                        avatar: None,
+                    }),
+                    binding_id: None,
+                    local: true,
+                    reply: Arc::new(|_| {}),
+                };
+                let started = self
+                    .manager
+                    .spawn_correlated_reserved_unique(spawn, &native_ctx, session_id)
+                    .await;
+                Ok(BusResponse::json(json!({
+                    "started": started.is_some(),
+                    "sessionId": started,
+                })))
+            }
+            "send_input" => {
+                if !is_local_owner(&call) || !call.can_write {
+                    return Err(BusError::forbidden(
+                        "cadre.sessions.send_input requires local owner write authority",
+                    ));
+                }
+                let Some(owner_plugin) = call.caller_plugin.as_deref() else {
+                    return Err(BusError::forbidden(
+                        "cadre.sessions.send_input requires a plugin caller",
+                    ));
+                };
+                let session_id = call
+                    .params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| BusError::new("INVALID_PARAMS", "missing `sessionId`"))?
+                    .to_owned();
+                if let Some(summary) = self
+                    .manager
+                    .list_session_summaries()
+                    .into_iter()
+                    .find(|s| s.session_id == session_id)
+                {
+                    if !self.path_allowed_for_worktree_lock(&summary.cwd, &call.workspace) {
+                        return Err(BusError::forbidden(
+                            "send_input target session is outside the authorized workspace or managed worktree root",
+                        ));
+                    }
+                }
+                let text = call
+                    .params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BusError::new("INVALID_PARAMS", "missing `text`"))?
+                    .to_owned();
+                let client_msg_id = call
+                    .params
+                    .get("clientMsgId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| BusError::new("INVALID_PARAMS", "missing `clientMsgId`"))?
+                    .to_owned();
+                // Authenticated caller user_id takes precedence over caller-supplied params.userId
+                // so a plugin cannot attribute input to another user.
+                let user_id = call
+                    .caller
+                    .user_id
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        call.params
+                            .get("userId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "local".to_owned());
+                // Stamp `pluginId` from the kernel-authenticated caller plugin so a plugin cannot
+                // attribute input to a different plugin.
+                let plugin_origin = Some(PluginTurnOrigin {
+                    plugin_id: owner_plugin.to_owned(),
+                    contribution_id: Some(
+                        call.params
+                            .get("pluginOrigin")
+                            .and_then(|v| v.get("contributionId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| call.caller.contribution_id.clone())
+                            .unwrap_or_else(|| format!("{owner_plugin}.service")),
+                    ),
+                    name: Some(
+                        call.params
+                            .get("pluginOrigin")
+                            .and_then(|v| v.get("name"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(owner_plugin)
+                            .to_owned(),
+                    ),
+                });
+                let input: SessionInput = serde_json::from_value(json!({
+                    "type": SessionInput::TYPE,
+                    "sessionId": session_id,
+                    "userId": user_id,
+                    "text": text,
+                    "clientMsgId": client_msg_id,
+                    "pluginOrigin": plugin_origin,
+                }))
+                .map_err(|err| BusError::new("INVALID_PARAMS", err.to_string()))?;
+                let accepted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let observed = Arc::clone(&accepted);
+                let expected = client_msg_id;
+                let input_ctx = cadre_daemon::ReplyContext {
+                    connection_id: call
+                        .caller
+                        .connection_id
+                        .clone()
+                        .unwrap_or_else(|| format!("plugin:{owner_plugin}")),
+                    identity: call.caller.user_id.as_ref().map(|uid| Viewer {
+                        user_id: uid.clone(),
+                        name: String::new(),
+                        avatar: None,
+                    }),
+                    binding_id: None,
+                    local: true,
+                    reply: Arc::new(move |event| {
+                        if matches!(
+                            &event,
+                            DaemonEvent::SessionInputAccepted(receipt)
+                                if receipt.client_msg_id == expected
+                        ) {
+                            observed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }),
+                };
+                self.manager
+                    .handle(ClientCommand::SessionInput(input), &input_ctx)
+                    .await;
+                Ok(BusResponse::json(json!({
+                    "accepted": accepted.load(std::sync::atomic::Ordering::SeqCst),
+                })))
             }
             other => Err(BusError::new(
                 "UNKNOWN_METHOD",
@@ -1148,5 +1379,130 @@ impl ServiceHandler for KernelInferenceService {
                 format!("cadre.inference has no method `{other}`"),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_plugin_host::CallerContext;
+
+    fn test_sessions_service() -> KernelSessionsService {
+        let manager =
+            SessionManager::new(cadre_daemon::Deps::new(Arc::new(AdapterRegistry::new())));
+        KernelSessionsService::new(
+            manager,
+            Arc::new(OnceLock::new()),
+            Arc::new(OnceLock::new()),
+        )
+    }
+
+    #[tokio::test]
+    async fn spawn_reserved_and_send_input_enforce_local_owner_write_and_workspace_confinement() {
+        let svc = test_sessions_service();
+        let ws = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+
+        // Relay caller refused on spawn_reserved.
+        let relay_call = BusCall {
+            service: "cadre.sessions".into(),
+            method: "spawn_reserved".into(),
+            params: json!({
+                "sessionId": "s1",
+                "vendor": "claude",
+                "cwd": ws.path().to_string_lossy(),
+            }),
+            workspace: ws.path().to_string_lossy().into_owned(),
+            can_write: true,
+            secret: None,
+            blob: Vec::new(),
+            caller_plugin: Some("cadre.game-build".into()),
+            caller: CallerContext {
+                is_relay: true,
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            chunk_sink: None,
+        };
+        let err = svc.handle(relay_call).await.expect_err("relay refused");
+        assert_eq!(err.code, "FORBIDDEN");
+
+        // Outside-workspace cwd refused on spawn_reserved.
+        let escape_call = BusCall {
+            service: "cadre.sessions".into(),
+            method: "spawn_reserved".into(),
+            params: json!({
+                "sessionId": "s2",
+                "vendor": "claude",
+                "cwd": outside.path().to_string_lossy(),
+            }),
+            workspace: ws.path().to_string_lossy().into_owned(),
+            can_write: true,
+            secret: None,
+            blob: Vec::new(),
+            caller_plugin: Some("cadre.game-build".into()),
+            caller: CallerContext {
+                is_relay: false,
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            chunk_sink: None,
+        };
+        let err = svc
+            .handle(escape_call)
+            .await
+            .expect_err("outside workspace refused");
+        assert_eq!(err.code, "FORBIDDEN");
+
+        // Read-only caller refused on send_input.
+        let ro_input = BusCall {
+            service: "cadre.sessions".into(),
+            method: "send_input".into(),
+            params: json!({
+                "sessionId": "missing",
+                "text": "hello",
+                "clientMsgId": "m1",
+            }),
+            workspace: ws.path().to_string_lossy().into_owned(),
+            can_write: false,
+            secret: None,
+            blob: Vec::new(),
+            caller_plugin: Some("cadre.game-build".into()),
+            caller: CallerContext {
+                is_relay: false,
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            chunk_sink: None,
+        };
+        let err = svc.handle(ro_input).await.expect_err("read-only refused");
+        assert_eq!(err.code, "FORBIDDEN");
+
+        // Local owner write send_input on missing session returns accepted: false cleanly.
+        let ok_input = BusCall {
+            service: "cadre.sessions".into(),
+            method: "send_input".into(),
+            params: json!({
+                "sessionId": "missing",
+                "text": "hello",
+                "clientMsgId": "m2",
+            }),
+            workspace: ws.path().to_string_lossy().into_owned(),
+            can_write: true,
+            secret: None,
+            blob: Vec::new(),
+            caller_plugin: Some("cadre.game-build".into()),
+            caller: CallerContext {
+                is_relay: false,
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            chunk_sink: None,
+        };
+        let resp = svc
+            .handle(ok_input)
+            .await
+            .expect("missing session returns ok");
+        assert_eq!(resp.value["accepted"], false);
     }
 }

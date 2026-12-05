@@ -30,6 +30,9 @@ const READ_DEADLINE: Duration = Duration::from_secs(10);
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 /// How many connections may be open at once, across every session.
 const MAX_CONNECTIONS: usize = 64;
+/// Separate cap for long-lived `GET /mcp` SSE streams so they cannot starve `POST /mcp` calls.
+const MAX_SSE_STREAMS: usize = 32;
+const SSE_KEEPALIVE: Duration = Duration::from_secs(30);
 
 /// The MCP protocol revisions this server speaks, newest first. An `initialize` naming another one
 /// is answered with the newest, which is the specification's rule for a version the server lacks.
@@ -37,6 +40,7 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub(super) async fn serve(listener: TcpListener, owner: Weak<AgentTools>) {
     let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let sse_permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_SSE_STREAMS));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
@@ -46,9 +50,10 @@ pub(super) async fn serve(listener: TcpListener, owner: Weak<AgentTools>) {
             continue;
         };
         let owner = owner.clone();
+        let sse_permits = std::sync::Arc::clone(&sse_permits);
         tokio::spawn(async move {
             let _permit = permit;
-            handle(stream, owner).await;
+            handle(stream, owner, sse_permits).await;
         });
     }
 }
@@ -61,6 +66,7 @@ pub(super) struct Request {
     pub bearer: Option<String>,
     pub has_origin: bool,
     pub json: bool,
+    pub accepts_sse: bool,
     pub body: Vec<u8>,
 }
 
@@ -84,7 +90,11 @@ impl Response {
     }
 }
 
-async fn handle(mut stream: TcpStream, owner: Weak<AgentTools>) {
+async fn handle(
+    mut stream: TcpStream,
+    owner: Weak<AgentTools>,
+    sse_permits: std::sync::Arc<tokio::sync::Semaphore>,
+) {
     let request = match tokio::time::timeout(READ_DEADLINE, read_request(&mut stream)).await {
         Ok(Ok(request)) => request,
         Ok(Err(status)) => {
@@ -96,12 +106,109 @@ async fn handle(mut stream: TcpStream, owner: Weak<AgentTools>) {
             return;
         }
     };
-    let response = match owner.upgrade() {
-        Some(tools) => respond(&tools, request).await,
-        None => Response::status(503),
+    let Some(tools) = owner.upgrade() else {
+        let _ = tokio::time::timeout(
+            WRITE_DEADLINE,
+            write_response(&mut stream, &Response::status(503)),
+        )
+        .await;
+        return;
     };
+    if request.method == "GET" && request.path == "/mcp" && request.accepts_sse {
+        if request.has_origin {
+            let _ = tokio::time::timeout(
+                WRITE_DEADLINE,
+                write_response(&mut stream, &Response::status(403)),
+            )
+            .await;
+            return;
+        }
+        let Some(session) = request
+            .bearer
+            .as_deref()
+            .and_then(|token| tools.session_for(token))
+        else {
+            let _ = tokio::time::timeout(
+                WRITE_DEADLINE,
+                write_response(&mut stream, &Response::status(401)),
+            )
+            .await;
+            return;
+        };
+        let Ok(_sse_permit) = sse_permits.try_acquire_owned() else {
+            let _ = tokio::time::timeout(
+                WRITE_DEADLINE,
+                write_response(&mut stream, &Response::status(503)),
+            )
+            .await;
+            return;
+        };
+        serve_sse(stream, &tools, &session).await;
+        return;
+    }
+    let response = respond(&tools, request).await;
     // Bounded too: a client that stops reading a large result must not keep its connection slot.
     let _ = tokio::time::timeout(WRITE_DEADLINE, write_response(&mut stream, &response)).await;
+}
+
+async fn serve_sse(mut stream: TcpStream, tools: &AgentTools, session: &SessionTools) {
+    let mut rx = tools.subscribe_tools_changed();
+    let head = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Cache-Control: no-cache\r\n",
+        "Connection: keep-alive\r\n\r\n",
+        ": connected\n\n"
+    );
+    if tokio::time::timeout(WRITE_DEADLINE, stream.write_all(head.as_bytes()))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_none()
+    {
+        return;
+    }
+    let _ = stream.flush().await;
+    let payload = b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n";
+    let mut keepalive = tokio::time::interval(SSE_KEEPALIVE);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    loop {
+        if !session.active.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::select! {
+            biased;
+            () = session.closed.notified() => break,
+            recv = rx.recv() => {
+                match recv {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if tokio::time::timeout(WRITE_DEADLINE, stream.write_all(payload))
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .is_none()
+                        {
+                            break;
+                        }
+                        let _ = stream.flush().await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = keepalive.tick() => {
+                if tokio::time::timeout(WRITE_DEADLINE, stream.write_all(b": ping\n\n"))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_none()
+                {
+                    break;
+                }
+                let _ = stream.flush().await;
+            }
+        }
+    }
 }
 
 async fn read_request(stream: &mut TcpStream) -> Result<Request, u16> {
@@ -176,6 +283,9 @@ pub(super) fn parse_head(head: &str) -> Result<Request, u16> {
             "origin" => request.has_origin = true,
             "content-type" => {
                 request.json = value.to_ascii_lowercase().starts_with("application/json");
+            }
+            "accept" => {
+                request.accepts_sse = value.to_ascii_lowercase().contains("text/event-stream");
             }
             _ => {}
         }
@@ -278,7 +388,7 @@ fn initialize(params: &Value) -> Value {
         .unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": { "tools": { "listChanged": true } },
         "serverInfo": { "name": "cadre", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "Tools from the CADRE plugins enabled on this machine. Each acts on this \
             chat's workspace. A tool that changes something asks the person using CADRE first; if \

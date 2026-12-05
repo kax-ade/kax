@@ -607,6 +607,84 @@ impl Router {
         };
         reply(ctx.as_ref(), &call, outcome);
     }
+
+    /// Authorize and deliver a plugin-owned `plugin.message` custom frame (`#120`) to the native
+    /// worker as a `client.message.<topic>` event.
+    pub async fn handle_plugin_message(
+        &self,
+        msg: cadre_protocol::generated::PluginMessage,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) {
+        let synthetic = PluginCall {
+            r#type: PluginCall::TYPE.to_owned(),
+            context: msg.context.clone(),
+            plugin_id: msg.plugin_id.clone(),
+            contribution_id: msg.contribution_id.clone(),
+            instance_id: msg.instance_id.clone(),
+            method: format!("message:{}", msg.topic),
+            params: msg.payload.clone(),
+            request_id: msg.request_id.clone(),
+        };
+        let workspace = match self.resolve(&synthetic, ctx.as_ref()).await {
+            Ok(ws) => ws,
+            Err(denied) => {
+                reply(ctx.as_ref(), &synthetic, Err(denied));
+                return;
+            }
+        };
+        if let Err(err) = self.ensure_running(generation).await {
+            reply(ctx.as_ref(), &synthetic, Err(err));
+            return;
+        }
+        let delivered = {
+            if let Ok(guard) = self.inner.live_handle.lock() {
+                if let Some(worker) = guard.as_ref() {
+                    let requester = cadre_fs::requester_of(ctx.as_ref());
+                    let role = self.inner.authorizer.role_of(&requester).map(|r| match r {
+                        cadre_protocol::generated::Role::Owner => "owner",
+                        cadre_protocol::generated::Role::Collaborator => "collaborator",
+                        cadre_protocol::generated::Role::Observer => "observer",
+                    });
+                    worker.deliver_event(
+                        &format!("client.message.{}", msg.topic),
+                        "cadre.client",
+                        &serde_json::json!({
+                            "topic": msg.topic,
+                            "payload": msg.payload,
+                            "context": msg.context,
+                            "contributionId": msg.contribution_id,
+                            "instanceId": msg.instance_id,
+                            "workspace": workspace.root,
+                            "canWrite": workspace.can_write(),
+                            "caller": {
+                                "connectionId": ctx.connection_id(),
+                                "isRelay": cadre_fs::is_relay_connection(ctx.connection_id()),
+                                "role": role,
+                                "userId": ctx.identity().map(|id| id.user_id.as_str()),
+                                "sessionId": msg.context.session_id,
+                            }
+                        }),
+                    );
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !delivered {
+            reply(
+                ctx.as_ref(),
+                &synthetic,
+                Err(StudioError::recoverable(
+                    "SERVICE_UNAVAILABLE",
+                    "Plugin worker is not running.",
+                )),
+            );
+        }
+    }
 }
 
 impl super::ServicePlugin for Router {
@@ -651,6 +729,18 @@ impl super::ServicePlugin for Router {
         let router = self.clone();
         Box::pin(async move {
             Self::handle_authorized(&router, call, ctx, generation).await;
+        })
+    }
+
+    fn handle_message(
+        &self,
+        msg: cadre_protocol::generated::PluginMessage,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let router = self.clone();
+        Box::pin(async move {
+            Self::handle_plugin_message(&router, msg, ctx, generation).await;
         })
     }
 

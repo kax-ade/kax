@@ -243,6 +243,28 @@ impl PluginContext {
             .map_err(|_| SdkError::Closed)
     }
 
+    /// Push a plugin-owned `plugin.event` broadcast to authorized CADRE clients (`#120`).
+    /// The kernel validates `topic` and stamps this plugin's authenticated `pluginId`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SdkError::Closed`] if the kernel connection closed.
+    pub fn emit_client_event(
+        &self,
+        topic: impl Into<String>,
+        context: Value,
+        payload: Value,
+    ) -> Result<(), SdkError> {
+        self.emit_event(
+            "client.event",
+            json!({
+                "topic": topic.into(),
+                "context": context,
+                "payload": payload,
+            }),
+        )
+    }
+
     /// Call a kernel service (`cadre.fs`, `cadre.kv`, ...) or another injected plugin service
     /// exclusively through the kernel Service Bus, inheriting the active call's workspace and
     /// write authority from the kernel.
