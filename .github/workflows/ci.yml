@@ -201,15 +201,21 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
         run: &build-daemon |
           # This runner often has the daemon's dependencies from an earlier job.
-          build_args=(-p cadre-cli -p cadre-acp -p cadre-provider-codex -p cadre-provider-claude --locked)
+          build_args=(-p cadre-cli --locked)
           if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}" --offline; then
             rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}"
           fi
           mkdir -p "$RUNNER_TEMP/cadre-bin"
           cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
-          cp "$CARGO_TARGET_DIR/debug/cadre-provider-claude" "$RUNNER_TEMP/cadre-bin/cadre-provider-claude"
-          cp "$CARGO_TARGET_DIR/debug/cadre-provider-codex" "$RUNNER_TEMP/cadre-bin/cadre-provider-codex"
-          cp "$CARGO_TARGET_DIR/debug/cadre-provider-gemini" "$RUNNER_TEMP/cadre-bin/cadre-provider-gemini"
+          if [ -f ../plugins/Cargo.toml ]; then
+            provider_args=(--manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked)
+            if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${provider_args[@]}" --offline; then
+              rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${provider_args[@]}"
+            fi
+            cp "$CARGO_TARGET_DIR/debug/cadre-provider-claude" "$RUNNER_TEMP/cadre-bin/cadre-provider-claude"
+            cp "$CARGO_TARGET_DIR/debug/cadre-provider-codex" "$RUNNER_TEMP/cadre-bin/cadre-provider-codex"
+            cp "$CARGO_TARGET_DIR/debug/cadre-provider-gemini" "$RUNNER_TEMP/cadre-bin/cadre-provider-gemini"
+          fi
 
       - name: Install
         id: install
@@ -377,6 +383,13 @@ jobs:
           cargo fmt --all --check
           cargo fmt --all --check --manifest-path ../packages/client/src-tauri/Cargo.toml
 
+      - name: Build native provider plugins
+        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
+        run: |
+          if [ -f ../plugins/Cargo.toml ]; then
+            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+          fi
+
       - name: Test
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 30
@@ -442,6 +455,13 @@ jobs:
         id: relay
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+
+      - name: Build native provider plugins
+        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
+        run: |
+          if [ -f ../plugins/Cargo.toml ]; then
+            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+          fi
 
       - name: Test
         id: rust-tests
@@ -543,6 +563,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+
+      - name: Build native provider plugins
+        shell: bash
+        run: |
+          if [ -f ../plugins/Cargo.toml ]; then
+            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+          fi
 
       - name: Test
         timeout-minutes: 30

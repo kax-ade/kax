@@ -25,9 +25,6 @@ members = [
     "cadre-*",
     "cadred",
     "cadre-cli",
-    "cadre-acp",
-    "cadre-provider-codex",
-    "cadre-provider-claude",
     "cadre-plugin-sdk",
     "cadre-plugin-host",
 ]

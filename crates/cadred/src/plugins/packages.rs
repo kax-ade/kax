@@ -2616,6 +2616,8 @@ mod tests {
             [
                 "cadre.3d-previewer",
                 "cadre.asset-studio",
+                "cadre.claude",
+                "cadre.codex",
                 "cadre.core",
                 "cadre.desktop-pet",
                 "cadre.game-build",
@@ -2627,6 +2629,7 @@ mod tests {
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
+                "cadre.gemini",
                 "cadre.git-panel",
                 "cadre.github",
                 "cadre.gitlab",
