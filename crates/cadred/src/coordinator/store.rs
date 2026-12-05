@@ -44,8 +44,7 @@ impl Store {
         {
             return Err("Coordinator authority must be a real private directory.".into());
         }
-        private_dir(authority)?;
-        let authority = authority.canonicalize().map_err(message)?;
+        let authority = private_dir_canonical(authority)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         secure(&mut options);
@@ -304,7 +303,7 @@ pub(super) fn secure(_options: &mut OpenOptions) {
         _options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
 }
-pub(super) fn private_dir(path: &Path) -> Result<()> {
+pub(super) fn private_dir_canonical(path: &Path) -> Result<PathBuf> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -317,7 +316,19 @@ pub(super) fn private_dir(path: &Path) -> Result<()> {
         };
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    private(&options.open(path).map_err(message)?, true)
+    let dir = options.open(path).map_err(message)?;
+    private(&dir, true)?;
+    #[cfg(windows)]
+    {
+        cadre_daemon_support::win_fs::final_path(&dir).map_err(message)
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().map_err(message)
+    }
+}
+pub(super) fn private_dir(path: &Path) -> Result<()> {
+    private_dir_canonical(path).map(|_| ())
 }
 pub(super) fn private(file: &File, directory: bool) -> Result<()> {
     let m = file.metadata().map_err(message)?;

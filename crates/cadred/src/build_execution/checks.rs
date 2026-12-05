@@ -100,10 +100,11 @@ impl Process {
     fn new(child: tokio::process::Child) -> Result<Self> {
         let job = cadre_daemon_support::win_job::JobObject::new()
             .map_err(|e| format!("Check process job creation failed: {e}"))?;
+        let pid = child.id().ok_or("Check process has no owned pid.")?;
         let raw = child
             .raw_handle()
             .ok_or("Check process has no owned handle.")?;
-        job.assign_process(raw)
+        job.assign_and_resume(raw, pid)
             .map_err(|e| format!("Check process could not join job object: {e}"))?;
         Ok(Self {
             child,
@@ -271,7 +272,7 @@ pub async fn run(
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(cadre_daemon_support::win_job::SUSPENDED_NO_WINDOW_FLAGS);
     if cancel.load(Ordering::SeqCst) || admission_started.elapsed() >= ceiling {
         return Err(STOPPED.into());
     }

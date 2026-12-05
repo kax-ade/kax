@@ -10,7 +10,12 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_MORE_DATA, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -18,7 +23,14 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::System::Threading::WaitForSingleObject;
+use windows_sys::Win32::System::Threading::{
+    OpenThread, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    THREAD_SUSPEND_RESUME,
+};
+
+/// Process creation flags (`CREATE_NO_WINDOW | CREATE_SUSPENDED`) for race-free Job Object
+/// assignment before the child executes its first instruction.
+pub const SUSPENDED_NO_WINDOW_FLAGS: u32 = CREATE_NO_WINDOW | CREATE_SUSPENDED;
 
 /// Suspend-inclusive monotonic uptime (`GetTickCount64`), matching Linux `CLOCK_BOOTTIME`
 /// and macOS `CLOCK_MONOTONIC` for wall-clock-safe active build budgets.
@@ -94,6 +106,34 @@ impl JobObject {
         Err(err)
     }
 
+    /// Assign a process created with [`SUSPENDED_NO_WINDOW_FLAGS`] (`CREATE_SUSPENDED`) to this
+    /// Job Object and then resume its primary thread(s), eliminating any race window for the child
+    /// to spawn descendants before joining the job.
+    ///
+    /// If resuming fails after assignment, the job is terminated before returning the error.
+    ///
+    /// # Errors
+    /// Returns an OS error if assignment or thread resumption fails.
+    pub fn assign_and_resume(&self, process_handle: RawHandle, pid: u32) -> io::Result<()> {
+        if process_handle.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "null process handle",
+            ));
+        }
+        let ok = unsafe {
+            AssignProcessToJobObject(self.handle.as_raw_handle() as _, process_handle as _)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if let Err(err) = resume_process_threads(pid) {
+            let _ = self.terminate(1);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Return the process IDs currently alive inside this Job Object.
     ///
     /// # Errors
@@ -113,15 +153,17 @@ impl JobObject {
             let struct_size = byte_size.max(std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>());
             let words = struct_size.div_ceil(std::mem::size_of::<usize>());
             let mut storage = vec![0usize; words];
-            let byte_len = u32::try_from(storage.len() * std::mem::size_of::<usize>())
+            let total_bytes = storage.len() * std::mem::size_of::<usize>();
+            let byte_len = u32::try_from(total_bytes)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "job buffer overflow"))?;
+            let mut returned_bytes: u32 = 0;
             let ok = unsafe {
                 QueryInformationJobObject(
                     self.handle.as_raw_handle() as _,
                     JobObjectBasicProcessIdList,
                     storage.as_mut_ptr().cast(),
                     byte_len,
-                    std::ptr::null_mut(),
+                    &mut returned_bytes,
                 )
             };
             if ok == 0 {
@@ -140,6 +182,13 @@ impl JobObject {
                 }
                 return Err(err);
             }
+            if (returned_bytes as usize) < header_offset || (returned_bytes as usize) > total_bytes
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid job process list return length",
+                ));
+            }
             let base = storage.as_ptr().cast::<u8>();
             let list = unsafe { &*base.cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
             if list.NumberOfAssignedProcesses > list.NumberOfProcessIdsInList {
@@ -155,6 +204,15 @@ impl JobObject {
                 continue;
             }
             let count = list.NumberOfProcessIdsInList as usize;
+            let max_in_buffer = (total_bytes - header_offset) / std::mem::size_of::<usize>();
+            let max_in_returned =
+                (returned_bytes as usize - header_offset) / std::mem::size_of::<usize>();
+            if count > slots || count > max_in_buffer || count > max_in_returned {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "job process list count exceeded buffer bounds",
+                ));
+            }
             let pid_ptr = unsafe { base.add(header_offset).cast::<usize>() };
             let slice = unsafe { std::slice::from_raw_parts(pid_ptr, count) };
             let mut pids = Vec::with_capacity(count);
@@ -206,6 +264,41 @@ impl Drop for JobObject {
     fn drop(&mut self) {
         let _ = unsafe { TerminateJobObject(self.handle.as_raw_handle() as _, 1) };
     }
+}
+
+fn resume_process_threads(pid: u32) -> io::Result<()> {
+    let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap_raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let _snap = unsafe { OwnedHandle::from_raw_handle(snap_raw as _) };
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut ok = unsafe { Thread32First(snap_raw, &mut entry) };
+    let mut resumed = 0usize;
+    while ok != 0 {
+        if entry.th32OwnerProcessID == pid {
+            let thread_raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread_raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let _thread = unsafe { OwnedHandle::from_raw_handle(thread_raw as _) };
+            let prev = unsafe { ResumeThread(thread_raw) };
+            if prev == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            resumed += 1;
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        ok = unsafe { Thread32Next(snap_raw, &mut entry) };
+    }
+    if resumed == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "suspended child process has no resumable threads",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -274,6 +367,41 @@ mod tests {
             !pid_is_alive(grandchild_pid),
             "grandchild {grandchild_pid} should be dead after job termination"
         );
+    }
+
+    #[test]
+    fn job_object_assign_and_resume_suspended_child_reaps_grandchild() {
+        use std::os::windows::process::CommandExt as _;
+        let job = JobObject::new().unwrap();
+        let mut child = cadre_process::command("powershell")
+            .creation_flags(SUSPENDED_NO_WINDOW_FLAGS)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60' -WindowStyle Hidden -PassThru; Write-Output $p.Id; [Console]::Out.Flush(); Start-Sleep -Seconds 60",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+        job.assign_and_resume(child.as_raw_handle(), child_pid)
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let grandchild_pid: u32 = line.trim().parse().expect("grandchild pid on stdout");
+        let pids = job.active_pids().unwrap();
+        assert!(
+            pids.contains(&child_pid) && pids.contains(&grandchild_pid),
+            "expected both child {child_pid} and grandchild {grandchild_pid} in job pids {pids:?}"
+        );
+        job.terminate_and_wait(1, Duration::from_secs(5)).unwrap();
+        let _ = child.wait();
+        assert!(job.active_pids().unwrap().is_empty());
+        assert!(!pid_is_alive(grandchild_pid));
     }
 
     #[test]

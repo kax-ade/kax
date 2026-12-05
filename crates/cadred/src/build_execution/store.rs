@@ -40,8 +40,7 @@ impl Store {
         {
             return Err("Build execution authority must be a real private directory.".into());
         }
-        private_dir(directory)?;
-        let directory = directory.canonicalize().map_err(error)?;
+        let directory = private_dir_canonical(directory)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         secure(&mut options);
@@ -170,7 +169,7 @@ fn secure(options: &mut OpenOptions) {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
 }
-fn private_dir(path: &Path) -> Result<()> {
+fn private_dir_canonical(path: &Path) -> Result<PathBuf> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -183,7 +182,16 @@ fn private_dir(path: &Path) -> Result<()> {
         };
         options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    private(&options.open(path).map_err(error)?, true)
+    let dir = options.open(path).map_err(error)?;
+    private(&dir, true)?;
+    #[cfg(windows)]
+    {
+        cadre_daemon_support::win_fs::final_path(&dir).map_err(error)
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().map_err(error)
+    }
 }
 fn private(file: &File, directory: bool) -> Result<()> {
     let metadata = file.metadata().map_err(error)?;
