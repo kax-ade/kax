@@ -225,6 +225,7 @@ pub mod mirror;
 #[cfg(test)]
 mod mirror_measure;
 pub mod models;
+pub mod move_films;
 pub mod native_open;
 pub mod node_runtime;
 pub mod paths;

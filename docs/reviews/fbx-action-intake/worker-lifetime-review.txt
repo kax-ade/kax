@@ -1,0 +1,407 @@
+OpenAI Codex v0.163.0
+--------
+workdir: /private/tmp
+model: gpt-6.1-sol
+provider: sub2api
+approval: never
+sandbox: read-only
+reasoning effort: low
+reasoning summaries: none
+session id: 01a1bdf4-0837-7643-a518-19c14939dad2
+--------
+user
+Fresh independent review of finished FBX worker lifetime/packaging correction. Do NOT run tools, commands or read files: all artifacts below. Return concrete ranked defects with file/section anchors and reproduction, or no defects visible. Review public Vite build integration, single self-contained classic script assertion, Blob URL ownership and every terminal path, exact transfer protocol, meaningful tests. No global URL patch or Vite node_modules edit allowed in product; no data/network/mainthread fallback or CSP relaxation. Existing source/scanner/service deliberately untouched.
+
+Causal actual-built evidence supplied by parent: unmodified same WebKit1920 opaque frame fails BlobResource error1, worker.onerror, no page worker event. Diagnostic-only lease holds constructed-worker URL until terminate; same built app/CSP/data passes1/1, emits worker event then closes,3.4s. Minimal smallworker probe misleadingly passed immediate+deferred revoke on both browsers; no universal engine revocation claim. Exact Vite5.4.21 classic ?worker&inline wrapper revokes in synchronous finally. New code avoids wrapper: custom targeted realpath query virtual module exports base64 source from public build(configFile:false,publicDir:false,write:false,IIFE,inlineDynamicImports). Canonicalizes configured entry realpath because Vite resolves /var→/private onmacOS; tinyfixture first caught this mismatch. Runtime explicitly creates classic Blob worker; only finish revokesURL/terminates, clears timeout/listener; finish idempotent.14lifecycle and4tinypublicbuild/contract tests passed initially. Early-revoke-after-constructor mutant fails deferred-startup test, restored source under final checks now. Parent owns fullproductbuild/browser/fullclient runs. Fallback fresh Codex because Claude unavailable earlier. Inline-only review caveat explicit.
+
+FILE plugins/3d-previewer/fbx-converter.ts
+import workerSource from "./fbx-converter.worker.mjs?cadre-worker-source";
+
+export type FbxSnapshot = {
+  gameId:string; path:string; sourceVersion:string; size:number;
+  resources:{path:string;version:string;offset:number;size:number}[];
+};
+
+/** Input is a host-verified binary snapshot; the service independently validates the import. */
+export function convertFbx(snapshot: FbxSnapshot, bytes: ArrayBuffer, signal: AbortSignal): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(snapshot.size) || snapshot.size < 40 || bytes.byteLength > 4194304 || bytes.byteLength < snapshot.size || !Array.isArray(snapshot.resources) || snapshot.resources.length > 8) return Promise.reject(new Error("Invalid bounded FBX snapshot."));
+  let offset = snapshot.size;
+  const resources = snapshot.resources.map(resource => {
+    if (resource.offset !== offset || !Number.isSafeInteger(resource.size) || resource.size < 1 || offset + resource.size > bytes.byteLength) throw new Error("Invalid FBX sibling byte offsets.");
+    offset += resource.size;
+    return {name:resource.path.split("/").at(-1),bytes:bytes.slice(resource.offset,offset)};
+  });
+  if (offset !== bytes.byteLength) return Promise.reject(new Error("Unexpected trailing FBX snapshot bytes."));
+  return new Promise((resolve,reject) => {
+    if (signal.aborted) { reject(new Error("FBX conversion cancelled.")); return; }
+    let worker: Worker | undefined, url: string | undefined, timer: ReturnType<typeof setTimeout> | undefined, settled = false;
+    const finish = (error?: Error, result?: Uint8Array) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer); signal.removeEventListener("abort",cancel);
+      worker?.terminate();
+      // WebKit may fetch a large classic worker asynchronously after its constructor returns.
+      // Keep the URL live through startup and conversion, then release it on every terminal path.
+      if (url !== undefined) URL.revokeObjectURL(url);
+      if (error) reject(error); else resolve(result!);
+    };
+    const cancel = () => finish(new Error("FBX conversion cancelled."));
+    timer = setTimeout(() => finish(new Error("FBX conversion exceeded its 10 second deadline.")),10000);
+    signal.addEventListener("abort",cancel,{once:true});
+    try {
+      const script = Uint8Array.from(atob(workerSource), value => value.charCodeAt(0));
+      url = URL.createObjectURL(new Blob([script],{type:"text/javascript;charset=utf-8"}));
+      worker = new Worker(url,{type:"classic"});
+      worker.onerror = () => finish(new Error("The isolated FBX conversion worker failed."));
+      worker.onmessageerror = () => finish(new Error("The isolated FBX worker returned an unreadable message."));
+      worker.onmessage = event => {
+        const reply = event.data as {ok?:boolean;bytes?:unknown;error?:unknown} | null;
+        if (reply?.ok !== true || !(reply.bytes instanceof ArrayBuffer) || reply.bytes.byteLength < 20 || reply.bytes.byteLength > 4194304) finish(new Error(typeof reply?.error === "string" ? reply.error.slice(0,500) : "Invalid FBX conversion result."));
+        else finish(undefined,new Uint8Array(reply.bytes));
+      };
+      const source = bytes.slice(0,snapshot.size);
+      worker.postMessage({source,resources},[source,...resources.map(resource => resource.bytes)]);
+    } catch { finish(new Error("The isolated FBX worker could not start or receive its snapshot.")); }
+  });
+}
+
+FILE packages/client/plugin-fbx-worker.ts
+import { dirname, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { build, normalizePath, type Plugin, type Rollup } from "vite";
+
+const QUERY = "?cadre-worker-source";
+const VIRTUAL_ID = "\0cadre-fbx-worker-source";
+
+/** A worker in an opaque frame cannot fetch another chunk or an emitted asset. */
+export function singleWorkerSource(result: Rollup.RollupOutput | Rollup.RollupOutput[]): string {
+  const bundles = Array.isArray(result) ? result : [result];
+  const output = bundles.length === 1 ? bundles[0]?.output : undefined;
+  const chunk = output?.length === 1 ? output[0] : undefined;
+  if (chunk?.type !== "chunk" || chunk.imports.length || chunk.dynamicImports.length || chunk.referencedFiles.length) {
+    throw new Error("The FBX worker must bundle to one self-contained classic script.");
+  }
+  return chunk.code;
+}
+
+/** Use Vite's public build API, without this frame config or its worker wrapper. */
+export async function bundleFbxWorker(entry: string): Promise<string> {
+  const result = await build({
+    configFile: false,
+    root: dirname(entry),
+    publicDir: false,
+    logLevel: "error",
+    build: {
+      write: false,
+      target: "es2022",
+      sourcemap: false,
+      minify: "esbuild",
+      lib: { entry, name: "CadreFbxWorker", formats: ["iife"] },
+      rollupOptions: { output: { inlineDynamicImports: true } },
+    },
+  });
+  if (!Array.isArray(result) && !("output" in result)) throw new Error("The FBX worker build cannot run in watch mode.");
+  return Buffer.from(singleWorkerSource(result), "utf8").toString("base64");
+}
+
+/** Export bytes, leaving Blob URL ownership to the converter rather than Vite's inline wrapper. */
+export function fbxWorkerSource(entry: string): Plugin {
+  const workerEntry = normalizePath(realpathSync(resolve(entry)));
+  let source: Promise<string> | undefined;
+  return {
+    name: "cadre-fbx-worker-source",
+    enforce: "pre",
+    async resolveId(id, importer) {
+      if (!id.endsWith(QUERY)) return;
+      const target = await this.resolve(id.slice(0, -QUERY.length), importer, { skipSelf: true });
+      if (!target || normalizePath(target.id) !== workerEntry) throw new Error("Only the bundled FBX worker may request classic worker source.");
+      return VIRTUAL_ID;
+    },
+    async load(id) {
+      if (id !== VIRTUAL_ID) return;
+      source ??= bundleFbxWorker(workerEntry);
+      return `export default ${JSON.stringify(await source)};`;
+    },
+  };
+}
+
+FILE packages/client/vite.plugin.config.ts
+/**
+ * A plugin frame as **one self-contained HTML file** -- one frame per build, chosen by
+ * `CADRE_PLUGIN_FRAME` (`scripts/build-plugin-packages.mjs` runs this once per frame, since Rollup
+ * refuses `inlineDynamicImports` with more than one input), written to
+ * `CADRE_PLUGIN_FRAME_OUT/CADRE_PLUGIN_FRAME_FILE`: a package's `plugins/<dir>/dist/frame/
+ * <contribution>.html`, or `dist-plugin/plugin-frame-loader.html` for the loader.
+ *
+ * The frame is `sandbox="allow-scripts"` and loaded through `iframe.srcdoc`, so its document has an
+ * opaque origin: it cannot fetch this origin's chunks (`'self'` matches nothing for an opaque origin),
+ * cannot fetch a `blob:` this page minted (blob URLs are origin-bound), and a loopback `http://`
+ * server is mixed content under WebKit's secure `tauri://` page. Hence one file: every chunk inlined
+ * (`inlineDynamicImports`), the stylesheet inlined, every asset a `data:` URL, nothing left to fetch.
+ *
+ * What the frame *can* run is an inline module script the shipped CSP admits. The **loader** is the
+ * one document whose inline script the policy names by hash -- `scripts/plugin-frame-csp.mjs`
+ * computes that hash from `dist-plugin/` and `scripts/tauri.mjs` hands it to Tauri. A package frame
+ * is not hashed: the loader receives its document from the host and runs each of its
+ * `<script type="module">`s as a `blob:` import, which the policy admits with `script-src blob:`
+ * (spec 2026-09-08 §3.3). The two are built by this same config; only the destination differs.
+ *
+ * Upstream clients are side-effect scripts that register themselves through
+ * `window.__ModuleLoader__` as it runs, so it cannot be bundled: inlining a dynamic `import()` of it
+ * hoists it to run before the loader exists. It is appended verbatim as a second inline module
+ * script, after the one that installs the loader (module scripts run in document order). A frame
+ * may also name bootstrap scripts, such as PBRRender's prebuilt three.js engine, which are inserted
+ * immediately before its upstream client.
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin, type UserConfigFnObject } from "vite";
+import base from "./vite.config";
+import { frameAssembly, type FrameSpec } from "./plugin-frame-assembly";
+import { fbxWorkerSource } from "./plugin-fbx-worker";
+
+const __dirname = fileURLToPath(new URL(".", import.meta.url));
+
+/**
+ * Every frame this build knows how to make -- `plugin-frames.json`, the one inventory
+ * `scripts/build-plugin-packages.mjs` (building) reads too. Keys are the contribution ids; `entry`
+ * is the source document and `plugin` the package it belongs to. The `loader` entry has neither a
+ * plugin nor an upstream: it is the host's own document.
+ */
+const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, FrameSpec>;
+
+const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "plugin-frame-loader";
+const spec = PLUGIN_FRAMES[FRAME];
+if (spec === undefined) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
+if (spec.plugin === undefined && !spec.loader) throw new Error(`plugin frame ${FRAME} names no plugin`);
+/** Where the assembled document goes; the build script points each frame at its package. */
+const OUT_DIR = process.env.CADRE_PLUGIN_FRAME_OUT ?? resolve(__dirname, "dist-plugin");
+const OUT_FILE = process.env.CADRE_PLUGIN_FRAME_FILE ?? `${FRAME}.html`;
+
+/** The assembly for the frame this invocation was asked to build. */
+const singleFile = frameAssembly({
+  frame: FRAME,
+  spec,
+  outDir: OUT_DIR,
+  outFile: OUT_FILE,
+  packageRoot: __dirname,
+});
+
+export default defineConfig(async (env) => {
+  const config = await (base as UserConfigFnObject)(env);
+  const rollup = config.build?.rollupOptions ?? {};
+  const output = Array.isArray(rollup.output) ? {} : (rollup.output ?? {});
+  return {
+    ...config,
+    plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"),
+      fbxWorkerSource(resolve(__dirname, "../../plugins/3d-previewer/fbx-converter.worker.mjs")), singleFile],
+    // The app's `public/` (its favicon) is not part of a plugin package; nothing is copied.
+    publicDir: false as const,
+    // The FBX source plugin emits a classic script whose Blob URL the converter owns.
+    // Opaque sandbox origins cannot fetch module-worker imports or separate worker chunks.
+    worker: { ...config.worker, format: "iife" as const },
+    build: {
+      ...config.build,
+      outDir: OUT_DIR,
+      // `build-plugin-packages.mjs` empties each destination once, before its first frame.
+      emptyOutDir: false,
+      cssCodeSplit: false,
+      // Every asset inlined: the frame can fetch nothing, so a sprite sheet has to be a `data:` URL.
+      assetsInlineLimit: 16 * 1024 * 1024,
+      // No `<link rel="modulepreload">` survives the single-file assembly (`singleFile` strips them),
+      // so the polyfill that would honour them has nothing to fetch and is only bytes -- in the
+      // loader, bytes inside the one script the CSP hashes.
+      modulePreload: { polyfill: false },
+      rollupOptions: {
+        ...rollup,
+        input: { [FRAME]: resolve(__dirname, spec.entry) },
+        output: { ...output, inlineDynamicImports: true },
+      },
+    },
+  };
+});
+
+FILE packages/client/src/plugins/fbx-worker.d.ts
+declare module "*?cadre-worker-source" {
+  const base64: string;
+  export default base64;
+}
+
+FILE packages/client/src/plugins/fbxConverter.test.ts
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../../../plugins/3d-previewer/fbx-converter.worker.mjs?cadre-worker-source", () => ({ default: "c2VsZi5vbm1lc3NhZ2U9KCk9Pnt9Ow==" }));
+import { convertFbx, type FbxSnapshot } from "../../../../plugins/3d-previewer/fbx-converter";
+
+const snapshot: FbxSnapshot = { gameId: "game", path: "assets/person.fbx", sourceVersion: "a".repeat(64), size: 64, resources: [] };
+
+describe("isolated FBX worker URL ownership", () => {
+  const live = new Map<string, Blob>();
+  const workers: WorkerDouble[] = [];
+  let constructorFails = false, postFails = false;
+  const revoke = vi.fn((url: string) => live.delete(url));
+  const create = vi.fn((blob: Blob) => { const url = `blob:worker-${live.size}`; live.set(url, blob); return url; });
+  class WorkerDouble {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    started = false;
+    terminate = vi.fn();
+    postMessage = vi.fn((_message: unknown, _transfer: unknown) => { if (postFails) throw new Error("transfer failed"); });
+    constructor(readonly url: string, readonly options: WorkerOptions) {
+      if (constructorFails) throw new Error("worker refused");
+      workers.push(this);
+      // Model WebKit's deferred script fetch, rather than synchronously consuming the URL.
+      queueMicrotask(() => { if (live.has(url)) this.started = true; else this.onerror?.(); });
+    }
+  }
+  const run = (signal = new AbortController().signal) => convertFbx(snapshot, new ArrayBuffer(64), signal);
+  const released = () => { expect(workers[0]!.terminate).toHaveBeenCalledTimes(1); expect(revoke).toHaveBeenCalledTimes(1); expect(live.size).toBe(0); expect(vi.getTimerCount()).toBe(0); };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    workers.length = 0; live.clear(); constructorFails = postFails = false;
+    create.mockClear(); revoke.mockClear();
+    vi.stubGlobal("Worker", WorkerDouble);
+    vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: revoke });
+  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("retains the classic script URL through deferred startup and releases only after successful conversion", async () => {
+    const controller = new AbortController(), result = run(controller.signal);
+    expect(create.mock.calls[0]![0].type).toBe("text/javascript;charset=utf-8");
+    expect(workers[0]!.options).toEqual({ type: "classic" });
+    expect(revoke).not.toHaveBeenCalled();
+    await Promise.resolve(); expect(workers[0]!.started).toBe(true);
+    workers[0]!.onmessage!({ data: { ok: true, bytes: new ArrayBuffer(24) } });
+    expect((await result).byteLength).toBe(24); released();
+    controller.abort(); workers[0]!.onerror!();
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+  it("keeps source and exact sibling snapshots on the existing transferable path", async () => {
+    const sidecar = { ...snapshot, resources: [{ path: "assets/checker.png", version: "b".repeat(64), offset: 64, size: 3 }] };
+    const input = new Uint8Array(67); input.set([1, 2, 3], 64);
+    const result = convertFbx(sidecar, input.buffer, new AbortController().signal);
+    const [message, transfer] = workers[0]!.postMessage.mock.calls[0]! as [{ source: ArrayBuffer; resources: { name: string; bytes: ArrayBuffer }[] }, ArrayBuffer[]];
+    expect(message.source.byteLength).toBe(64);
+    expect(message.resources[0]!.name).toBe("checker.png");
+    expect([...new Uint8Array(message.resources[0]!.bytes)]).toEqual([1, 2, 3]);
+    expect(transfer).toEqual([message.source, message.resources[0]!.bytes]);
+    workers[0]!.onmessage!({ data: { ok: true, bytes: new ArrayBuffer(24) } });
+    await result; released();
+  });
+  it.each([null, {}, { ok: false, error: "unsupported model" }, { ok: true, bytes: new ArrayBuffer(1) }])("releases a failed or malformed worker reply: %j", async reply => {
+    const result = run();
+    workers[0]!.onmessage!({ data: reply });
+    await expect(result).rejects.toThrow(); released();
+  });
+  it.each(["onerror", "onmessageerror"] as const)("releases on %s", async event => {
+    const result = run(); workers[0]![event]!();
+    await expect(result).rejects.toThrow(/isolated FBX/i); released();
+  });
+  it("starts no worker or URL for an already aborted operation", async () => {
+    const controller = new AbortController(); controller.abort();
+    await expect(run(controller.signal)).rejects.toThrow(/cancelled/);
+    expect(create).not.toHaveBeenCalled(); expect(workers).toHaveLength(0); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("releases on abort and ignores late success/error callbacks", async () => {
+    const controller = new AbortController(), result = run(controller.signal);
+    controller.abort(); await expect(result).rejects.toThrow(/cancelled/); released();
+    workers[0]!.onmessage!({ data: { ok: true, bytes: new ArrayBuffer(24) } }); workers[0]!.onerror!();
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+  it("retains the URL until the existing ten-second deadline, then terminates and revokes", async () => {
+    const result = run();
+    vi.advanceTimersByTime(9999); expect(revoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1); await expect(result).rejects.toThrow(/10 second deadline/); released();
+  });
+  it("revokes after a constructor failure without a worker or fallback", async () => {
+    constructorFails = true;
+    await expect(run()).rejects.toThrow(/could not start/);
+    expect(workers).toHaveLength(0); expect(revoke).toHaveBeenCalledTimes(1); expect(live.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("releases after a transfer failure", async () => {
+    postFails = true;
+    await expect(run()).rejects.toThrow(/receive its snapshot/); released();
+  });
+  it("clears its deadline when URL creation is refused", async () => {
+    create.mockImplementationOnce(() => { throw new Error("Blob URLs unavailable"); });
+    await expect(run()).rejects.toThrow(/could not start/);
+    expect(workers).toHaveLength(0); expect(revoke).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+FILE packages/client/src/plugins/fbxWorkerSource.test.ts
+// @vitest-environment node
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { afterEach, expect, it } from "vitest";
+import { build, type Rollup } from "vite";
+import { bundleFbxWorker, fbxWorkerSource, singleWorkerSource } from "../../plugin-fbx-worker";
+
+const directories: string[] = [];
+const fixture = () => { const dir = mkdtempSync(join(tmpdir(), "cadre-fbx-worker-source-")); directories.push(dir); return dir; };
+afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+it("bundles a classic worker with the public Vite API without emitted files or imports", async () => {
+  const dir = fixture(), entry = join(dir, "worker.js");
+  writeFileSync(entry, "import { answer } from './dependency.js'; self.onmessage = () => self.postMessage(answer);");
+  writeFileSync(join(dir, "dependency.js"), "export const answer = 42;");
+  const code = Buffer.from(await bundleFbxWorker(entry), "base64").toString("utf8");
+  const replies: unknown[] = [], self = { onmessage: undefined as (() => void) | undefined, postMessage: (reply: unknown) => replies.push(reply) };
+  runInNewContext(code, { self }); self.onmessage!();
+  expect(replies).toEqual([42]); expect(existsSync(join(dir, "dist"))).toBe(false);
+});
+
+it("resolves the targeted query to embedded source rather than Vite's Worker wrapper", async () => {
+  const dir = fixture(), entry = join(dir, "worker.js"), host = join(dir, "host.js");
+  writeFileSync(entry, "self.onmessage = () => self.postMessage('ready');");
+  writeFileSync(host, "import source from './worker.js?cadre-worker-source'; globalThis.workerBytes = source;");
+  const result = await build({ configFile: false, root: dir, publicDir: false, logLevel: "error", plugins: [fbxWorkerSource(entry)], build: { write: false, minify: false, lib: { entry: host, name: "Host", formats: ["iife"] } } });
+  if (!Array.isArray(result) && !("output" in result)) throw new Error("Unexpected watcher");
+  const context: { workerBytes?: string } = {};
+  runInNewContext(singleWorkerSource(result), context);
+  expect(Buffer.from(context.workerBytes!, "base64").toString("utf8")).toContain("ready");
+  expect(existsSync(join(dir, "dist"))).toBe(false);
+});
+
+it("refuses other entrypoints using the targeted worker-source query", async () => {
+  const dir = fixture(), entry = join(dir, "worker.js"), host = join(dir, "host.js");
+  writeFileSync(entry, "self.onmessage = () => {};");
+  writeFileSync(join(dir, "other.js"), "self.onmessage = () => {};");
+  writeFileSync(host, "import source from './other.js?cadre-worker-source'; globalThis.workerBytes = source;");
+  await expect(build({ configFile: false, root: dir, publicDir: false, logLevel: "silent", plugins: [fbxWorkerSource(entry)], build: { write: false, lib: { entry: host, name: "Host", formats: ["iife"] } } })).rejects.toThrow(/Only the bundled FBX worker/);
+});
+
+it("refuses extra chunks, emitted assets, external or dynamic imports and referenced files", () => {
+  const chunk = { type: "chunk", code: "self.onmessage=()=>{}", imports: [], dynamicImports: [], referencedFiles: [] };
+  const output = (items: unknown[]) => ({ output: items }) as Rollup.RollupOutput;
+  expect(singleWorkerSource(output([chunk]))).toBe(chunk.code);
+  for (const items of [[], [chunk, chunk], [chunk, { type: "asset" }], [{ ...chunk, imports: ["external"] }], [{ ...chunk, dynamicImports: ["chunk.js"] }], [{ ...chunk, referencedFiles: ["texture.png"] }]]) {
+    expect(() => singleWorkerSource(output(items))).toThrow(/one self-contained/);
+  }
+  expect(() => singleWorkerSource([output([chunk]), output([chunk])])).toThrow(/one self-contained/);
+});
+
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+codex
+No defects visible in the supplied artifacts.
+
+The build uses Vite’s public API and rejects extra outputs, imports, and referenced files. The converter retains its Blob URL until settlement and cleans up on success, malformed replies, worker errors, abort, timeout, constructor failure, and transfer failure. The outgoing message and transfer list preserve the supplied protocol.
+
+Tests meaningfully cover deferred startup, cleanup, transfer identity/content, and public build integration; the reported early-revocation mutant failure strengthens the regression coverage.
+
+Inline-only review: no tools run. The worker receiver source was not supplied, so end-to-end protocol compatibility and actual built-worker self-containment remain dependent on the parent’s validation.
+tokens used
+16,895
+No defects visible in the supplied artifacts.
+
+The build uses Vite’s public API and rejects extra outputs, imports, and referenced files. The converter retains its Blob URL until settlement and cleans up on success, malformed replies, worker errors, abort, timeout, constructor failure, and transfer failure. The outgoing message and transfer list preserve the supplied protocol.
+
+Tests meaningfully cover deferred startup, cleanup, transfer identity/content, and public build integration; the reported early-revocation mutant failure strengthens the regression coverage.
+
+Inline-only review: no tools run. The worker receiver source was not supplied, so end-to-end protocol compatibility and actual built-worker self-containment remain dependent on the parent’s validation.

@@ -62,6 +62,42 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    }finally{off();}
   },
  }));
+ disposers.push(registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.assets', 'host.rig.prepare', {
+  requiresWrite: true, effect: 'read',
+  async handler(raw, identity, context) {
+   const p = record(raw);
+   if (!context.canWrite || !identity.sessionId || !support.current(identity)) throw new Error('Open this rig from a writable chat.');
+   if (typeof p.game !== 'string' || p.game.length > 512 || typeof p.expectedGameId !== 'string' || p.expectedGameId.length > 160 || typeof p.thing !== 'string' || p.thing.length > 80 || typeof p.expectedSnapshot !== 'string' || !/^[a-f0-9]{64}$/.test(p.expectedSnapshot) || typeof p.start !== 'string' || p.start.length > 200 || !Number.isInteger(p.frame) || (p.frame as number) < 0 || (p.frame as number) > 3600 || typeof p.note !== 'string' || !p.note.trim() || p.note.length > 2000 || p.mark != null && (!Array.isArray(p.mark) || p.mark.length !== 2 || p.mark.some(n => typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 1))) throw new Error('Invalid rig correction.');
+   const previewValues = p.previewValues === undefined ? {} : record(p.previewValues);
+   if (Object.keys(previewValues).length > 24 || Object.values(previewValues).some(n => typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > 1000)) throw new Error('Invalid rig preview values.');
+   const scope = support.scope(identity); let cancelled = false;
+   const off = context.registerCleanup(() => { cancelled = true; });
+   try {
+    const forwarded = { game:p.game,expectedGameId:p.expectedGameId,thing:p.thing,expectedSnapshot:p.expectedSnapshot,start:p.start,frame:p.frame,mark:p.mark ?? null,note:p.note,previewValues };
+    const answer = await requirePluginHostRuntime().call(identity, 'rig.request', forwarded) as {ok:boolean;value?:{text?:unknown;gameId?:unknown};error?:{message?:string}};
+    if (!answer.ok) throw new Error(answer.error?.message ?? 'The rig snapshot changed.');
+    if (cancelled || !support.current(identity) || support.scope(identity) !== scope) throw new Error('The bound chat changed.');
+    if (typeof answer.value?.text !== 'string' || !answer.value.text.trim() || answer.value.text.length > 24000 || answer.value.gameId !== p.expectedGameId) throw new Error('Invalid rig correction response.');
+    return {prepared:support.prepare(identity,answer.value.text)};
+   } finally { off(); }
+  },
+ }));
+ disposers.push(registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.assets', 'host.film.prepare', {
+  requiresWrite: true, effect: 'confirm',
+  async handler(raw, identity, context) {
+   const p=record(raw);
+   if(!context.canWrite||!identity.sessionId||!support.current(identity))throw new Error('Open move films from a writable chat.');
+   if(typeof p.game!=='string'||p.game.length>512||typeof p.expectedGameId!=='string'||p.expectedGameId.length>160||typeof p.thing!=='string'||p.thing.length>80||typeof p.id!=='string'||!/^[a-f0-9-]{36}$/.test(p.id)||typeof p.expectedSnapshot!=='string'||!/^[a-f0-9]{64}$/.test(p.expectedSnapshot)||!Number.isInteger(p.frame)||(p.frame as number)<0||(p.frame as number)>29||typeof p.strip!=='boolean'||typeof p.note!=='string'||!p.note.trim()||p.note.length>2000||p.mark!=null&&(!Array.isArray(p.mark)||p.mark.length!==2||p.mark.some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>1)))throw new Error('Invalid film correction.');
+   const scope=support.scope(identity);let cancelled=false;const off=context.registerCleanup(()=>{cancelled=true;});
+   try{
+    const answer=await requirePluginHostRuntime().call(identity,'film.request',{game:p.game,expectedGameId:p.expectedGameId,thing:p.thing,id:p.id,expectedSnapshot:p.expectedSnapshot,frame:p.frame,strip:p.strip,mark:p.mark??null,note:p.note}) as {ok:boolean;value?:{text?:unknown;gameId?:unknown};error?:{message?:string}};
+    if(!answer.ok)throw new Error(answer.error?.message??'The film is no longer current.');
+    if(cancelled||!support.current(identity)||support.scope(identity)!==scope)throw new Error('The bound chat changed. The correction remains unsent.');
+    if(typeof answer.value?.text!=='string'||!answer.value.text.trim()||answer.value.text.length>24000||answer.value.gameId!==p.expectedGameId)throw new Error('Invalid film correction response.');
+    return {prepared:support.prepare(identity,answer.value.text)};
+   }finally{off();}
+  },
+ }));
  for (const target of Object.values(CATALOGUE_TARGETS)) disposers.push(registerMachinePluginBridgeMethod(target.pluginId, target.contributionId, 'host.catalogue.open', {
   async handler(raw, identity, context) {
    const input = record(raw);

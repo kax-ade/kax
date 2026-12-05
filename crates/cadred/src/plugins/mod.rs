@@ -979,6 +979,9 @@ impl ServicePlugin for node_service::Router {
 
     /// The manifest's own method list, which is what this router admits and authorizes by.
     fn writes(&self, method: &str) -> Option<bool> {
+        if let Some(write) = crate::move_films::Manager::writes(&self.spec().plugin_id, method) {
+            return Some(write);
+        }
         self.spec()
             .methods
             .iter()

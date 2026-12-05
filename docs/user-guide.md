@@ -649,38 +649,80 @@ Existing code references and requirement bindings remain in project files and ma
 imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
 parts outside the editor. No project files are deleted automatically.
 
-### Matching-rig model actions
+### Offline and imported model actions
 
-Enable **Game Design** and **3D Asset Studio**, then open the game root itself as the studio's
-workspace. Select a self-contained `.glb` under `assets/` or `public/assets/`. **Model actions**
-inspects its skin joints and clips while keeping the existing PBR and animation playback controls.
-Enter a workspace-relative action GLB path under `assets/` or `public/assets/` and choose **Inspect action file**. Expand **Inspect bones and clips**
-to compare source and target node indices, choose clips and review the source-to-target joint map.
-The map uses source node indices as keys and target node indices as values. Name matches are only
-suggestions. Every animated joint and its joint ancestors must be mapped with matching local rest
-transforms and hierarchy.
+Enable **Game Design** and **3D Asset Studio**, open the game root as the studio workspace,
+and select a self-contained `.glb` in `assets/` or `public/assets/`. **Model actions** inspects
+its skin joints and existing clips alongside the PBR and animation playback controls.
 
-Choose the exact non-Final game thing already bound to this model and **Apply actions to game
-thing**, then accept the host confirmation. This creates a new hash-named GLB under
-`assets/imported/models/`, retaining the original target and action files. It updates only that
-thing's file binding in `data/things.json`; scripts and code references stay as they were. A changed
-model, game identity or things document refuses stale proposals. Preview the retained model and
-its clips with the existing playback controls; playback does not establish game runtime integration.
+Expand **Offline action library · 252 free motions** and search the bundled Quaternius CC0
+collection by English motion names or supported Chinese/Japanese search words. It works offline
+without sign-in, provider keys or generation charges. Select up to 24 actions across result pages.
+Cards show the library person's body at an expressive frame, rather than your model. **Preview
+<action name>** plays that one action on the inspected model without changing your checkbox
+selection or writing a file. Thumbnails need the updated Game Design and 3D Asset Studio packages;
+older inventory replies remain usable as text.
+Review the source/target joint list, suggested map and root motion scale before previewing.
+Aliases support common humanoid names; ambiguous joints remain unmapped. Hips, head, both arms,
+hands, legs and feet must be mapped. A hand with any missing finger mapping leaves all its fingers
+unanimated. Existing clips stay in the model; adding an identically named clip is refused.
 
-**Retained model versions** shows recent receipts. **Roll back game thing** confirms an exact
-binding restoration and keeps both model files. If a rollback restored the binding but its receipt
-update failed, refresh the original model and choose **Reconcile rollback receipt**. Prepared
-receipts require manual inspection; they are never automatically applied. An error can leave an
-immutable output or prepared receipt even when no binding changed. Inspect `.cadre/model-action-versions.json`
-and the thing's actual binding after interruption. These writes are individually checked, not a
-multi-file transaction.
+**Preview selected offline actions** renders a generated GLB in memory. Use the viewer's clip,
+play/pause and speed controls to inspect it. Preview creates no project files or thing bindings.
+Select the original model again or refresh to leave the preview. To keep the result, choose
+**Keep as a separate asset** or an exact current non-Final game thing, then **Apply selected offline
+actions** and accept host confirmation. This retains an immutable hash-named GLB in
+`assets/imported/models/`. Only the chosen thing's file binding changes; code references need
+separate integration. Reopen a retained model to add other actions deliberately.
 
-Actions support GLB 2 files up to 4 MiB, up to 24 selected clips, 64 resulting clips and 64 retained
-receipts. Only finite float linear/step translation, rotation and scale tracks are accepted; sparse
-tracks, decoder extensions, external resources and matrix nodes are refused. Model inspection
-replies are limited to 48 KiB. There is no automatic rigging, arbitrary rest-pose retargeting,
-bundled licensed motion pack or pose tuning. Use a compatible local action file that you have
-permission to use. Transfer performs no provider call or paid generation.
+For a local action GLB, enter its path and choose **Inspect action file**. Compare both rigs under
+**Inspect bones and clips**, choose clips and review the explicit source-index to target-index map.
+Choose **Exact matching rest transforms** or **World-rest pose retarget**. The latter samples
+linear/step motion at 30 Hz, preserves target proportions, tolerates unmapped helper bones and
+transfers only reviewed root displacement. Mapped ancestor order must agree and every animated
+source joint needs a mapping. Uniform positive scale is required; changing bone lengths and animated
+scale are refused. Preview and **Apply imported actions** use the same explicit retain/bind flow.
+
+**Retained model versions** shows recent receipts. **Roll back game thing** restores an exact
+binding and keeps both files. A separate asset has no binding to roll back. If binding restoration
+succeeded but its receipt write failed, refresh the original and choose **Reconcile rollback receipt**.
+Prepared receipts require manual inspection. After interruption, inspect
+`.cadre/model-action-versions.json` and the actual thing binding before retrying. Output, receipt
+and catalogue writes are individually checked; they are not a multi-file transaction.
+
+Models and preview outputs are limited to 4 MiB, with up to 24 selected actions, 64 resulting clips
+and 64 retained receipts. Retargeting allows at most 120 seconds and 4,000 sampled frames per clip,
+200,000 bone samples per request, and 4,096 accessors/views. Sparse accessors, required decoder
+extensions, external resources, matrix nodes and nonfinite transforms are refused. Inspection replies
+are limited to 48 KiB. Automatic rig creation and editable pose tuning are separate features. Playback is evidence of viewer animation;
+verify the generated file in the game's engine before claiming runtime integration.
+
+### Convert FBX for offline actions
+
+Enable **Game Design 0.6.0** and **3D Asset Studio 0.4.0** with an updated client. Select a binary
+FBX 7.4/7.5 in the game workspace's `assets/` or `public/assets/`, then choose **Convert and preview
+FBX**. Selection opens the panel; the explicit action parses the file in a worker with a ten-second
+deadline. The browser needs worker ImageBitmap, OffscreenCanvas and FileReader support. Conversion
+runs locally without an account, native installation or network fallback.
+
+Inspect the humanoid's skin, texture appearance and scale. **Import separate GLB** asks for host
+confirmation and creates `assets/imported/models/<SHA-256>.glb`; it preserves the FBX and catalogue.
+Then choose **Open imported GLB for offline actions**. Returning to the source offers verified
+retained imports, including after restarting the app. Receipts in `.cadre/fbx-imports/` record checked
+source/output associations; browser-supplied output is independently validated, but this does not
+prove that its contents were derived from that source. A receipt failure can leave a separate asset
+for manual inspection. The service retains at most 128 receipt-directory entries and shows eight
+matching imports; it refuses altered/missing receipt or output bytes.
+
+This finite path supports ordinary triangle/quad skinned humanoids, embedded or exact sibling
+PNG/JPEG textures, and supported transform clips. Source plus sibling files and output each fit
+4 MiB; images fit 2048 × 2048, eight images and eight million aggregate pixels. Geometry is bounded
+before loading: 100,000 input vertices/faces and 300,000 expanded vertices, with at most four skin
+weights per vertex. Source animation has at most eight stacks/layers, 1,024 keys per curve and
+16,384 total keys; Euler steps above 180° are refused. Constraints, blend shapes, layered textures,
+unsupported maps/structures and general rig creation are refused. Phong/Lambert materials become
+an approximate GLB PBR material; the preview is the appearance check. Unsupported/large FBX files
+need preparation in another tool. Existing GLB/glTF viewing remains available.
 
 ### Fixed local Blender mesh tools
 
@@ -3044,3 +3086,87 @@ file. The separate cloud merge action always examines its complete source scope.
 
 A legacy source service without cloud path metadata keeps all references included. It cannot
 automatically hold them back because it cannot prove which paths the cloud already holds.
+
+### Assembled 2D character moves
+
+In **Game Assets → 2D rigs**, open a thing whose `look.rig` names an assembled
+picture rig. The things file can use entries keyed by thing ID or Cadre’s array
+layout; named moves can use a display-name object or an array. Cadre reads
+`data/rigs/<id>.json` beside the game's things file;
+`public/data/` games use `public/assets/` pictures. Parts may name PNG, JPEG or
+static WebP images, atlas regions, pivots, overlays and tints. Parented pieces
+move together; picture stretch affects that picture only.
+
+Choose a move tile, play or pause, step frames, scrub, or watch at half or quarter
+speed. Data moves support turn, translation, stretch, visibility and part swaps.
+A move's declared numeric dials preview immediately in this tool. **Save move
+tuning** asks for confirmation and changes only those number literals in the
+actual values file. It preserves the rig, pictures and unrelated values bytes.
+The save refuses if the game, things, rig, pictures or values changed since
+opening, if the workspace is read-only, or if the thing is Final. Your dial draft
+stays available after a refusal; **Reload rig and values** explicitly discards it.
+Up to 24 dial changes can accumulate before saving. Returning a dial to its loaded
+value removes that pending change. Move switches retain unsent correction notes;
+playing or changing tuning clears marks tied to an earlier pose.
+**Reset tuning preview** returns to the last loaded values without writing.
+
+Pause and click the selected picture to mark a spot, write a correction note,
+then **Prepare move correction in chat**. This adds checked rig/move/frame/mark
+context and unsaved preview values to the bound chat composer. Review the text
+and press Send yourself. This data view does not attach a rendered picture or
+record code-only moves. Saving values does not itself push them into a running
+engine; the game must read its values file through its existing integration.
+
+### Film named moves from a Web build
+
+Enable Game Design 0.9.0 and open **Game Assets → Move films** from a writable
+chat connected to a Mac daemon. Other daemon platforms explicitly refuse native
+capture in this first scope. A thing's `moves` can declare named starts for either a code-only character
+or an assembled rig. Choose the thing and named move, then **Film selected move**.
+The machine owner confirms running the existing local Web build in a disposable
+Chrome profile. The game must expose `window.__studio.demo(name)` and confirm
+the chosen start with `{ok: true}`; the public studio shim is supported too.
+Missing or refused named starts produce an error instead of a substitute film.
+
+Build/export the game yourself before capture. Cadre uses `gear-zero.build.json`'s
+`outputDir`, the game's root `index.html`, or `public/index.html`; enter an
+**Existing Web build folder** relative to the game to choose another folder,
+then reopen the thing. Cadre films that existing bundle, so rebuild it after
+changing source code. It does not run package build commands or prove that a
+bundle matches unbuilt source.
+
+Cadre freezes a private copy, starts the named move, waits 1.2 seconds, then
+captures 30 frames nominally 100 milliseconds apart. The frame clock uses measured
+capture times. A declared normalized move crop is respected and the longest
+image edge is at most 480 pixels. Play or pause, seek, step one frame, or use half
+or quarter speed. **Cancel filming** stops the disposable browser and worker. Reloading, opening
+another thing or closing the view cancels active capture. If the frame loses its
+connection before cancellation arrives, a five-second owner-status lease ends it.
+Only the machine owner can start or cancel; a viewer cannot run game scripts.
+
+If the move names a values group, its existing numeric values appear as dials.
+Tuning affects only the frozen copy's values file (its existing URL when inside
+the selected Web build, otherwise `data/values.json`); a game that embeds
+values in a bundle must first be built to read that data file for tuning to show.
+Refilm to see changed local values. The displayed film retains its own tuning.
+**Save move values** confirms a change to at most 24 existing numeric literals
+and preserves unrelated file bytes. Final/read-only things and changed
+game/things/values files refuse the save. It invalidates older films; rebuild
+or refilm as appropriate. **Reset local film values** discards unsaved tuning.
+No values are broadcast to Live.
+
+Pause, click the picture to mark a location, and write a **Film correction note**.
+Each move retains its note and selected frame. Playback, seeking, tuning and
+refilming clear marks that no longer describe the selected picture. Optionally
+include a six-frame contact sheet. **Add visual correction to chat** asks for
+local and host confirmation, verifies the current source and native cached
+pixels, then creates a PNG and JSON receipt in the workspace's ignored
+`.cadre/attachments/` folder. Their paths and checked move/frame/timing/mark/tuning
+context are added to the bound chat's unsent composer. Review and press Send
+yourself. Changed sources refuse staging while keeping your note for review.
+
+The cache holds eight current move films, replaces superseded refilms, and is
+lost on daemon restart. Startup removes abandoned capture runs; staged attachments
+remain on disk. Game scripts use the existing owner-access execution model.
+The fresh profile and loopback server isolate capture state; protected workspace
+execution is deferred. This feature does not launch Godot/3D projects directly.

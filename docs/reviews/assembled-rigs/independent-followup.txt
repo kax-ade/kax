@@ -1,0 +1,470 @@
+OpenAI Codex v0.163.0
+--------
+workdir: /private/tmp
+model: gpt-6.1-sol
+provider: sub2api
+approval: never
+sandbox: read-only
+reasoning effort: low
+reasoning summaries: none
+session id: 01a1be3a-0735-7890-805c-bc60b07977cc
+--------
+user
+Fresh independent follow-up review. Do not use tools, shell or filesystem. Review only inline artifacts. Give specific ranked defects with section anchors, trigger and impact. Prior six regressions observed red then green: clipped brief excursion/partswap, per-move draft loss, aggregate factors on read/save/correction, invalid preview commit, decode cancellation, short endpoint correction seconds. Original alleged animation callback race rejected because synchronous JS handler cannot interleave rAF. Marker clock now aligned and correction context copied. Bounds replaced samples with conservative root-centered hierarchical discs; accuracy tradeoff looser fit, safe all rotations including discrete part swaps; scale/stretch only picture. Combined factors ±16 and coordinates ±1e8 checked in browser and service before all commits. Review these fixes and any remaining real defect; distinguish deliberate data-only limitations (native code-only film feature is separate, no automatic Live values push or visual attachments in this pair). No proprietary original assets/code copied.
+
+FILE plugins/game-design/rig-data.mjs
+/** Clean implementation of the documented assembled-picture rig data contract. No executable code from game files is evaluated. */
+const rec = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const fail = why => { throw new Error(`Unsupported 2D rig: ${why}.`); };
+const ident = x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(x);
+const valueId = x => typeof x === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(x);
+const num = (x, min, max) => typeof x === 'number' && Number.isFinite(x) && x >= min && x <= max;
+const pair = (x, min, max) => Array.isArray(x) && x.length === 2 && x.every(v => num(v,min,max));
+const color = x => x === undefined || typeof x === 'string' && /^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(x);
+export function rigAssetPath(file) {
+  if (typeof file !== 'string' || file.length > 512 || /[\\:\0]/.test(file) || file.startsWith('/') || file.split('/').some(p => !p || p === '.' || p === '..') || !/\.(png|jpe?g|webp)$/i.test(file)) fail('use relative PNG, JPEG or static WebP part files');
+  return file;
+}
+export function parseRig(raw) {
+  if (!rec(raw) || !rec(raw.parts) || !Array.isArray(raw.pose)) fail('parts and pose are required');
+  const parts = Object.entries(raw.parts), pieces = raw.pose;
+  if (!parts.length || parts.length > 96 || !pieces.length || pieces.length > 96) fail('use 1–96 parts and pieces');
+  for (const [id,p] of parts) {
+    if (!ident(id) || !rec(p)) fail('invalid part'); rigAssetPath(p.file);
+    if (p.over !== undefined) rigAssetPath(p.over);
+    if (p.name !== undefined && (typeof p.name !== 'string' || p.name.length > 160)) fail('invalid part name');
+    if (p.region !== undefined && (!Array.isArray(p.region) || p.region.length !== 4 || !p.region.every(v => Number.isInteger(v) && v >= 0 && v <= 16384) || !p.region[2] || !p.region[3])) fail('invalid part region');
+    if (!num(p.scale ?? 1,0.0001,1000) || !pair(p.pivot ?? [0.5,0.5],-4,5) || !color(p.tint)) fail('invalid part transform');
+  }
+  const ids = new Set();
+  for (const p of pieces) {
+    if (!rec(p) || !ident(p.id) || ids.has(p.id) || !Object.hasOwn(raw.parts,p.part)) fail('piece IDs must be unique and name known parts');
+    ids.add(p.id);
+    if (p.parent !== undefined && p.parent !== null && !ident(p.parent) || !pair(p.at ?? [0,0],-100000,100000) || !num(p.scale ?? 1,0.0001,1000) || !color(p.tint) || p.hidden !== undefined && typeof p.hidden !== 'boolean') fail('invalid piece transform');
+  }
+  const byId = new Map(pieces.map(p => [p.id,p]));
+  for (const p of pieces) {
+    let at = p, depth = 0; const visited = new Set();
+    while (at) { if (visited.has(at.id) || ++depth > 16) fail('cyclic or deeper than 16-level hierarchy'); visited.add(at.id); if (at.parent && !byId.has(at.parent)) fail('unknown parent'); at = at.parent ? byId.get(at.parent) : null; }
+  }
+  if (raw.moves !== undefined && !rec(raw.moves)) fail('moves must be an object');
+  const moves = Object.entries(raw.moves ?? {}); if (moves.length > 48) fail('at most 48 moves');
+  let keyCount = 0;
+  for (const [start,m] of moves) {
+    if (!start || start.length > 160 || !rec(m) || !num(m.length,0.001,120) || !rec(m.keys) || m.loop !== undefined && typeof m.loop !== 'boolean') fail('invalid move');
+    if (m.values !== undefined && !valueId(m.values)) fail('invalid values group');
+    if (m.dials !== undefined && (!m.values || !rec(m.dials) || Object.keys(m.dials).length > 24)) fail('invalid move dials');
+    for (const [key,d] of Object.entries(m.dials ?? {})) if (!valueId(key) || !rec(d) || !['time','turn','move','stretch'].includes(d.what) || d.pieces !== undefined && (!Array.isArray(d.pieces) || d.pieces.length > 96 || d.pieces.some(id => !ids.has(id)))) fail('invalid dial');
+    if (!Object.keys(m.keys).length || Object.keys(m.keys).length > 96) fail('move needs keyed pieces');
+    for (const [id,tracks] of Object.entries(m.keys)) {
+      if (!ids.has(id) || !rec(tracks)) fail('unknown keyed piece');
+      for (const [track,keys] of Object.entries(tracks)) {
+        if (!['turn','move','stretch','show','part'].includes(track) || !Array.isArray(keys) || !keys.length || keys.length > 480) fail('invalid track');
+        let last = -1;
+        for (const key of keys) {
+          if (++keyCount > 8000 || !Array.isArray(key) || key.length !== 2 || !num(key[0],0,m.length) || key[0] <= last) fail('track keys must have unique increasing times within finite budgets');
+          last = key[0]; const v = key[1];
+          if (!(track === 'turn' ? num(v,-7200,7200) : track === 'move' ? pair(v,-100000,100000) : track === 'stretch' ? pair(v,-1000,1000) : track === 'show' ? typeof v === 'boolean' : typeof v === 'string' && Object.hasOwn(raw.parts,v))) fail('invalid track value');
+        }
+      }
+    }
+  }
+  return raw;
+}
+/** Stable interpolation across a loop seam; held tracks select the preceding key. */
+function sample(keys,t,length,loop,held,rest) {
+  if (!keys?.length) return rest;
+  const right = keys.findIndex(k => k[0] > t); let a, b, f;
+  if (right > 0) { a = keys[right-1]; b = keys[right]; f = (t-a[0])/(b[0]-a[0]); }
+  else if (!loop) return (right === 0 ? keys[0] : keys.at(-1))[1];
+  else { a = keys.at(-1); b = keys[0]; const span = length-a[0]+b[0]; f = span > 0 ? (t-a[0]+(right === 0 ? length : 0))/span : 0; }
+  if (held) return a[1];
+  const mix = (x,y) => x+(y-x)*f;
+  return Array.isArray(a[1]) ? a[1].map((x,i) => mix(x,b[1][i])) : mix(a[1],b[1]);
+}
+function factor(move,values,what,piece) { return Object.entries(move.dials ?? {}).filter(([,d]) => d.what === what && (what === 'time' || !d.pieces || d.pieces.includes(piece))).reduce((v,[key]) => v*(Number.isFinite(values[key]) ? values[key] : 1),1); }
+export function rigRate(move,values={}) { return factor(move,values,'time'); }
+/** A terminal seek denotes the held one-shot endpoint, or the loop's first pose. */
+export function rigFrameSeconds(move,frame) { const seconds=Math.min(move.length,Math.max(0,frame/30));return move.loop===false?seconds:seconds%move.length; }
+export function assertRigDials(move,values={}) {
+  for(const what of ['time','turn','move','stretch'])for(const piece of Object.keys(move.keys)){
+    const n=factor(move,values,what,piece);if(!Number.isFinite(n)||Math.abs(n)>16)fail('combined dial factors exceed the ±16 rendering budget');
+  }
+}
+/** Conservative discs cover every key, interpolation interval, rotation and held-part swap.
+ * Part stretch never scales children. Work is bounded by the parsed pieces/keys, not clip duration. */
+export function rigEnvelope(rig,dimensions,move,values={}) {
+  if(move)assertRigDials(move,values);
+  const pieces=new Map(rig.pose.map(p=>[p.id,p])),joints=new Map();
+  const check=n=>{if(!Number.isFinite(n)||Math.abs(n)>1e8)fail('posed rig exceeds the rendering coordinate budget');return n;};
+  function joint(id){
+    if(joints.has(id))return joints.get(id);
+    const p=pieces.get(id),k=move?.keys[id],mul=move?factor(move,values,'move',id):1,at=p.at??[0,0],shifts=(k?.move??[[0,[0,0]]]).map(([,v])=>v.map(n=>n*mul));
+    let center,radius,scale;
+    if(p.parent){const parent=joint(p.parent);center=parent.center;radius=parent.radius+parent.scale*Math.max(...shifts.map(v=>Math.hypot(at[0]+v[0],at[1]+v[1])));scale=parent.scale*(p.scale??1);}
+    else{center=at;radius=Math.max(...shifts.map(v=>Math.hypot(...v)));scale=p.scale??1;}
+    const result={center,radius:check(radius),scale:check(scale)};joints.set(id,result);return result;
+  }
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for(const p of rig.pose){
+    const j=joint(p.id),k=move?.keys[p.id],mul=move?factor(move,values,'stretch',p.id):1,stretches=k?.stretch??[[0,[1,1]]],sx=Math.max(...stretches.map(([,v])=>Math.abs(1+(v[0]-1)*mul))),sy=Math.max(...stretches.map(([,v])=>Math.abs(1+(v[1]-1)*mul)));
+    for(const partId of new Set([p.part,...(k?.part??[]).map(([,v])=>v)])){
+      const part=rig.parts[partId],size=dimensions[partId],pivot=part.pivot??[0.5,0.5];if(!size||!size.every(n=>Number.isFinite(n)&&n>0))fail('missing part dimensions');
+      const dx=Math.max(Math.abs(pivot[0]),Math.abs(1-pivot[0]))*size[0]*sx,dy=Math.max(Math.abs(pivot[1]),Math.abs(1-pivot[1]))*size[1]*sy,radius=check(j.radius+j.scale*(part.scale??1)*Math.hypot(dx,dy));
+      x0=Math.min(x0,check(j.center[0]-radius));y0=Math.min(y0,check(j.center[1]-radius));x1=Math.max(x1,check(j.center[0]+radius));y1=Math.max(y1,check(j.center[1]+radius));
+    }
+  }
+  return [x0,y0,Math.max(1,x1-x0),Math.max(1,y1-y0)];
+}
+export function rigMoment(move,seconds,values={}) {
+  const loop = move.loop !== false, t = loop ? ((seconds%move.length)+move.length)%move.length : Math.max(0,Math.min(move.length,seconds));
+  const out = new Map();
+  for (const [id,k] of Object.entries(move.keys)) {
+    const turns = (k.turn ?? []).map(v => v[1]), center = turns.length ? (Math.min(...turns)+Math.max(...turns))/2 : 0;
+    const turn = sample(k.turn,t,move.length,loop,false,0), shift = sample(k.move,t,move.length,loop,false,[0,0]), stretch = sample(k.stretch,t,move.length,loop,false,[1,1]);
+    out.set(id,{turn:center+(turn-center)*factor(move,values,'turn',id),move:shift.map(v => v*factor(move,values,'move',id)),stretch:stretch.map(v => 1+(v-1)*factor(move,values,'stretch',id)),show:sample(k.show,t,move.length,loop,true,null),part:sample(k.part,t,move.length,loop,true,null)});
+  }
+  return out;
+}
+
+FILE plugins/game-design/rig-store.mjs
+import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
+import { DesignStore } from './store.mjs';
+import { parseJSON, object } from './json.mjs';
+import { imageInfo } from './images.mjs';
+import { parseRig,rigEnvelope,rigFrameSeconds } from './rig-data.mjs';
+const fail = message => { throw new Error(message); };
+const digest = value => createHash('sha256').update(value).digest('hex');
+const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value);
+function checkPreview(result,changes={}){
+  const dimensions=Object.fromEntries(Object.entries(result.rig.parts).map(([id,p])=>{const image=result.resources.find(r=>r.name===p.file);return [id,p.region?p.region.slice(2):[image.width,image.height]];}));
+  rigEnvelope(result.rig,dimensions);
+  for(const move of Object.values(result.rig.moves??{})){const values=Object.fromEntries(Object.entries(result.slots).filter(([,s])=>s.group===move.values).map(([path,s])=>[s.key,changes[path]??s.value]));rigEnvelope(result.rig,dimensions,move,values);}
+}
+/** Replace only selected number literals, preserving all unrelated source bytes and metadata. */
+function replaceNumbers(text,changes) {
+  let at=0;const spans=new Map(),space=()=>{while(/\s/.test(text[at] ?? '')&&at<text.length)at++;};
+  function word(){const start=at++;while(at<text.length){const c=text[at++];if(c==='"')return JSON.parse(text.slice(start,at));if(c==='\\')at++;}throw new Error('Invalid JSON string.');}
+  function walk(path){space();const start=at,c=text[at];if(c==='{'){at++;space();if(text[at]==='}'){at++;return;}for(;;){space();const key=word();space();at++;walk([...path,key]);space();if(text[at++]==='}')return;}}else if(c==='['){at++;space();if(text[at]===']'){at++;return;}let i=0;for(;;){walk([...path,String(i++)]);space();if(text[at++]===']')return;}}else if(c==='"')word();else{while(at<text.length&&!/[\s,}\]]/.test(text[at]))at++;spans.set(JSON.stringify(path),[start,at]);}}
+  walk([]);const edits=changes.map(({path,value})=>{const span=spans.get(JSON.stringify(path));if(!span)fail('A declared value literal disappeared.');return {start:span[0],end:span[1],value:JSON.stringify(value)};}).sort((a,b)=>b.start-a.start);
+  for(const e of edits)text=text.slice(0,e.start)+e.value+text.slice(e.end);parseJSON(text);return Buffer.from(text);
+}
+/** Bounded reads and narrow dial writes reuse the established workspace fence, cooperative lock and CAS. */
+export class RigStore extends DesignStore {
+  things(root) {
+    const choices = ['data/things.json','public/data/things.json'].map(path => this.utf8(root,path,256*1024)).filter(f => f.bytes);
+    if (choices.length !== 1) fail('Use exactly one data/things.json or public/data/things.json.');
+    const file = choices[0], value = parseJSON(file.text), rows = Array.isArray(value) ? value : value?.things;
+    if (!Array.isArray(rows) || rows.length > 128 || !Array.isArray(value) && (!object(value) || value.version !== undefined && value.version !== 1)) fail('Unsupported things file.');
+    const seen = new Set();
+    for (const row of rows) { if (!object(row) || !id(row.id) || seen.has(row.id)) fail('Things need unique stable IDs.'); seen.add(row.id); }
+    return {file,rows};
+  }
+  listRigs(input={}) {
+    const root = this.root(input.game ?? ''), {manifest} = this.manifest(root), {rows} = this.things(root);
+    const rigs = rows.filter(r => object(r.look) && id(r.look.rig)).map(r => ({thing:r.id,name:typeof r.name === 'string' ? r.name.slice(0,160) : r.id,rig:r.look.rig,final:r.final === true || r.state === 'final'}));
+    return {gameId:manifest.id,rigs};
+  }
+  snapshot(input) {
+    if (!object(input) || !id(input.thing)) fail('Choose an assembled thing.');
+    const root = this.root(input.game ?? ''), manifest = this.manifest(root), things = this.things(root), thing = things.rows.find(r => r.id === input.thing);
+    if (manifest.manifest.id !== input.expectedGameId) fail('The game identity changed. Keep your draft and reopen.');
+    if (!thing || !object(thing.look) || !id(thing.look.rig)) fail('This thing no longer names an assembled rig.');
+    const dataFolder = posix.dirname(things.file.path), assetFolder = dataFolder.startsWith('public/') ? 'public/assets' : 'assets';
+    const file = this.utf8(root,`${dataFolder}/rigs/${thing.look.rig}.json`,1024*1024);
+    if (!file.bytes) fail('The assembled rig file is missing.');
+    const rig = parseRig(parseJSON(file.text,1024*1024)), resources = [], seen = new Set(); let total = 0, pixels = 0;
+    for (const p of Object.values(rig.parts)) for (const name of [p.file,p.over].filter(Boolean)) {
+      const path = `${assetFolder}/${name}`;
+      if (seen.has(path)) continue; seen.add(path);
+      if (seen.size > 16) fail('A rig can load at most 16 distinct pictures.');
+      const image = this.file(root,path,4*1024*1024); if (!image.bytes) fail(`Missing rig picture: ${path}`);
+      const info = imageInfo(image.bytes,4*1024*1024); total += image.bytes.length; pixels += info.width*info.height;
+      if (total > 8*1024*1024 || pixels > 16_000_000) fail('Rig pictures exceed the 8 MiB / 16 million decoded pixel budget.');
+      resources.push({path,name,version:image.version,size:image.bytes.length,...info});
+    }
+    for (const p of Object.values(rig.parts)) {
+      const image = resources.find(r => r.name === p.file);
+      if (p.region) { const [x,y,w,h] = p.region; if (x+w > image.width || y+h > image.height) fail('A part region exceeds its picture.'); }
+      if (p.over) { const over = resources.find(r => r.name === p.over); if (image.width !== over.width || image.height !== over.height) fail('Overlay pictures must match the part picture dimensions.'); }
+    }
+    const valuesFile = this.utf8(root,`${dataFolder}/values.json`,256*1024), values = valuesFile.bytes ? parseJSON(valuesFile.text) : {};
+    if (!object(values)) fail('The values file must contain groups.');
+    const slots = Object.create(null);
+    for (const m of Object.values(rig.moves ?? {})) for (const key of Object.keys(m.dials ?? {})) {
+      const group = values[m.values], entries = object(group?.values) ? group.values : group, entry = object(entries) && Object.hasOwn(entries,key) ? entries[key] : undefined;
+      const value = object(entry) ? entry.value : entry;
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const min = object(entry) && typeof entry.min === 'number' ? entry.min : -10, max = object(entry) && typeof entry.max === 'number' ? entry.max : 10;
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min > max || Math.abs(min) > 1000 || Math.abs(max) > 1000 || value < min || value > max) fail('Dial bounds must be finite within ±1000 and contain its value.');
+      slots[`${m.values}.${key}`] = {group:m.values,key,name:object(entry) && typeof entry.name === 'string' ? entry.name.slice(0,160) : key,value,min,max,step:object(entry) && Number.isFinite(entry.step) && entry.step > 0 ? entry.step : 0.01};
+    }
+    const token = digest(JSON.stringify([manifest.file.version,things.file.path,things.file.version,file.path,file.version,valuesFile.path,valuesFile.version,resources.map(r => [r.path,r.version])]));
+    const result = {gameId:manifest.manifest.id,thing:thing.id,name:typeof thing.name === 'string' ? thing.name.slice(0,160) : thing.id,rigId:thing.look.rig,rigPath:file.path,rig,resources,slots,token,valuesPath:valuesFile.path,final:thing.final === true || thing.state === 'final',moves:(Array.isArray(thing.moves) ? thing.moves : []).filter(m => object(m) && typeof m.start === 'string' && m.start.length <= 160).slice(0,48).map(m => ({start:m.start,name:typeof m.name === 'string' ? m.name.slice(0,160) : m.start}))};
+    checkPreview(result);
+    if (Buffer.byteLength(JSON.stringify(result)) > 48*1024) fail('The normalized rig snapshot exceeds the 48 KiB reply limit.');
+    return {root,manifest,things,file,valuesFile,values,result};
+  }
+  readRig(input) { return this.snapshot(input).result; }
+  current(input) { const state = this.snapshot(input); if (typeof input.expectedSnapshot !== 'string' || input.expectedSnapshot !== state.result.token) fail('The rig, pictures, thing or values changed. Your draft is retained; reload and review explicitly.'); return state; }
+  imageRig(input) {
+    const state = this.current(input), resource = state.result.resources.find(r => r.path === input.path), offset = input.offset ?? 0;
+    if (!resource || !Number.isSafeInteger(offset) || offset < 0 || offset >= resource.size) fail('Choose a known rig picture and valid chunk offset.');
+    const file = this.file(state.root,resource.path,4*1024*1024); if (file.version !== resource.version) fail('The rig picture changed while reading.');
+    return {...resource,offset,base64:file.bytes.subarray(offset,offset+16384).toString('base64')};
+  }
+  saveRig(input,canWrite) { return this.write(input,canWrite,() => {
+    const state = this.current(input), edits=[]; if (state.result.final) fail('Final things cannot be tuned. Clear Final explicitly in the catalogue first.');
+    if (!object(input.changes) || !Object.keys(input.changes).length || Object.keys(input.changes).length > 24) fail('Choose one to 24 declared numeric dials.');
+    for (const [path,value] of Object.entries(input.changes)) {
+      const slot = state.result.slots[path]; if (!slot || typeof value !== 'number' || !Number.isFinite(value) || value < slot.min || value > slot.max) fail('The dial is unknown or outside its declared range.');
+      const group = state.values[slot.group], entries = object(group.values) ? group.values : group;
+      edits.push({path:[slot.group,...(object(group.values) ? ['values'] : []),slot.key,...(object(entries[slot.key]) ? ['value'] : [])],value});
+    }
+    checkPreview(state.result,input.changes);
+    // Recheck the complete read set immediately before the atomic values CAS.
+    this.current(input); this.replace(state.root,state.valuesFile,replaceNumbers(state.valuesFile.text,edits));
+    return this.readRig(input);
+  }); }
+  requestRig(input) {
+    const {result} = this.current(input), move = Object.hasOwn(result.rig.moves ?? {},input.start) ? result.rig.moves[input.start] : null;
+    if (!move || !Number.isInteger(input.frame) || input.frame < 0 || input.frame > Math.ceil(move.length*30) || typeof input.note !== 'string' || !input.note.trim() || input.note.length > 2000) fail('Choose a data move, bounded frame and correction note.');
+    if (input.mark !== null && input.mark !== undefined && (!Array.isArray(input.mark) || input.mark.length !== 2 || !input.mark.every(n => Number.isFinite(n) && n >= 0 && n <= 1))) fail('Invalid frame mark.');
+    const previewValues=input.previewValues ?? {};if(!object(previewValues)||Object.keys(previewValues).length>24)fail('Invalid preview dial values.');for(const [path,value]of Object.entries(previewValues)){const slot=result.slots[path];if(!slot||!Number.isFinite(value)||value<slot.min||value>slot.max)fail('Invalid preview dial value.');}
+    checkPreview(result,previewValues);
+    return {gameId:result.gameId,text:`Review this assembled 2D character move. This is a user correction request; preserve unrelated game files.\n${JSON.stringify({game:input.game ?? '',thing:result.thing,rig:result.rigPath,start:input.start,frame:input.frame,fps:30,seconds:rigFrameSeconds(move,input.frame),mark:input.mark ?? null,unsavedPreviewValues:previewValues,snapshot:result.token,note:input.note},null,2)}`};
+  }
+}
+
+FILE plugins/game-design/rig-canvas.ts
+import { rigMoment, rigEnvelope, type Rig, type Move } from './rig-data.mjs';
+type Matrix = [number,number,number,number,number,number];
+type Picture = {canvas:HTMLCanvasElement;width:number;height:number};
+export type RigPictures = Map<string,Picture>;
+export const times = (a:Matrix,b:Matrix):Matrix => [a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a[0]*b[2]+a[2]*b[3],a[1]*b[2]+a[3]*b[3],a[0]*b[4]+a[2]*b[5]+a[4],a[1]*b[4]+a[3]*b[5]+a[5]];
+export function rigPlaced(rig:Rig,move:Move|undefined,seconds:number,values:Record<string,number>) {
+  const state = move ? rigMoment(move,seconds,values) : new Map(), joints = new Map<string,Matrix>(), pieces = new Map(rig.pose.map(p => [p.id,p]));
+  const joint = (id:string):Matrix => {
+    if (joints.has(id)) return joints.get(id)!;
+    const p = pieces.get(id)!, s = state.get(id), angle = (s?.turn ?? 0)*Math.PI/180, scale = p.scale ?? 1;
+    const local:Matrix = [Math.cos(angle)*scale,Math.sin(angle)*scale,-Math.sin(angle)*scale,Math.cos(angle)*scale,(p.at?.[0] ?? 0)+(s?.move[0] ?? 0),(p.at?.[1] ?? 0)+(s?.move[1] ?? 0)];
+    const result = p.parent ? times(joint(p.parent),local) : local;
+    if (result.some(n => !Number.isFinite(n) || Math.abs(n)>1e8)) throw new Error('The posed rig exceeds the rendering coordinate budget.');
+    joints.set(id,result);return result;
+  };
+  return rig.pose.map(p => ({piece:p,matrix:joint(p.id),state:state.get(p.id),part:rig.parts[state.get(p.id)?.part ?? p.part]!}));
+}
+export function composeParts(rig:Rig,images:Map<string,HTMLImageElement>,doc:Document):RigPictures {
+  const out:RigPictures = new Map();let pixels=0;
+  for (const p of rig.pose) for (const [partId,part] of Object.entries(rig.parts)) {
+    const tint = p.tint ?? part.tint ?? '', key = `${partId}:${tint}`; if (out.has(key)) continue;
+    const image = images.get(part.file)!, region = part.region ?? [0,0,image.naturalWidth,image.naturalHeight], canvas = doc.createElement('canvas');if(out.size>=192||(pixels+=region[2]*region[3])>32000000)throw new Error('Composed rig pictures exceed their 192 canvas / 32 million pixel budget.');canvas.width=region[2];canvas.height=region[3];
+    const ctx=canvas.getContext('2d')!;ctx.drawImage(image,...region,0,0,canvas.width,canvas.height);
+    if (tint) { ctx.globalCompositeOperation='multiply';ctx.fillStyle=tint;ctx.fillRect(0,0,canvas.width,canvas.height);ctx.globalCompositeOperation='destination-in';ctx.drawImage(image,...region,0,0,canvas.width,canvas.height);ctx.globalCompositeOperation='source-over'; }
+    if (part.over) ctx.drawImage(images.get(part.over)!,...region,0,0,canvas.width,canvas.height);
+    out.set(key,{canvas,width:canvas.width,height:canvas.height});
+  }
+  return out;
+}
+export function rigBounds(rig:Rig,pictures:RigPictures,move:Move|undefined,values:Record<string,number>):number[] {
+  const dimensions:Record<string,number[]>={};for(const [id,part]of Object.entries(rig.parts)){const picture=[...pictures].find(([key])=>key.startsWith(`${id}:`))?.[1];dimensions[id]=picture?[picture.width,picture.height]:[part.region?.[2]??0,part.region?.[3]??0];}
+  return rigEnvelope(rig,dimensions,move,values);
+}
+export function drawRig(canvas:HTMLCanvasElement,rig:Rig,pictures:RigPictures,move:Move|undefined,seconds:number,values:Record<string,number>,box:number[],mark?:number[]|null) {
+  const ctx=canvas.getContext('2d')!;ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height);
+  const fit=Math.min(canvas.width/(box[2]!*1.25),canvas.height/(box[3]!*1.25)), tx=canvas.width/2-(box[0]!+box[2]!/2)*fit,ty=canvas.height/2-(box[1]!+box[3]!/2)*fit;
+  for (const {piece,matrix,state,part} of rigPlaced(rig,move,seconds,values)) {
+    if (!(state?.show ?? !piece.hidden)) continue;
+    const id=state?.part ?? piece.part,picture=pictures.get(`${id}:${piece.tint ?? part.tint ?? ''}`)!,scale=part.scale ?? 1,pivot=part.pivot ?? [0.5,0.5];
+    ctx.setTransform(fit,0,0,fit,tx,ty);ctx.transform(...matrix);ctx.scale((state?.stretch[0] ?? 1)*scale,(state?.stretch[1] ?? 1)*scale);ctx.drawImage(picture.canvas,-pivot[0]*picture.width,-pivot[1]*picture.height);
+  }
+  ctx.setTransform(1,0,0,1,0,0);
+  if(mark){ctx.strokeStyle='#ff6b35';ctx.lineWidth=4;ctx.beginPath();ctx.arc(mark[0]!*canvas.width,mark[1]!*canvas.height,15,0,Math.PI*2);ctx.stroke();}
+}
+
+FILE plugins/game-design/rig-view.ts
+import type { CatalogueBridge } from './catalogue-model.js';
+import { parseRig, rigRate, rigFrameSeconds, type Rig } from './rig-data.mjs';
+import { composeParts, drawRig, rigBounds, type RigPictures } from './rig-canvas.js';
+type Slot={group:string;key:string;name:string;value:number;min:number;max:number;step:number};
+type Snapshot={gameId:string;thing:string;name:string;rigId:string;rigPath:string;rig:Rig;token:string;final:boolean;valuesPath:string;slots:Record<string,Slot>;resources:{path:string;name:string;version:string;size:number;width:number;height:number;mime:string}[];moves:{start:string;name:string}[]};
+/** The rendered data-rig workflow. Draft values never write until Save is pressed and confirmed by the host. */
+export class RigView {
+  readonly root:HTMLElement;
+  private active=true;private stopped=false;private generation=0;private animation=0;private list:{thing:string;name:string;rig:string}[]=[];private gameId='';
+  private snapshot?:Snapshot;private pictures?:RigPictures;private selected='';private changes:Record<string,number>={};private frame=0;private playing=true;private speed=1;private elapsed=0;private mark:number[]|null=null;private note='';private busy=false;private message='';private failed=false;
+  private canvases:{canvas:HTMLCanvasElement;start:string;large:boolean;box:number[]}[]=[];private last=0;private drafts=new Map<string,{frame:number;elapsed:number;mark:number[]|null;note:string}>();
+  constructor(doc:Document,private bridge:CatalogueBridge,private game:string,private confirm:(text:string)=>Promise<boolean>){this.root=doc.createElement('section');this.root.className='rig-studio';}
+  async start(){await this.act(async()=>{const data=await this.call<{gameId:string;rigs:{thing:string;name:string;rig:string}[]}>('rig.list');this.gameId=data.gameId;this.list=data.rigs;if(this.list[0])await this.open(this.list[0].thing);});}
+  setActive(active:boolean){if(this.active===active)return;this.active=active;if(active)this.render();else cancelAnimationFrame(this.animation);}
+  dispose(){this.stopped=true;this.generation++;cancelAnimationFrame(this.animation);this.pictures?.clear();this.root.replaceChildren();}
+  private async call<T>(method:string,params:Record<string,unknown>={}):Promise<T>{const reply=await this.bridge.call(method,{game:this.game,...params}) as {ok?:boolean;value?:T;error?:{message?:string}};if(reply?.ok===false)throw new Error(reply.error?.message ?? 'Rig action refused.');return (reply?.ok===true?reply.value:reply) as T;}
+  private params(){const s=this.snapshot!;return {thing:s.thing,expectedGameId:s.gameId,expectedSnapshot:s.token};}
+  private async act(run:()=>Promise<void>|void){if(this.busy||this.stopped)return;this.busy=true;this.failed=false;this.message='';this.render();try{await run();}catch(e){this.message=e instanceof Error?e.message:'Rig action failed.';this.failed=true;}finally{this.busy=false;if(!this.stopped)this.render();}}
+  private el<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string){const e=this.root.ownerDocument.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
+  private button(label:string,run:()=>Promise<void>|void,disabled=false){const e=this.el('button',label);e.type='button';e.disabled=this.busy||disabled;e.onclick=()=>void this.act(run);return e;}
+  private values(start:string,changes=this.changes){const s=this.snapshot!,m=s.rig.moves?.[start],out:Record<string,number>={};for(const [path,v] of Object.entries(s.slots))if(v.group===m?.values)out[v.key]=changes[path] ?? v.value;return out;}
+  private async open(thing:string){
+    const generation=++this.generation,s=await this.call<Snapshot>('rig.read',{thing,expectedGameId:this.gameId});parseRig(s.rig);
+    if(this.stopped||generation!==this.generation)return;
+    const images=new Map<string,HTMLImageElement>();let totalPixels=0,totalBytes=0;
+    if(!Array.isArray(s.resources)||s.resources.length>16)throw new Error('Invalid rig picture inventory.');
+    for(const resource of s.resources){
+      if(this.stopped||generation!==this.generation)return;
+      if(!Number.isSafeInteger(resource.size)||resource.size<1||resource.size>4194304||!Number.isSafeInteger(resource.width)||!Number.isSafeInteger(resource.height)||resource.width<1||resource.height<1||resource.width>4096||resource.height>4096||!['image/png','image/jpeg','image/webp'].includes(resource.mime)||!/^[a-f0-9]{64}$/.test(resource.version))throw new Error('Invalid bounded rig picture.');
+      totalPixels+=resource.width*resource.height;totalBytes+=resource.size;if(totalPixels>16000000||totalBytes>8388608)throw new Error('Rig picture budget exceeded.');
+      const bytes=new Uint8Array(resource.size);let offset=0;
+      while(offset<bytes.length){if(this.stopped||generation!==this.generation)return;const chunk=await this.call<{base64:string;offset:number;size:number;version:string}>('rig.image',{thing,expectedGameId:s.gameId,expectedSnapshot:s.token,path:resource.path,offset});if(this.stopped||generation!==this.generation)return;if(chunk.offset!==offset||chunk.size!==bytes.length||chunk.version!==resource.version||typeof chunk.base64!=='string'||chunk.base64.length>22000)throw new Error('The rig picture snapshot changed.');const piece=Uint8Array.from(atob(chunk.base64),c=>c.charCodeAt(0));if(!piece.length||offset+piece.length>bytes.length)throw new Error('Invalid rig picture progress.');bytes.set(piece,offset);offset+=piece.length;}
+      const url=URL.createObjectURL(new Blob([bytes],{type:resource.mime}));try{const image=new Image();image.src=url;await image.decode();if(this.stopped||generation!==this.generation){images.clear();return;}if(image.naturalWidth!==resource.width||image.naturalHeight!==resource.height)throw new Error('Decoded rig picture dimensions changed.');images.set(resource.name,image);}finally{URL.revokeObjectURL(url);}
+    }
+    if(this.stopped||generation!==this.generation)return;
+    const pictures=composeParts(s.rig,images,this.root.ownerDocument);this.pictures?.clear();this.snapshot=s;this.pictures=pictures;this.selected=Object.keys(s.rig.moves ?? {})[0] ?? '';this.changes={};this.drafts.clear();this.frame=0;this.elapsed=0;this.mark=null;this.note='';this.playing=true;
+  }
+  private seconds(){const move=this.snapshot?.rig.moves?.[this.selected];return move?rigFrameSeconds(move,this.frame):0;}
+  private hasDraft(){return !!Object.keys(this.changes).length||!!this.note.trim()||!!this.mark||[...this.drafts.values()].some(d=>!!d.note.trim()||!!d.mark);}
+  private frameCount(){return Math.ceil((this.snapshot?.rig.moves?.[this.selected]?.length ?? 0)*30);}
+  private paint(now:number){
+    if(this.stopped||!this.active)return;const dt=this.last?Math.min(0.1,(now-this.last)/1000):0;this.last=now;
+    const s=this.snapshot,p=this.pictures,move=s?.rig.moves?.[this.selected];
+    if(s&&p){if(this.playing&&move){this.elapsed+=dt*this.speed*rigRate(move,this.values(this.selected));this.frame=Math.max(0,Math.min(this.frameCount(),Math.floor((move.loop===false?Math.min(move.length,Math.max(0,this.elapsed)):((this.elapsed%move.length)+move.length)%move.length)*30)));if(move.loop===false&&this.elapsed>=move.length){this.playing=false;this.frame=this.frameCount();}}
+      try{for(const c of this.canvases){if(!c.large){const rect=c.canvas.getBoundingClientRect();if(rect.bottom<0||rect.top>window.innerHeight)continue;}const m=s.rig.moves?.[c.start],seconds=c.large?this.seconds():now/1000*this.speed*rigRate(m!,this.values(c.start));drawRig(c.canvas,s.rig,p,m,seconds,this.values(c.start),c.box,c.large?this.mark:null);}}
+      catch(e){this.playing=false;this.message=e instanceof Error?e.message:'Rendering failed.';this.failed=true;const status=this.root.querySelector('[data-rig-status]');if(status)status.textContent=this.message;}
+      const range=this.root.querySelector<HTMLInputElement>('[aria-label="Move frame"]');if(range)range.value=String(this.frame);const count=this.root.querySelector('[data-frame-count]');if(count)count.textContent=`Frame ${this.frame} / ${this.frameCount()} · ${this.seconds().toFixed(2)} s`;const play=this.root.querySelector('[data-rig-play]');if(play)play.textContent=this.playing?'Pause move':'Play move';
+    }
+    this.animation=requestAnimationFrame(time=>this.paint(time));
+  }
+  private seek(frame:number){this.playing=false;this.frame=Math.max(0,Math.min(this.frameCount(),frame));this.elapsed=this.seconds();this.mark=null;}
+  private canvas(start:string,large:boolean){const s=this.snapshot!,m=s.rig.moves?.[start],canvas=this.el('canvas');canvas.width=large?720:240;canvas.height=large?420:160;canvas.setAttribute('role','img');canvas.setAttribute('aria-label',`${large?'Selected':'Tile'} ${start} rig preview`);canvas.dataset.rigCanvas=start;if(large)canvas.onclick=e=>{if(this.busy)return;const r=canvas.getBoundingClientRect();this.playing=false;this.elapsed=this.seconds();this.mark=[Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))];};this.canvases.push({canvas,start,large,box:rigBounds(s.rig,this.pictures!,m,this.values(start))});return canvas;}
+  private render(){
+    cancelAnimationFrame(this.animation);this.canvases=[];const main=this.el('div');main.dataset.testid='assembled-rigs';main.append(this.el('h2','Assembled 2D characters'),this.el('p','Watch named data moves and preview their dials. Save explicitly to update the game’s values file.'));
+    const status=this.el('p',this.message);status.dataset.rigStatus='';status.setAttribute('role',this.failed?'alert':'status');main.append(status);
+    const chooser=this.el('div');for(const r of this.list)chooser.append(this.button(`Open ${r.name} rig`,async()=>{if(this.hasDraft()&&!await this.confirm('Discard unsaved rig tuning and open another character?'))return;await this.open(r.thing);}));main.append(chooser);
+    const s=this.snapshot;
+    if(!s){if(!this.busy)main.append(this.el('p','No assembled thing found. A thing must name look.rig and a matching data/rigs/<id>.json file.'));this.root.replaceChildren(main);return;}
+    main.append(this.el('h3',s.name),this.el('code',s.rigPath));
+    main.append(this.button('Reload rig and values',async()=>{if(this.hasDraft()&&!await this.confirm('Discard your unsaved tuning and load the latest rig and values?'))return;await this.open(s.thing);this.message='Loaded the latest rig, pictures and values.';}));
+    const m=s.rig.moves?.[this.selected];
+    if(m&&this.pictures){
+      const stage=this.el('div');stage.className='rig-stage';stage.append(this.canvas(this.selected,true));main.append(stage);
+      const controls=this.el('div');controls.className='rig-controls';const play=this.button(this.playing?'Pause move':'Play move',()=>{this.playing=!this.playing;if(this.playing&&m.loop===false&&this.elapsed>=m.length){this.elapsed=0;this.frame=0;}});play.dataset.rigPlay='';controls.append(play,this.button('Previous frame',()=>this.seek(this.frame-1)),this.button('Next frame',()=>this.seek(this.frame+1)));
+      const slider=this.el('input');slider.type='range';slider.min='0';slider.max=String(this.frameCount());slider.step='1';slider.value=String(this.frame);slider.setAttribute('aria-label','Move frame');slider.disabled=this.busy;slider.oninput=()=>{if(!this.busy)this.seek(Number(slider.value));};controls.append(slider);const label=this.el('span');label.dataset.frameCount='';controls.append(label);
+      const speed=this.el('select');speed.setAttribute('aria-label','Playback speed');for(const value of [1,0.5,0.25]){const o=this.el('option',`${value}×`);o.value=String(value);o.selected=this.speed===value;speed.append(o);}speed.disabled=this.busy;speed.onchange=()=>{if(!this.busy)this.speed=Number(speed.value);};controls.append(speed);main.append(controls);
+      const dials=this.el('div');dials.className='rig-dials';for(const key of Object.keys(m.dials ?? {})){const path=`${m.values}.${key}`,slot=s.slots[path];if(!slot){dials.append(this.el('p',`${key}: no declared numeric value; preview uses 1.`));continue;}const row=this.el('label',`${slot.name} · ${m.dials![key]!.what}`),input=this.el('input'),number=this.el('input');input.type='range';number.type='number';for(const e of [input,number]){e.min=String(slot.min);e.max=String(slot.max);e.step=String(slot.step);e.value=String(this.changes[path] ?? slot.value);e.disabled=this.busy||s.final;e.setAttribute('aria-label',`${slot.name}${e===input?' dial':' value'}`);}const change=(e:HTMLInputElement)=>{const value=Number(e.value);if(!Number.isFinite(value)||value<slot.min||value>slot.max)return;if(this.busy)return;const candidate={...this.changes,[path]:value};try{const boxes=this.canvases.map(c=>rigBounds(s.rig,this.pictures!,s.rig.moves?.[c.start],this.values(c.start,candidate)));this.changes=candidate;this.canvases.forEach((c,i)=>{c.box=boxes[i]!;});input.value=number.value=String(value);this.mark=null;status.textContent='Unsaved local tuning preview.';}catch(error){input.value=number.value=String(this.changes[path]??slot.value);this.playing=false;status.textContent=error instanceof Error?error.message:'Preview exceeds its bounds.';}};input.oninput=()=>change(input);number.onchange=()=>change(number);row.append(input,number);dials.append(row);}main.append(dials);
+      main.append(this.button('Save move tuning',async()=>{if(!Object.keys(this.changes).length)throw new Error('Change a declared dial before saving.');if(!await this.confirm(`Save ${Object.keys(this.changes).length} dial values to ${s.valuesPath}? The complete rig snapshot must still match.`))return;const next=await this.call<Snapshot>('rig.save',{...this.params(),changes:this.changes});this.snapshot=next;this.changes={};this.message='Tuning saved. The game reads these values when its integration reloads them.';},s.final||!Object.keys(s.slots).length),this.button('Reset tuning preview',()=>{this.changes={};this.mark=null;this.message='Local tuning reset to the last loaded values.';}));
+      if(s.final)main.append(this.el('p','Final character: playback is available; tuning saves are refused.'));
+      const note=this.el('textarea');note.value=this.note;note.maxLength=2000;note.setAttribute('aria-label','Move correction note');note.placeholder='Describe what should change. Pause and click the character to mark a spot.';note.disabled=this.busy;note.oninput=()=>{if(!this.busy)this.note=note.value;};main.append(note,this.button('Prepare move correction in chat',async()=>{this.playing=false;this.elapsed=this.seconds();const context={...this.params(),start:this.selected,frame:this.frame,mark:this.mark?[...this.mark]:null,note:this.note,previewValues:{...this.changes}};const result=await this.call<{prepared:boolean}>('host.rig.prepare',context);if(!result.prepared)throw new Error('Open this tool from a writable chat.');this.message='Added to the bound chat composer. Review it and press Send.';}));
+    }
+    const tiles=this.el('div');tiles.className='rig-tiles';for(const [start] of Object.entries(s.rig.moves ?? {})){const tile=this.el('button');tile.type='button';tile.disabled=this.busy;tile.setAttribute('aria-label',`Select move ${start}`);tile.setAttribute('aria-pressed',String(start===this.selected));tile.append(this.canvas(start,false),this.el('span',s.moves.find(m=>m.start===start)?.name ?? start));tile.onclick=()=>{if(this.busy)return;this.drafts.set(this.selected,{frame:this.frame,elapsed:this.seconds(),mark:this.mark?[...this.mark]:null,note:this.note});this.selected=start;const draft=this.drafts.get(start);this.frame=draft?.frame??0;this.elapsed=draft?.elapsed??0;this.mark=draft?.mark??null;this.note=draft?.note??'';this.playing=!draft;this.render();};tiles.append(tile);}main.append(tiles);
+    const missing=s.moves.filter(m=>!Object.hasOwn(s.rig.moves ?? {},m.start));if(missing.length)main.append(this.el('p',`Code-only moves require a game recording: ${missing.map(m=>m.name).join(', ')}. This data-rig view does not film them.`));
+    this.root.replaceChildren(main);this.last=0;if(this.active)this.animation=requestAnimationFrame(time=>this.paint(time));
+  }
+}
+
+FILE plugins/game-design/rig-view.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { mkdtempSync,rmSync,readFileSync,writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RigView } from './rig-view.ts';
+import { rigPlaced, composeParts, rigBounds } from './rig-canvas.ts';
+import { RigStore } from './rig-store.mjs';
+import { writeRobot,robotRig } from './rig-test-fixture.mjs';
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+async function fixture(t){const root=mkdtempSync(join(tmpdir(),'cadre-rig-view-'));writeRobot(root);const store=new RigStore(root),dom=new JSDOM('<body/>'),calls=[],draws=[];const originals=new Map();for(const key of ['Image','requestAnimationFrame','cancelAnimationFrame'])originals.set(key,globalThis[key]);globalThis.requestAnimationFrame=()=>1;globalThis.cancelAnimationFrame=()=>{};globalThis.Image=class {naturalWidth=128;naturalHeight=128;async decode(){}};
+ const proto=dom.window.HTMLCanvasElement.prototype;proto.getContext=()=>({setTransform(){},clearRect(){},transform(){},scale(){},drawImage(...args){draws.push(args);},fillRect(){},beginPath(){},arc(){},stroke(){}});
+ let view;const realCreate=URL.createObjectURL,realRevoke=URL.revokeObjectURL;URL.createObjectURL=()=> 'blob:fixture';URL.revokeObjectURL=()=>{};t.after(()=>{view?.dispose();for(const [key,value]of originals)globalThis[key]=value;URL.createObjectURL=realCreate;URL.revokeObjectURL=realRevoke;dom.window.close();rmSync(root,{recursive:true,force:true});});
+ const bridge={connect:async()=>{},async call(method,p){calls.push({method,p});if(method==='host.rig.prepare')return {prepared:!!store.requestRig(p)};const name={'rig.list':'listRigs','rig.read':'readRig','rig.image':'imageRig','rig.save':'saveRig'}[method];try{return {ok:true,value:store[name](p,true)};}catch(error){return {ok:false,error:{message:error.message}};}}};view=new RigView(dom.window.document,bridge,'',async()=>true);dom.window.document.body.append(view.root);await view.start();return {root,store,view,dom,calls,draws};}
+async function click(f,label){const button=[...f.view.root.querySelectorAll('button')].find(b=>b.textContent===label||b.getAttribute('aria-label')===label);assert.ok(button,`button ${label}`);button.click();await tick();await tick();}
+function input(f,label,value,event='input'){const e=f.view.root.querySelector(`[aria-label="${label}"]`);assert.ok(e,label);e.value=String(value);e.dispatchEvent(new f.dom.window.Event(event));return e;}
+test('real service snapshot renders articulated move tiles and local dials; only explicit save changes real values',async t=>{const f=await fixture(t),path=join(f.root,'data/values.json'),before=readFileSync(path);assert.equal(f.view.root.querySelectorAll('canvas').length,4);assert.match(f.view.root.textContent,/Tin friend/);input(f,'Arm swing dial',1.5);assert.deepEqual(readFileSync(path),before);await click(f,'Save move tuning');assert.equal(JSON.parse(readFileSync(path)).robot_wave.values.swing.value,1.5);assert.match(f.view.root.textContent,/Tuning saved/);assert.equal(f.calls.filter(c=>c.method==='rig.save').length,1);});
+test('failed save retains local tuning and original snapshot across refresh until explicit reload',async t=>{const f=await fixture(t),path=join(f.root,'data/values.json');input(f,'Arm swing dial',1.6);writeFileSync(path,readFileSync(path,'utf8')+' ');await click(f,'Save move tuning');assert.match(f.view.root.textContent,/changed/);assert.equal(f.view.root.querySelector('[aria-label="Arm swing dial"]').value,'1.6');await click(f,'Save move tuning');const requests=f.calls.filter(c=>c.method==='rig.save');assert.equal(requests[0].p.expectedSnapshot,requests[1].p.expectedSnapshot);await click(f,'Reload rig and values');assert.equal(f.view.root.querySelector('[aria-label="Arm swing dial"]').value,'1');});
+test('frame seek, stepping and correction send checked actual move/time/mark context without saving',async t=>{const f=await fixture(t);input(f,'Move frame',15);await click(f,'Next frame');input(f,'Move correction note','The arm clips the head.');await click(f,'Prepare move correction in chat');const p=f.calls.find(c=>c.method==='host.rig.prepare').p;assert.equal(p.start,'robot-wave');assert.equal(p.frame,16);assert.equal(p.note,'The arm clips the head.');assert.equal(f.calls.some(c=>c.method==='rig.save'),false);assert.match(f.view.root.textContent,/Review it and press Send/);});
+test('part stretch does not deform child joints, while parent turn/scale does',()=>{const r=robotRig();r.moves={'test':{length:1,keys:{body:{turn:[[0,90]],stretch:[[0,[10,10]]]}}}};const placed=rigPlaced(r,r.moves.test,0,{}),head=placed.find(p=>p.piece.id==='head');assert.ok(Math.abs(head.matrix[4]-52)<1e-10);assert.equal(head.matrix[5],-48);});
+test('composed-picture allocation is bounded before canvas creation',async t=>{const f=await fixture(t),r=robotRig(),images=new Map([['robot.png',{naturalWidth:128,naturalHeight:128}]]);r.pose=Array.from({length:96},(_,i)=>({id:`p${i}`,part:'body',tint:`#${i.toString(16).padStart(6,'0')}`}));for(const p of Object.values(r.parts))p.region=[0,0,4096,4096];assert.throws(()=>composeParts(r,images,f.dom.window.document),/budget/);});
+test('fit covers a brief keyed excursion and part swap between uniform samples',async t=>{const f=await fixture(t),r=robotRig(),images=new Map([['robot.png',{naturalWidth:128,naturalHeight:128}]]),pictures=composeParts(r,images,f.dom.window.document);const m={length:2,loop:false,keys:{arm:{move:[[0,[0,0]],[0.03,[9000,0]],[0.04,[0,0]],[2,[0,0]]],part:[[0,'arm'],[0.03,'body'],[0.04,'arm']]}}};const box=rigBounds(r,pictures,m,{});assert.ok(box[0]+box[2]>9000,'brief excursion is inside fitted bounds');});
+test('changing selected move retains each unsent correction draft and frame',async t=>{const f=await fixture(t);input(f,'Move frame',15);input(f,'Move correction note','Keep the head level.');await click(f,'Select move robot-walk');input(f,'Move correction note','Shorten the stride.');await click(f,'Select move robot-wave');assert.equal(f.view.root.querySelector('[aria-label="Move correction note"]').value,'Keep the head level.');assert.equal(f.view.root.querySelector('[aria-label="Move frame"]').value,'15');});
+test('a rejected aggregate dial preview leaves all prior values intact and cannot be saved',async t=>{const f=await fixture(t),path=join(f.root,'data/rigs/robot.json'),r=robotRig();r.moves['robot-wave'].dials.extra={what:'turn',pieces:['arm']};writeFileSync(path,JSON.stringify(r));const vp=join(f.root,'data/values.json'),v=JSON.parse(readFileSync(vp));v.robot_wave.values.extra={value:1,min:1,max:1000,name:'Multiplier'};writeFileSync(vp,JSON.stringify(v));await click(f,'Reload rig and values');input(f,'Arm swing dial',1.5);input(f,'Multiplier value',1000,'change');assert.equal(f.view.root.querySelector('[aria-label="Multiplier value"]').value,'1');assert.match(f.view.root.textContent,/budget/);await click(f,'Save move tuning');assert.deepEqual(f.calls.find(c=>c.method==='rig.save').p.changes,{'robot_wave.swing':1.5});});
+test('disposing during image decode prevents the next resource request',async t=>{const f=await fixture(t);const file=join(f.root,'data/rigs/robot.json'),r=robotRig();r.parts.head.file='second.png';writeFileSync(file,JSON.stringify(r));writeFileSync(join(f.root,'assets/second.png'),readFileSync(join(f.root,'assets/robot.png')));let decode,entered;const inside=new Promise(resolve=>entered=resolve),blocked=new Promise(resolve=>decode=resolve);globalThis.Image=class {naturalWidth=128;naturalHeight=128;async decode(){entered();await blocked;}};const before=f.calls.filter(c=>c.method==='rig.image').length;const button=[...f.view.root.querySelectorAll('button')].find(b=>b.textContent==='Reload rig and values');button.click();await inside;f.view.dispose();decode();await tick();await tick();assert.equal(f.calls.filter(c=>c.method==='rig.image').length-before,1);});
+
+FILE plugins/game-design/rig-store.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync,rmSync,readFileSync,writeFileSync,symlinkSync,linkSync,unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RigStore } from './rig-store.mjs';
+import { writeRobot } from './rig-test-fixture.mjs';
+function fixture(t,prefix=''){const root=mkdtempSync(join(tmpdir(),'cadre-rigs-'));t.after(()=>rmSync(root,{recursive:true,force:true}));writeRobot(root,prefix);return {root,store:new RigStore(root),prefix};}
+function request(store){const s=store.readRig({thing:'robot',expectedGameId:'robot-game'});return {thing:s.thing,expectedGameId:s.gameId,expectedSnapshot:s.token,changes:{'robot_wave.swing':1.5}};}
+test('exact thing-linked snapshot and explicit writable dial save preserve all other values, thing and source bytes',t=>{const {root,store}=fixture(t),p=request(store),rig=readFileSync(join(root,'data/rigs/robot.json')),things=readFileSync(join(root,'data/things.json'));assert.equal(store.listRigs().rigs[0].thing,'robot');assert.throws(()=>store.saveRig(p,false),/read-only/);const s=store.saveRig(p,true);assert.equal(s.slots['robot_wave.swing'].value,1.5);const values=JSON.parse(readFileSync(join(root,'data/values.json')));assert.equal(values.robot_wave.values.swing.name,'Arm swing');assert.deepEqual(values.custom,{keep:'untouched'});assert.deepEqual(readFileSync(join(root,s.rigPath)),rig);assert.deepEqual(readFileSync(join(root,'data/things.json')),things);assert.throws(()=>store.saveRig(p,true),/changed/);});
+for(const path of ['.cadre-game.json','data/things.json','data/rigs/robot.json','data/values.json','assets/robot.png'])test(`stale ${path} refuses the entire values write`,t=>{const {root,store}=fixture(t),p=request(store),before=readFileSync(join(root,'data/values.json'));writeFileSync(join(root,path),Buffer.concat([readFileSync(join(root,path)),Buffer.from(' ')]));const expected=readFileSync(join(root,'data/values.json'));assert.throws(()=>store.saveRig(p,true));assert.deepEqual(readFileSync(join(root,'data/values.json')),expected);if(path!=='data/values.json')assert.deepEqual(expected,before);});
+test('Final, unknown and out-of-range dials never mutate values',t=>{const {root,store}=fixture(t),p=request(store),before=readFileSync(join(root,'data/values.json'));for(const changes of [{'other.value':1},{'robot_wave.swing':3},{'robot_wave.swing':NaN}])assert.throws(()=>store.saveRig({...p,changes},true));const path=join(root,'data/things.json'),things=JSON.parse(readFileSync(path));things.things[0].final=true;writeFileSync(path,JSON.stringify(things));assert.throws(()=>store.saveRig(request(store),true),/Final/);assert.deepEqual(readFileSync(join(root,'data/values.json')),before);});
+test('picture chunks have exact custody and refuse arbitrary file paths or invalid offsets',t=>{const {root,store}=fixture(t),p=request(store),s=store.readRig(p),r=s.resources[0],chunk=store.imageRig({...p,path:r.path,offset:0});assert.deepEqual(Buffer.from(chunk.base64,'base64'),readFileSync(join(root,r.path)));assert.throws(()=>store.imageRig({...p,path:'NOTES.md'}));assert.throws(()=>store.imageRig({...p,path:r.path,offset:-1}));});
+test('linked read paths and hardlinked values write targets are refused',t=>{const {root,store}=fixture(t),p=request(store),path=join(root,'data/values.json'),copy=join(root,'data/original.json');linkSync(path,copy);assert.throws(()=>store.saveRig(p,true),/Hardlinked/);unlinkSync(path);symlinkSync(copy,path);assert.throws(()=>store.readRig(p),/Linked/);});
+test('public/data contract resolves public/assets and saves only public/data/values',t=>{const {root,store}=fixture(t,'public/'),p=request(store),s=store.saveRig(p,true);assert.equal(s.valuesPath,'public/data/values.json');assert.equal(s.resources[0].path,'public/assets/robot.png');assert.equal(JSON.parse(readFileSync(join(root,s.valuesPath))).robot_wave.values.swing.value,1.5);});
+test('correction context is checked, bounded and records actual frame/mark; stale or malformed requests refuse',t=>{const {store}=fixture(t),p={...request(store),start:'robot-wave',frame:15,mark:[0.2,0.8],note:'Arm clips the head'};const result=store.requestRig(p);assert.match(result.text,/"seconds": 0.5/);assert.match(result.text,/Arm clips/);for(const bad of [{frame:9999},{mark:[-1,0]},{note:''},{expectedSnapshot:'0'.repeat(64)},{start:'constructor'}])assert.throws(()=>store.requestRig({...p,...bad}));});
+
+test('dial save replaces only the selected numeric literal and keeps every other source byte',t=>{const {root,store}=fixture(t),path=join(root,'data/values.json'),text=' { "robot_wave" : { "values" : { "swing" : {"value": 1, "name": "Swing", "min": 0, "max": 2}, "unknown": 1.2300e+2 } }, "keep" : [1, 2, 3] } \n';writeFileSync(path,text);store.saveRig(request(store),true);assert.equal(readFileSync(path,'utf8'),text.replace('"value": 1,','"value": 1.5,'));});
+test('combined dial budgets are enforced on loaded, saved and correction preview values',t=>{const {root,store}=fixture(t),rp=join(root,'data/rigs/robot.json'),vp=join(root,'data/values.json'),r=JSON.parse(readFileSync(rp)),v=JSON.parse(readFileSync(vp));r.moves['robot-wave'].dials.extra={what:'turn',pieces:['arm']};v.robot_wave.values.extra={value:1,min:1,max:1000};writeFileSync(rp,JSON.stringify(r));writeFileSync(vp,JSON.stringify(v));const p=request(store),before=readFileSync(vp),changes={'robot_wave.extra':1000};assert.throws(()=>store.saveRig({...p,changes},true),/budget/);assert.deepEqual(readFileSync(vp),before);assert.throws(()=>store.requestRig({...p,start:'robot-wave',frame:0,note:'Check',previewValues:changes}),/budget/);v.robot_wave.values.extra.value=1000;writeFileSync(vp,JSON.stringify(v));assert.throws(()=>store.readRig(p),/budget/);});
+test('correction endpoint seconds match the actually evaluated short one-shot or loop',t=>{const {root,store}=fixture(t),rp=join(root,'data/rigs/robot.json'),r=JSON.parse(readFileSync(rp));for(const loop of [false,true]){r.moves['robot-wave']={length:0.05,loop,keys:{arm:{turn:[[0,0],[0.05,90]]}}};writeFileSync(rp,JSON.stringify(r));const result=store.requestRig({...request(store),start:'robot-wave',frame:2,note:'Endpoint'}),data=JSON.parse(result.text.slice(result.text.indexOf('{')));assert.equal(data.seconds,loop?0:0.05);}});
+
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
+  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+codex
+Found four remaining defects, ranked by impact. These are based solely on the inline artifacts; I did not run tests.
+
+1. **P2 — Accumulated tuning can become unsavable.**
+   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.
+   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.
+   **Impact:** Both Save and correction preparation refuse the draft. The UI offers no selective removal of changes; Reset discards the entire tuning draft. Enforce the limit before accepting a candidate, or provide a compatible way to save accumulated changes.
+
+2. **P2 — Resuming playback leaves a mark attached to a different frame.**
+   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.
+   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.
+   **Impact:** The request pairs the original screen mark with the later frame. Aligning the click clock and copying correction context fixes capture consistency, but does not invalidate the mark during subsequent playback. Clear it when playback resumes, or retain its original frame explicitly.
+
+3. **P2 — Stored move marks survive changes to their fitted coordinate system.**
+   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.
+   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.
+   **Impact:** A’s saved normalized canvas mark is restored even though its pose or fitted bounds changed. It can point at a different body location in the correction. Invalidate affected stored marks when tuning changes or resets; clearing only `this.mark` misses inactive drafts.
+
+4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**
+   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.
+   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.
+   **Impact:** Values are committed before `readRig()` throws. The browser reports failure and retains its old token and draft, although disk contents changed; subsequent attempts fail as stale. Validate the prospective response size before replacement.
+
+The conservative hierarchical discs appear to cover the stated rotations, interpolation and discrete part swaps; their looser fit is deliberate. The supplied changes also address aggregate validation, rejected-preview mutation, decode cancellation and short endpoint seconds. I found no basis to revive the rejected synchronous-handler/rAF race allegation.
+
+Code-only filming, automatic Live-value propagation and visual attachments are explicit scope limitations, not defects in this data-only pair.
+tokens used
+27,146
+Found four remaining defects, ranked by impact. These are based solely on the inline artifacts; I did not run tests.
+
+1. **P2 — Accumulated tuning can become unsavable.**
+   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.
+   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.
+   **Impact:** Both Save and correction preparation refuse the draft. The UI offers no selective removal of changes; Reset discards the entire tuning draft. Enforce the limit before accepting a candidate, or provide a compatible way to save accumulated changes.
+
+2. **P2 — Resuming playback leaves a mark attached to a different frame.**
+   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.
+   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.
+   **Impact:** The request pairs the original screen mark with the later frame. Aligning the click clock and copying correction context fixes capture consistency, but does not invalidate the mark during subsequent playback. Clear it when playback resumes, or retain its original frame explicitly.
+
+3. **P2 — Stored move marks survive changes to their fitted coordinate system.**
+   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.
+   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.
+   **Impact:** A’s saved normalized canvas mark is restored even though its pose or fitted bounds changed. It can point at a different body location in the correction. Invalidate affected stored marks when tuning changes or resets; clearing only `this.mark` misses inactive drafts.
+
+4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**
+   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.
+   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.
+   **Impact:** Values are committed before `readRig()` throws. The browser reports failure and retains its old token and draft, although disk contents changed; subsequent attempts fail as stale. Validate the prospective response size before replacement.
+
+The conservative hierarchical discs appear to cover the stated rotations, interpolation and discrete part swaps; their looser fit is deliberate. The supplied changes also address aggregate validation, rejected-preview mutation, decode cancellation and short endpoint seconds. I found no basis to revive the rejected synchronous-handler/rAF race allegation.
+
+Code-only filming, automatic Live-value propagation and visual attachments are explicit scope limitations, not defects in this data-only pair.

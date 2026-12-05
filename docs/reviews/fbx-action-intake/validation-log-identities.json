@@ -1,0 +1,150 @@
+{
+  "note": "Completed final checks and retained earlier failures. Task-local log SHA-256 identities identify evidence reviewed; contents are not guaranteed to survive /tmp cleanup. Permanent review text and selected screenshots are checked in separately.",
+  "completed_logs": [
+    {
+      "log": "/tmp/cadre-fbx-plugins-final.log",
+      "bytes": 92295,
+      "sha256": "53087015add2062bcdfb6bd19f012216940f19476d0945244741ff266955eb5a"
+    },
+    {
+      "log": "/tmp/cadre-fbx-ipc-authority-green.log",
+      "bytes": 1758,
+      "sha256": "ed5b184506a096ee377b1143c95cbf8e3d2a6a5b8bd18f6f0aa12dcc771afcc7"
+    },
+    {
+      "log": "/tmp/cadre-fbx-host-canonical-green.log",
+      "bytes": 486,
+      "sha256": "c32de40a936fe0a1409699f3898864f6a05b69c8574c7f3cadea19c3638fd124"
+    },
+    {
+      "log": "/tmp/cadre-fbx-nonclient.log",
+      "bytes": 209826,
+      "sha256": "ddde4731683240a98dcf63639c5fb7708c689cc71f7f3b0b265677d3aca1525f"
+    },
+    {
+      "log": "/tmp/cadre-fbx-actualpg-go.log",
+      "bytes": 2505,
+      "sha256": "a9505bd3adb1e8a12dbde3e3ef6ced4546daba1fd5aca38425d28bc35d560132"
+    },
+    {
+      "log": "/tmp/cadre-fbx-golint.log",
+      "bytes": 102,
+      "sha256": "e6c2f49be40d194ab8bff9684bc46512583d7d8a07bd95a9be5ab84c01c9d5b7"
+    },
+    {
+      "log": "/tmp/cadre-fbx-eslint-final.log",
+      "bytes": 11,
+      "sha256": "050c69da23536758722729aeda55a8d0fb9d557495ef6d33d70873a3b64a71c1"
+    },
+    {
+      "log": "/tmp/cadre-fbx-production-final.log",
+      "bytes": 93476,
+      "sha256": "81051cb02faebe86044029bc57d9d7d2a0d9901b3c67a4e0b92c8b8b46559658"
+    },
+    {
+      "log": "/tmp/cadre-fbx-playwright-types-final.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "log": "/tmp/cadre-fbx-client-full.log",
+      "bytes": 363075,
+      "sha256": "81e7064f7a0bcf6a94f3f40a2bef36e91cbebf6c51c0fdc8ac33077769836c4e"
+    },
+    {
+      "log": "/tmp/cadre-fbx-case-alias-red.log",
+      "bytes": 4373,
+      "sha256": "98ed82ea3e1487b8fdedfa642d700206335d33bf624172b50d0ef3b5ec8c7ddf"
+    },
+    {
+      "log": "/tmp/cadre-fbx-case-alias-green.log",
+      "bytes": 609,
+      "sha256": "75c2e4ea41841519770639b64d06687aba322782de377aaebc8466092a63c929"
+    },
+    {
+      "log": "/tmp/cadre-fbx-case-alias-host-fs.log",
+      "bytes": 206,
+      "sha256": "fe45783c65f6448cbd4cd211a55f4b74cfefecf9960f250755c8e02909d00d6c"
+    },
+    {
+      "log": "/tmp/cadre-fbx-worker-diagnostic.log",
+      "bytes": 7083,
+      "sha256": "ddedeb48750f91f251c0ba37682be9da8312a8767410fc7e1d981beb758ad857"
+    },
+    {
+      "log": "/tmp/cadre-fbx-worker-held-url-diagnostic.log",
+      "bytes": 1223,
+      "sha256": "a253a1ac7195e0e0b370e1dbe41a4a2dc9f79dcf8f23e88783d01dd6eefb481e"
+    },
+    {
+      "log": "/tmp/cadre-fbx-webkit-worker-lifetime-repro.log",
+      "bytes": 252,
+      "sha256": "739ae770cfb3ffd48a3fca33ff613f65ba35499aa7ed59779cc6eed07e2208b0"
+    },
+    {
+      "log": "/tmp/cadre-fbx-webkit-worker-before-post-repro.log",
+      "bytes": 300,
+      "sha256": "5019c47e874f5239b26a6d88156df85b6d91052b990a1f680bf99164fcb6562a"
+    },
+    {
+      "log": "/tmp/cadre-fbx-worker-early-revoke-red.log",
+      "bytes": 3416,
+      "sha256": "cd309195cdaffb747d484658c8ae58e7229c673772cd91cd8b63c923d8a2628d"
+    },
+    {
+      "log": "/tmp/cadre-fbx-worker-unit-final.log",
+      "bytes": 837,
+      "sha256": "2a1ba51c2bb08ba77ee5d2b83b999220b0af64ec0c35fd02c81c56aa5c8110b4"
+    },
+    {
+      "log": "/tmp/cadre-fbx-production-worker-final.log",
+      "bytes": 93476,
+      "sha256": "cfbb169d0b4461435b1fb00b7d0ad451aa28e905ce23189163fbcc57972f06b8"
+    },
+    {
+      "log": "/tmp/cadre-fbx-client-worker-final.log",
+      "bytes": 365063,
+      "sha256": "102011fdb7601a8e33b2389210cc5dda9f22a0565c4cc0c99d1066534601b17a"
+    },
+    {
+      "log": "/tmp/cadre-fbx-eslint-worker-final.log",
+      "bytes": 11,
+      "sha256": "050c69da23536758722729aeda55a8d0fb9d557495ef6d33d70873a3b64a71c1"
+    },
+    {
+      "log": "/tmp/cadre-fbx-built-browser-worker-final.log",
+      "bytes": 1898,
+      "sha256": "e2bf5524fc0e71401a6794c4758f993de276dcdf470ec5d2fe2dd3769127478f"
+    },
+    {
+      "log": "/tmp/cadre-fbx-full-browser-worker-final.log",
+      "bytes": 173125,
+      "sha256": "b1cec5e9bd30f9207f59160030d4a3c4c742d8e6ed2dc9b0a94e543d8ba94a4a"
+    },
+    {
+      "log": "/tmp/cadre-fbx-timing-final.log",
+      "bytes": 1211,
+      "sha256": "b0ac5ee77c943db7e33a88f080f10c05e32b13d54d2dfd35433425d6a82f1209"
+    },
+    {
+      "log": "/tmp/cadre-fbx-version-final.log",
+      "bytes": 66,
+      "sha256": "0f8ff07a3aca9586949af36887fb8dfd3aff81684904cf7b3d0c64c72e6bdb84"
+    },
+    {
+      "log": "/tmp/cadre-fbx-doclinks-final.log",
+      "bytes": 58,
+      "sha256": "9a87bc818237045494d3c9fa8427a6157c49ccb390da014873de971fa5ccb385"
+    },
+    {
+      "log": "/tmp/cadre-fbx-native-reuse-final.json",
+      "bytes": 157,
+      "sha256": "33bfef25c07a928a9fb9d00ce6405647edb024f1d9bf1d7fa9dc1535a3d9b41d"
+    },
+    {
+      "log": "/tmp/cadre-fbx-before-worker-lifetime/cadre-fbx-built-browser.log",
+      "bytes": 15894,
+      "sha256": "56e3c68e59a4965faa8e28f3a199eeacbbc4f062458c2610d2643612ff34aea1"
+    }
+  ]
+}

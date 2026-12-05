@@ -33,6 +33,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "the only process spawn is LaunchServices open in a #[cfg(target_os = \"macos\")] function; other hosts cannot spawn a Windows console",
     ),
     (
+        "cadred/src/move_films/mod.rs",
+        "Native move capture explicitly refuses non-macOS hosts before creating a job or process; its owned process groups run only on a Mac",
+    ),
+    (
         "cadred/src/gear_zero_assets.rs",
         "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
     ),

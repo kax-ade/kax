@@ -1,0 +1,5 @@
+No concrete defects found in the supplied diff. The helper clips the card list vertically to the page viewport and rejects an empty intersection, addressing the reported oversized capture.
+
+One limitation: it does not account for horizontal clipping or clipping by iframe/scroll-container boundaries. Nothing supplied establishes that either affects these two cases.
+
+Review limited to the pasted diff; no tools, files, or tests accessed.

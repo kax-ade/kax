@@ -28,6 +28,20 @@ export function installGameAssetsFixture(store: StoreApi<SessionState>, controll
   references: [{ path: 'references/rooftops.png', caption: 'Paper, rain and the spaces between buildings' }], imports: [], trash: [] };
  const state = { snapshot, writes: [] as string[], prepared: 0 }; window.__gameAssetsFixture = state;
  setPluginHostRuntime({ ...previous, async call(identity, method, params) {
+  if (new URLSearchParams(window.location.search).has('filmFixture') && identity.pluginId === 'cadre.game-design' && /^(film|catalogue)\./.test(method)) {
+   // The browser route drives a real isolated Rust daemon, including its grants and native capture.
+   // The surrounding chat/composer remains the deterministic rendered scenario.
+   const response=await fetch('/__film-fixture-rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,params})});
+   if(!response.ok)throw new Error('Native film fixture unavailable.');
+   return response.json();
+  }
+  if (new URLSearchParams(window.location.search).has('rigFixture') && identity.pluginId === 'cadre.game-design' && /^(rig|catalogue)\./.test(method)) {
+   // Scenario-only seam: actual packaged service IPC/files are supplied by Playwright.
+   // Native authenticated workspace/write authority is explicitly doubled in this seam.
+   const response = await fetch('/__rig-fixture-rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,params})});
+   if (!response.ok) throw new Error('Rig fixture service unavailable.');
+   return response.json();
+  }
   if (identity.pluginId !== 'cadre.game-design' || !method.startsWith('catalogue.')) return previous.call(identity, method, params);
   const p = (params ?? {}) as Record<string, unknown>;
   try {
