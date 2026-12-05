@@ -164,6 +164,9 @@ var columnsAddedAfterBaseline = map[string]string{
 	// which is the backfill: every workspace that predates it becomes a trusted-relay workspace.
 	"Workspace.trustMode": "migration 00021; who the workspace trusts with its sessions -- always " +
 		"`trusted` until private (zero-trust) mode ships",
+	// Migration 00026 (#95). The rotation family a refresh token belongs to, so a detected replay
+	// can revoke every live descendant from the same login without touching other sessions.
+	"RefreshToken.familyId": "migration 00026; rotation family id for refresh-token replay revocation (#95)",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -194,6 +197,9 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// feature, from being created by a write path added before that feature exists.
 	"Workspace.Workspace_trustMode_trusted_only": "migration 00021; every workspace is trusted until " +
 		"private mode ships",
+	// Migration 00026 (#95). Refuses an empty familyId, which would otherwise collapse unrelated
+	// tokens into one shared family.
+	"RefreshToken.RefreshToken_familyId_nonempty": "migration 00026; every refresh token carries a non-empty family id (#95)",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
@@ -237,6 +243,9 @@ var indexesAddedAfterBaseline = map[string]string{
 	"KeyGrant.KeyGrant_granteeUserId_idx":            "migration 00024; hot-path index for grantee user lookups (#1769)",
 	"Machine.Machine_ownerUserId_idx":                "migration 00024; hot-path index for owner machine lookups (#1769)",
 	"RefreshToken.RefreshToken_deviceId_idx":         "migration 00024; hot-path index for device token revocation (#1769)",
+	// Migration 00026 (#95). Partial index over live tokens by family, backing the replay-detection
+	// check and family revocation without keeping historically rotated rows in the index.
+	"RefreshToken.RefreshToken_familyId_live_idx": "migration 00026; live refresh tokens by family id for replay revocation (#95)",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the

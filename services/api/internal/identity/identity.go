@@ -109,6 +109,7 @@ type RefreshToken struct {
 	// foreign key on this column in the live database, so a non-null value is not a guarantee
 	// that the device row still exists (see the cross-boundary constraint inventory, class B).
 	DeviceID  sql.NullString
+	FamilyID  string
 	ExpiresAt time.Time
 	RevokedAt sql.NullTime
 	CreatedAt time.Time
@@ -384,14 +385,14 @@ func (r *Repository) DevicesByUser(ctx context.Context, userID string) ([]Device
 	return devices, nil
 }
 
-const refreshTokenColumns = `"tokenHash", "userId", "deviceId", "expiresAt", "revokedAt", "createdAt"`
+const refreshTokenColumns = `"tokenHash", "userId", "deviceId", "familyId", "expiresAt", "revokedAt", "createdAt"`
 
 // RefreshTokenByHash reads one refresh token by its hash.
 func (r *Repository) RefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error) {
 	var token RefreshToken
 	err := r.reader.QueryRowContext(ctx,
 		`SELECT `+refreshTokenColumns+` FROM public."RefreshToken" WHERE "tokenHash" = $1`, tokenHash,
-	).Scan(&token.TokenHash, &token.UserID, &token.DeviceID, &token.ExpiresAt,
+	).Scan(&token.TokenHash, &token.UserID, &token.DeviceID, &token.FamilyID, &token.ExpiresAt,
 		&token.RevokedAt, &token.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The hash is not quoted into the error. It is the lookup key for a live credential,

@@ -205,6 +205,9 @@ func TestRefreshTokenReadsAndActiveReflectsRevocationAndExpiry(t *testing.T) {
 			if token.DeviceID.Valid != tc.wantDevice {
 				t.Errorf("deviceId valid = %v, want %v", token.DeviceID.Valid, tc.wantDevice)
 			}
+			if token.FamilyID == "" {
+				t.Errorf("familyId is empty")
+			}
 		})
 	}
 

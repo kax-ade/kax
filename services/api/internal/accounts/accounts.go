@@ -567,14 +567,15 @@ func (s *Session) lockAccount(ctx context.Context, userID, mode string) error {
 
 // PeekRefreshToken reads a refresh token **without** a lock, so refresh can refuse a dead token
 // and take the account lock before the token's (see LockAccountForRevocation). Only what cannot
-// change back is decided from it: a token's owner never changes, and a revoked or expired token
-// never becomes live again. Everything else is re-read under RefreshTokenByHash's lock.
+// change back is decided from it: a token's owner and family never change, and a revoked or
+// expired token never becomes live again. Everything else is re-read under RefreshTokenByHash's
+// lock.
 func (s *Session) PeekRefreshToken(ctx context.Context, tokenHash string) (RefreshToken, error) {
 	var token RefreshToken
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "userId", "deviceId", "expiresAt", "revokedAt"
+		`SELECT "userId", "deviceId", "familyId", "expiresAt", "revokedAt"
 		   FROM public."RefreshToken" WHERE "tokenHash" = $1`, tokenHash,
-	).Scan(&token.UserID, &token.DeviceID, &token.ExpiresAt, &token.RevokedAt)
+	).Scan(&token.UserID, &token.DeviceID, &token.FamilyID, &token.ExpiresAt, &token.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefreshToken{}, fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
 	}
@@ -664,33 +665,46 @@ func (s *Session) SetDeviceCert(ctx context.Context, deviceID, cert, sig string)
 type RefreshToken struct {
 	UserID    string
 	DeviceID  sql.NullString
+	FamilyID  string
 	ExpiresAt time.Time
 	RevokedAt sql.NullTime
 }
 
 // NewRefreshToken is one refresh token to store. `TokenHash` is a hash of the credential; the
-// credential itself is never persisted by either service.
+// credential itself is never persisted by either service. `FamilyID` names the rotation chain;
+// leaving it empty starts a new family with a fresh cuid.
 type NewRefreshToken struct {
 	TokenHash string
 	UserID    string
 	DeviceID  sql.NullString
+	FamilyID  string
 	ExpiresAt time.Time
 }
 
 // CreateRefreshToken inserts a refresh token.
 //
 // `RefreshToken` has no `id` column -- `tokenHash` is the primary key -- so unlike every other
-// table here there is no cuid to mint. A collision is therefore a collision of 32 bytes of
-// `crypto/rand`, which is not a case to handle.
+// table here there is no cuid to mint for the row itself. When `token.FamilyID` is empty (a fresh
+// login rather than a rotation), a new cuid is minted so every sign-in starts its own isolated
+// lineage (#95). A hash collision is a collision of 32 bytes of `crypto/rand`, which is not a case
+// to handle.
 func (s *Session) CreateRefreshToken(ctx context.Context, token NewRefreshToken) error {
+	familyID := token.FamilyID
+	if familyID == "" {
+		var err error
+		familyID, err = cuid.New()
+		if err != nil {
+			return fmt.Errorf("accounts: minting a refresh token family id: %w", err)
+		}
+	}
 	var deviceID any
 	if token.DeviceID.Valid {
 		deviceID = token.DeviceID.String
 	}
 	if _, err := s.tx.ExecContext(ctx,
-		`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "expiresAt")
-		 VALUES ($1, $2, $3, $4)`,
-		token.TokenHash, token.UserID, deviceID, token.ExpiresAt.UTC()); err != nil {
+		`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "familyId", "expiresAt")
+		 VALUES ($1, $2, $3, $4, $5)`,
+		token.TokenHash, token.UserID, deviceID, familyID, token.ExpiresAt.UTC()); err != nil {
 		return fmt.Errorf("accounts: creating a refresh token: %w", err)
 	}
 	return nil
@@ -706,9 +720,9 @@ func (s *Session) CreateRefreshToken(ctx context.Context, token NewRefreshToken)
 func (s *Session) RefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error) {
 	var token RefreshToken
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "userId", "deviceId", "expiresAt", "revokedAt"
+		`SELECT "userId", "deviceId", "familyId", "expiresAt", "revokedAt"
 		   FROM public."RefreshToken" WHERE "tokenHash" = $1 FOR UPDATE`, tokenHash,
-	).Scan(&token.UserID, &token.DeviceID, &token.ExpiresAt, &token.RevokedAt)
+	).Scan(&token.UserID, &token.DeviceID, &token.FamilyID, &token.ExpiresAt, &token.RevokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The hash is not quoted into the error: it is the lookup key for a live credential.
 		return RefreshToken{}, fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
@@ -730,18 +744,11 @@ func (s *Session) RefreshTokenByHash(ctx context.Context, tokenHash string) (Ref
 // freshness check reads a row it revoked moments ago on another request, and the revocation
 // that should have refused it is a statement whose result nobody looked at.
 //
-// Here the result is the answer. A caller that gets `false` must refuse the request; see the
-// refresh handler, which does. The `WHERE ... AND "revokedAt" IS NULL` predicate makes the
-// check and the write one statement, so the answer is authoritative even without the row lock
-// RefreshTokenByHash takes -- the two together are belt and braces, and the belt is this one.
-//
-// **What is deliberately not done:** a reuse does not revoke the rest of the token's family.
-// Detecting a replayed refresh token is strong evidence that a token was stolen, and the
-// aggressive response -- revoke every token descended from the same login -- is what OAuth's
-// refresh-token-rotation guidance recommends. It is also a way for anyone who can obtain one
-// stale token to log a user out of every session, and it needs a `family` column the schema
-// does not have. So this slice does the conservative thing: refuse the request, leave the
-// family alone. The question is open; see issue #93.
+// Here the result is the answer. A caller that gets `false` must refuse the request and revoke
+// the token's family (#95, Option A); see `RevokeRefreshTokenFamily` and the refresh handler. The
+// `WHERE ... AND "revokedAt" IS NULL` predicate makes the check and the write one statement, so
+// the answer is authoritative even without the row lock RefreshTokenByHash takes -- the two
+// together are belt and braces, and the belt is this one.
 func (s *Session) RevokeRefreshTokenOnce(ctx context.Context, tokenHash string, at time.Time) (bool, error) {
 	result, err := s.tx.ExecContext(ctx,
 		`UPDATE public."RefreshToken" SET "revokedAt" = $2
@@ -755,6 +762,47 @@ func (s *Session) RevokeRefreshTokenOnce(ctx context.Context, tokenHash string, 
 		return false, fmt.Errorf("accounts: revoking a refresh token: %w", err)
 	}
 	return affected == 1, nil
+}
+
+// HasLiveTokensInFamily reports whether any row in `familyID` still has `revokedAt IS NULL`.
+//
+// Unlocked fast-path read used before taking LockAccountForRevocation on a detected replay (#95):
+// once a family has zero live committed rows, no in-flight or future rotation can insert a live
+// successor into it (a rotation atomically revokes a live parent and inserts its successor in one
+// transaction, so every MVCC snapshot while it is in flight sees either the parent or the
+// successor as live). Skipping the account lock when this returns false prevents repeated replays
+// of an already-dead token from holding the account row locked against real operations.
+func (s *Session) HasLiveTokensInFamily(ctx context.Context, familyID string) (bool, error) {
+	var exists bool
+	if err := s.tx.QueryRowContext(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM public."RefreshToken" WHERE "familyId" = $1 AND "revokedAt" IS NULL
+		 )`, familyID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("accounts: checking live tokens in refresh family: %w", err)
+	}
+	return exists, nil
+}
+
+// RevokeRefreshTokenFamily revokes every still-live refresh token in `familyID` and returns how
+// many rows were newly revoked (#95, Option A).
+//
+// Already-revoked rows are left untouched (`AND "revokedAt" IS NULL`) so the original revocation
+// timestamp of the replayed ancestor survives as the audit trail. Callers that race against an
+// in-flight rotation of a descendant must take LockAccountForRevocation first so this READ
+// COMMITTED UPDATE sees any successor that rotation inserts before committing.
+func (s *Session) RevokeRefreshTokenFamily(ctx context.Context, familyID string, at time.Time) (int64, error) {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."RefreshToken" SET "revokedAt" = $2
+		  WHERE "familyId" = $1 AND "revokedAt" IS NULL`,
+		familyID, at.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("accounts: revoking a refresh token family: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("accounts: revoking a refresh token family: %w", err)
+	}
+	return affected, nil
 }
 
 // The `DeviceAuthRequest.status` vocabulary.

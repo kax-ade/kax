@@ -111,8 +111,16 @@ func SeedDeviceAuthRequest(t *testing.T, dsn, id, deviceCodeHash, userCode, stat
 		nullable(devicePublicKey), nullable(userID), expiresAt.UTC())
 }
 
-// SeedRefreshToken inserts one refresh token for a user.
+// SeedRefreshToken inserts one refresh token for a user, letting the table default assign a
+// unique familyId.
 func SeedRefreshToken(t *testing.T, dsn, tokenHash, userID, deviceID string, expiresAt time.Time, revoked bool) {
+	t.Helper()
+	SeedRefreshTokenWithFamily(t, dsn, tokenHash, userID, deviceID, "", expiresAt, revoked)
+}
+
+// SeedRefreshTokenWithFamily inserts one refresh token for a user in a specific rotation family.
+// When familyID is empty, the column's DEFAULT assigns a fresh unique family id.
+func SeedRefreshTokenWithFamily(t *testing.T, dsn, tokenHash, userID, deviceID, familyID string, expiresAt time.Time, revoked bool) {
 	t.Helper()
 	conn, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -130,10 +138,19 @@ func SeedRefreshToken(t *testing.T, dsn, tokenHash, userID, deviceID string, exp
 	if revoked {
 		revokedAt = time.Now().UTC()
 	}
+	if familyID == "" {
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "expiresAt", "revokedAt")
+			 VALUES ($1, $2, $3, $4, $5)`,
+			tokenHash, userID, device, expiresAt, revokedAt); err != nil {
+			t.Fatalf("cannot seed refresh token: %v", redact(err, dsn))
+		}
+		return
+	}
 	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "expiresAt", "revokedAt")
-		 VALUES ($1, $2, $3, $4, $5)`,
-		tokenHash, userID, device, expiresAt, revokedAt); err != nil {
+		`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "familyId", "expiresAt", "revokedAt")
+		 VALUES ($1, $2, $3, $4, $5, $6)`,
+		tokenHash, userID, device, familyID, expiresAt, revokedAt); err != nil {
 		t.Fatalf("cannot seed refresh token: %v", redact(err, dsn))
 	}
 }

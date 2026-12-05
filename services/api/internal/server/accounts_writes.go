@@ -842,32 +842,38 @@ type refreshResponse struct {
 	RefreshToken string `json:"refreshToken"`
 }
 
-// refresh reproduces `POST /auth/refresh` (app.ts:455) **with issue #93 fixed**.
+// refresh reproduces `POST /auth/refresh` (app.ts:455) with issue #93 (single-use rotation) and
+// issue #95 Option A (token-family revocation on detected replay) enforced.
 //
-//	parse (400) -> the token is live (401) -> revoke it, once (401 on reuse) -> issue a
-//	successor -> mint
+//	parse (400) -> the token is live (401; on replay, revoke family + warn log) -> revoke it, once
+//	-> issue a successor in the same family -> mint
 //
-// # The fix, and what it changes
+// # Single-use rotation (#93)
 //
-// The relay's version calls `revokeRefreshToken` and ignores the result. `store-prisma.ts`
-// deliberately returns `null` when the row was already revoked, so the information needed to
-// refuse a replay is computed and discarded: a stolen refresh token that is redeemed twice gets
-// two successors, and the legitimate holder never learns their session was cloned.
+// The relay's version called `revokeRefreshToken` and discarded the result, letting a stolen
+// refresh token be redeemed twice into two live chains. Here `RevokeRefreshTokenOnce` is the
+// authorization (`false` is a replay), backed by `FOR UPDATE` in RefreshTokenByHash.
 //
-// Here the revocation is the *authorization*: `RevokeRefreshTokenOnce` reports whether this call
-// is what revoked the row, and `false` -- meaning somebody else revoked it first -- is a 401.
-// Together with the `FOR UPDATE` in RefreshTokenByHash that makes rotation single-use under
-// concurrency as well as sequentially.
+// # Family revocation on replay (#95, Option A)
 //
-// # What is deliberately not done, and is still open
+// Every fresh login (`/auth/login`, `/auth/device/poll`) starts a new `familyId`, and every
+// rotation carries that `familyId` onto its successor. When a caller presents a token that is
+// already revoked (sequential replay, logout replay, or the loser of a concurrent race), the
+// rotation transaction rolls back cleanly -- releasing any `FOR SHARE` account lock -- and a
+// dedicated committed transaction revokes every still-live token in that `familyId` before the
+// route answers 401 and logs `logRefreshReuse`.
 //
-// A detected reuse does **not** revoke the token's family. Revoking every token descended from
-// one login is what OAuth's rotation guidance recommends on replay, and it is also a way for
-// anyone holding one stale token to log a user out of every session -- and it needs a `family`
-// column the schema does not have. So this refuses the request and leaves the rest alone. The
-// owner's decision on issue #95 (2026-08-16) is exactly that -- 401 only, with family revocation
-// and a grace window both revisited once token lineage exists. What a reuse *does* get is one
-// warn-level log line, logRefreshReuse, so that it is noticed as well as refused.
+// Running the revocation in its own transaction avoids two failure modes:
+//   - Returning `errRouteUnauthorized` from `Writes.Do` rolls back everything in that callback,
+//     which would silently undo an inline family revocation.
+//   - Upgrading `FOR SHARE` (taken by `LockAccountForRefresh`) to `FOR NO KEY UPDATE` inside the
+//     same transaction deadlocks when two concurrent losers upgrade at once. Releasing tx 1 first
+//     lets tx 2 take `LockAccountForRevocation` cleanly as its first lock, serialising against any
+//     in-flight rotation of a descendant (#869's lock order) so no successor can escape.
+//
+// Only refresh tokens in the replayed family are revoked; other login sessions of the same user
+// (or even the same device) carry distinct `familyId`s and stay untouched, and already-minted
+// 5-minute access tokens expire naturally without an epoch bump.
 //
 // The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
 // token stays bound to the device the original was issued for.
@@ -875,14 +881,72 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeRefreshTokenRequest)
 
 	var response refreshResponse
-	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+	err := h.routes.Writes.Do(r.Context(), func(ctx context.Context, session *accounts.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
 		var err error
 		response, err = h.rotate(ctx, session, body.RefreshToken)
 		return err
-	}, func() { writeJSON(w, http.StatusOK, response) })
+	})
+	var reuse errRefreshReuse
+	if errors.As(err, &reuse) {
+		// Detach from client cancellation so dropping the TCP connection mid-replay cannot abort
+		// the family revocation once reuse has been observed.
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		revoked, revokeErr := h.revokeRefreshFamily(revokeCtx, reuse.token)
+		if revokeErr != nil {
+			h.log.Error("cadre-api: revoking refresh token family failed",
+				"userId", reuse.token.UserID, "deviceId", reuse.token.DeviceID.String,
+				"familyId", reuse.token.FamilyID, "err", revokeErr)
+			h.logRefreshReuse(reuse.token, 0)
+			writeInternalError(w)
+			return
+		}
+		h.logRefreshReuse(reuse.token, revoked)
+		writeUnauthorized(w)
+		return
+	}
+	h.writeResult(w, err, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// errRefreshReuse carries the replayed token out of `rotate`'s transaction so `refresh` can
+// commit the family revocation in a clean transaction without rolling it back or upgrading locks.
+type errRefreshReuse struct {
+	token accounts.RefreshToken
+}
+
+func (e errRefreshReuse) Error() string { return "refresh token reuse" }
+
+// revokeRefreshFamily commits the family-wide revocation for a detected replay (#95, Option A).
+//
+// Runs in its own transaction with no locks held beforehand:
+//  1. Fast-path unlocked check (`HasLiveTokensInFamily`): if the family is already completely
+//     revoked, skip the account lock so spamming an old token cannot contend with real account
+//     writes.
+//  2. Otherwise acquire `LockAccountForRevocation` (`FOR NO KEY UPDATE` on `User`), matching
+//     `revokeOwnDevice`'s lock order so any in-flight rotation of a descendant finishes first and
+//     its successor is visible to the READ COMMITTED UPDATE that follows.
+func (h *accountWriteHandlers) revokeRefreshFamily(ctx context.Context, token accounts.RefreshToken) (int64, error) {
+	var revoked int64
+	err := h.routes.Writes.Do(ctx, func(ctx context.Context, session *accounts.Session) error {
+		live, err := session.HasLiveTokensInFamily(ctx, token.FamilyID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
+		if err := session.LockAccountForRevocation(ctx, token.UserID); errors.Is(err, accounts.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		revoked, err = session.RevokeRefreshTokenFamily(ctx, token.FamilyID, time.Now())
+		return err
+	})
+	return revoked, err
 }
 
 // rotate is the whole of `/auth/refresh` inside its transaction: see refresh. A method of its own
@@ -903,8 +967,7 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 		return refreshResponse{}, err
 	}
 	if peeked.RevokedAt.Valid {
-		h.logRefreshReuse(peeked)
-		return refreshResponse{}, errRouteUnauthorized
+		return refreshResponse{}, errRefreshReuse{token: peeked}
 	}
 	if !peeked.ExpiresAt.After(time.Now()) {
 		return refreshResponse{}, errRouteUnauthorized
@@ -926,8 +989,7 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 		// A token that exists and is already revoked is a reuse -- a replay of a rotated
 		// token, or one presented after logout. Checked before expiry so an expired *and*
 		// revoked token still counts: it was spent once already. Issue #95.
-		h.logRefreshReuse(existing)
-		return refreshResponse{}, errRouteUnauthorized
+		return refreshResponse{}, errRefreshReuse{token: existing}
 	}
 	if !existing.ExpiresAt.After(now) {
 		// `expiresAt <= now` is expired, matching the relay's condition exactly. Not a
@@ -958,11 +1020,11 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 		// the row is locked -- so reaching it means a concurrent redemption committed first,
 		// which is precisely the replay this checks for. The relay drops this fact.
 		//
-		// The log line here is defensive and **no test reaches it**: with the row lock in
-		// place a concurrent loser re-reads the committed revocation and is logged by the
-		// RevokedAt branch above instead. It is the copy that still holds if that lock goes.
-		h.logRefreshReuse(existing)
-		return refreshResponse{}, errRouteUnauthorized
+		// Defensive and **no test reaches it**: with the row lock in place a concurrent loser
+		// re-reads the committed revocation and returns errRefreshReuse from the RevokedAt
+		// branch above instead. Kept so the family revocation and audit log still fire if that
+		// lock is ever removed.
+		return refreshResponse{}, errRefreshReuse{token: existing}
 	}
 
 	successor, err := newBearerToken()
@@ -973,6 +1035,7 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 		TokenHash: hashBearerToken(successor),
 		UserID:    existing.UserID,
 		DeviceID:  existing.DeviceID,
+		FamilyID:  existing.FamilyID,
 		ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
 	}); err != nil {
 		return refreshResponse{}, err
@@ -984,21 +1047,18 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 	return refreshResponse{Token: token, RefreshToken: successor}, nil
 }
 
-// logRefreshReuse is issue #95's audit line: a detected refresh-token reuse is *refused* by the
-// caller and, through this, *noticed*. Without it every replay looks like an ordinary 401 and a
-// sustained attack on one account is invisible.
+// logRefreshReuse is issue #95's audit line: a detected refresh-token reuse is *refused*, its
+// rotation family is *revoked*, and through this it is *noticed*. Without it every replay looks
+// like an ordinary 401 and a sustained attack on one account is invisible.
 //
-// It names the account and the device the token was bound to and **nothing about the token** --
-// neither the token nor its hash, because the hash is the lookup key and a log is not a place a
-// credential's index should end up. An empty deviceId is a password-login token, which carries
-// no device binding.
-//
-// Logged even though the transaction it runs in is about to roll back: the 401 is the outcome,
-// and Writer.Do does not retry, so this fires exactly once per refused request. It changes
-// nothing about the decision itself, which is still 401 and nothing further -- see refresh.
-func (h *accountWriteHandlers) logRefreshReuse(token accounts.RefreshToken) {
+// It names the account, the device, the opaque family id, and how many live tokens in that family
+// were revoked -- and **nothing about the token** (neither the raw value nor its hash, because the
+// hash is the lookup key and a log is not a place a credential's index should end up). An empty
+// deviceId is a password-login token, which carries no device binding.
+func (h *accountWriteHandlers) logRefreshReuse(token accounts.RefreshToken, familyRevoked int64) {
 	h.log.Warn("cadre-api: refresh token reuse refused",
-		"userId", token.UserID, "deviceId", token.DeviceID.String)
+		"userId", token.UserID, "deviceId", token.DeviceID.String,
+		"familyId", token.FamilyID, "familyRevoked", familyRevoked)
 }
 
 // logout reproduces `POST /auth/logout` (app.ts:483): revoke and answer `{ok:true}`.
@@ -1704,7 +1764,10 @@ func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Sessi
 func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 	fn func(context.Context, *accounts.Session) error, onSuccess func()) {
 	err := h.routes.Writes.Do(r.Context(), fn)
+	h.writeResult(w, err, onSuccess)
+}
 
+func (h *accountWriteHandlers) writeResult(w http.ResponseWriter, err error, onSuccess func()) {
 	switch {
 	case err == nil:
 		onSuccess()
