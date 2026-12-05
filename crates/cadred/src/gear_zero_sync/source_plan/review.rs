@@ -595,7 +595,6 @@ mod tests {
         fs::write(outside.path().join("secret.txt"), "outside").unwrap();
         use std::os::windows::process::CommandExt as _;
         let linked = root.path().join("linked");
-        use std::os::windows::process::CommandExt as _;
         let status = cadre_process::command("cmd")
             .creation_flags(0x0800_0000)
             .args([

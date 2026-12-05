@@ -4127,7 +4127,6 @@ mod tests {
 
         use std::os::windows::process::CommandExt as _;
         f.write("explicit_acl.txt", b"restricted");
-        use std::os::windows::process::CommandExt as _;
         let status = cadre_process::command("icacls")
             .creation_flags(0x0800_0000)
             .args([
