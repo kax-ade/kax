@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
@@ -14,10 +14,15 @@ it("keeps the Claude recommendation aligned with the pinned SDK's CLI", () => {
   expect(RECOMMENDED_CLI_VERSIONS.claude).toBe(sdk.claudeCodeVersion);
 });
 
-it("keeps the Codex recommendation aligned with the recorded app-server contract", () => {
-  const source = readFileSync(new URL("../../../../../crates/cadre-provider-codex/src/codex_app_server/contract.rs", import.meta.url), "utf8");
-  expect(source).toContain(`pub const RECORDED_AGAINST: &str = "codex-cli ${RECOMMENDED_CLI_VERSIONS.codex}"`);
-});
+const CODEX_CONTRACT_URL = new URL("../../../../../plugins/codex/native/src/codex_app_server/contract.rs", import.meta.url);
+
+it.skipIf(!existsSync(CODEX_CONTRACT_URL) && process.env.CADRE_REQUIRE_PLUGINS !== "1")(
+  "keeps the Codex recommendation aligned with the recorded app-server contract",
+  () => {
+    const source = readFileSync(CODEX_CONTRACT_URL, "utf8");
+    expect(source).toContain(`pub const RECORDED_AGAINST: &str = "codex-cli ${RECOMMENDED_CLI_VERSIONS.codex}"`);
+  },
+);
 
 it("recommends updates only for a known version below the floor", () => {
   expect(recommendsCliUpdate("claude", "2.1.287")).toBe(true);

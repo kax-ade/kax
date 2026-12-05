@@ -47,6 +47,7 @@ const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
 const REPO_ROOT = resolve(PACKAGE_DIR, "..", "..");
 const CRATES_MANIFEST = join(REPO_ROOT, "crates", "Cargo.toml");
+const PLUGINS_MANIFEST = join(REPO_ROOT, "plugins", "Cargo.toml");
 
 /** The cargo package that owns the `cadre` binary (`[[bin]] name = "cadre"`). */
 const CLI_PACKAGE = "cadre-cli";
@@ -134,7 +135,6 @@ function cargoBuild(triple, cross) {
     CRATES_MANIFEST,
     "-p",
     CLI_PACKAGE,
-    ...NATIVE_PROVIDER_PLUGINS.flatMap((p) => ["-p", p.cargoPackage]),
   ];
   if (profile === "release") argv.push("--release");
   if (cross) argv.push("--target", triple);
@@ -142,23 +142,31 @@ function cargoBuild(triple, cross) {
   const run = spawnSync("cargo", argv, { stdio: "inherit" });
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0) throw new Error(`cargo build exited ${run.status}`);
+
+  if (existsSync(PLUGINS_MANIFEST)) {
+    const pluginArgv = [
+      "build",
+      "--manifest-path",
+      PLUGINS_MANIFEST,
+      "--locked",
+      ...NATIVE_PROVIDER_PLUGINS.flatMap((p) => ["-p", p.cargoPackage]),
+    ];
+    if (profile === "release") pluginArgv.push("--release");
+    if (cross) pluginArgv.push("--target", triple);
+    process.stdout.write(`cargo ${pluginArgv.join(" ")}\n`);
+    const pluginRun = spawnSync("cargo", pluginArgv, { stdio: "inherit" });
+    if (pluginRun.error !== undefined) throw pluginRun.error;
+    if (pluginRun.status !== 0) throw new Error(`cargo build (plugins) exited ${pluginRun.status}`);
+  }
 }
 
 /**
- * Cargo's target directory, asked of cargo rather than assumed to be `crates/target`.
- *
- * `CARGO_TARGET_DIR` and `[build] target-dir` in a `.cargo/config.toml` both move it, and on a
- * machine where either is set the arithmetic below would look in a directory cargo never writes —
- * reporting "no native CLI" after a build that succeeded, or worse, finding a stale artifact there
- * and shipping it. `cargo metadata --no-deps` resolves both and costs no compilation.
- *
- * The fallback is the layout `paths.rs`'s dev walk also assumes, so when metadata cannot be read the
- * two halves of the port at least agree with each other.
+ * Cargo's target directory for `manifestPath`, asked of cargo rather than assumed.
  */
-function targetDirectory() {
+function targetDirectory(manifestPath = CRATES_MANIFEST, fallback = join(REPO_ROOT, "crates", "target")) {
   const probe = spawnSync(
     "cargo",
-    ["metadata", "--manifest-path", CRATES_MANIFEST, "--format-version", "1", "--no-deps"],
+    ["metadata", "--manifest-path", manifestPath, "--format-version", "1", "--no-deps"],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   if (probe.status === 0) {
@@ -166,18 +174,18 @@ function targetDirectory() {
     if (typeof directory === "string" && directory !== "") return directory;
   }
   process.stdout.write(
-    `note: \`cargo metadata\` did not report a target directory; assuming crates/target\n`,
+    `note: \`cargo metadata\` did not report a target directory for ${manifestPath}; assuming ${fallback}\n`,
   );
-  return join(REPO_ROOT, "crates", "target");
+  return fallback;
 }
 
 /**
  * Where cargo left a workspace binary. `--target` moves the output under a per-triple directory,
  * so a host build is read from `target/<profile>` and a cross build from `target/<triple>/<profile>`.
  */
-function builtWorkspaceBinary(name, triple, cross) {
+function builtWorkspaceBinary(name, triple, cross, manifestPath = CRATES_MANIFEST, fallback = join(REPO_ROOT, "crates", "target")) {
   const suffix = triple.includes("windows") ? ".exe" : "";
-  const root = targetDirectory();
+  const root = targetDirectory(manifestPath, fallback);
   return join(cross ? join(root, triple, profile) : join(root, profile), `${name}${suffix}`);
 }
 
@@ -261,12 +269,18 @@ async function packPlugins(tripleName) {
   }
   const providerManifestsDir = join(REPO_ROOT, "packages", "protocol", "schema", "generated", "provider-plugins");
   for (const provider of NATIVE_PROVIDER_PLUGINS) {
-    const binSource = builtWorkspaceBinary(provider.bin, tripleName, cross);
+    const binSource = builtWorkspaceBinary(
+      provider.bin,
+      tripleName,
+      cross,
+      PLUGINS_MANIFEST,
+      join(REPO_ROOT, "plugins", "target"),
+    );
     if (!existsSync(binSource)) {
       throw new Error(
         `no native provider worker at ${binSource}. Run \`cargo build -p ${provider.cargoPackage}${
           profile === "release" ? " --release" : ""
-        }${cross ? ` --target ${tripleName}` : ""}\` in ${dirname(CRATES_MANIFEST)} first.`,
+        }${cross ? ` --target ${tripleName}` : ""}\` in ${dirname(PLUGINS_MANIFEST)} first.`,
       );
     }
     const bundleDir = join(PLUGIN_BUNDLES_DIR, provider.id);
@@ -274,7 +288,9 @@ async function packPlugins(tripleName) {
     const binSuffix = tripleName.includes("windows") ? ".exe" : "";
     const binDest = join(binDir, `${provider.bin}${binSuffix}`);
     await mkdir(binDir, { recursive: true });
-    await copyFile(join(providerManifestsDir, `${provider.vendor}.json`), join(bundleDir, "manifest.json"));
+    if (!existsSync(join(bundleDir, "manifest.json"))) {
+      await copyFile(join(providerManifestsDir, `${provider.vendor}.json`), join(bundleDir, "manifest.json"));
+    }
     await copyFile(binSource, binDest);
     const { size: binSize } = await stat(binDest);
     process.stdout.write(

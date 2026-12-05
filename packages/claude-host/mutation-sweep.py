@@ -71,14 +71,14 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-CRATES = ROOT / "crates"
+CRATES = ROOT / "plugins"
 
 HOST = "packages/claude-host/src/host.mjs"
 SESSION_MJS = "packages/claude-host/src/session.mjs"
-SESSION_RS = "crates/cadre-provider-claude/src/claude_host/session.rs"
-ADAPTER_RS = "crates/cadre-provider-claude/src/claude_host/adapter.rs"
-CLI_ARGS_RS = "crates/cadre-provider-claude/src/claude_host/cli_args.rs"
-SCRIPT_RS = "crates/cadre-provider-claude/src/claude_host/script.rs"
+SESSION_RS = "plugins/claude/native/src/claude_host/session.rs"
+ADAPTER_RS = "plugins/claude/native/src/claude_host/adapter.rs"
+CLI_ARGS_RS = "plugins/claude/native/src/claude_host/cli_args.rs"
+SCRIPT_RS = "plugins/claude/native/src/claude_host/script.rs"
 
 # A Rust case that has not finished in this long is hung, not slow: these are unit tests.
 RUST_TIMEOUT = 120
