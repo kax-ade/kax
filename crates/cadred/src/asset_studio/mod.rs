@@ -1,24 +1,16 @@
-//! CADRE's narrow host for the versioned Asset Studio package.
-//!
-//! Plugin code, project storage, image processing and provider calls run in the child service.
-//! This module binds calls to sessions and roles, injects one-operation credentials, supervises
-//! the child, and converts opaque download capabilities to CADRE binary frames.
+//! Generic plugin service authorization, supervision, and reply helpers shared by `cadred`'s
+//! plugin runtime. Domain-specific 2D Asset Studio logic lives in the native `cadre.asset-studio`
+//! plugin package.
 
 use serde::Serialize;
 
 mod activity;
 pub mod authz;
-pub mod credentials;
 pub(crate) mod native_files;
-mod native_images;
-mod native_process;
 pub mod router;
 pub mod supervisor;
-pub mod tokens;
 
 pub use authz::{ManagerSessions, SessionWorkspaces, StudioAuthorizer, Workspace};
-pub use credentials::{EnvSource, ProcessEnv, StudioCredentials};
-pub use router::Router;
 pub use supervisor::{filtered_service_env, Launcher, NodeLauncher, Supervisor};
 
 #[derive(Clone, Debug, Serialize)]

@@ -207,9 +207,6 @@ pub struct DaemonHost {
     /// Answers `session.history` when set. Optional and shared exactly as `search` is, and for the
     /// same reason -- see [`crate::history`].
     history: Option<Arc<crate::history::HistoryService>>,
-    /// Answers an Asset Studio `plugin.call` when set. Optional like every other subsystem here:
-    /// the tests that only exercise `daemon.info` build a host with nothing attached.
-    asset_studio: Option<crate::asset_studio::Router>,
     /// What a `machine.models.read` should report, which is the whole advertisement — vendor
     /// harvests and custom ids together — and therefore not something this host can compute.
     ///
@@ -238,7 +235,6 @@ impl std::fmt::Debug for DaemonHost {
             .field("projects", &self.projects.is_some())
             .field("fs", &self.fs.is_some())
             .field("shells", &self.shells.is_some())
-            .field("asset_studio", &self.asset_studio.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -274,7 +270,6 @@ impl DaemonHost {
             node_runtime: None,
             search: None,
             history: None,
-            asset_studio: None,
             advertised_models: Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
             plugins: None,
             refresh_models: None,
@@ -311,12 +306,6 @@ impl DaemonHost {
             // exactly as one assembled the other way round.
             let shared =
                 crate::plugins::PluginsShared::new(store.state_dir(), self.manager.clone());
-            if let Some(studio) = &self.asset_studio {
-                shared.set_service(
-                    crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
-                    Arc::new(studio.clone()),
-                );
-            }
             if let Some(node) = &self.node_runtime {
                 shared.set_node_runtime(Arc::clone(node));
             }
@@ -353,16 +342,6 @@ impl DaemonHost {
     /// `PluginsShared` exists to prevent.
     #[must_use]
     pub fn with_plugins(mut self, shared: Arc<crate::plugins::PluginsShared>) -> Self {
-        // Adopts whatever the earlier builders attached, exactly as `with_models` does when it has
-        // to build one: a host assembled `.with_asset_studio(r).with_plugins(shared)` would
-        // otherwise route local calls through its own field while settling an empty registry, so a
-        // disable would leave that child running and its capabilities live.
-        if let Some(studio) = &self.asset_studio {
-            shared.set_service(
-                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
-                Arc::new(studio.clone()),
-            );
-        }
         if let Some(node) = &self.node_runtime {
             shared.set_node_runtime(Arc::clone(node));
         }
@@ -531,41 +510,15 @@ impl DaemonHost {
     /// wherever a `machine.plugins.*` command was just answered — a read too, so a client that reads
     /// the roster after *somebody else* disabled a plugin also settles its service.
     pub fn settle_asset_studio(&self) {
-        // Through the shared registry when there is one -- the same settlement a relay binding
-        // performs, so a plugin disabled over one surface stops its child for both. Without one
-        // (a host built for a test with no models store) the fields are the whole roster.
         if let Some(shared) = &self.plugins {
             shared.settle_services();
-            return;
-        }
-        if let Some(studio) = &self.asset_studio {
-            studio.set_enabled(
-                self.plugin_enabled(crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID),
-            );
         }
     }
 
-    /// The router for one service plugin, as the dispatch below needs to see it.
-    ///
-    /// Prefer the shared registry, retaining the field fallback because
-    /// a host may hold a router and no shared state at all -- `with_asset_studio` without
-    /// `with_models` is what half the tests in this file build -- and a lookup that missed there
-    /// would answer such a host's calls with silence instead of the refusal it gives today.
     fn service_for(&self, plugin_id: &str) -> Option<Arc<dyn crate::plugins::ServicePlugin>> {
-        if let Some(service) = self
-            .plugins
+        self.plugins
             .as_ref()
             .and_then(|shared| shared.service(plugin_id))
-        {
-            return Some(service);
-        }
-        if plugin_id == crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID {
-            return self
-                .asset_studio
-                .clone()
-                .map(|router| Arc::new(router) as Arc<dyn crate::plugins::ServicePlugin>);
-        }
-        None
     }
 
     /// Read from `plugins.json` per call rather than cached, so turning a plugin off lands on the
@@ -577,21 +530,6 @@ impl DaemonHost {
         self.models
             .as_ref()
             .is_some_and(|store| crate::plugins::is_enabled(store.state_dir(), plugin_id))
-    }
-
-    /// Answer an Asset Studio `plugin.call`. Absent, the call reaches the session manager's
-    /// `_ => {}` and is never answered — same shape and hazard as [`Self::with_fs`].
-    #[must_use]
-    pub fn with_asset_studio(mut self, studio: crate::asset_studio::Router) -> Self {
-        if let Some(shared) = &self.plugins {
-            shared.set_service(
-                crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID,
-                Arc::new(studio.clone()),
-            );
-        }
-        self.asset_studio = Some(studio);
-        self.settle_asset_studio();
-        self
     }
 
     /// Answer `session.search`.
@@ -1765,10 +1703,6 @@ impl SessionHost for DaemonHost {
         if let Some(fs) = &self.fs {
             fs.on_disconnect(connection_id);
         }
-        // A download token is a capability bound to this connection; a gone connection leaves none.
-        if let Some(studio) = &self.asset_studio {
-            studio.on_disconnect(connection_id);
-        }
         // A terminal is **not** closed here: ownership is by principal, so a panel survives a
         // reload. What goes is the byte subscription and the keyboard.
         if let Some(shells) = &self.shells {
@@ -1935,81 +1869,6 @@ mod tests {
         assert_eq!(generation, 7);
         host.on_disconnect("native-run-view");
         assert_eq!(*disconnected.lock().unwrap(), ["native-run-view"]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn consecutive_local_host_install_and_cancel_are_admitted_before_worker_polling() {
-        use crate::plugins::ServicePlugin;
-        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
-        struct Sessions;
-        impl crate::asset_studio::SessionWorkspaces for Sessions {
-            fn cwd_of(&self, _: &str) -> Option<String> {
-                None
-            }
-        }
-        let root = tempfile::tempdir().unwrap();
-        let path = root
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let grants = FsAuthorizer::new(
-            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
-            Arc::new(|_| Some(cadre_protocol::generated::Role::Owner)),
-        );
-        let router = crate::scene_assets::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(Arc::new(Sessions), Arc::new(grants)),
-            root.path().join("state"),
-        );
-        let Some((_, roots)) =
-            crate::plugins::test_support::fixture("host-consecutive-install-cancel")
-        else {
-            return;
-        };
-        let host = host_with(Arc::new(Mutex::new(0)));
-        let shared = Arc::new(
-            crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
-                .with_service("cadre.3d-previewer", Arc::new(router.clone())),
-        );
-        let host = host.with_plugins(shared);
-        crate::plugins::PluginsStore::with_roots(roots)
-            .set_enabled("cadre.3d-previewer", true)
-            .unwrap();
-        router.set_enabled(true);
-        let operation = uuid::Uuid::new_v4().to_string();
-        let call = |method: &str, params: serde_json::Value| {
-            serde_json::from_value(serde_json::json!({"type":"plugin.call","pluginId":"cadre.3d-previewer","contributionId":"cadre.3d-previewer.editor","instanceId":"tab-order","context":{"machineId":"local","workspacePath":root.path().canonicalize().unwrap()},"method":method,"params":params})).unwrap()
-        };
-        let replies = Arc::new(Collector::default());
-        let ctx = Arc::new(ReplyContext::new(
-            "install-order".into(),
-            true,
-            replies.clone() as Arc<dyn cadre_transport::ReplyChannel>,
-        ));
-        // The transport read loop dispatches these synchronously in this exact order.
-        host.handle(ClientCommand::PluginCall(call("blender.program.install", serde_json::json!({"operationId":operation,"release":crate::blender_tools::installer::release(),"expectedInstall":null}))), &ctx);
-        host.handle(
-            ClientCommand::PluginCall(call(
-                "blender.program.cancelInstall",
-                serde_json::json!({"operationId":operation}),
-            )),
-            &ctx,
-        );
-        assert!(serde_json::to_value(&*replies.events.lock().unwrap())
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|event| event["result"]["value"]["cancelled"] == true));
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            !root.path().join("state/blender-toolchains").exists(),
-            "cancelled work must never allocate or download"
-        );
     }
 
     #[tokio::test]

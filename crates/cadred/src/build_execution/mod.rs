@@ -15,7 +15,7 @@ mod native;
 #[cfg(any(target_os = "macos", windows, test))]
 mod proof_join;
 #[cfg(any(target_os = "macos", windows))]
-mod proofs;
+pub mod proofs;
 mod report;
 pub mod router;
 mod scheduler;

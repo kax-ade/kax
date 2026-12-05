@@ -925,41 +925,6 @@ pub trait ServicePlugin: Send + Sync {
     }
 }
 
-impl ServicePlugin for crate::asset_studio::Router {
-    fn has_active_work(&self) -> bool {
-        self.supervisor().has_active_work()
-    }
-
-    fn generation(&self) -> u64 {
-        crate::asset_studio::Router::generation(self)
-    }
-
-    fn set_enabled(&self, enabled: bool) {
-        crate::asset_studio::Router::set_enabled(self, enabled);
-    }
-
-    fn handle_authorized(
-        &self,
-        call: PluginCall,
-        ctx: Arc<dyn cadre_fs::ReplyContext>,
-        generation: u64,
-    ) -> futures::future::BoxFuture<'static, ()> {
-        let router = self.clone();
-        Box::pin(async move { router.handle_authorized(call, ctx, generation).await })
-    }
-
-    fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str) {
-        crate::asset_studio::router::reply_unroutable(ctx, call, message);
-    }
-
-    /// The router's own write list (`access_of`), for a method it routes at all.
-    fn writes(&self, method: &str) -> Option<bool> {
-        crate::asset_studio::router::METHODS
-            .contains(&method)
-            .then(|| crate::asset_studio::router::access_of(method) == cadre_fs::FsAccess::Write)
-    }
-}
-
 impl ServicePlugin for node_service::Router {
     fn has_active_work(&self) -> bool {
         self.supervisor().has_active_work()
@@ -1004,9 +969,6 @@ impl ServicePlugin for node_service::Router {
 
     /// The manifest's own method list, which is what this router admits and authorizes by.
     fn writes(&self, method: &str) -> Option<bool> {
-        if let Some(write) = crate::move_films::Manager::writes(&self.spec().plugin_id, method) {
-            return Some(write);
-        }
         self.spec()
             .methods
             .iter()
@@ -3969,11 +3931,7 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            crate::asset_studio::router::CONTRIBUTIONS
-                .iter()
-                .rev()
-                .copied()
-                .collect::<Vec<_>>()
+            vec!["cadre.asset-studio.editor", "cadre.asset-studio.service"]
         );
     }
 
@@ -4341,8 +4299,8 @@ mod tests {
     fn routers(
         dir: &Path,
         roots: &packages::PackageRoots,
-    ) -> (crate::asset_studio::Router, node_service::Router) {
-        let manifest = packages::read_manifest(
+    ) -> (node_service::Router, node_service::Router) {
+        let ui_manifest = packages::read_manifest(
             &roots
                 .bundled
                 .clone()
@@ -4351,8 +4309,15 @@ mod tests {
                 .join("manifest.json"),
         )
         .expect("the fixture's cadre.ui-studio manifest");
-        let spec = node_service::ServiceSpec::from_manifest(&manifest)
+        let spec = node_service::ServiceSpec::from_manifest(&ui_manifest)
             .expect("cadre.ui-studio declares a node service");
+        let mut studio_spec = spec.clone();
+        studio_spec.plugin_id = crate::asset_studio::router::ASSET_STUDIO_PLUGIN_ID.to_owned();
+        studio_spec.name = "2D Asset Studio".to_owned();
+        studio_spec.contribution_ids = vec![
+            "cadre.asset-studio.editor".to_owned(),
+            "cadre.asset-studio.service".to_owned(),
+        ];
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(registry));
         let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
@@ -4374,7 +4339,8 @@ mod tests {
             )
         };
         (
-            crate::asset_studio::Router::with_supervisor(
+            node_service::Router::with_supervisor(
+                studio_spec,
                 authorizer(),
                 dir.to_path_buf(),
                 crate::asset_studio::supervisor::tests::echo_supervisor(),
@@ -5051,13 +5017,10 @@ mod tests {
         };
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
-        // else in the roster does.
-        const NODE_SERVICES: [&str; 13] = [
+        // else in the roster does (`cadre.game-design` and `cadre.git-panel` are now `native`).
+        const NODE_SERVICES: [&str; 11] = [
             "cadre.ui-studio",
-            "cadre.game-design",
             "cadre.perforce",
-            // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
-            "cadre.git-panel",
             "cadre.unreal-project",
             "cadre.unreal-build",
             "cadre.unreal-test",

@@ -6,20 +6,400 @@ use super::{
     proof_join,
     router::{Router, Services},
 };
-use crate::{
-    providers::ProvidersStore,
-    web_preview::hidden_playtest::{HiddenReceipt, Store},
-};
+use crate::providers::ProvidersStore;
 use cadre_fs::ReplyContext;
 use cadre_protocol::generated::{PluginCall, Vendor};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{BTreeMap, HashMap},
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
 use uuid::Uuid;
+
+const MAX_RECEIPTS: usize = 64;
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+const MAX_FRAMES: usize = 8;
+const MAX_PLAYABLE_DEPTH: usize = 16;
+const MAX_PLAYABLE_FILES: usize = 4096;
+const MAX_PLAYABLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PLAYABLE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenScope {
+    pub project_root: String,
+    pub owner_id: String,
+    pub machine_id: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenExactBuild {
+    pub requested_root: String,
+    pub checkout_head: String,
+    pub input_tree: String,
+    pub output_revision: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenSource {
+    pub artifact_id: Uuid,
+    pub origin_root: String,
+    pub exact_build: Option<HiddenExactBuild>,
+    pub revision: String,
+    pub git_commit: Option<String>,
+    pub observed_head: Option<String>,
+    pub directory: String,
+    pub entry: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenFrame {
+    pub id: Uuid,
+    pub sha256: String,
+    pub bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub captured_at: u64,
+    pub action_index: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenReceipt {
+    pub id: Uuid,
+    pub scope: HiddenScope,
+    pub source: HiddenSource,
+    pub state: String,
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    pub frames: Vec<HiddenFrame>,
+    pub latest_frame: Option<Uuid>,
+    pub actions: Vec<Value>,
+    pub observations: Vec<Value>,
+    pub report: Option<Value>,
+    pub error: Option<String>,
+}
+
+/// Read-only reader for hidden playtest receipts written by `cadre.phone-check`.
+#[derive(Clone)]
+pub struct HiddenReceiptStore {
+    root: PathBuf,
+    local: Arc<Mutex<()>>,
+}
+
+type Store = HiddenReceiptStore;
+
+impl HiddenReceiptStore {
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            root: config_dir.join("hidden-playtests"),
+            local: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn lock(&self) -> Result<(std::sync::MutexGuard<'_, ()>, File)> {
+        let local = self
+            .local
+            .lock()
+            .map_err(|_| "Receipt store lock failed.")?;
+        private_dir(&self.root)?;
+        for child in ["receipts", "sources", "frames", "custody"] {
+            private_dir(&self.root.join(child))?;
+        }
+        let file = private_open(&self.root.join("store.lock"), true)?;
+        file.lock().map_err(|e| e.to_string())?;
+        Ok((local, file))
+    }
+
+    pub fn hidden_receipts(&self) -> Result<Vec<HiddenReceipt>> {
+        let _guard = self.lock()?;
+        let mut out = Vec::new();
+        for (index, entry) in fs::read_dir(self.root.join("receipts"))
+            .map_err(|e| e.to_string())?
+            .enumerate()
+        {
+            if index >= 4096 {
+                return Err("Native receipt directory exceeds its recovery budget.".into());
+            }
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            out.push(self.read_receipt(id)?);
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+        out.truncate(MAX_RECEIPTS);
+        Ok(out)
+    }
+
+    pub fn hidden_receipt(&self, id: Uuid) -> Result<HiddenReceipt> {
+        let _guard = self.lock()?;
+        self.read_receipt(id)
+    }
+
+    pub fn hidden_frame(&self, receipt_id: Uuid, frame_id: Uuid) -> Result<Vec<u8>> {
+        let _guard = self.lock()?;
+        let receipt = self.read_receipt(receipt_id)?;
+        let frame = receipt
+            .frames
+            .iter()
+            .find(|f| f.id == frame_id)
+            .ok_or("This frame is unavailable.")?;
+        let bytes = read_bounded(
+            &self.root.join("frames").join(format!("{frame_id}.png")),
+            MAX_FRAME,
+        )?;
+        let (width, height) = validate_png(&bytes)?;
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if bytes.len() != frame.bytes
+            || digest != frame.sha256
+            || width != frame.width
+            || height != frame.height
+        {
+            return Err("Frame integrity check failed.".into());
+        }
+        Ok(bytes)
+    }
+
+    /// Re-hash the retained frozen playable artifact directory and return its `cadre-static-preview-v1`
+    /// revision digest, failing if the directory or entry is missing or tampered with.
+    pub fn hidden_playable_revision(&self, receipt: &HiddenReceipt) -> Result<String> {
+        let _guard = self.lock()?;
+        let sources_dir = self.root.join("sources");
+        let source_root = sources_dir.join(receipt.source.artifact_id.to_string());
+        let root_meta = fs::symlink_metadata(&source_root)
+            .map_err(|_| "Frozen playable source is unavailable.".to_owned())?;
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return Err("Frozen playable source is invalid.".into());
+        }
+        let sources_canon = fs::canonicalize(&sources_dir).map_err(|e| e.to_string())?;
+        let root_canon = fs::canonicalize(&source_root).map_err(|e| e.to_string())?;
+        if !root_canon.starts_with(&sources_canon) {
+            return Err("Frozen playable source escapes the private store.".into());
+        }
+        let mut assets: BTreeMap<String, (u64, String)> = BTreeMap::new();
+        let mut total_bytes = 0u64;
+        collect_playable_assets(&root_canon, &root_canon, 0, &mut total_bytes, &mut assets)?;
+        if !assets.contains_key(&receipt.source.entry) {
+            return Err("Frozen playable entry is unavailable.".into());
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"cadre-static-preview-v1\0");
+        hash.update((receipt.source.entry.len() as u64).to_le_bytes());
+        hash.update(receipt.source.entry.as_bytes());
+        for (name, (bytes, digest)) in &assets {
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+            hash.update(bytes.to_le_bytes());
+            hash.update(digest.as_bytes());
+        }
+        Ok(hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+
+    fn read_receipt(&self, id: Uuid) -> Result<HiddenReceipt> {
+        let bytes = read_bounded(
+            &self.root.join("receipts").join(format!("{id}.json")),
+            2 * 1024 * 1024,
+        )?;
+        let receipt: HiddenReceipt = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if receipt.id != id
+            || receipt.frames.len() > MAX_FRAMES
+            || receipt.actions.len() > 2048
+            || receipt.observations.len() > 512
+        {
+            return Err("Invalid native receipt.".into());
+        }
+        Ok(receipt)
+    }
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !meta.is_dir()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+        {
+            return Err("Native state requires a private owner directory.".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        match fs::DirBuilder::new().create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let dir = cadre_daemon_support::win_fs::open_dir_handle(path).map_err(|e| e.to_string())?;
+        let final_path =
+            cadre_daemon_support::win_fs::final_path(&dir).map_err(|e| e.to_string())?;
+        cadre_daemon_support::owner_only::apply_owner_only_acl(&final_path)?;
+    }
+    Ok(())
+}
+
+fn private_open(path: &Path, create: bool) -> Result<File> {
+    #[cfg(unix)]
+    {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(create)
+            .create(create)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+        {
+            return Err("Invalid native private file.".into());
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        let parent = path.parent().ok_or("Invalid native private file path.")?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid native private file name.")?;
+        let file = cadre_daemon_support::win_fs::open_private_file(parent, name, create)
+            .map_err(|e| e.to_string())?;
+        let id = cadre_daemon_support::win_fs::handle_identity(&file).map_err(|e| e.to_string())?;
+        if id.is_dir || id.is_reparse_point || id.links != 1 {
+            return Err("Invalid native private file.".into());
+        }
+        Ok(file)
+    }
+}
+
+fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    private_open(path, false)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > max {
+        return Err("Native artifact exceeds its byte budget.".into());
+    }
+    Ok(bytes)
+}
+
+fn collect_playable_assets(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    total_bytes: &mut u64,
+    out: &mut BTreeMap<String, (u64, String)>,
+) -> Result<()> {
+    if depth > MAX_PLAYABLE_DEPTH {
+        return Err("Frozen playable artifact exceeds maximum directory depth.".into());
+    }
+    for (idx, entry) in fs::read_dir(dir).map_err(|e| e.to_string())?.enumerate() {
+        if idx >= MAX_PLAYABLE_FILES {
+            return Err("Frozen playable artifact exceeds entry limit.".into());
+        }
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("Frozen playable artifact cannot contain symlinks.".into());
+        }
+        if meta.is_dir() {
+            collect_playable_assets(root, &path, depth + 1, total_bytes, out)?;
+        } else if meta.is_file() {
+            if out.len() >= MAX_PLAYABLE_FILES {
+                return Err("Frozen playable artifact exceeds file limit.".into());
+            }
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mut file = private_open(&path, false)?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                *total_bytes = total_bytes.saturating_add(n as u64);
+                if total > MAX_PLAYABLE_FILE_BYTES || *total_bytes > MAX_PLAYABLE_TOTAL_BYTES {
+                    return Err("Frozen playable artifact exceeds its byte budget.".into());
+                }
+                hasher.update(&buf[..n]);
+            }
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            out.insert(rel, (total, digest));
+        }
+    }
+    Ok(())
+}
+
+fn validate_png(bytes: &[u8]) -> Result<(u32, u32)> {
+    if bytes.len() > MAX_FRAME {
+        return Err("PNG exceeds 2 MiB.".into());
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits {
+        bytes: 4 * 1024 * 1024,
+    });
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    let (width, height) = (info.width, info.height);
+    if width != 844 || height != 390 {
+        return Err("PNG has unexpected dimensions.".into());
+    }
+    let mut output = vec![0; reader.output_buffer_size().ok_or("PNG size unavailable.")?];
+    reader.next_frame(&mut output).map_err(|e| e.to_string())?;
+    Ok((width, height))
+}
 
 pub(super) struct Proofs {
     pub store: Store,
@@ -225,8 +605,8 @@ impl Router {
                         );
                     }
                     // Integrity is checked before handing the opaque receipt to the fixed host.
-                    let capture = proofs.store.hidden_playable(receipt.id)?;
-                    if capture.info().revision != receipt.source.revision {
+                    let revision = proofs.store.hidden_playable_revision(&receipt)?;
+                    if revision != receipt.source.revision {
                         return Err("Frozen playable source changed.".into());
                     }
                     return Ok(
