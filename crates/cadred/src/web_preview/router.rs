@@ -385,15 +385,8 @@ impl Router {
             // exact object. The permit stays owned even if an open syscall stalls.
             let path = workspace.root;
             let open_job = tokio::task::spawn_blocking(move || {
-                let root = rustix::fs::open(
-                    path.as_str(),
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::DIRECTORY
-                        | rustix::fs::OFlags::NOFOLLOW
-                        | rustix::fs::OFlags::CLOEXEC,
-                    rustix::fs::Mode::empty(),
-                )
-                .map(|fd| Arc::new(File::from(fd)));
+                let root = super::fs_ops::open_dir_nofollow(std::path::Path::new(path.as_str()))
+                    .map(Arc::new);
                 (root, permit)
             });
             let (root, permit) = tokio::time::timeout(IO_DEADLINE, open_job)
@@ -1029,15 +1022,8 @@ impl Router {
             .map_err(|_| busy())?;
         let open_job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            rustix::fs::open(
-                workspace.root.as_str(),
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::DIRECTORY
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::empty(),
-            )
-            .map(|fd| Arc::new(File::from(fd)))
+            super::fs_ops::open_dir_nofollow(std::path::Path::new(workspace.root.as_str()))
+                .map(Arc::new)
         });
         let root = tokio::time::timeout(IO_DEADLINE, open_job)
             .await

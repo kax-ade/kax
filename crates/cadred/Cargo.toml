@@ -149,6 +149,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
 semver = "1"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 # Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
@@ -166,7 +167,6 @@ read-fonts = "0.47"
 regex = "1"
 security-framework = "3"
 skera = "0.10"
-unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 skrifa = "0.50"

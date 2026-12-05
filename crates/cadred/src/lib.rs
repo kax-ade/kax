@@ -256,7 +256,7 @@ pub mod transcripts;
 pub mod tripo;
 pub mod unreal_farm;
 pub mod vcs_status;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod web_preview;
 
 pub use daemon::{
@@ -410,7 +410,7 @@ mod blender_tools;
 #[cfg(target_os = "macos")]
 mod font_subset;
 pub mod scene_assets;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod touch_controls;
 
 mod toolbox_custody;

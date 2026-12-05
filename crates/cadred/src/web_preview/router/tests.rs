@@ -1,8 +1,10 @@
 use super::*;
+use crate::web_preview::fs_ops;
 use crate::{asset_studio::SessionWorkspaces, plugins::ServicePlugin};
 use cadre_fs::{CallerIdentity, FsAuthorizer, FsRequester, FsRootGrant, FsRootKind};
 use cadre_protocol::generated::DaemonEvent;
 
+#[cfg(unix)]
 mod builds;
 
 #[derive(Default)]
@@ -72,7 +74,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let base =
+            std::path::PathBuf::from(cadre_fs::paths::strip_verbatim(&base.to_string_lossy()));
+        let temp = tempfile::tempdir_in(base).unwrap();
         let root = temp.path().join("workspace");
         std::fs::create_dir_all(root.join("dist")).unwrap();
         std::fs::write(root.join("dist/index.html"), "<p>original game</p>").unwrap();
@@ -1219,7 +1224,7 @@ async fn pacing_inspection_executes_nothing_and_changed_revision_is_refused() {
 async fn pacing_requires_local_owner_and_binds_lifecycle_to_exact_tab_connection_and_generation() {
     let f = Fixture::new();
     authored_pacing(&f);
-    let root = Arc::new(File::open(&f.root).unwrap());
+    let root = Arc::new(fs_ops::open_dir_nofollow(&f.root).unwrap());
     let measurement = pacing::Measurement::new();
     let run = Arc::new(PacingRun {
         context: f.command("pace.poll", json!({})).context,
@@ -1338,7 +1343,7 @@ fn stored_pacing_run(f: &Fixture) -> Arc<PacingRun> {
         instance: "pane".into(),
         owner: "owner".into(),
         generation: f.router.generation(),
-        root: Arc::new(File::open(&f.root).unwrap()),
+        root: Arc::new(fs_ops::open_dir_nofollow(&f.root).unwrap()),
         measurement: pacing::Measurement::new(),
     });
     f.router

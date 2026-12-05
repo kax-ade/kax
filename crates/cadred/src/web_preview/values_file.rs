@@ -1,18 +1,13 @@
 //! Retained, no-follow handles for a bounded authored values file.
+use super::fs_ops;
 use super::values::{Binding, MAX_BYTES};
 use crate::asset_studio::{StudioError, StudioResult};
-use rustix::fs::{openat, FileType, Mode, OFlags, Stat};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
-    os::fd::OwnedFd,
 };
 
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 fn io(_: impl std::fmt::Display) -> StudioError {
     StudioError::recoverable(
         "VALUES_FILE_UNAVAILABLE",
@@ -25,16 +20,8 @@ fn conflict() -> StudioError {
         "The authored values file changed. Rebuild and reload before saving these values.",
     )
 }
-fn same(a: &Stat, b: &Stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_mode == b.st_mode
-        && a.st_nlink == b.st_nlink
-        && a.st_size == b.st_size
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
+fn same(a: &fs_ops::Stamp, b: &fs_ops::Stamp) -> bool {
+    a == b
 }
 pub fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -44,21 +31,23 @@ pub fn hash(bytes: &[u8]) -> String {
 }
 
 pub struct SourceFile {
-    parent: OwnedFd,
-    ancestors: Vec<Stat>,
+    parent: File,
+    ancestors: Vec<fs_ops::Stamp>,
     path: String,
     name: String,
-    stat: Stat,
+    stat: fs_ops::Stamp,
+    #[cfg(unix)]
+    mode: u32,
     pub bytes: Vec<u8>,
 }
-fn parents(root: &File, path: &str) -> StudioResult<(OwnedFd, Vec<Stat>, String)> {
+fn parents(root: &File, path: &str) -> StudioResult<(File, Vec<fs_ops::Stamp>, String)> {
     let mut components: Vec<_> = path.split('/').collect();
     let name = components.pop().ok_or_else(|| io("path"))?.to_owned();
-    let mut parent = openat(root, ".", DIRECTORY, Mode::empty()).map_err(io)?;
-    let mut ancestors = vec![rustix::fs::fstat(&parent).map_err(io)?];
+    let mut parent = fs_ops::clone_dir(root).map_err(io)?;
+    let mut ancestors = vec![fs_ops::file_stamp(&parent).map_err(io)?];
     for component in components {
-        parent = openat(&parent, component, DIRECTORY, Mode::empty()).map_err(io)?;
-        ancestors.push(rustix::fs::fstat(&parent).map_err(io)?);
+        parent = fs_ops::open_dir_at(&parent, component).map_err(io)?;
+        ancestors.push(fs_ops::file_stamp(&parent).map_err(io)?);
     }
     Ok((parent, ancestors, name))
 }
@@ -66,28 +55,23 @@ impl SourceFile {
     pub fn read(root: &File, binding: &Binding) -> StudioResult<Self> {
         binding.checked()?;
         let (parent, ancestors, name) = parents(root, &binding.path)?;
-        let fd = openat(
-            &parent,
-            name.as_str(),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(io)?;
-        let stat = rustix::fs::fstat(&fd).map_err(io)?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || stat.st_nlink != 1
-            || stat.st_size < 0
-            || stat.st_size as u64 > MAX_BYTES
-        {
+        let (mut file, meta) = fs_ops::open_entry_at(&parent, name.as_str()).map_err(io)?;
+        if !meta.is_regular || meta.links != 1 || meta.size > MAX_BYTES {
             return Err(io("file type or size"));
         }
-        let mut file = File::from(fd);
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            file.metadata().map_err(io)?.permissions().mode() & 0o777
+        };
         let mut bytes = Vec::new();
         (&mut file)
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(io)?;
-        if bytes.len() as u64 > MAX_BYTES || !same(&stat, &rustix::fs::fstat(&file).map_err(io)?) {
+        if bytes.len() as u64 > MAX_BYTES
+            || !same(&meta.stamp, &fs_ops::file_stamp(&file).map_err(io)?)
+        {
             return Err(conflict());
         }
         if hash(&bytes) != binding.version {
@@ -98,7 +82,9 @@ impl SourceFile {
             ancestors,
             path: binding.path.clone(),
             name,
-            stat,
+            stat: meta.stamp,
+            #[cfg(unix)]
+            mode,
             bytes,
         })
     }
@@ -113,7 +99,7 @@ impl SourceFile {
         committed: impl FnOnce(),
     ) -> StudioResult<bool> {
         self.replace_with_sync(root, output, before_commit, committed, |parent| {
-            rustix::fs::fsync(parent).is_ok()
+            fs_ops::sync_dir(parent).is_ok()
         })
     }
     fn replace_with_sync<G>(
@@ -122,31 +108,29 @@ impl SourceFile {
         output: &[u8],
         before_commit: impl FnOnce() -> StudioResult<G>,
         committed: impl FnOnce(),
-        sync_parent: impl FnOnce(&OwnedFd) -> bool,
+        sync_parent: impl FnOnce(&File) -> bool,
     ) -> StudioResult<bool> {
         if output.len() as u64 > MAX_BYTES {
             return Err(io("size"));
         }
         let temporary = format!(".cadre-values-{}.tmp", uuid::Uuid::new_v4());
         let result = (|| {
-            let fd = openat(
-                &self.parent,
-                temporary.as_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(io)?;
-            let mut file = File::from(fd);
+            let mut file =
+                fs_ops::create_file_excl_at(&self.parent, temporary.as_str()).map_err(io)?;
             file.write_all(output).map_err(io)?;
-            rustix::fs::fchmod(&file, Mode::from_raw_mode(self.stat.st_mode & 0o777))
-                .map_err(io)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(self.mode))
+                    .map_err(io)?;
+            }
             file.sync_all().map_err(io)?;
             let (_, ancestors, _) = parents(root, &self.path)?;
             if ancestors.len() != self.ancestors.len()
                 || ancestors
                     .iter()
                     .zip(&self.ancestors)
-                    .any(|(a, b)| a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+                    .any(|(a, b)| a[0] != b[0] || a[1] != b[1])
             {
                 return Err(conflict());
             }
@@ -161,50 +145,40 @@ impl SourceFile {
             let _lifecycle = before_commit()?;
             // The name must still identify the private candidate we actually synced.
             // Nonparticipants can still race this last check and rename; see limitations.
-            let candidate = openat(
-                &self.parent,
-                temporary.as_str(),
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(io)?;
-            let stat = rustix::fs::fstat(&candidate).map_err(io)?;
-            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-                || stat.st_nlink != 1
-                || !same(&stat, &rustix::fs::fstat(&file).map_err(io)?)
+            let (mut candidate, cand_meta) =
+                fs_ops::open_entry_at(&self.parent, temporary.as_str()).map_err(io)?;
+            if !cand_meta.is_regular
+                || cand_meta.links != 1
+                || !same(&cand_meta.stamp, &fs_ops::file_stamp(&file).map_err(io)?)
             {
                 return Err(conflict());
             }
-            let mut candidate = File::from(candidate);
             let mut checked = Vec::new();
             (&mut candidate)
                 .take(MAX_BYTES + 1)
                 .read_to_end(&mut checked)
                 .map_err(io)?;
-            if checked != output || !same(&stat, &rustix::fs::fstat(&candidate).map_err(io)?) {
+            if checked != output
+                || !same(
+                    &cand_meta.stamp,
+                    &fs_ops::file_stamp(&candidate).map_err(io)?,
+                )
+            {
                 return Err(conflict());
             }
-            rustix::fs::renameat(
-                &self.parent,
-                temporary.as_str(),
-                &self.parent,
-                self.name.as_str(),
-            )
-            .map_err(io)?;
+            drop(candidate);
+            drop(file);
+            fs_ops::rename_at(&self.parent, temporary.as_str(), self.name.as_str()).map_err(io)?;
             committed();
             // Rename has committed even when directory synchronization fails.
             Ok(sync_parent(&self.parent))
         })();
-        let _ = rustix::fs::unlinkat(
-            &self.parent,
-            temporary.as_str(),
-            rustix::fs::AtFlags::empty(),
-        );
+        let _ = fs_ops::unlink_at(&self.parent, temporary.as_str());
         result
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -411,5 +385,79 @@ mod tests {
             }
             assert!(SourceFile::read(&root, &binding).is_err(), "{kind}");
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn source_file_reads_replaces_detects_conflict_and_refuses_ntfs_junction() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let bytes = br#"{"motion":{"values":{"speed":1}}}"#;
+        let path = data_dir.join("values.json");
+        std::fs::write(&path, bytes).unwrap();
+        let root = fs_ops::open_dir_nofollow(dir.path()).unwrap();
+        let binding = Binding {
+            path: "data/values.json".into(),
+            version: hash(bytes),
+        };
+        let source = SourceFile::read(&root, &binding).unwrap();
+        assert_eq!(source.bytes, bytes);
+
+        // Atomic replacement updates file and invokes committed callback.
+        let committed = AtomicBool::new(false);
+        let updated = br#"{"motion":{"values":{"speed":2}}}"#;
+        source
+            .replace(
+                &root,
+                updated,
+                || Ok(()),
+                || committed.store(true, Ordering::SeqCst),
+            )
+            .unwrap();
+        assert!(committed.load(Ordering::SeqCst));
+        assert_eq!(std::fs::read(&path).unwrap(), updated);
+
+        // Stale SourceFile conflicts cleanly without overwriting.
+        let err = source.replace(
+            &root,
+            br#"{"motion":{"values":{"speed":3}}}"#,
+            || Ok(()),
+            || {},
+        );
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), updated);
+
+        // Hardlinked target is refused.
+        let hard = dir.path().join("other.json");
+        std::fs::hard_link(&path, &hard).unwrap();
+        let binding2 = Binding {
+            path: "data/values.json".into(),
+            version: hash(updated),
+        };
+        assert!(SourceFile::read(&root, &binding2).is_err());
+        std::fs::remove_file(&hard).unwrap();
+
+        // Replacing parent directory with an NTFS junction is refused.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("values.json"), updated).unwrap();
+        std::fs::remove_dir_all(&data_dir).unwrap();
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &data_dir.to_string_lossy(),
+                &outside.path().to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+        assert!(SourceFile::read(&root, &binding2).is_err());
     }
 }

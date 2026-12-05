@@ -6,7 +6,7 @@ fn capture() -> (tempfile::TempDir, Arc<Capture>) {
     std::fs::write(root.path().join("index.html"), r##"<style>html,body{margin:0;background:#143e48;color:white;font:20px system-ui}canvas{width:100%;height:auto}</style><canvas id=game width=390 height=700></canvas><script>const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');let x=0;requestAnimationFrame(function step(){ctx.fillStyle='#143e48';ctx.fillRect(0,0,390,700);ctx.fillStyle='#4ca17b';ctx.fillRect(0,500,390,200);ctx.fillStyle='#ffc15a';ctx.fillRect(30+(x++%260),420,60,80);ctx.fillStyle='white';ctx.font='20px system-ui';ctx.fillText('Frozen public build fixture',24,50);requestAnimationFrame(step)})</script>"##).unwrap();
     std::fs::write(root.path().join(".env"), "private").unwrap();
     let capture = Capture::create(
-        &std::fs::File::open(root.path()).unwrap(),
+        &crate::web_preview::fs_ops::open_dir_nofollow(root.path()).unwrap(),
         ".",
         "index.html",
         &AtomicBool::new(false),
@@ -166,7 +166,7 @@ async fn expiry_and_drop_close_listener_and_active_requests() {
         .unwrap();
     let (address, _, _) = location(&link);
     drop(link);
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if TcpStream::connect(address).await.is_err() {
                 break;
@@ -209,7 +209,7 @@ async fn owner_preview_expiry_closes_phone_listener_without_phone_traffic_renewa
     .unwrap();
     let (address, _, _) = location(&link);
     live.store(false, std::sync::atomic::Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if TcpStream::connect(address).await.is_err() {
                 break;

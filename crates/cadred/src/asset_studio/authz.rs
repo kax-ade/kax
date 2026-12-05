@@ -251,6 +251,96 @@ impl StudioAuthorizer {
         Ok(())
     }
 
+    /// Authorize the exact pinned directory a native surface will capture on Windows.
+    /// Checking `GetFinalPathNameByHandleW` and physical volume/file-id prevents pathname
+    /// replacement between ordinary authorization and opening the directory.
+    #[cfg(windows)]
+    pub async fn resolve_pinned_context(
+        &self,
+        context: &cadre_protocol::generated::PluginContextRef,
+        requester: &FsRequester,
+        directory: &std::fs::File,
+    ) -> StudioResult<Workspace> {
+        let refused = || {
+            StudioError::denied(
+                "workspace-changed",
+                "The pinned workspace or its owner permission changed.",
+            )
+        };
+        if self.fs.role_of(requester) != Some(Role::Owner) {
+            return Err(refused());
+        }
+        let session_anchor = context
+            .session_id
+            .as_deref()
+            .map(|id| (id, self.sessions.cwd_of(id)));
+        let pinned =
+            cadre_daemon_support::win_fs::handle_identity(directory).map_err(|_| refused())?;
+        if !pinned.is_dir || pinned.is_reparse_point {
+            return Err(refused());
+        }
+        let raw_path =
+            cadre_daemon_support::win_fs::final_path(directory).map_err(|_| refused())?;
+        let path = cadre_fs::paths::strip_verbatim(&raw_path.to_string_lossy());
+        if !matches!(
+            self.fs.authorize(requester, &path, FsAccess::Write).await,
+            FsDecision::Allowed { .. }
+        ) {
+            return Err(refused());
+        }
+        let workspace = self
+            .resolve_context(context, requester, FsAccess::Write)
+            .await?;
+        if workspace.role != Role::Owner || self.fs.role_of(requester) != Some(Role::Owner) {
+            return Err(refused());
+        }
+        let current =
+            cadre_daemon_support::win_fs::physical_identity(std::path::Path::new(&workspace.root))
+                .map_err(|_| refused())?;
+        let after = cadre_daemon_support::win_fs::final_path(directory).map_err(|_| refused())?;
+        if self.fs.role_of(requester) != Some(Role::Owner)
+            || session_anchor.is_some_and(|(id, before)| self.sessions.cwd_of(id) != before)
+            || after != raw_path
+            || current.volume != pinned.volume
+            || current.file_id != pinned.file_id
+        {
+            return Err(refused());
+        }
+        Ok(workspace)
+    }
+
+    /// Recheck each pinned entry before a preview reads it, under the original workspace.
+    #[cfg(windows)]
+    pub(crate) async fn authorize_capture_entry(
+        &self,
+        requester: &FsRequester,
+        root: &std::fs::File,
+        entry: &std::fs::File,
+    ) -> std::io::Result<()> {
+        let refused = || {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "preview entry is outside its current workspace grant",
+            )
+        };
+        let root_path = cadre_daemon_support::win_fs::final_path(root)?;
+        let path = cadre_daemon_support::win_fs::final_path(entry)?;
+        if !path.starts_with(&root_path) || self.fs.role_of(requester) != Some(Role::Owner) {
+            return Err(refused());
+        }
+        let text = cadre_fs::paths::strip_verbatim(&path.to_string_lossy());
+        if !matches!(
+            self.fs.authorize(requester, &text, FsAccess::Read).await,
+            FsDecision::Allowed { .. }
+        ) || self.fs.role_of(requester) != Some(Role::Owner)
+            || cadre_daemon_support::win_fs::final_path(entry)? != path
+            || cadre_daemon_support::win_fs::final_path(root)? != root_path
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     /// Reauthorize an exact retained directory through a current grant's own spelling.
     /// This preserves lexical grant checks when a legitimate root was registered via an alias.
     pub async fn resolve_retained_root(

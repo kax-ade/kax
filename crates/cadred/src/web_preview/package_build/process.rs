@@ -73,25 +73,40 @@ pub(crate) async fn run(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var_os("SYSTEMROOT")
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+        let system_drive =
+            std::env::var_os("SystemDrive").unwrap_or_else(|| std::ffi::OsString::from("C:"));
+        command
+            .env("SYSTEMROOT", &system_root)
+            .env("WINDIR", &system_root)
+            .env("SystemDrive", system_drive)
+            .env("USERPROFILE", home.path())
+            .env("TEMP", home.path())
+            .env("TMP", home.path())
+            .env("APPDATA", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .creation_flags(0x0800_0000);
+    }
     if cancelled.load(Ordering::SeqCst) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "Build cancelled before launch",
         ));
     }
-    let mut child = command.spawn()?;
+    let mut child = crate::godot_play::runtime::OwnedChild::spawn(command)?;
     exit_observed.store(false, Ordering::SeqCst);
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or_else(|| io::Error::other("Missing stdout pipe"))?;
     let stderr = child
-        .stderr
-        .take()
+        .take_stderr()
         .ok_or_else(|| io::Error::other("Missing stderr pipe"))?;
-    let mut child = crate::godot_play::runtime::OwnedChild::new(child)?;
     let mut readers = tokio::task::JoinSet::new();
     readers.spawn(drain(stdout, output.clone()));
     readers.spawn(drain(stderr, output));
@@ -144,9 +159,8 @@ async fn drain(mut reader: impl AsyncRead + Unpin, output: Arc<Mutex<Output>>) {
 }
 
 #[cfg(test)]
-mod tests {
+mod common_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn malformed_utf8_cannot_expand_the_public_diagnostic_budget() {
@@ -156,6 +170,12 @@ mod tests {
         assert!(value["text"].as_str().unwrap().len() <= OUTPUT_LIMIT);
         assert_eq!(value["truncated"], true);
     }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn fixture(script: &str) -> (tempfile::TempDir, File, Plan) {
         let directory = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs::File,
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -214,16 +215,8 @@ impl Router {
             .and_then(Value::as_str)
             .unwrap_or("index.html")
             .to_owned();
-        let file = rustix::fs::open(
-            &root,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(|e| fail(err(e)))?;
+        let file = crate::web_preview::fs_ops::open_dir_nofollow(Path::new(&root))
+            .map_err(|e| fail(err(e)))?;
         self.0
             .authorizer
             .resolve_pinned_context(&call.context, &requester, &file)
@@ -318,8 +311,8 @@ impl Router {
         capture: &crate::web_preview::Capture,
         exact: Option<HiddenExactBuild>,
     ) -> StudioResult<Option<Uuid>> {
-        let path = rustix::fs::getpath(&root).map_err(|e| fail(err(e)))?;
-        let path = path.to_str().map_err(|_| fail("Invalid project path."))?;
+        let path = crate::web_preview::fs_ops::kernel_path(&root).map_err(|e| fail(err(e)))?;
+        let path = path.to_str().ok_or_else(|| fail("Invalid project path."))?;
         if !self.postbuild_enabled(path) {
             return Ok(None);
         }
@@ -415,10 +408,10 @@ impl Router {
         generation: u64,
     ) -> StudioResult<Uuid> {
         self.check(generation)?;
-        let path = rustix::fs::getpath(&root).map_err(|e| fail(err(e)))?;
+        let path = crate::web_preview::fs_ops::kernel_path(&root).map_err(|e| fail(err(e)))?;
         let path = path
             .to_str()
-            .map_err(|_| fail("Invalid project path."))?
+            .ok_or_else(|| fail("Invalid project path."))?
             .to_owned();
         let node = self
             .0

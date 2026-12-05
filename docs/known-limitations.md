@@ -87,7 +87,7 @@ Builds reads actual project sessions/children, held turns and selected-chat repo
 Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
 retained passing commits and text morning exports for registered local-owner projects. Reads fail
 closed when scope or journal identities change. The reported spendable sample is not new spending
-authority. Native capture evidence and exact retained playable handoff currently require macOS;
+authority. Native capture evidence and exact retained playable handoff currently require macOS or Windows;
 coordinated execution and nested repository adoption support macOS, Linux, and Windows. Live worker images require matching running native
 task/session/capture custody and disappear when unavailable. A clean observed HEAD does not prove a
 build came from that commit; exact provenance requires the native private-checkout build path.
@@ -1024,7 +1024,7 @@ can leave gaps; the 150-frame / shared 48 MiB cap can evict frames before you
 comment. Contact sheets contain up to eight retained frames, labelled by offsets
 from the selected moment. Cooperative game clocks are untrusted; other games use
 host elapsed time. Browser scenarios use daemon and native test doubles.
-Verifying native capture and WebKit persistence requires a run on macOS.
+Verifying native capture and WebKit/WebView2 persistence requires a run on macOS or Windows.
 
 Live controls require explicit game integration. Pause and 1×/2×/4× apply to the
 bundled cooperative fixed-step simulation, not arbitrary timers, audio, network,
@@ -1171,7 +1171,7 @@ Inventory is bounded to 100,000 entries, 4 MiB of path names, 512 bytes per path
 levels; projects beyond those bounds require narrower explicit scope. The current upload
 contract replaces cloud source rather than carrying cloud-only bytes into the new source tree.
 Content-change counts are unavailable when inspection reports held-back or over-limit files.
-The no-follow source snapshot route is supported on macOS; this does not add other platforms.
+The no-follow source snapshot route is supported on macOS and Windows; Linux uses standard contained opens.
 
 Legacy services without cloud path metadata keep all references included; they cannot safely
 trim a path that may already exist in the cloud. File identity and change stamps are checked
