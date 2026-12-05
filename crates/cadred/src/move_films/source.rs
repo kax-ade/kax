@@ -88,14 +88,28 @@ pub(super) fn contained(root: &Path, path: &str) -> Result<PathBuf> {
 }
 fn read_regular_no_follow(path: &Path, limit: u64, limit_err: &str) -> Result<Vec<u8>> {
     use std::io::Read;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts.open(path).map_err(io)?;
+    #[cfg(windows)]
+    let file = {
+        let parent = path
+            .parent()
+            .ok_or_else(|| error("Invalid game file path."))?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| error("Invalid game file name."))?;
+        cadre_daemon_support::win_fs::open_private_file(parent, name, false).map_err(io)?
+    };
+    #[cfg(not(windows))]
+    let file = {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        opts.open(path).map_err(io)?
+    };
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() || meta.len() > limit {
         return Err(error(limit_err));
@@ -239,7 +253,7 @@ pub(super) fn list(workspace: &str, p: &Value, owner: bool) -> Result<Value> {
                 .push(json!({"thing":id,"name":row["name"].as_str().unwrap_or(&id),"moveCount":moves.len()}));
         }
     }
-    let result = json!({"gameId":text(&manifest,"id")?,"things":result,"canCapture":owner&&cfg!(target_os="macos"),"captureUnavailable":if cfg!(target_os="macos"){None}else{Some("Native move capture currently requires a Mac daemon.")}});
+    let result = json!({"gameId":text(&manifest,"id")?,"things":result,"canCapture":owner&&cfg!(any(target_os="macos",windows)),"captureUnavailable":if cfg!(any(target_os="macos",windows)){None}else{Some("Native move capture currently requires a macOS or Windows daemon.")}});
     if serde_json::to_vec(&result).map_err(io)?.len() > 48 * 1024 {
         return Err(error("Move catalogue exceeds its 48 KiB reply ceiling."));
     }

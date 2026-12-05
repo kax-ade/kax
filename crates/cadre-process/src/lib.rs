@@ -120,6 +120,64 @@ pub fn inherit_custody_files(
     Ok(())
 }
 
+/// Start in a pinned directory on Windows by resolving the open directory handle's
+/// kernel-normalized path (`GetFinalPathNameByHandleW`).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn tokio_command_in_directory(
+    program: impl AsRef<OsStr>,
+    directory: &std::fs::File,
+) -> std::io::Result<tokio::process::Command> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED,
+    };
+
+    let raw = directory.as_raw_handle();
+    let needed = unsafe {
+        GetFinalPathNameByHandleW(raw as _, std::ptr::null_mut(), 0, FILE_NAME_NORMALIZED)
+    };
+    if needed == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe {
+        GetFinalPathNameByHandleW(
+            raw as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    };
+    if written == 0 || (written as usize) >= buf.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    buf.truncate(written as usize);
+    let resolved = std::ffi::OsString::from_wide(&buf);
+    let text = resolved.to_string_lossy();
+    let dir_path = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(rest)
+    } else {
+        std::path::PathBuf::from(resolved)
+    };
+    let mut cmd = command(program);
+    cmd.current_dir(dir_path);
+    Ok(tokio::process::Command::from(cmd))
+}
+
+/// On Windows, hidden-playtest child process trees are bound to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// job object while the daemon retains the custody locks, so the child cannot outlive the daemon.
+#[cfg(windows)]
+pub fn inherit_custody_files(
+    _command: &mut tokio::process::Command,
+    _files: &[&std::fs::File],
+) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Resource caps applied only in the forked child on macOS, before execution.
 /// These are execution limits, not an operating-system sandbox.
 #[cfg(target_os = "macos")]

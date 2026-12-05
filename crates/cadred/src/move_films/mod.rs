@@ -129,8 +129,10 @@ impl Manager {
                 if !owner || p["allowScripts"] != true {
                     return Err(error("Only the machine owner can explicitly approve running game scripts for filming."));
                 }
-                if !cfg!(target_os = "macos") {
-                    return Err(error("Native move capture currently requires a Mac daemon. Cross-platform process-tree teardown is not yet supported."));
+                if !cfg!(any(target_os = "macos", windows)) {
+                    return Err(error(
+                        "Native move capture currently requires a macOS or Windows daemon.",
+                    ));
                 }
                 if let Some(message) = &self.0.startup_error {
                     return Err(error(format!("Move cache cleanup failed: {message}")));
@@ -319,8 +321,13 @@ impl Manager {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut browser = crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?)
-            .map_err(io)?;
+        #[cfg(windows)]
+        command
+            .env("USERPROFILE", &home)
+            .env("TEMP", &home)
+            .env("TMP", &home)
+            .creation_flags(0x0800_0000);
+        let mut browser = crate::godot_play::runtime::OwnedChild::spawn(command).map_err(io)?;
         let port=tokio::time::timeout(Duration::from_secs(20),async{
             loop{
                 if job.cancelled(){return Err(error("Filming cancelled."));}
@@ -341,15 +348,20 @@ impl Manager {
             .current_dir(service_dir)
             .env_clear()
             .envs(crate::asset_studio::filtered_service_env(std::env::vars()))
-            .env("HOME", home)
+            .env("HOME", &home)
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone().map_err(io)?)
             .stderr(log)
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut worker = crate::godot_play::runtime::OwnedChild::new(command.spawn().map_err(io)?)
-            .map_err(io)?;
+        #[cfg(windows)]
+        command
+            .env("USERPROFILE", &home)
+            .env("TEMP", &home)
+            .env("TMP", &home)
+            .creation_flags(0x0800_0000);
+        let mut worker = crate::godot_play::runtime::OwnedChild::spawn(command).map_err(io)?;
         tokio::time::timeout(Duration::from_secs(60),async{
             loop{
                 if job.cancelled(){return Err(error("Filming cancelled."));}

@@ -727,9 +727,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(asset_studio.clone()),
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
@@ -743,9 +743,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         },
         stamped_machine_id.clone(),
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     plugins_shared.set_service(
         crate::web_preview::PLUGIN_ID,
         Arc::new(
@@ -767,7 +767,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             manager.clone(),
             config_dir.clone(),
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
         plugins_shared.set_service(
             crate::build_execution::router::PLUGIN_ID,

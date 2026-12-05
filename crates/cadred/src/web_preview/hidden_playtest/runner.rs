@@ -57,8 +57,11 @@ pub(super) async fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     // Inherit kernel locks into the fixed supervisor. If the daemon crashes its
     // stdin closes; the supervisor closes Chrome before exiting/releasing quota.
     quota.inherit(&mut command)?;
@@ -67,13 +70,11 @@ pub(super) async fn run(
     }
     receipt.state = "running".into();
     store.update(&receipt)?;
-    let mut child = command.spawn().map_err(err)?;
-    let stdin = child.stdin.take();
+    let mut child = crate::godot_play::runtime::OwnedChild::spawn(command).map_err(err)?;
+    let stdin = child.take_stdin();
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or("Browser helper stdout unavailable.")?;
-    let mut child = crate::godot_play::runtime::OwnedChild::new(child).map_err(err)?;
     let mut reader = BufReader::new(stdout);
     let mut messages = 0;
     let deadline = tokio::time::sleep(Duration::from_millis(program.ceiling_ms()));

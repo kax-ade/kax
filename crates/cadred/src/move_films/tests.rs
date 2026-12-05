@@ -165,6 +165,24 @@ fn linked_game_or_build_files_refuse() {
         .unwrap();
         assert!(source::inspect(dir.path().to_str().unwrap(), &params()).is_err());
     }
+    #[cfg(windows)]
+    {
+        let dir = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        let junction = dir.path().join("linked");
+        let status = cadre_process::command("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                outside.path().to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(source::inspect(dir.path().to_str().unwrap(), &params()).is_err());
+    }
 }
 #[test]
 fn credential_directories_never_enter_snapshot() {
@@ -200,7 +218,7 @@ async fn scripts_need_owner_and_explicit_consent_before_any_process() {
             .contains("owner"));
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 #[tokio::test]
 async fn unsupported_host_refuses_before_loading_sources_or_starting_processes() {
     let state = tempfile::tempdir().unwrap();
@@ -209,7 +227,7 @@ async fn unsupported_host_refuses_before_loading_sources_or_starting_processes()
         .call("missing", true, "film.start", json!({"allowScripts":true}))
         .await
         .unwrap_err();
-    assert!(err.message.contains("Mac daemon"));
+    assert!(err.message.contains("macOS or Windows"));
     assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
 }
 #[tokio::test]

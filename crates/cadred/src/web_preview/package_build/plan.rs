@@ -1,16 +1,17 @@
 //! Read-only request identity. This does not freeze dependencies or sandbox scripts.
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io::Read,
-    os::unix::fs::MetadataExt,
     path::PathBuf,
 };
 
-use rustix::fs::{openat, FileType, Mode, OFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::super::fs_ops;
 use crate::asset_studio::{StudioError, StudioResult};
 
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
@@ -105,28 +106,68 @@ impl Plan {
             .map_err(|_| invalid("The build tool PATH is invalid"))?;
         let executable = directories
             .iter()
-            .filter_map(|directory| directory.join(manager.name()).canonicalize().ok())
+            .flat_map(|directory| {
+                #[cfg(windows)]
+                let names = [
+                    format!("{}.cmd", manager.name()),
+                    format!("{}.exe", manager.name()),
+                    manager.name().to_owned(),
+                ];
+                #[cfg(not(windows))]
+                let names = [manager.name().to_owned()];
+                names
+                    .into_iter()
+                    .filter_map(move |name| directory.join(name).canonicalize().ok())
+            })
             .find(|candidate| {
-                candidate
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+                candidate.metadata().is_ok_and(|m| {
+                    #[cfg(unix)]
+                    {
+                        m.is_file() && m.mode() & 0o111 != 0
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        m.is_file()
+                    }
+                })
             })
             .ok_or_else(|| {
                 StudioError::recoverable(
                     "BUILD_TOOL_MISSING",
-                    format!("Install {} on this Mac's PATH before building. Cadre does not install dependencies here.", manager.name()),
+                    format!("Install {} on this machine's PATH before building. Cadre does not install dependencies here.", manager.name()),
                 )
             })?;
-        let metadata = executable.metadata().map_err(invalid)?;
-        let executable_stamp = [
-            i128::from(metadata.dev()),
-            i128::from(metadata.ino()),
-            i128::from(metadata.len()),
-            i128::from(metadata.mtime()),
-            i128::from(metadata.mtime_nsec()),
-            i128::from(metadata.ctime()),
-            i128::from(metadata.ctime_nsec()),
-        ];
+        let executable_stamp = {
+            #[cfg(unix)]
+            {
+                let metadata = executable.metadata().map_err(invalid)?;
+                [
+                    i128::from(metadata.dev()),
+                    i128::from(metadata.ino()),
+                    i128::from(metadata.len()),
+                    i128::from(metadata.mtime()),
+                    i128::from(metadata.mtime_nsec()),
+                    i128::from(metadata.ctime()),
+                    i128::from(metadata.ctime_nsec()),
+                ]
+            }
+            #[cfg(windows)]
+            {
+                let (file, id) = cadre_daemon_support::win_fs::open_entry_nofollow(&executable)
+                    .map_err(invalid)?;
+                let (last_write, change) =
+                    cadre_daemon_support::win_fs::file_basic_timestamps(&file).map_err(invalid)?;
+                [
+                    i128::from(id.volume),
+                    i128::from(id.file_id),
+                    i128::from(id.size),
+                    i128::from(last_write.div_euclid(10_000_000)),
+                    i128::from(last_write.rem_euclid(10_000_000)) * 100,
+                    i128::from(change.div_euclid(10_000_000)),
+                    i128::from(change.rem_euclid(10_000_000)) * 100,
+                ]
+            }
+        };
         Ok(Self {
             manager,
             executable,
@@ -172,29 +213,18 @@ fn fingerprint_field(hash: &mut Sha256, name: &str, bytes: Option<&[u8]>) {
 }
 
 fn read(root: &File, name: &str, limit: u64) -> StudioResult<Option<Vec<u8>>> {
-    let fd = match openat(
-        root,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
+    let (file, meta) = match fs_ops::open_entry_at(root, name) {
+        Ok(pair) => pair,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(invalid(error)),
     };
-    let metadata = rustix::fs::fstat(&fd).map_err(invalid)?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-        || metadata.st_nlink != 1
-        || metadata.st_size < 0
-        || metadata.st_size as u64 > limit
-    {
+    if !meta.is_regular || meta.links != 1 || meta.size > limit {
         return Err(invalid(
             "Build metadata must be bounded regular files without links",
         ));
     }
     let mut bytes = Vec::new();
-    File::from(fd)
-        .take(limit + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(invalid)?;
     if bytes.len() as u64 > limit {
@@ -207,7 +237,7 @@ pub(crate) fn invalid(error: impl std::fmt::Display) -> StudioError {
     StudioError::recoverable("BUILD_UNAVAILABLE", error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};

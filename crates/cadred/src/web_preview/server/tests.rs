@@ -13,7 +13,7 @@ fn fixture() -> tempfile::TempDir {
 async fn preview(root: &std::path::Path) -> StaticPreview {
     StaticPreview::start(
         Capture::create(
-            &std::fs::File::open(root).unwrap(),
+            &crate::web_preview::fs_ops::open_dir_nofollow(root).unwrap(),
             ".",
             "index.html",
             &AtomicBool::new(false),
@@ -457,7 +457,7 @@ async fn encoded_hash_entry_names_and_assets_at_depth_limit_are_served() {
     std::fs::write(nested.join("deep.js"), "deep game").unwrap();
     std::fs::write(root.path().join("index#1.html"), "hash entry").unwrap();
     let capture = Capture::create(
-        &std::fs::File::open(root.path()).unwrap(),
+        &crate::web_preview::fs_ops::open_dir_nofollow(root.path()).unwrap(),
         ".",
         "index#1.html",
         &AtomicBool::new(false),
