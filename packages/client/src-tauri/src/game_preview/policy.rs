@@ -121,7 +121,7 @@ impl ControlCommand {
         serde_json::to_value(self).map_err(|_| "Invalid Live control".into())
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn controls_script(request: &serde_json::Value) -> String {
     include_str!("controls.js").replace("__CADRE_CONTROL_REQUEST__", &request.to_string())
 }
