@@ -134,6 +134,8 @@ pub struct DaemonHandle {
     /// What the start-time hardening changed (#755), for the caller's log. See
     /// [`DaemonHandle::hardening_log`].
     hardening_log: Vec<crate::harden::HardenLogLine>,
+    /// OS idle-sleep prevention monitor covering managed sessions and plugin work.
+    power: Option<Arc<crate::power::Monitor>>,
 }
 
 impl std::fmt::Debug for DaemonHandle {
@@ -223,6 +225,9 @@ impl DaemonHandle {
         // `Future` here would only add a way for a shutdown path to forget to poll it.
         self.shells.stop_all();
         self.manager.stop_all().await;
+        if let Some(power) = self.power.clone() {
+            let _ = tokio::task::spawn_blocking(move || power.stop()).await;
+        }
         let _ = self.server.stop().await;
         if let Some(lock) = &self.lock {
             lock.release();
@@ -1514,6 +1519,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         }
     }
 
+    let power = crate::power::Monitor::start(
+        manager.clone(),
+        Arc::clone(&plugins_shared),
+        options.log.clone(),
+    )
+    .map(Arc::new);
+
     Ok(DaemonHandle {
         port: server.port(),
         token,
@@ -1528,6 +1540,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         watch,
         lock,
         hardening_log,
+        power,
     })
 }
 
@@ -2558,5 +2571,37 @@ mod tests {
         let ids: Vec<&str> = advertised.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["default", "claude-sonnet-5", "claude-haiku-4-5"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn start_daemon_runs_keep_awake_monitor_and_stops_it_on_shutdown() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let handle = start_daemon(DaemonOptions {
+            port: 0,
+            mirror: false,
+            relay: false,
+            state_dir: Some(dir.path().to_path_buf()),
+            lock: false,
+            require_token: false,
+            ..DaemonOptions::default()
+        })
+        .await
+        .expect("daemon starts");
+        let opted_out = std::env::var("CADRE_KEEP_AWAKE").as_deref() == Ok("0");
+        assert_eq!(
+            handle
+                .power
+                .as_deref()
+                .is_some_and(crate::power::Monitor::is_running),
+            !opted_out
+        );
+        handle.stop().await;
+        assert!(
+            !handle
+                .power
+                .as_deref()
+                .is_some_and(crate::power::Monitor::is_running),
+            "keep-awake monitor must stop and join on daemon shutdown"
+        );
     }
 }
