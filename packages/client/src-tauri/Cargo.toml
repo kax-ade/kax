@@ -82,7 +82,20 @@ block2 = "0.6"
 # The same feature on Windows: a WinRT toast whose `Activated` handler routes the click — also from
 # Action Center after the banner times out. The crate `tauri-plugin-notification` uses. See `notify.rs`.
 [target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["unstable"] }
+cadre-transport = { path = "../../../crates/cadre-transport" }
+cadre-protocol = { path = "../../../crates/cadre-protocol" }
+tokio = { version = "1", features = ["full"] }
 tauri-winrt-notification = "0.8"
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 
 # And on Linux: a freedesktop notification over D-Bus, which reports the click. See `notify.rs`.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

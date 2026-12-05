@@ -778,6 +778,24 @@ pub async fn game_preview_source_save(
     .map(|(result, _permit)| result)
 }
 
+#[cfg(windows)]
+fn parse_png_dimensions(png: &[u8]) -> Result<(u32, u32), String> {
+    // 8-byte PNG signature + 4-byte IHDR length (13) + 4-byte "IHDR" + 13-byte data + 4-byte CRC = 33 bytes minimum.
+    if png.len() < 33
+        || &png[..8] != b"\x89PNG\r\n\x1a\n"
+        || u32::from_be_bytes(png[8..12].try_into().unwrap()) != 13
+        || &png[12..16] != b"IHDR"
+    {
+        return Err("Game snapshot is not a valid PNG".into());
+    }
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Err("Game snapshot exceeded its pixel limit".into());
+    }
+    Ok((width, height))
+}
+
 #[tauri::command]
 pub async fn game_preview_capture(
     app: tauri::AppHandle,
@@ -785,11 +803,6 @@ pub async fn game_preview_capture(
     allow_hidden: Option<bool>,
 ) -> Result<Value, String> {
     use base64::Engine;
-    use block2::RcBlock;
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-    use objc2_foundation::{NSDictionary, NSError, NSNumber};
-    use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 
     let surface = get(&run_id)?;
     serialized(surface.requests.clone(), async move {
@@ -805,7 +818,14 @@ pub async fn game_preview_capture(
     let tx = Arc::new(Mutex::new(Some(tx)));
     let callback_surface = surface.clone();
     view.with_webview(move |platform| {
+        #[cfg(target_os = "macos")]
         let result = (|| {
+            use block2::RcBlock;
+            use objc2::{AnyThread, MainThreadMarker};
+            use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+            use objc2_foundation::{NSDictionary, NSError, NSNumber};
+            use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+
             if !current(&callback_surface) {
                 return Err("Preview attachment was cancelled".to_string());
             }
@@ -879,6 +899,95 @@ pub async fn game_preview_capture(
             }
             Ok(())
         })();
+        #[cfg(windows)]
+        let result = (|| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+            use webview2_com::CapturePreviewCompletedHandler;
+            use windows::core::BOOL;
+            use windows::Win32::Foundation::{HGLOBAL, RECT};
+            use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+            use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+
+            if !current(&callback_surface) {
+                return Err("Preview attachment was cancelled".to_string());
+            }
+            let controller = platform.controller();
+            let mut visible = BOOL::default();
+            // SAFETY: Tauri invokes `with_webview` on the owning STA UI thread with a live controller.
+            unsafe { controller.IsVisible(&mut visible) }
+                .map_err(|_| "Native snapshot is unavailable".to_string())?;
+            let mut rect = RECT::default();
+            unsafe { controller.Bounds(&mut rect) }
+                .map_err(|_| "Native snapshot is unavailable".to_string())?;
+            let width = rect.right.saturating_sub(rect.left);
+            let height = rect.bottom.saturating_sub(rect.top);
+            if (allow_hidden != Some(true) && !visible.as_bool())
+                || width <= 1
+                || height <= 1
+                || width > 4096
+                || height > 4096
+            {
+                return Err("Show the game before taking a snapshot".into());
+            }
+            let core = unsafe { controller.CoreWebView2() }
+                .map_err(|_| "Native snapshot is unavailable".to_string())?;
+            let stream: IStream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+                .map_err(|_| "Game snapshot stream could not be created".to_string())?;
+            let stream_cb = stream.clone();
+            let callback_tx = tx.clone();
+            let stopped = callback_surface.clone();
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                let answer = (|| {
+                    if !current(&stopped) {
+                        return Err("Preview attachment was cancelled".to_string());
+                    }
+                    hr.map_err(|_| "Game snapshot failed".to_string())?;
+                    let mut stat = STATSTG::default();
+                    // SAFETY: `stream_cb` is a live COM `IStream` owned by this callback closure.
+                    unsafe { stream_cb.Stat(&mut stat, STATFLAG_NONAME) }
+                        .map_err(|_| "Game snapshot stream could not be inspected".to_string())?;
+                    if stat.cbSize == 0 || stat.cbSize > 4 * 1024 * 1024 {
+                        return Err("Game snapshot exceeded its PNG limit".into());
+                    }
+                    unsafe { stream_cb.Seek(0, STREAM_SEEK_SET, None) }
+                        .map_err(|_| "Game snapshot stream could not be rewound".to_string())?;
+                    let total = stat.cbSize as usize;
+                    let mut png = vec![0u8; total];
+                    let mut offset = 0usize;
+                    while offset < total {
+                        let mut read = 0u32;
+                        let remaining = (total - offset) as u32;
+                        let hr = unsafe {
+                            stream_cb.Read(
+                                png[offset..].as_mut_ptr().cast(),
+                                remaining,
+                                Some(&mut read),
+                            )
+                        };
+                        if hr.is_err() || read == 0 {
+                            return Err("Game snapshot stream read failed".into());
+                        }
+                        offset += read as usize;
+                    }
+                    let (w, h) = parse_png_dimensions(&png)?;
+                    Ok((png, w, h))
+                })();
+                if let Some(tx) = callback_tx.lock().unwrap().take() {
+                    let _ = tx.send(answer);
+                }
+                Ok(())
+            }));
+            // SAFETY: `stream` and `handler` are valid COM interface pointers for the call.
+            unsafe {
+                core.CapturePreview(
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                    &stream,
+                    &handler,
+                )
+            }
+            .map_err(|_| "Game snapshot failed to start".to_string())?;
+            Ok(())
+        })();
         if let Err(error) = result {
             if let Some(tx) = tx.lock().unwrap().take() {
                 let _ = tx.send(Err(error));
@@ -924,6 +1033,34 @@ pub fn window_closed(label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_png_header_validation_enforces_signature_and_pixel_bounds() {
+        #[cfg(windows)]
+        {
+            let mut png = Vec::new();
+            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            png.extend_from_slice(&13u32.to_be_bytes());
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&640u32.to_be_bytes());
+            png.extend_from_slice(&360u32.to_be_bytes());
+            png.extend_from_slice(&[8, 6, 0, 0, 0]); // bit depth, color type, compression, filter, interlace
+            png.extend_from_slice(&[0u8; 4]); // CRC placeholder
+            assert_eq!(parse_png_dimensions(&png).unwrap(), (640, 360));
+            assert!(parse_png_dimensions(&png[..24]).is_err());
+            let mut bad_len = png.clone();
+            bad_len[8..12].copy_from_slice(&12u32.to_be_bytes());
+            assert!(parse_png_dimensions(&bad_len).is_err());
+            let mut bad_sig = png.clone();
+            bad_sig[0] = 0;
+            assert!(parse_png_dimensions(&bad_sig).is_err());
+            let mut zero = png.clone();
+            zero[16..20].copy_from_slice(&0u32.to_be_bytes());
+            assert!(parse_png_dimensions(&zero).is_err());
+            let mut huge = png;
+            huge[16..20].copy_from_slice(&4097u32.to_be_bytes());
+            assert!(parse_png_dimensions(&huge).is_err());
+        }
+    }
     #[tokio::test]
     async fn teardown_before_driver_subscription_cancels_without_another_signal() {
         let (stopped, _) = watch::channel(false);
