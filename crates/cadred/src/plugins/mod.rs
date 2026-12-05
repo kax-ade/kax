@@ -2821,7 +2821,19 @@ pub(crate) mod test_support {
                     PluginContribution::PluginContributionWidget(widget) => {
                         Some(widget.entry.clone())
                     }
-                    PluginContribution::PluginContributionService(service) => service.entry.clone(),
+                    PluginContribution::PluginContributionService(service) => {
+                        service.entry.clone().map(|entry| {
+                            if cfg!(windows)
+                                && service.runtime
+                                    == Some(cadre_protocol::generated::PluginServiceRuntime::Native)
+                                && !entry.to_ascii_lowercase().ends_with(".exe")
+                            {
+                                format!("{entry}.exe")
+                            } else {
+                                entry
+                            }
+                        })
+                    }
                     // The two panel arms name a frame document the same way an editor does, so this
                     // fixture materialises it the same way -- otherwise a bundled package that
                     // declares one would be written out without its document and fail validation.
