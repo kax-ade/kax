@@ -19,8 +19,8 @@ Save as `/tmp/cadre-fbx-production-server.mjs`:
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
-import {shippedCsp} from '/Users/liu/gear/wt/zero-fbx-action-intake/packages/client/scripts/plugin-frame-csp.mjs';
-const root='/Users/liu/gear/wt/zero-fbx-action-intake/packages/client/dist',policy=shippedCsp();
+import {shippedCsp} from '/Users/<you>/gear/wt/zero-fbx-action-intake/packages/client/scripts/plugin-frame-csp.mjs';
+const root='/Users/<you>/gear/wt/zero-fbx-action-intake/packages/client/dist',policy=shippedCsp();
 const mime={'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.wasm':'application/wasm'};
 createServer(async(req,res)=>{
  try{
@@ -37,8 +37,8 @@ createServer(async(req,res)=>{
 Save as `/tmp/cadre-fbx-built.config.mts`:
 
 ```ts
-import base from '/Users/liu/gear/wt/zero-fbx-action-intake/packages/client/playwright.config.ts';
-export default {...base,testDir:'/Users/liu/gear/wt/zero-fbx-action-intake/packages/client/e2e',testMatch:'plugin-fbx-intake.spec.ts',testIgnore:[],globalSetup:'/Users/liu/gear/wt/zero-fbx-action-intake/packages/client/src/test-support/global-setup.ts',outputDir:'/tmp/cadre-fbx-built-results',projects:[{name:'built-chromium',use:{browserName:'chromium'}},{name:'built-webkit',use:{browserName:'webkit'}}],use:{...base.use,baseURL:'http://127.0.0.1:3139'},webServer:{command:'node /tmp/cadre-fbx-production-server.mjs',url:'http://127.0.0.1:3139/scenarios.html',reuseExistingServer:false,timeout:30000}};
+import base from '/Users/<you>/gear/wt/zero-fbx-action-intake/packages/client/playwright.config.ts';
+export default {...base,testDir:'/Users/<you>/gear/wt/zero-fbx-action-intake/packages/client/e2e',testMatch:'plugin-fbx-intake.spec.ts',testIgnore:[],globalSetup:'/Users/<you>/gear/wt/zero-fbx-action-intake/packages/client/src/test-support/global-setup.ts',outputDir:'/tmp/cadre-fbx-built-results',projects:[{name:'built-chromium',use:{browserName:'chromium'}},{name:'built-webkit',use:{browserName:'webkit'}}],use:{...base.use,baseURL:'http://127.0.0.1:3139'},webServer:{command:'node /tmp/cadre-fbx-production-server.mjs',url:'http://127.0.0.1:3139/scenarios.html',reuseExistingServer:false,timeout:30000}};
 ```
 
 From `packages/client` with Node22 on PATH:

@@ -12,8 +12,9 @@
 # Commit messages come out as `build(deps): ...`, which is a valid Conventional Commit.
 #
 # The `ignore` rules below can also hold back a *security* update whose only fix is in an ignored
-# version. `audit.yml` (cargo deny / govulncheck / pnpm audit) is what still gates on the advisory
-# in that case, so an ignore here never hides one; it only means the fix is a manual PR.
+# version. `ci.yml`'s `dependency-audit` job (cargo deny / govulncheck / pnpm audit) is what still
+# gates on the advisory in that case, so an ignore here never hides one; it only means the fix is a
+# manual PR.
 
 version: 2
 
@@ -145,7 +146,7 @@ updates:
   # --- TypeScript: the one pnpm workspace at the root --------------------------------------------
   # `package.json` pins pnpm 11, which Dependabot's docs did not list when this entry was written.
   # It works: the first run (2026-09-24) raised #790-#795 and rewrote `pnpm-lock.yaml` in place.
-  # `pnpm audit` in `audit.yml` does not depend on Dependabot and gates either way.
+  # `pnpm audit` in `ci.yml` (`dependency-audit`) does not depend on Dependabot and gates either way.
   - package-ecosystem: npm
     directory: /
     # The pnpm workspace includes `plugins/*`, and plugins/ is a private submodule. Dependabot clones
