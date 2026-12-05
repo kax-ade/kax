@@ -861,6 +861,31 @@ pub trait ServicePlugin: Send + Sync {
         generation: u64,
     ) -> futures::future::BoxFuture<'static, ()>;
 
+    /// Handle a plugin-owned `plugin.message` custom frame (`#120`). Non-native routers refuse it.
+    fn handle_message(
+        &self,
+        msg: cadre_protocol::generated::PluginMessage,
+        ctx: Arc<dyn cadre_fs::ReplyContext>,
+        _generation: u64,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        let synthetic = PluginCall {
+            r#type: PluginCall::TYPE.to_owned(),
+            context: msg.context,
+            plugin_id: msg.plugin_id,
+            contribution_id: msg.contribution_id,
+            instance_id: msg.instance_id,
+            method: format!("message:{}", msg.topic),
+            params: msg.payload,
+            request_id: msg.request_id,
+        };
+        self.refuse(
+            ctx.as_ref(),
+            &synthetic,
+            "This plugin service does not accept custom plugin.message frames.",
+        );
+        Box::pin(async {})
+    }
+
     /// [`Self::handle_authorized`], with a signal the caller notifies when it stops waiting (a
     /// timeout). A router that can stop the work it started does; the default ignores the signal,
     /// which is what every router that predates cancellation does.
@@ -1079,6 +1104,15 @@ fn path_stamp(path: &Path) -> FileStamp {
     Some((meta.modified().ok(), meta.len()))
 }
 
+fn is_valid_plugin_topic(topic: &str) -> bool {
+    !topic.is_empty()
+        && topic.len() <= 128
+        && topic.as_bytes()[0].is_ascii_alphanumeric()
+        && topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
 pub struct PluginsShared {
     roots: PackageRoots,
     /// When this shared half was built -- the daemon's start, in practice -- which is what every
@@ -1120,6 +1154,9 @@ pub struct PluginsShared {
     /// `cadre.kv`, `cadre.tools`, `cadre.history`, `cadre.sessions`, `cadre.peer`,
     /// `cadre.credentials`, `cadre.settings`) and mediating all native plugin services & hooks.
     service_bus: cadre_plugin_host::ServiceBus,
+    /// Owned anchor for the weak reference held by the `SessionManager::on_event` bridge;
+    /// dropping `PluginsShared` automatically silences the bridge without an `Arc` cycle.
+    _session_events_bus: Arc<cadre_plugin_host::ServiceBus>,
     /// Dynamic tool registry exposed as `cadre.tools` on [`Self::service_bus`].
     kernel_tools: Arc<cadre_plugin_host::KernelToolsService>,
     /// Kernel `cadre.sessions` bridge, held so native plugin disposal immediately releases leases.
@@ -1135,6 +1172,9 @@ pub struct PluginsShared {
     authorizer_cell: Arc<std::sync::OnceLock<crate::asset_studio::StudioAuthorizer>>,
     registry_cell: Arc<std::sync::OnceLock<Arc<cadre_daemon::AdapterRegistry>>>,
     advertised_models_cell: Arc<std::sync::OnceLock<crate::models::AdvertisedModels>>,
+    /// Callback invoked on every roster mutation so `AgentTools` pushes live
+    /// `notifications/tools/list_changed` SSE updates to connected MCP sessions.
+    on_tools_changed: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PluginsShared {
@@ -1194,6 +1234,7 @@ impl PluginsShared {
         let kernel_sessions = Arc::new(kernel_bridge::KernelSessionsService::new(
             manager.clone(),
             Arc::clone(&config_dir_cell),
+            Arc::clone(&machine_id_cell),
         ));
         service_bus.register_kernel_service(
             "cadre.sessions",
@@ -1238,6 +1279,99 @@ impl PluginsShared {
                 Arc::clone(&advertised_models_cell),
             )),
         );
+        // Relay plugin-emitted `client.event` pushes onto `SessionManager::broadcast` as
+        // `DaemonEvent::PluginEvent` (#120), stamping the kernel-authenticated plugin & machine id.
+        {
+            let broadcast_manager = manager.clone();
+            let broadcast_machine = Arc::clone(&machine_id_cell);
+            service_bus.subscribe_kernel_event(
+                "client.event",
+                Arc::new(move |_bus_topic, source_plugin, envelope| {
+                    if source_plugin.is_empty() || source_plugin == "cadre.kernel" {
+                        return;
+                    }
+                    let Some(topic) = envelope
+                        .get("topic")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|t| is_valid_plugin_topic(t))
+                    else {
+                        return;
+                    };
+                    let mut context: cadre_protocol::generated::PluginContextRef = envelope
+                        .get("context")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or(cadre_protocol::generated::PluginContextRef {
+                            machine_id: String::new(),
+                            session_id: None,
+                            workspace_path: None,
+                        });
+                    // Stamp this daemon's authenticated machine id so a plugin cannot spoof another.
+                    if let Some(mid) = broadcast_machine.get() {
+                        context.machine_id = mid.clone();
+                    } else if context.machine_id.is_empty() {
+                        context.machine_id = "local".into();
+                    }
+                    let payload = envelope.get("payload").cloned();
+                    // Deliver `plugin.event` only to local loopback subscribers so arbitrary
+                    // plugin push payloads cannot leak across relay uplinks to remote viewers.
+                    broadcast_manager.broadcast_local(DaemonEvent::PluginEvent(
+                        cadre_protocol::generated::PluginEvent {
+                            r#type: cadre_protocol::generated::PluginEvent::TYPE.to_owned(),
+                            context,
+                            plugin_id: source_plugin.to_owned(),
+                            topic: topic.to_owned(),
+                            payload,
+                        },
+                    ));
+                }),
+            );
+        }
+        // Forward compact session lifecycle & state transitions onto `ServiceBus` so extracted
+        // native orchestrator plugins (`project-coordinator`, `game-build`) can track managed
+        // worker activity without reading transcript payloads.
+        let session_events_bus = Arc::new(service_bus.clone());
+        {
+            let weak_bus = Arc::downgrade(&session_events_bus);
+            let _unsubscribe = manager.on_event(move |event| {
+                let Some(bus) = weak_bus.upgrade() else {
+                    return;
+                };
+                match event {
+                    DaemonEvent::SessionLifecycle(ev) => {
+                        let payload = serde_json::json!({
+                            "sessionId": ev.session_id,
+                            "change": ev.change,
+                        });
+                        bus.publish_event("session.lifecycle", "cadre.kernel", &payload);
+                    }
+                    DaemonEvent::SessionEvent(ev) => match ev.event.kind {
+                        cadre_protocol::generated::EventKind::StateUpdate => {
+                            let state = ev
+                                .event
+                                .data
+                                .as_ref()
+                                .and_then(|d| d.get("state"))
+                                .and_then(serde_json::Value::as_str);
+                            let payload = serde_json::json!({
+                                "sessionId": ev.session_id,
+                                "kind": "state_update",
+                                "state": state,
+                            });
+                            bus.publish_event("session.state", "cadre.kernel", &payload);
+                        }
+                        cadre_protocol::generated::EventKind::Error => {
+                            let payload = serde_json::json!({
+                                "sessionId": ev.session_id,
+                                "kind": "error",
+                            });
+                            bus.publish_event("session.state", "cadre.kernel", &payload);
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            });
+        }
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -1251,6 +1385,7 @@ impl PluginsShared {
             manager,
             provider_gate: std::sync::OnceLock::new(),
             service_bus,
+            _session_events_bus: session_events_bus,
             kernel_tools,
             kernel_sessions,
             history_cell,
@@ -1261,7 +1396,13 @@ impl PluginsShared {
             authorizer_cell,
             registry_cell,
             advertised_models_cell,
+            on_tools_changed: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Register a callback invoked whenever the plugin roster changes (enable/disable/install/uninstall).
+    pub fn set_on_tools_changed(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.on_tools_changed.set(cb);
     }
 
     /// Drive `gate` from this machine's plugins, starting now. See [`crate::provider_gate`].
@@ -1670,6 +1811,12 @@ impl PluginsShared {
         self
     }
 
+    /// The daemon's own authenticated machine id, once known.
+    #[must_use]
+    pub fn machine_id(&self) -> Option<String> {
+        self.machine_id_cell.get().cloned()
+    }
+
     /// The shared microkernel [`cadre_plugin_host::ServiceBus`].
     #[must_use]
     pub fn service_bus(&self) -> &cadre_plugin_host::ServiceBus {
@@ -1998,6 +2145,9 @@ impl PluginsShared {
     /// broadcasts of the same change are two shapes of it, and the one a client did not expect is the
     /// one it drops.
     fn broadcast_roster(&self, event: &DaemonEvent) {
+        if let Some(cb) = self.on_tools_changed.get() {
+            cb();
+        }
         if let DaemonEvent::MachinePluginsResult(mut copy) = event.clone() {
             copy.request_id = None;
             self.manager
@@ -2564,6 +2714,61 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
                     crate::fs::RelayFsContext::of(caller).as_ref(),
                     call,
                     &self.shared.unrouted_refusal(&call.plugin_id),
+                );
+                return;
+            }
+            if let ClientCommand::PluginMessage(msg) = &command {
+                let synthetic = PluginCall {
+                    r#type: PluginCall::TYPE.to_owned(),
+                    context: msg.context.clone(),
+                    plugin_id: msg.plugin_id.clone(),
+                    contribution_id: msg.contribution_id.clone(),
+                    instance_id: msg.instance_id.clone(),
+                    method: format!("message:{}", msg.topic),
+                    params: msg.payload.clone(),
+                    request_id: msg.request_id.clone(),
+                };
+                if msg.context.machine_id != self.machine_id {
+                    crate::asset_studio::router::reply_unroutable(
+                        crate::fs::RelayFsContext::of(caller).as_ref(),
+                        &synthetic,
+                        &format!(
+                            "This message is for machine {}, and this is {}.",
+                            msg.context.machine_id, self.machine_id
+                        ),
+                    );
+                    return;
+                }
+                if let Some(service) = self.shared.service(&msg.plugin_id) {
+                    let ctx = crate::fs::RelayFsContext::of(caller);
+                    let generation = service.generation();
+                    if !self.shared.plugin_enabled(&msg.plugin_id) {
+                        service.refuse(
+                            ctx.as_ref(),
+                            &synthetic,
+                            &format!(
+                                "{} is turned off on this machine.",
+                                self.shared.plugin_name(&msg.plugin_id)
+                            ),
+                        );
+                        return;
+                    }
+                    if let Some(message) = self
+                        .shared
+                        .blocked_refusal(&msg.plugin_id)
+                        .or_else(|| self.shared.scope_refusal(&synthetic))
+                    {
+                        service.refuse(ctx.as_ref(), &synthetic, &message);
+                        return;
+                    }
+                    let msg = msg.clone();
+                    tokio::spawn(service.handle_message(msg, ctx, generation));
+                    return;
+                }
+                crate::asset_studio::router::reply_unroutable(
+                    crate::fs::RelayFsContext::of(caller).as_ref(),
+                    &synthetic,
+                    &self.shared.unrouted_refusal(&msg.plugin_id),
                 );
                 return;
             }

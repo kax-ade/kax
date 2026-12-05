@@ -1,4 +1,4 @@
-import type { DaemonEventMsg, PluginCallMsg, PluginErrorMsg, PluginResultMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, PluginCallMsg, PluginErrorMsg, PluginEventMsg, PluginMessageMsg, PluginResultMsg } from "@cadre/protocol";
 import type { Engine } from "../engine/engine.js";
 import { randomPluginToken } from "../workbench/pluginBridge.js";
 
@@ -103,6 +103,7 @@ function matchesIdentity(identity: PluginIdentity, answer: PluginResultMsg | Plu
 export class PluginClient {
   readonly #engine: Engine;
   readonly #pending = new Map<string, Pending>();
+  readonly #eventListeners = new Set<(event: PluginEventMsg) => void>();
   readonly #unsubscribeEvent: () => void;
   readonly #unsubscribeStatus: (() => void) | undefined;
   #disposed = false;
@@ -219,15 +220,72 @@ export class PluginClient {
    * Idempotent, and terminal: a `call` after this rejects rather than joining a map nothing is
    * listening for answers on any more.
    */
+  /**
+   * Send a plugin-owned `plugin.message` custom frame (#120). Returns `true` if the transport
+   * accepted the frame.
+   */
+  sendMessage(identity: PluginIdentity, topic: string, payload?: unknown): boolean {
+    if (this.#disposed) return false;
+    const command: PluginMessageMsg = {
+      type: "plugin.message",
+      context: {
+        machineId: identity.machineId,
+        ...(identity.sessionId !== undefined ? { sessionId: identity.sessionId } : {}),
+        ...(identity.workspacePath !== undefined ? { workspacePath: identity.workspacePath } : {}),
+      },
+      pluginId: identity.pluginId,
+      contributionId: identity.contributionId,
+      ...(identity.instanceId !== undefined ? { instanceId: identity.instanceId } : {}),
+      topic,
+      ...(payload !== undefined ? { payload } : {}),
+    };
+    return this.#engine.send(command);
+  }
+
+  /**
+   * Subscribe to plugin-owned `plugin.event` live broadcasts pushed by daemon plugin workers (#120).
+   * Pass `filter` to restrict delivery to a specific plugin, machine, session, or topic.
+   */
+  onPluginEvent(
+    listener: (event: PluginEventMsg) => void,
+    filter?: { pluginId?: string; machineId?: string; sessionId?: string; topic?: string },
+  ): () => void {
+    if (this.#disposed) return () => {};
+    const wrapped = filter === undefined
+      ? listener
+      : (event: PluginEventMsg) => {
+          if (filter.pluginId !== undefined && event.pluginId !== filter.pluginId) return;
+          if (filter.machineId !== undefined && event.context.machineId !== filter.machineId) return;
+          if (filter.sessionId !== undefined && event.context.sessionId !== filter.sessionId) return;
+          if (filter.topic !== undefined && event.topic !== filter.topic) return;
+          listener(event);
+        };
+    this.#eventListeners.add(wrapped);
+    return () => {
+      this.#eventListeners.delete(wrapped);
+    };
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#eventListeners.clear();
     this.#unsubscribeEvent();
     this.#unsubscribeStatus?.();
     this.#failAll(PLUGIN_CALL_DISPOSED_MESSAGE);
   }
 
   #route(event: DaemonEventMsg): void {
+    if (event.type === "plugin.event") {
+      for (const listener of [...this.#eventListeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Isolate subscriber errors so one faulty listener cannot break other subscribers.
+        }
+      }
+      return;
+    }
     // The binary seam: `plugin.chunk` and bulk frames are answers this map cannot settle. See the
     // class doc - they get their own correlation, keyed by their own id.
     if (event.type !== "plugin.result" && event.type !== "plugin.error") return;

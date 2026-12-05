@@ -1021,6 +1021,11 @@ impl SessionManager {
         self.inner.with_state(|state| state.emit(event));
     }
 
+    /// Publish an event only to local loopback subscribers, excluding relay uplinks.
+    pub fn broadcast_local(&self, event: DaemonEvent) {
+        self.inner.with_state(|state| state.emit_local(event));
+    }
+
     /// # Divergence: this is `async` where the TypeScript is synchronous.
     ///
     /// `SessionManager.handle` in TypeScript dispatches a mix of synchronous handlers and

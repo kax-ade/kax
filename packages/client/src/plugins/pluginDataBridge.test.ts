@@ -703,4 +703,33 @@ describe("sessions.plan: the plan as the host holds it", () => {
   it("refuses a session outside the caller's scope", async () => {
     await expect(call(PLUGIN_DATA_METHODS.sessionsPlan, { sessionId: "s-other" }, deps())).rejects.toThrow(/sessionId/);
   });
+
+  it("enforces declared manifest permissions for plugin.data.* (#120)", async () => {
+    const readVcsSummary = vi.fn(async () => ({ type: "vcs.summary.result", sessionId: SESSION }));
+    const deniedGit = deps({
+      readVcsSummary,
+      getPluginPermissions: () => ["panel", "data:sessions"],
+    });
+    await expect(call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, deniedGit)).rejects.toThrow(/data:git/);
+    expect(readVcsSummary).not.toHaveBeenCalled();
+
+    const allowedGit = deps({
+      readVcsSummary,
+      getPluginPermissions: () => ["panel", "data:git"],
+    });
+    await expect(call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, allowedGit)).resolves.toBeDefined();
+    expect(readVcsSummary).toHaveBeenCalledTimes(1);
+
+    const deniedSessions = deps({
+      getPluginPermissions: () => ["panel", "data:git"],
+    });
+    await expect(call(PLUGIN_DATA_METHODS.sessionsList, {}, deniedSessions)).rejects.toThrow(/data:sessions/);
+
+    // Fail closed when the manifest is unknown/uninstalled on the target machine.
+    const unknownManifest = deps({
+      getPluginPermissions: () => undefined,
+    });
+    await expect(call(PLUGIN_DATA_METHODS.sessionsList, {}, unknownManifest)).rejects.toThrow(/data:sessions/);
+    await expect(call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, unknownManifest)).rejects.toThrow(/data:git/);
+  });
 });

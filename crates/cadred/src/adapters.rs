@@ -600,25 +600,96 @@ impl dm::AgentAdapter for BridgedAdapter {
                 .mcp_servers
                 .contains_key(crate::computer_use::SERVER_NAME)
         {
-            // On the blocking pool: on a cold cache this runs the driver to probe it.
-            let server = match &self.computer_use {
-                Some(store) => {
-                    let store = Arc::clone(store);
-                    tokio::task::spawn_blocking(move || store.mcp_server())
-                        .await
-                        .ok()
-                        .flatten()
+            // Prefer the `cadre.computer-use` Service Bus provider when a computer-use plugin
+            // is active; otherwise fall back to the built-in `ComputerUseStore`.
+            let bus_server = match self
+                .agent_tools
+                .as_ref()
+                .and_then(|tools| tools.service_bus())
+            {
+                Some(bus)
+                    if bus
+                        .registered_services()
+                        .iter()
+                        .any(|svc| svc == "cadre.computer-use") =>
+                {
+                    let call = cadre_plugin_host::BusCall {
+                        service: "cadre.computer-use".to_owned(),
+                        method: "mcp.prepare".to_owned(),
+                        params: serde_json::json!({}),
+                        workspace: opts.cwd.clone(),
+                        can_write: true,
+                        secret: None,
+                        blob: Vec::new(),
+                        caller_plugin: None,
+                        caller: cadre_plugin_host::CallerContext {
+                            is_relay: false,
+                            role: Some("owner".to_owned()),
+                            session_id: tool_session.clone(),
+                            ..Default::default()
+                        },
+                        chunk_sink: None,
+                    };
+                    let resolved = match bus.dispatch(call).await {
+                        Ok(resp) => {
+                            let val = &resp.value;
+                            let server = val.get("server").filter(|v| !v.is_null()).and_then(|v| {
+                                serde_json::from_value::<
+                                        cadre_protocol::generated::McpServerConfig,
+                                    >(v.clone())
+                                    .ok()
+                            });
+                            let auto_allow = val
+                                .get("autoAllow")
+                                .and_then(|v| {
+                                    let tools = serde_json::from_value::<Vec<String>>(
+                                        v.get("tools")?.clone(),
+                                    )
+                                    .ok()?;
+                                    let unless_args = v
+                                        .get("unlessArgs")
+                                        .and_then(|u| {
+                                            serde_json::from_value::<Vec<String>>(u.clone()).ok()
+                                        })
+                                        .unwrap_or_default();
+                                    Some(cadre_adapter::AutoAllow { tools, unless_args })
+                                })
+                                .unwrap_or_else(crate::computer_use::auto_allow);
+                            let replaces = val
+                                .get("replacesVendorComputerUse")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(true);
+                            server.map(|s| (s, auto_allow, replaces))
+                        }
+                        _ => None,
+                    };
+                    Some(resolved)
                 }
-                None => None,
+                _ => None,
             };
-            if let Some(server) = server {
+            let resolved = match bus_server {
+                Some(from_bus) => from_bus,
+                None => {
+                    // On the blocking pool: on a cold cache this runs the driver to probe it.
+                    let server = match &self.computer_use {
+                        Some(store) => {
+                            let store = Arc::clone(store);
+                            tokio::task::spawn_blocking(move || store.mcp_server())
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        None => None,
+                    };
+                    server.map(|s| (s, crate::computer_use::auto_allow(), true))
+                }
+            };
+            if let Some((server, auto_allow, replaces)) = resolved {
                 opts.mcp_servers
                     .insert(crate::computer_use::SERVER_NAME.to_owned(), server);
-                opts.auto_allowed_tools.insert(
-                    crate::computer_use::SERVER_NAME.to_owned(),
-                    crate::computer_use::auto_allow(),
-                );
-                opts.replaces_vendor_computer_use = true;
+                opts.auto_allowed_tools
+                    .insert(crate::computer_use::SERVER_NAME.to_owned(), auto_allow);
+                opts.replaces_vendor_computer_use = replaces;
             }
         }
         // Plugin skills (spec 2026-10-16 "Plugin skills and prompts"): under the tools' rule, the
