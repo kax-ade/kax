@@ -29,7 +29,7 @@ path = "src/bin/cadre-provider-gemini.rs"
 #
 # Apache-2.0 is a *dependency*, not a port: nothing here is copied from it, so §4's provenance
 # procedure does not apply. The licence obligation is the ordinary one for a linked dependency.
-agent-client-protocol = "2"
+agent-client-protocol = "5"
 # `Vendor`, `EventKind`, and `binding::vendor_wire_name`. Restating any of them would fork the
 # artifact.
 cadre-protocol = { path = "../cadre-protocol" }
