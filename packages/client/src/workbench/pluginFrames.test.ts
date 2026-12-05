@@ -151,6 +151,8 @@ describe("the bundled packages and the data family (#1113)", () => {
       // The farm has no frame and no Node service: a daemon router forwards its calls to another
       // machine's Unreal Build, and nothing it does reads through the data family.
       "cadre.unreal-farm",
+      // Native agent-provider plugins ship out-of-process Rust provider binaries and no UI frames.
+      "cadre.claude", "cadre.codex", "cadre.gemini",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {
