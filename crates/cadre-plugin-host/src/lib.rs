@@ -23,6 +23,7 @@ pub use bus::{
     BusCall, BusChunk, BusError, BusResponse, ChunkSink, HookHandler, ServiceBus, ServiceHandler,
     ServiceMethodPolicy,
 };
+pub use cadre_plugin_ipc::v2::CallerContext;
 pub use graph::{
     GraphEvaluation, PluginNodeSpec, PluginNodeStatus, ProviderLookup, ServiceGraph,
     ServiceInjection, ServiceProvision,

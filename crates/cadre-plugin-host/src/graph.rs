@@ -70,6 +70,11 @@ impl ServiceGraph {
             "cadre.http",
             "cadre.shell",
             "cadre.session",
+            "cadre.sessions",
+            "cadre.history",
+            "cadre.peer",
+            "cadre.credentials",
+            "cadre.settings",
             "cadre.tools",
         ] {
             graph.register_kernel_service(name, v1.clone());

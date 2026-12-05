@@ -70,6 +70,9 @@ pub struct DaemonOptions {
     /// Where [`start_daemon`] records which step it is in, for `cadre up` to report a slow boot
     /// from outside the runtime (#1546). See [`crate::boot`].
     pub boot: Option<crate::boot::BootProgress>,
+    /// Optional declarative plugin profile (`minimal`, `dev`, `game-studio`, `gear-zero`, or path
+    /// to a `cadre.profile.toml`), overlaid with `<state_dir>/profile.patch.toml` when present.
+    pub profile: Option<String>,
 }
 
 /// [`cadre_transport::OriginPolicy::from_env`], re-exported so `cadre up` can read the allowlist
@@ -109,6 +112,7 @@ impl Default for DaemonOptions {
             log: None,
             started_by: DaemonInfoResultStartedBy::Foreground,
             boot: None,
+            profile: None,
         }
     }
 }
@@ -242,6 +246,8 @@ pub enum StartError {
         #[source]
         source: std::io::Error,
     },
+    #[error("invalid plugin profile: {0}")]
+    Profile(String),
 }
 
 /// Compose and start.
@@ -630,6 +636,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_node_runtime(Arc::clone(&node_runtime))
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
+    plugins_shared.set_machine_id(stamped_machine_id.clone());
+    plugins_shared.set_providers(Arc::clone(&providers));
+    plugins_shared
+        .apply_profile(options.profile.as_deref())
+        .map_err(StartError::Profile)?;
     agent_tools.set_plugins(&plugins_shared);
     plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
@@ -691,15 +702,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // lives in `accounts/`, which `--state-dir` deliberately does not move. Its own machine id is
     // passed so a call naming this machine is answered with "use the local tools" instead of being
     // sent over the relay to arrive back here.
+    let peer_caller = Arc::new(crate::peer::PeerCaller::new(
+        config_dir.clone(),
+        Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
+    ));
+    plugins_shared.set_peer(Arc::clone(&peer_caller) as Arc<dyn crate::peer::PeerCalls>);
     let unreal_farm = crate::unreal_farm::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
             crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
         ),
-        Arc::new(crate::peer::PeerCaller::new(
-            config_dir.clone(),
-            Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
-        )),
+        peer_caller,
         stamped_machine_id.clone(),
     );
     // Every daemon-runtime service's router, attached under its id. One router per plugin, attached
@@ -1015,6 +1028,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&projects),
     )));
     let _ = forge_history.set(Arc::clone(&history));
+    plugins_shared.set_history(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
     // and by every relay binding, so its in-flight cap and its cancel table see every enhancement

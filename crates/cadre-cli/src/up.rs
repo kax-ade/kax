@@ -125,6 +125,11 @@ pub async fn run_up(args: &UpArgs) -> u8 {
         }))),
         started_by: resolve_started_by(),
         boot: Some(boot.clone()),
+        profile: args.profile.clone().or_else(|| {
+            std::env::var("CADRE_PROFILE")
+                .ok()
+                .filter(|v| !v.is_empty())
+        }),
     };
 
     // A boot that stalls before the port opens says which step it is in (#1546). From an OS thread,

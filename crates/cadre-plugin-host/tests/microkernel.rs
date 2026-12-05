@@ -125,6 +125,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: b"raw-bytes".to_vec(),
             secret: Some("should-be-stripped".into()),
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: Some(Arc::new(move |chunk| {
                 chunks_sink.lock().unwrap().push(chunk);
             })),
@@ -147,6 +148,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -162,6 +164,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await
@@ -179,6 +182,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await
@@ -195,6 +199,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -212,6 +217,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: b"nope".to_vec(),
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -229,6 +235,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: b"allowed".to_vec(),
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await
@@ -250,6 +257,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -284,6 +292,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await
@@ -312,6 +321,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await
@@ -328,6 +338,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -345,6 +356,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
@@ -366,6 +378,7 @@ async fn full_microkernel_loop_blobs_chunks_fs_kv_peer_inject_hooks_and_lifo_dis
             blob: vec![],
             secret: None,
             caller_plugin: None,
+            caller: Default::default(),
             chunk_sink: None,
         })
         .await;
