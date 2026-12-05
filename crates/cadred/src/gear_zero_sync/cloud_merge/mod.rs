@@ -64,7 +64,10 @@ fn record_path(op: &Path) -> PathBuf {
 fn persist(op: &Path, record: &Record) -> Result<()> {
     let file = record_path(op);
     save(&file, record)?;
-    std::fs::File::open(file)
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)
         .and_then(|file| file.sync_all())
         .map_err(project::io)?;
     #[cfg(unix)]
