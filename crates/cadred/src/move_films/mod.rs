@@ -687,22 +687,38 @@ fn correction(job: &Job, p: &Value) -> Result<Value> {
     let receipt_path = dir.join(format!("{basename}.json"));
     let timing = job.status.lock().unwrap()["times"].clone();
     let receipt = json!({"gameId":job.source.info["gameId"],"thing":job.source.info["thing"],"start":job.start,"snapshot":job.source.info["token"],"film":job.id,"fps":10,"settleMs":1200,"frames":frames,"selectedFrame":selected,"seconds":timing[selected as usize],"captureTimes":timing,"mark":mark,"unsavedPreviewValues":job.changes,"web":job.source.web,"sha256":hash(&bytes),"note":note});
+    let receipt_bytes = serde_json::to_vec_pretty(&receipt).map_err(io)?;
+    let receipt_text = serde_json::to_string_pretty(&receipt).map_err(io)?;
     use std::io::Write;
-    std::fs::OpenOptions::new()
+    let mut image_file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&image)
-        .map_err(io)?
-        .write_all(&bytes)
         .map_err(io)?;
-    std::fs::OpenOptions::new()
+    if let Err(err) = image_file.write_all(&bytes) {
+        drop(image_file);
+        let _ = std::fs::remove_file(&image);
+        return Err(io(err));
+    }
+    drop(image_file);
+    let mut receipt_file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&receipt_path)
-        .map_err(io)?
-        .write_all(&serde_json::to_vec_pretty(&receipt).map_err(io)?)
-        .map_err(io)?;
+    {
+        Ok(file) => file,
+        Err(err) => {
+            let _ = std::fs::remove_file(&image);
+            return Err(io(err));
+        }
+    };
+    if let Err(err) = receipt_file.write_all(&receipt_bytes) {
+        drop(receipt_file);
+        let _ = std::fs::remove_file(&receipt_path);
+        let _ = std::fs::remove_file(&image);
+        return Err(io(err));
+    }
     Ok(
-        json!({"gameId":job.source.info["gameId"],"text":format!("Review this named move in the existing local Web build. This is a user correction request; preserve unrelated game files. Frames are ordered left-to-right, then top-to-bottom; the red mark belongs to the selected frame. Read the image and receipt below.\n{}\n{}\n{}",image.display(),receipt_path.display(),serde_json::to_string_pretty(&receipt).map_err(io)?)}),
+        json!({"gameId":job.source.info["gameId"],"text":format!("Review this named move in the existing local Web build. This is a user correction request; preserve unrelated game files. Frames are ordered left-to-right, then top-to-bottom; the red mark belongs to the selected frame. Read the image and receipt below.\n{}\n{}\n{}",image.display(),receipt_path.display(),receipt_text)}),
     )
 }

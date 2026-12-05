@@ -4,12 +4,13 @@ import {spawn} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import type {Page} from '@playwright/test';
 // @ts-expect-error Procedural CC0 test fixture, never shipped as runtime code.
 import {writeRobot} from '../../../plugins/game-design/rig-test-fixture.mjs';
 const service=new URL('../../../plugins/game-design/dist/service/service.mjs',import.meta.url);
 async function rpc(root:string,method:string,params:unknown,canWrite=true):Promise<unknown>{
- const child=spawn(process.execPath,[service.pathname],{stdio:['pipe','pipe','pipe']});let output=Buffer.alloc(0),stderr='';const timer=setTimeout(()=>child.kill(),5000);
+ const child=spawn(process.execPath,[fileURLToPath(service)],{stdio:['pipe','pipe','pipe']});let output=Buffer.alloc(0),stderr='';const timer=setTimeout(()=>child.kill(),5000);
  try{return await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',()=>reject(new Error(`Rig service exited before replying: ${stderr}`)));child.stderr.on('data',c=>{stderr+=c;});child.stdout.on('data',c=>{output=Buffer.concat([output,c]);if(output.length>65544){reject(new Error('Oversized rig IPC reply'));return;}if(output.length<8||output.length<8+output.readUInt32BE(0)+output.readUInt32BE(4))return;const reply=JSON.parse(output.subarray(8,8+output.readUInt32BE(0)).toString());resolve(reply.ok?{ok:true,value:reply.ok.value}:{ok:false,error:reply.err});});const body=Buffer.from(JSON.stringify({id:'rig-browser',op:method,workspace:root,can_write:canWrite&&method==='rig.save',body:{params}})),header=Buffer.alloc(8);header.writeUInt32BE(body.length);child.stdin.write(Buffer.concat([header,body]));});}finally{clearTimeout(timer);child.kill();}
 }
 async function fixture(page:Page,canWrite=true){const root=mkdtempSync(join(tmpdir(),'cadre-rig-browser-'));writeRobot(root);const calls:{method:string;params:Record<string,unknown>}[]=[],errors:string[]=[];await page.route('**/__rig-fixture-rpc',async route=>{try{const p=route.request().postDataJSON();calls.push(p);await route.fulfill({json:await rpc(root,p.method,p.params,canWrite)});}catch(e){errors.push(String(e));await route.fulfill({status:500,body:String(e)});}});return {root,calls,errors,dispose:()=>rmSync(root,{recursive:true,force:true})};}

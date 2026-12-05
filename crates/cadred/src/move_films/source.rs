@@ -86,6 +86,27 @@ pub(super) fn contained(root: &Path, path: &str) -> Result<PathBuf> {
     }
     Ok(next)
 }
+fn read_regular_no_follow(path: &Path, limit: u64, limit_err: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).map_err(io)?;
+    let meta = file.metadata().map_err(io)?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(error(limit_err));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(error(limit_err));
+    }
+    Ok(bytes)
+}
 fn json(root: &Path, path: &str, optional: bool) -> Result<(Value, Option<String>)> {
     // Missing optional files are distinct from unreadable/linked files.
     let path = match contained(root, path) {
@@ -99,11 +120,11 @@ fn json(root: &Path, path: &str, optional: bool) -> Result<(Value, Option<String
         }
         Err(e) => return Err(e),
     };
-    let meta = std::fs::symlink_metadata(&path).map_err(io)?;
-    if !meta.is_file() || meta.len() > 256 * 1024 {
-        return Err(error("Game metadata exceeds its regular-file limit."));
-    }
-    let bytes = std::fs::read(path).map_err(io)?;
+    let bytes = read_regular_no_follow(
+        &path,
+        256 * 1024,
+        "Game metadata exceeds its regular-file limit.",
+    )?;
     let data = serde_json::from_slice(&bytes).map_err(io)?;
     Ok((data, Some(hash(&bytes))))
 }
@@ -295,7 +316,11 @@ fn walk(
             files.push(File {
                 path,
                 hash: if hashes {
-                    hash(&std::fs::read(entry.path()).map_err(io)?)
+                    hash(&read_regular_no_follow(
+                        &entry.path(),
+                        64 * 1024 * 1024,
+                        "Film snapshot exceeds 4096 files / 64 MiB per file / 128 MiB total.",
+                    )?)
                 } else {
                     String::new()
                 },
@@ -435,7 +460,11 @@ impl Source {
                 file.path.strip_prefix(&format!("{}/", self.web))
             };
             let Some(relative) = relative else { continue };
-            let bytes = std::fs::read(contained(&self.root, &file.path)?).map_err(io)?;
+            let bytes = read_regular_no_follow(
+                &contained(&self.root, &file.path)?,
+                64 * 1024 * 1024,
+                "Film snapshot exceeds 4096 files / 64 MiB per file / 128 MiB total.",
+            )?;
             if hash(&bytes) != file.hash {
                 return Err(error("Game files changed while freezing the Web build."));
             }
