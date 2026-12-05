@@ -513,15 +513,12 @@ older desktop app connected to a newer machine lists the three under plugins mad
 Installing third-party code is the largest thing on this page, so the limits that remain are worth
 reading in full rather than skimming:
 
-- **Permissions are declared, and only one of them is enforced.** A manifest lists what it wants, and
-  for most of that list CADRE does not check it when the plugin calls something. The exception is
-  the `data:*` family, and it is narrow: **a plugin that declares *no* `data:*` permission at all is
-  refused every `plugin.data.*` method**, so the plugin showing no data chip on its Store row cannot
-  reach the session-and-git read API. What is still not enforced is *which* of them it declared: a
-  manifest listing only `data:git` can also call `plugin.data.sessions.*`. So the list is a disclosure
-  that is now true about the one thing it most looked like a promise about — a plugin that reads
-  through that API says so — and still not a per-method gate. `downloads` is the other value this
-  build acts on mechanically, by changing the frame's sandbox.
+- **Permissions are declared, and `data:*` and `downloads` are enforced.** A manifest lists what it
+  wants, and CADRE enforces `data:sessions` and `data:git` per method on the `plugin.data.*` read
+  API (`machine`, `sessions.*`, and `presence` require `data:sessions`; `vcs.*` require `data:git`),
+  in addition to refusing the whole family to any plugin that declares no `data:*` permission.
+  `downloads` is enforced mechanically by changing the frame's sandbox. Other declared permissions
+  (such as `network` or `storage`) remain disclosures rather than runtime sandboxes.
 
   **The gate is on `plugin.data.*`, and a plugin can carry its own bridge.** A bundled plugin whose
   frame calls host methods this build compiled for it — the Desktop Pet reading the active chat to
@@ -591,17 +588,16 @@ reading in full rather than skimming:
 - **What *is* enforced is a plugin's scope, and it is narrower than your own access.** A contribution
   declares the level it may stand at — machine, project or session — and that is checked on every
   open, so a session-bound section cannot read another session. That is a real bound, and it is the
-  one that keeps a session-bound section off another session's data. It is not the same thing as
-  the declared permissions above, which are enforced only as far as "did this plugin declare a
-  `data:*` at all".
+  one that keeps a session-bound section off another session's data. Together with per-method
+  `data:sessions` / `data:git` enforcement above, a plugin can read only the data slice it declared
+  within its authorized scope.
 - **A plugin runs with your permissions.** It acts over your signed-in connection, as you. There is
   no separate plugin identity and no per-plugin account.
-- **A third-party plugin can read session and git data through the data API.** That is the family of
-  reads the API was built for, and the panel kinds exist to display it. **A plugin declaring at least
-  one `data:*` permission is answered by every method in the family**, so a plugin that declared only
-  `data:git` still reads session transcripts — the declaration says a plugin may read data, not which
-  data. What the family does check is that the plugin declared something: a manifest with no `data:*`
-  is refused every member of it. The API cannot *send* data anywhere — there is no webhook method, no
+- **A third-party plugin can read session and git data through the data API when declared.** That is
+  the family of reads the API was built for, and the panel kinds exist to display it. Each method
+  checks its specific permission (`data:sessions` for `machine`/`sessions.*`/`presence`, `data:git`
+  for `vcs.*`), and a manifest with no `data:*` is refused every member of the family. The API
+  cannot *send* data anywhere — there is no webhook method, no
   upload, no GitHub write — but that is a statement about the API rather than a sandbox. A frame's own
   network reach is **unresolved**, and a plugin that runs a background service has the machine itself.
 - **The gesture rule covers what a plugin asks the host to do, and not a background service.** When

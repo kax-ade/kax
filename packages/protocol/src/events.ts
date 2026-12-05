@@ -24,7 +24,7 @@ import { SessionRoundsResult } from "./round-history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
 import { SessionRewindResult } from "./rewind.js";
 import { SessionTaskOutputResult } from "./task-output.js";
-import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
+import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginEvent, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
 import { MachineComputerUseResult } from "./computer-use.js";
 import { MachineEnvironmentFixResult, MachineEnvironmentResult } from "./environment.js";
@@ -2627,6 +2627,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachinePluginsConfigResult,
   PluginResult,
   PluginError,
+  PluginEvent,
   MachineNodeResult,
   // Additive, and safe to drop: an older client never asks for computer use.
   MachineComputerUseResult,

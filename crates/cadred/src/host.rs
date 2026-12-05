@@ -1548,6 +1548,68 @@ impl SessionHost for DaemonHost {
             );
             return;
         }
+        if let ClientCommand::PluginMessage(msg) = &command {
+            let synthetic = cadre_protocol::generated::PluginCall {
+                r#type: cadre_protocol::generated::PluginCall::TYPE.to_owned(),
+                context: msg.context.clone(),
+                plugin_id: msg.plugin_id.clone(),
+                contribution_id: msg.contribution_id.clone(),
+                instance_id: msg.instance_id.clone(),
+                method: format!("message:{}", msg.topic),
+                params: msg.payload.clone(),
+                request_id: msg.request_id.clone(),
+            };
+            if let Some(service) = self.service_for(&msg.plugin_id) {
+                let service_ctx = FsContext::of(ctx);
+                let generation = service.generation();
+                if !self.plugin_enabled(&msg.plugin_id) {
+                    let name = self.plugins.as_ref().map_or_else(
+                        || msg.plugin_id.clone(),
+                        |shared| shared.plugin_name(&msg.plugin_id),
+                    );
+                    service.refuse(
+                        service_ctx.as_ref(),
+                        &synthetic,
+                        &format!("{name} is turned off on this machine."),
+                    );
+                    return;
+                }
+                if let Some(local_machine) =
+                    self.plugins.as_ref().and_then(|shared| shared.machine_id())
+                {
+                    if msg.context.machine_id != local_machine && msg.context.machine_id != "local"
+                    {
+                        service.refuse(
+                            service_ctx.as_ref(),
+                            &synthetic,
+                            "plugin.message targets another machine.",
+                        );
+                        return;
+                    }
+                }
+                if let Some(message) = self.plugins.as_ref().and_then(|shared| {
+                    shared
+                        .blocked_refusal(&msg.plugin_id)
+                        .or_else(|| shared.scope_refusal(&synthetic))
+                }) {
+                    service.refuse(service_ctx.as_ref(), &synthetic, &message);
+                    return;
+                }
+                let msg = msg.clone();
+                tokio::spawn(service.handle_message(msg, service_ctx, generation));
+                return;
+            }
+            let message = self.plugins.as_ref().map_or_else(
+                || crate::plugins::unrouted_refusal(None, &msg.plugin_id),
+                |shared| shared.unrouted_refusal(&msg.plugin_id),
+            );
+            crate::asset_studio::router::reply_unroutable(
+                FsContext::of(ctx).as_ref(),
+                &synthetic,
+                &message,
+            );
+            return;
+        }
         // `fs.openNative` (#1378): under the same grants as `fs.*`, and only for a socket **this
         // transport measured** as local. Spawned like the filesystem branch below, because it
         // canonicalises and stats before it launches anything. See `crate::native_open`.

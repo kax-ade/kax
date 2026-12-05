@@ -1036,6 +1036,12 @@ impl State {
         self.out.push(Outgoing::Broadcast(event, false));
     }
 
+    /// Broadcast an event only to local loopback subscribers (`include_relay == true`),
+    /// never forwarding it over relay uplinks to remote/shared viewers.
+    pub fn emit_local(&mut self, event: DaemonEvent) {
+        self.out.push(Outgoing::Broadcast(event, true));
+    }
+
     pub fn emit_relay_presence(&mut self, presence: Presence) {
         self.out
             .push(Outgoing::Broadcast(DaemonEvent::Presence(presence), true));

@@ -8,8 +8,8 @@
 
 use async_trait::async_trait;
 use cadre_plugin_sdk::{
-    serve, CallRequest, CallResponse, HookRequest, NativePlugin, PluginContext, PluginError,
-    PluginHookDecision, PluginManifestInfo,
+    serve, CallRequest, CallResponse, DeliveredEvent, HookRequest, NativePlugin, PluginContext,
+    PluginError, PluginHookDecision, PluginManifestInfo,
 };
 use serde_json::json;
 
@@ -146,6 +146,29 @@ impl NativePlugin for EchoPlugin {
             return PluginHookDecision::Modify { payload: next };
         }
         PluginHookDecision::Continue
+    }
+
+    async fn on_event(&self, ctx: &PluginContext, event: DeliveredEvent) {
+        if event.topic == "client.message.ping" {
+            let context = event
+                .payload
+                .get("context")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let payload = event
+                .payload
+                .get("payload")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let _ = ctx.emit_client_event(
+                "pong",
+                context,
+                json!({
+                    "echoed": payload,
+                    "from": self.plugin_id,
+                }),
+            );
+        }
     }
 }
 

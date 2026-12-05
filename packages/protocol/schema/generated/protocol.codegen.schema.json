@@ -2151,6 +2151,9 @@
           "$ref": "#/$defs/PluginCall"
         },
         {
+          "$ref": "#/$defs/PluginMessage"
+        },
+        {
           "$ref": "#/$defs/MachineNodeReadCmd"
         },
         {
@@ -2799,6 +2802,9 @@
         },
         {
           "$ref": "#/$defs/PluginError"
+        },
+        {
+          "$ref": "#/$defs/PluginEvent"
         },
         {
           "$ref": "#/$defs/MachineNodeResult"
@@ -8869,6 +8875,32 @@
       ],
       "additionalProperties": false
     },
+    "PluginEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "plugin.event"
+        },
+        "context": {
+          "$ref": "#/$defs/PluginContextRef"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "topic": {
+          "$ref": "#/$defs/PluginTopic"
+        },
+        "payload": {}
+      },
+      "required": [
+        "type",
+        "context",
+        "pluginId",
+        "topic"
+      ],
+      "additionalProperties": false
+    },
     "PluginExtensionMode": {
       "type": "string",
       "enum": [
@@ -9202,6 +9234,42 @@
         "engines",
         "permissions",
         "contributions"
+      ],
+      "additionalProperties": false
+    },
+    "PluginMessage": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "plugin.message"
+        },
+        "context": {
+          "$ref": "#/$defs/PluginContextRef"
+        },
+        "pluginId": {
+          "$ref": "#/$defs/PluginId"
+        },
+        "contributionId": {
+          "$ref": "#/$defs/PluginContributionId"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/PluginInstanceId"
+        },
+        "topic": {
+          "$ref": "#/$defs/PluginTopic"
+        },
+        "payload": {},
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "context",
+        "pluginId",
+        "contributionId",
+        "topic"
       ],
       "additionalProperties": false
     },
@@ -9701,6 +9769,12 @@
         }
       },
       "additionalProperties": false
+    },
+    "PluginTopic": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
     },
     "PluginTurnOrigin": {
       "type": "object",

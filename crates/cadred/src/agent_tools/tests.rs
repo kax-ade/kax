@@ -421,6 +421,7 @@ async fn the_endpoint_speaks_mcp_to_the_token_holder_and_no_one_else() {
     let body = body.expect("json");
     assert_eq!(body["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(body["result"]["serverInfo"]["name"], "cadre");
+    assert_eq!(body["result"]["capabilities"]["tools"]["listChanged"], true);
 
     let (status, _) = exchange(
         &url,
@@ -502,4 +503,71 @@ async fn the_endpoint_speaks_mcp_to_the_token_holder_and_no_one_else() {
         ("Content-Type", "application/x-www-form-urlencoded"),
     ];
     assert_eq!(exchange(&url, "POST", &form, "a=b").await.0, 415);
+}
+
+#[tokio::test]
+async fn sse_stream_pushes_tools_list_changed_and_closes_on_unregister() {
+    let f = fixture().await;
+    let registration = f.tools.register("s-sse", "/work").expect("registered");
+    let endpoint = url(&registration);
+    let auth = format!("Bearer {}", bearer(&registration));
+    let address = endpoint
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap();
+
+    // SSE with Origin is rejected (403) and missing token is rejected (401).
+    let sse_origin = [
+        ("Authorization", auth.as_str()),
+        ("Accept", "text/event-stream"),
+        ("Origin", "https://evil.example"),
+    ];
+    assert_eq!(exchange(&endpoint, "GET", &sse_origin, "").await.0, 403);
+    assert_eq!(
+        exchange(&endpoint, "GET", &[("Accept", "text/event-stream")], "")
+            .await
+            .0,
+        401
+    );
+
+    // Authenticated SSE stream receives `notifications/tools/list_changed` live.
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    stream
+        .write_all(
+            format!(
+                "GET /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: {auth}\r\nAccept: text/event-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("write");
+
+    let mut buf = [0u8; 2048];
+    let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+        .await
+        .expect("sse headers timeout")
+        .expect("sse headers read");
+    let head = String::from_utf8_lossy(&buf[..n]);
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert!(head.contains("text/event-stream"), "{head}");
+
+    f.tools.notify_tools_changed();
+
+    let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+        .await
+        .expect("sse notification timeout")
+        .expect("sse notification read");
+    let msg = String::from_utf8_lossy(&buf[..n]);
+    assert!(msg.contains("notifications/tools/list_changed"), "{msg}");
+
+    // Dropping the session registration terminates the SSE stream cleanly.
+    drop(registration);
+    let mut tail = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut tail))
+        .await
+        .expect("sse close timeout")
+        .expect("sse close read");
 }

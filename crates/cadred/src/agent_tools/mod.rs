@@ -188,6 +188,8 @@ pub struct AgentTools {
     machine_id: Mutex<String>,
     port: OnceLock<u16>,
     sessions: Mutex<HashMap<String, Arc<SessionTools>>>,
+    tools_changed: tokio::sync::broadcast::Sender<u64>,
+    tools_rev: AtomicU64,
 }
 
 impl std::fmt::Debug for AgentTools {
@@ -201,18 +203,41 @@ impl std::fmt::Debug for AgentTools {
 impl AgentTools {
     #[must_use]
     pub fn new(machine_id: impl Into<String>) -> Self {
+        let (tools_changed, _) = tokio::sync::broadcast::channel(16);
         Self {
             plugins: OnceLock::new(),
             machine_id: Mutex::new(machine_id.into()),
             port: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            tools_changed,
+            tools_rev: AtomicU64::new(0),
         }
+    }
+
+    /// Notify all live MCP SSE subscribers that the enabled plugin tool catalog changed so
+    /// connected agent sessions re-query `tools/list` without restarting.
+    pub fn notify_tools_changed(&self) {
+        let rev = self.tools_rev.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.tools_changed.send(rev);
+    }
+
+    pub(super) fn subscribe_tools_changed(&self) -> tokio::sync::broadcast::Receiver<u64> {
+        self.tools_changed.subscribe()
     }
 
     /// Reach the plugins through `shared`. Set once, after the plugins are composed; a `Weak`
     /// because the plugins' services can reach the adapter registry, which holds this.
     pub fn set_plugins(&self, shared: &Arc<PluginsShared>) {
         let _ = self.plugins.set(Arc::downgrade(shared));
+    }
+
+    /// The daemon's shared microkernel [`cadre_plugin_host::ServiceBus`], once plugins are wired.
+    #[must_use]
+    pub fn service_bus(&self) -> Option<cadre_plugin_host::ServiceBus> {
+        self.plugins
+            .get()
+            .and_then(Weak::upgrade)
+            .map(|p| p.service_bus().clone())
     }
 
     /// The machine id a call's context names. Updated when the daemon adopts a binding's id.
@@ -258,6 +283,7 @@ impl AgentTools {
         let (events, injected) = tokio::sync::mpsc::unbounded_channel();
         let tools = Arc::new(SessionTools {
             active: Arc::new(AtomicBool::new(true)),
+            closed: Arc::new(tokio::sync::Notify::new()),
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             approvals: ToolApprovals {
@@ -374,6 +400,7 @@ pub struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         self.tools.active.store(false, Ordering::SeqCst);
+        self.tools.closed.notify_waiters();
         if let Some(owner) = self.owner.upgrade() {
             owner.lock_sessions().remove(&self.token);
         }
@@ -384,6 +411,7 @@ impl Drop for Registration {
 /// One session's side of the tools: who it is, where it works, and its open approvals.
 pub struct SessionTools {
     active: Arc<AtomicBool>,
+    pub(super) closed: Arc<tokio::sync::Notify>,
     pub session_id: String,
     pub cwd: String,
     pub approvals: ToolApprovals,

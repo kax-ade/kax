@@ -34,6 +34,7 @@ import {
   MachinePluginsSetEnabledCmd,
   MachinePluginsUninstallCmd,
   PluginCall,
+  PluginMessage,
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
 import {
@@ -1477,6 +1478,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachinePluginsInstallCmd,
   MachinePluginsUninstallCmd,
   PluginCall,
+  PluginMessage,
   // Additive, with the same failure mode as the roster: a daemon without a Node runtime store
   // drops these, and the Settings section that asked simply does not appear.
   MachineNodeReadCmd,
