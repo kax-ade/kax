@@ -15,11 +15,12 @@ use std::sync::Arc;
 
 use cadre_fs::{is_relay_connection, FsAccess, ReplyContext};
 use cadre_plugin_host::{
-    BusCall, CallerContext, NativeExecutablePin, NativePluginWorker, NativeWorkerConfig,
-    PluginScope, ServiceBus, ServiceMethodPolicy,
+    BusCall, BusChunk, CallerContext, ChunkSink, NativeExecutablePin, NativePluginWorker,
+    NativeWorkerConfig, PluginScope, ServiceBus, ServiceMethodPolicy,
 };
 use cadre_protocol::generated::{
-    PluginCall, PluginContribution, PluginManifest, PluginServiceAccess, PluginServiceRuntime,
+    BinaryFrameHeader, PluginCall, PluginContribution, PluginManifest, PluginServiceAccess,
+    PluginServiceRuntime,
 };
 use tokio::sync::Mutex;
 
@@ -148,6 +149,9 @@ pub type NativeServiceLocator = Arc<dyn Fn() -> Option<(PathBuf, String)> + Send
 /// message explaining why it is blocked/suspended.
 pub type NativeGrantsResolver = Arc<dyn Fn() -> Result<HashSet<String>, String> + Send + Sync>;
 
+/// Cleanup callback invoked synchronously when a native plugin worker scope disposes.
+pub type NativeDisposeHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 struct LiveWorker {
     scope: PluginScope,
     #[allow(dead_code)]
@@ -158,10 +162,12 @@ struct Inner {
     spec: NativeServiceSpec,
     authorizer: StudioAuthorizer,
     state_dir: PathBuf,
+    config_dir: Arc<std::sync::OnceLock<PathBuf>>,
     machine_id: Arc<std::sync::OnceLock<String>>,
     bus: ServiceBus,
     locate: NativeServiceLocator,
     resolve_grants: NativeGrantsResolver,
+    on_dispose_plugin: Option<NativeDisposeHook>,
     enabled: AtomicBool,
     generation: AtomicU64,
     live: Mutex<Option<LiveWorker>>,
@@ -205,15 +211,67 @@ impl Router {
         locate: NativeServiceLocator,
         resolve_grants: NativeGrantsResolver,
     ) -> Self {
+        Self::with_runtime_context(
+            spec,
+            authorizer,
+            state_dir,
+            Arc::new(std::sync::OnceLock::new()),
+            machine_id,
+            bus,
+            locate,
+            resolve_grants,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn with_runtime_context(
+        spec: NativeServiceSpec,
+        authorizer: StudioAuthorizer,
+        state_dir: PathBuf,
+        config_dir: Arc<std::sync::OnceLock<PathBuf>>,
+        machine_id: Arc<std::sync::OnceLock<String>>,
+        bus: ServiceBus,
+        locate: NativeServiceLocator,
+        resolve_grants: NativeGrantsResolver,
+    ) -> Self {
+        Self::with_runtime_and_cleanup(
+            spec,
+            authorizer,
+            state_dir,
+            config_dir,
+            machine_id,
+            bus,
+            locate,
+            resolve_grants,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn with_runtime_and_cleanup(
+        spec: NativeServiceSpec,
+        authorizer: StudioAuthorizer,
+        state_dir: PathBuf,
+        config_dir: Arc<std::sync::OnceLock<PathBuf>>,
+        machine_id: Arc<std::sync::OnceLock<String>>,
+        bus: ServiceBus,
+        locate: NativeServiceLocator,
+        resolve_grants: NativeGrantsResolver,
+        on_dispose_plugin: Option<NativeDisposeHook>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 spec,
                 authorizer,
                 state_dir,
+                config_dir,
                 machine_id,
                 bus,
                 locate,
                 resolve_grants,
+                on_dispose_plugin,
                 enabled: AtomicBool::new(true),
                 generation: AtomicU64::new(1),
                 live: Mutex::new(None),
@@ -300,6 +358,19 @@ impl Router {
             "CADRE_PLUGIN_STATE_DIR".into(),
             plugin_state.to_string_lossy().into_owned(),
         ));
+        cfg.env.push((
+            "CADRE_DAEMON_STATE_DIR".into(),
+            self.inner.state_dir.to_string_lossy().into_owned(),
+        ));
+        let resolved_config_dir = self.inner.config_dir.get().unwrap_or(&self.inner.state_dir);
+        cfg.env.push((
+            "CADRE_CONFIG_DIR".into(),
+            resolved_config_dir.to_string_lossy().into_owned(),
+        ));
+        cfg.env.push((
+            "CADRE_PLUGIN_PACKAGE_DIR".into(),
+            pkg_dir.to_string_lossy().into_owned(),
+        ));
         if let Some(machine_id) = self.inner.machine_id.get() {
             cfg.env
                 .push(("CADRE_MACHINE_ID".into(), machine_id.clone()));
@@ -353,6 +424,9 @@ impl Router {
             if let Ok(mut h) = clear_handle.live_handle.lock() {
                 *h = None;
             }
+            if let Some(cb) = &clear_handle.on_dispose_plugin {
+                cb(&clear_handle.spec.plugin_id);
+            }
         });
         *guard = Some(LiveWorker { scope, worker });
         Ok(())
@@ -382,7 +456,7 @@ impl Router {
     async fn dispatch(
         &self,
         call: &PluginCall,
-        ctx: &dyn ReplyContext,
+        ctx: Arc<dyn ReplyContext>,
         workspace: &Workspace,
         generation: u64,
     ) -> StudioResult<serde_json::Value> {
@@ -413,14 +487,81 @@ impl Router {
         let role = serde_json::to_value(workspace.role)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned));
+        let supports_binary = ctx.supports_binary();
         let caller = CallerContext {
             session_id: call.context.session_id.clone(),
             connection_id: Some(ctx.connection_id().to_owned()),
             instance_id: call.instance_id.clone(),
             contribution_id: Some(call.contribution_id.clone()),
+            user_id: ctx.identity().map(|id| id.user_id.clone()),
+            agent_session_id: ctx.agent_session().map(str::to_owned),
             role,
             is_relay,
+            supports_binary,
             settings,
+        };
+
+        let chunk_sink: Option<ChunkSink> = if supports_binary {
+            let ctx_for_chunks = Arc::clone(&ctx);
+            let request_id = call.request_id.clone().unwrap_or_default();
+            let machine_id = Some(call.context.machine_id.clone());
+            let session_id = call.context.session_id.clone();
+            let short_id = spec
+                .plugin_id
+                .strip_prefix("cadre.")
+                .unwrap_or(&spec.plugin_id);
+            let full_prefix = format!("plugin.{}.", spec.plugin_id);
+            let short_prefix = format!("plugin.{short_id}.");
+            let default_type = format!("{short_prefix}chunk");
+            let finished = Arc::new(AtomicBool::new(false));
+            Some(Arc::new(move |chunk: BusChunk| {
+                if finished.load(Ordering::Acquire) {
+                    return;
+                }
+                let Ok(seq) = i64::try_from(chunk.seq) else {
+                    return;
+                };
+                let frame_type = chunk
+                    .meta
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .filter(|t| t.starts_with(&full_prefix) || t.starts_with(&short_prefix))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| default_type.clone());
+                let final_frame = chunk
+                    .meta
+                    .get("final")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if final_frame {
+                    finished.store(true, Ordering::Release);
+                }
+                let content_type = chunk
+                    .meta
+                    .get("contentType")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .map(str::to_owned)
+                    .or_else(|| Some("application/octet-stream".to_string()));
+                ctx_for_chunks.reply_binary(
+                    BinaryFrameHeader {
+                        r#type: frame_type,
+                        request_id: request_id.clone(),
+                        machine_id: machine_id.clone(),
+                        session_id: session_id.clone(),
+                        seq: Some(seq),
+                        r#final: Some(final_frame),
+                        content_type,
+                        cols: None,
+                        error: None,
+                        rows: None,
+                        truncated: None,
+                    },
+                    &chunk.blob,
+                );
+            }))
+        } else {
+            None
         };
 
         let res = self
@@ -436,7 +577,7 @@ impl Router {
                 secret,
                 caller_plugin: None,
                 caller,
-                chunk_sink: None,
+                chunk_sink,
             })
             .await
             .map_err(|err| {
@@ -459,7 +600,7 @@ impl Router {
     ) {
         let outcome = match self.resolve(&call, ctx.as_ref()).await {
             Ok(workspace) => {
-                self.dispatch(&call, ctx.as_ref(), &workspace, generation)
+                self.dispatch(&call, Arc::clone(&ctx), &workspace, generation)
                     .await
             }
             Err(denied) => Err(denied),

@@ -407,6 +407,7 @@ mod build_stamp_tests {
 mod blender_tools;
 #[cfg(target_os = "macos")]
 mod font_subset;
+pub(crate) mod owned_child;
 pub mod scene_assets;
 #[cfg(any(target_os = "macos", windows))]
 mod touch_controls;

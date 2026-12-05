@@ -1098,7 +1098,7 @@ pub struct PluginsShared {
     /// and each loaded package's `manifest.json`. Skips full directory walks on every `plugin.call`
     /// while remaining fresh across installs, uninstalls, and in-place manifest edits.
     roster_cache: std::sync::Mutex<Option<CachedRoster>>,
-    node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    node: Arc<std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>>,
     /// Answers `machine.computerUse.*`, attached like [`Self::node`] and for its reason: both
     /// surfaces -- the local socket and every relay binding -- answer from this one store.
     computer_use: std::sync::OnceLock<Arc<crate::computer_use::ComputerUseStore>>,
@@ -1122,12 +1122,19 @@ pub struct PluginsShared {
     service_bus: cadre_plugin_host::ServiceBus,
     /// Dynamic tool registry exposed as `cadre.tools` on [`Self::service_bus`].
     kernel_tools: Arc<cadre_plugin_host::KernelToolsService>,
-    /// Late-bound kernel cells backing `cadre.history`, `cadre.peer`, `cadre.credentials`, and
-    /// `CADRE_MACHINE_ID` on spawned native plugin workers.
+    /// Kernel `cadre.sessions` bridge, held so native plugin disposal immediately releases leases.
+    kernel_sessions: Arc<kernel_bridge::KernelSessionsService>,
+    /// Late-bound kernel cells backing `cadre.history`, `cadre.peer`, `cadre.credentials`,
+    /// `cadre.runtime`, `cadre.authz`, `cadre.inference`, and `CADRE_MACHINE_ID` /
+    /// `CADRE_CONFIG_DIR` on spawned native plugin workers.
     history_cell: Arc<std::sync::OnceLock<Arc<crate::history::HistoryService>>>,
     peer_cell: Arc<std::sync::OnceLock<Arc<dyn crate::peer::PeerCalls>>>,
     machine_id_cell: Arc<std::sync::OnceLock<String>>,
+    config_dir_cell: Arc<std::sync::OnceLock<PathBuf>>,
     providers_cell: Arc<std::sync::OnceLock<Arc<crate::providers::ProvidersStore>>>,
+    authorizer_cell: Arc<std::sync::OnceLock<crate::asset_studio::StudioAuthorizer>>,
+    registry_cell: Arc<std::sync::OnceLock<Arc<cadre_daemon::AdapterRegistry>>>,
+    advertised_models_cell: Arc<std::sync::OnceLock<crate::models::AdvertisedModels>>,
 }
 
 impl std::fmt::Debug for PluginsShared {
@@ -1169,19 +1176,28 @@ impl PluginsShared {
             "cadre.tools",
             Arc::clone(&kernel_tools) as Arc<dyn cadre_plugin_host::ServiceHandler>,
         );
+        let node_cell = Arc::new(std::sync::OnceLock::new());
         let history_cell = Arc::new(std::sync::OnceLock::new());
         let peer_cell = Arc::new(std::sync::OnceLock::new());
         let machine_id_cell = Arc::new(std::sync::OnceLock::new());
+        let config_dir_cell = Arc::new(std::sync::OnceLock::new());
         let providers_cell = Arc::new(std::sync::OnceLock::new());
+        let authorizer_cell = Arc::new(std::sync::OnceLock::new());
+        let registry_cell = Arc::new(std::sync::OnceLock::new());
+        let advertised_models_cell = Arc::new(std::sync::OnceLock::new());
         service_bus.register_kernel_service(
             "cadre.history",
             Arc::new(kernel_bridge::KernelHistoryService::new(Arc::clone(
                 &history_cell,
             ))),
         );
+        let kernel_sessions = Arc::new(kernel_bridge::KernelSessionsService::new(
+            manager.clone(),
+            Arc::clone(&config_dir_cell),
+        ));
         service_bus.register_kernel_service(
             "cadre.sessions",
-            Arc::new(kernel_bridge::KernelSessionsService::new(manager.clone())),
+            Arc::clone(&kernel_sessions) as Arc<dyn cadre_plugin_host::ServiceHandler>,
         );
         service_bus.register_kernel_service(
             "cadre.peer",
@@ -1203,6 +1219,25 @@ impl PluginsShared {
                 roots.state_dir.clone(),
             )),
         );
+        service_bus.register_kernel_service(
+            "cadre.runtime",
+            Arc::new(kernel_bridge::KernelRuntimeService::new(Arc::clone(
+                &node_cell,
+            ))),
+        );
+        service_bus.register_kernel_service(
+            "cadre.authz",
+            Arc::new(kernel_bridge::KernelAuthzService::new(Arc::clone(
+                &authorizer_cell,
+            ))),
+        );
+        service_bus.register_kernel_service(
+            "cadre.inference",
+            Arc::new(kernel_bridge::KernelInferenceService::new(
+                Arc::clone(&registry_cell),
+                Arc::clone(&advertised_models_cell),
+            )),
+        );
         Self {
             roots,
             started_at: now_rfc3339(),
@@ -1210,17 +1245,22 @@ impl PluginsShared {
             services: std::sync::Mutex::new(BTreeMap::new()),
             installs: std::sync::Mutex::new(BTreeMap::new()),
             roster_cache: std::sync::Mutex::new(None),
-            node: std::sync::OnceLock::new(),
+            node: node_cell,
             computer_use: std::sync::OnceLock::new(),
             install_deps: std::sync::OnceLock::new(),
             manager,
             provider_gate: std::sync::OnceLock::new(),
             service_bus,
             kernel_tools,
+            kernel_sessions,
             history_cell,
             peer_cell,
             machine_id_cell,
+            config_dir_cell,
             providers_cell,
+            authorizer_cell,
+            registry_cell,
+            advertised_models_cell,
         }
     }
 
@@ -1513,6 +1553,26 @@ impl PluginsShared {
         let _ = self.providers_cell.set(providers);
     }
 
+    /// Attach the daemon's `config_dir` for `CADRE_CONFIG_DIR` on spawned native plugin workers.
+    pub fn set_config_dir(&self, config_dir: PathBuf) {
+        let _ = self.config_dir_cell.set(config_dir);
+    }
+
+    /// Attach the daemon's [`StudioAuthorizer`] to the `cadre.authz` kernel bus service.
+    pub fn set_authorizer(&self, authorizer: crate::asset_studio::StudioAuthorizer) {
+        let _ = self.authorizer_cell.set(authorizer);
+    }
+
+    /// Attach the daemon's [`cadre_daemon::AdapterRegistry`] to `cadre.inference`.
+    pub fn set_registry(&self, registry: Arc<cadre_daemon::AdapterRegistry>) {
+        let _ = self.registry_cell.set(registry);
+    }
+
+    /// Attach the daemon's [`crate::models::AdvertisedModels`] callback to `cadre.inference`.
+    pub fn set_advertised_models(&self, advertised: crate::models::AdvertisedModels) {
+        let _ = self.advertised_models_cell.set(advertised);
+    }
+
     /// Apply a declarative profile (`--profile minimal|dev|game-studio|gear-zero` or path to a
     /// `cadre.profile.toml`) plus optional `<state_dir>/profile.patch.toml` overlay to the
     /// persisted plugin enablement state.
@@ -1654,14 +1714,19 @@ impl PluginsShared {
                 Ok(status.resolved_services.iter().cloned().collect())
             })
         };
-        let router = native_service::Router::with_machine_id(
+        let sessions_for_cleanup = Arc::clone(&self.kernel_sessions);
+        let router = native_service::Router::with_runtime_and_cleanup(
             spec,
             authorizer(),
             self.roots.state_dir.clone(),
+            Arc::clone(&self.config_dir_cell),
             Arc::clone(&self.machine_id_cell),
             self.service_bus.clone(),
             locate,
             resolve_grants,
+            Some(Arc::new(move |plugin_id: &str| {
+                sessions_for_cleanup.release_plugin_leases(plugin_id);
+            })),
         );
         Some(Arc::new(router))
     }

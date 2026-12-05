@@ -75,6 +75,9 @@ impl ServiceGraph {
             "cadre.peer",
             "cadre.credentials",
             "cadre.settings",
+            "cadre.runtime",
+            "cadre.authz",
+            "cadre.inference",
             "cadre.tools",
         ] {
             graph.register_kernel_service(name, v1.clone());

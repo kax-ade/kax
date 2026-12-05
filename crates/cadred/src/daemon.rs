@@ -642,7 +642,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
     plugins_shared.set_machine_id(stamped_machine_id.clone());
+    plugins_shared.set_config_dir(config_dir.clone());
     plugins_shared.set_providers(Arc::clone(&providers));
+    plugins_shared.set_registry(Arc::clone(&registry));
+    plugins_shared.set_authorizer(crate::asset_studio::StudioAuthorizer::new(
+        Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+        crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+    ));
     plugins_shared
         .apply_profile(options.profile.as_deref())
         .map_err(StartError::Profile)?;
@@ -938,6 +944,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // a machine that described its models differently on two channels is the defect
     // `AdapterRegistry::advertisement` exists to prevent, one field over.
     let models = Arc::new(crate::models::ModelsStore::new(state_dir.clone()));
+    {
+        let reg = Arc::clone(&registry);
+        let models_for_bus = Arc::clone(&models);
+        plugins_shared.set_advertised_models(Arc::new(move || {
+            advertisement_with_custom(&reg, &models_for_bus)
+        }));
+    }
 
     /*
       What this box calls itself, and the way a change to it reaches every relay.
