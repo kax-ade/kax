@@ -185,6 +185,9 @@ mod tests {
             permissions: vec![],
             settings: None,
             requires: None,
+            provides: None,
+            inject: None,
+            hooks: None,
             skills: None,
             prompts: None,
             vcs_status: None,
@@ -207,6 +210,7 @@ mod tests {
                     methods: None,
                     tools: None,
                     cancellable: None,
+                    lifecycle: None,
                 }),
                 PluginContribution::PluginContributionTheme(PluginContributionTheme {
                     kind: "theme".into(),

@@ -616,11 +616,16 @@ impl PluginsShared {
         // replaced, with nothing left to settle it. `replace_service` settles what it displaces.
         // Only this package's id: what else the roster holds did not change here.
         if let Some(package) = self.package(&plugin_id) {
-            if let Some(router) = self.node_router(
-                &package,
-                &|| (deps.authorizer)(),
-                Arc::clone(&deps.node_runtime),
-            ) {
+            if let Some(router) = self
+                .native_router(&package, &|| (deps.authorizer)())
+                .or_else(|| {
+                    self.node_router(
+                        &package,
+                        &|| (deps.authorizer)(),
+                        Arc::clone(&deps.node_runtime),
+                    )
+                })
+            {
                 self.replace_service(plugin_id.clone(), router);
             }
         }

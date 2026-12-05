@@ -136,8 +136,11 @@ export const PluginContributionTitle = z.string().min(1).max(200);
  * One file name under `frame/`, so a manifest cannot name a path outside its own directory.
  */
 export const PluginEntry = z.string().regex(/^frame\/[A-Za-z0-9._-]+\.html$/);
-/** A Node service's entry: one file name under `service/`. */
-export const PluginServiceEntry = z.string().regex(/^service\/[A-Za-z0-9._-]+\.mjs$/);
+/**
+ * A service's entry inside its package: `service/<name>.mjs` for a Node service, or `bin/<name>`
+ * (without `.exe`, matching `ProviderDriverEntry`) for a native executable service.
+ */
+export const PluginServiceEntry = z.string().regex(/^(?:service\/[A-Za-z0-9._-]+\.mjs|bin\/[A-Za-z0-9._-]+)$/);
 /**
  * The icon file the daemon found at a package root. A *discovered* name, not a declared one: it
  * belongs to `MachinePluginState`, never to `PluginManifest`, so a third-party manifest cannot
@@ -339,9 +342,15 @@ export const PluginContributionTheme = z.object({
 });
 export type PluginContributionThemeMsg = z.infer<typeof PluginContributionTheme>;
 
-/** What runs a service: a supervised Node child, or code inside the daemon itself. */
-export const PluginServiceRuntime = z.enum(["node", "daemon"]);
+/**
+ * What runs a service: a supervised Node child (`node`), a supervised native executable inside the
+ * package (`native`), or legacy code compiled into the daemon itself (`daemon`).
+ */
+export const PluginServiceRuntime = z.enum(["node", "daemon", "native"]);
 export type PluginServiceRuntimeMsg = z.infer<typeof PluginServiceRuntime>;
+/** When a supervised service starts: on first call, eagerly at daemon boot, or per workspace. */
+export const PluginServiceLifecycle = z.enum(["on-demand", "eager", "per-workspace"]);
+export type PluginServiceLifecycleMsg = z.infer<typeof PluginServiceLifecycle>;
 export const PluginServiceAccess = z.enum(["read", "write"]);
 /** One method the generic router admits: its name, whether it writes, and whether it is handed the plugin's secrets. */
 export const PluginServiceMethod = z.object({
@@ -413,6 +422,8 @@ export const PluginContributionService = z.object({
    * stray reply that would put the request/answer pairing out of step.
    */
   cancellable: z.boolean().optional(),
+  /** Process lifecycle policy for supervised services (`node` / `native`). Defaults to `on-demand`. */
+  lifecycle: PluginServiceLifecycle.optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -603,6 +614,43 @@ export const VcsStatusAnswer = z.object({
 });
 export type VcsStatusAnswerMsg = z.infer<typeof VcsStatusAnswer>;
 
+/** A named daemon/plugin service capability this package provides on the Service Bus. */
+export const PluginCapabilityProvide = z.object({
+  service: PluginContractName,
+  version: PluginVersion,
+  description: z.string().min(1).max(300).optional(),
+});
+export type PluginCapabilityProvideMsg = z.infer<typeof PluginCapabilityProvide>;
+
+/** A named kernel or plugin service capability this package injects from the Service Bus. */
+export const PluginCapabilityInject = z.object({
+  service: PluginContractName,
+  version: z.string().min(1).max(64),
+  optional: z.boolean().optional(),
+});
+export type PluginCapabilityInjectMsg = z.infer<typeof PluginCapabilityInject>;
+
+/** Middleware and event hooks a plugin service may intercept on the kernel Service Bus. */
+export const PluginHookKind = z.enum([
+  "service.before",
+  "service.after",
+  "tool.before",
+  "tool.after",
+  "session.event",
+]);
+export type PluginHookKindMsg = z.infer<typeof PluginHookKind>;
+
+/** Reactive runtime lifecycle state computed by the kernel ServiceGraph. */
+export const PluginRuntimeLifecycle = z.enum([
+  "disabled",
+  "pending",
+  "starting",
+  "active",
+  "suspended",
+  "failed",
+]);
+export type PluginRuntimeLifecycleMsg = z.infer<typeof PluginRuntimeLifecycle>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
@@ -624,6 +672,12 @@ export const PluginManifest = z.object({
    * Rust generator does not carry. The daemon holds each key to the plugin-id grammar on load.
    */
   requires: z.record(z.string(), z.string().min(1).max(64)).optional(),
+  /** Named services this package registers on the kernel Service Bus (Cordis `provide`). */
+  provides: z.array(PluginCapabilityProvide).max(32).optional(),
+  /** Named kernel or plugin services this package requires on the Service Bus (Cordis `inject`). */
+  inject: z.array(PluginCapabilityInject).max(32).optional(),
+  /** Middleware / lifecycle hooks this package participates in on the Service Bus. */
+  hooks: z.array(PluginHookKind).max(16).optional(),
   /**
    * Skills and prompts for the agent. Top-level fields rather than contribution kinds for the reason
    * `tools` is a field: an older daemon refuses a kind it does not know but drops a field, so a
@@ -656,13 +710,23 @@ export const validatePluginManifest = (manifest: PluginManifestMsg): string[] =>
   problems.push(...agentToolProblems(manifest));
   problems.push(...agentNameProblems(manifest));
   manifest.contributions.forEach((contribution, index) => {
-    if (contribution.kind !== "service" || (contribution.runtime ?? "node") !== "node") return;
+    if (contribution.kind !== "service") return;
+    const runtime = contribution.runtime ?? "node";
     const where = `contributions[${index}] (${contribution.id})`;
-    if (contribution.entry === undefined) {
-      problems.push(`${where}: a node service must name its entry under service/`);
-    }
-    if (contribution.methods === undefined) {
-      problems.push(`${where}: a node service must list the methods the router may admit`);
+    if (runtime === "node") {
+      if (contribution.entry === undefined || !contribution.entry.startsWith("service/")) {
+        problems.push(`${where}: a node service must name its entry under service/`);
+      }
+      if (contribution.methods === undefined) {
+        problems.push(`${where}: a node service must list the methods the router may admit`);
+      }
+    } else if (runtime === "native") {
+      if (contribution.entry === undefined || !contribution.entry.startsWith("bin/")) {
+        problems.push(`${where}: a native service must name its executable under bin/`);
+      }
+      if (contribution.methods === undefined) {
+        problems.push(`${where}: a native service must list the methods the router may admit`);
+      }
     }
   });
   return problems;
@@ -679,7 +743,8 @@ const agentToolProblems = (manifest: PluginManifestMsg): string[] => {
   const seen = new Set<string>();
   manifest.contributions.forEach((contribution, index) => {
     if (contribution.kind !== "service" || contribution.tools === undefined) return;
-    const declared = (contribution.runtime ?? "node") === "node" ? contribution.methods ?? [] : undefined;
+    const runtime = contribution.runtime ?? "node";
+    const declared = runtime === "node" || runtime === "native" ? contribution.methods ?? [] : undefined;
     for (const tool of contribution.tools) {
       const where = `contributions[${index}] (${contribution.id}) tool ${tool.name}`;
       if (seen.has(tool.name)) problems.push(`${where}: a tool name is used twice in this package`);
@@ -861,6 +926,8 @@ export const MachinePluginState = z.object({
    * stay inactive until every reason clears, and a dependent never blocks the plugin it extends.
    */
   blocked: z.array(z.string().min(1).max(500)).max(32).optional(),
+  /** Reactive ServiceGraph lifecycle state when reported by the microkernel plugin host. */
+  lifecycleState: PluginRuntimeLifecycle.optional(),
 });
 export type MachinePluginStateMsg = z.infer<typeof MachinePluginState>;
 

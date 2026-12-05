@@ -5934,6 +5934,9 @@
             "minLength": 1,
             "maxLength": 500
           }
+        },
+        "lifecycleState": {
+          "$ref": "#/$defs/PluginRuntimeLifecycle"
         }
       },
       "required": [
@@ -8211,6 +8214,48 @@
       ],
       "additionalProperties": false
     },
+    "PluginCapabilityInject": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "service",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "PluginCapabilityProvide": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/PluginContractName"
+        },
+        "version": {
+          "$ref": "#/$defs/PluginVersion"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "service",
+        "version"
+      ],
+      "additionalProperties": false
+    },
     "PluginCatalogAsset": {
       "type": "object",
       "properties": {
@@ -8679,6 +8724,9 @@
         },
         "cancellable": {
           "type": "boolean"
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/PluginServiceLifecycle"
         }
       },
       "required": [
@@ -8834,6 +8882,16 @@
       "enum": [
         "iframe",
         "native"
+      ]
+    },
+    "PluginHookKind": {
+      "type": "string",
+      "enum": [
+        "service.before",
+        "service.after",
+        "tool.before",
+        "tool.after",
+        "session.event"
       ]
     },
     "PluginIcon": {
@@ -9098,6 +9156,27 @@
             "maxLength": 64
           }
         },
+        "provides": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCapabilityProvide"
+          }
+        },
+        "inject": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginCapabilityInject"
+          }
+        },
+        "hooks": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginHookKind"
+          }
+        },
         "skills": {
           "maxItems": 16,
           "type": "array",
@@ -9265,6 +9344,17 @@
       ],
       "additionalProperties": false
     },
+    "PluginRuntimeLifecycle": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "pending",
+        "starting",
+        "active",
+        "suspended",
+        "failed"
+      ]
+    },
     "PluginScope": {
       "type": "object",
       "properties": {
@@ -9371,7 +9461,15 @@
     },
     "PluginServiceEntry": {
       "type": "string",
-      "pattern": "^service\\/[A-Za-z0-9._-]+\\.mjs$"
+      "pattern": "^(?:service\\/[A-Za-z0-9._-]+\\.mjs|bin\\/[A-Za-z0-9._-]+)$"
+    },
+    "PluginServiceLifecycle": {
+      "type": "string",
+      "enum": [
+        "on-demand",
+        "eager",
+        "per-workspace"
+      ]
     },
     "PluginServiceMethod": {
       "type": "object",
@@ -9398,7 +9496,8 @@
       "type": "string",
       "enum": [
         "node",
-        "daemon"
+        "daemon",
+        "native"
       ]
     },
     "PluginSettingField": {

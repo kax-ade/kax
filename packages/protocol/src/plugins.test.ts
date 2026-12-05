@@ -367,6 +367,20 @@ describe("PluginManifest as a package manifest", () => {
     expect(service({ runtime: "node", entry: "service/service.mjs", methods: [{ name: "status", access: "read", secrets: true }] }).success).toBe(true);
     expect(service({ runtime: "node", entry: "../service.mjs", methods: [] }).success).toBe(false);
     expect(service({ runtime: "native" }).success).toBe(false);
+    expect(service({ runtime: "native", entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
+    expect(service({ runtime: "native", entry: "bin/cadre-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "native", entry: "bin/cadre-demo", lifecycle: "eager", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "bin/cadre-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
+  });
+
+  it("accepts Cordis-style provides, inject, and hooks declarations on manifests", () => {
+    const parsed = PluginManifest.safeParse({
+      ...base,
+      provides: [{ service: "cadre.asset-studio.canvas", version: "1.0.0", description: "Canvas service" }],
+      inject: [{ service: "cadre.fs.workspace", version: "^1.0.0" }, { service: "cadre.git-panel.status", version: "^1.0.0", optional: true }],
+      hooks: ["service.before", "session.event"],
+    });
+    expect(parsed.success).toBe(true);
   });
 
   it("an absent runtime is a node service, so it needs an entry and methods too", () => {

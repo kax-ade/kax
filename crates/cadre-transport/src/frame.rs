@@ -561,7 +561,12 @@ fn arm_enum_sites(kind: &str) -> Option<&'static [EnumSite]> {
         "service" => &[
             SCOPE_MIN,
             SCOPE_MAX,
-            (&["runtime"], &["node", "daemon"], "node"),
+            (&["runtime"], &["node", "daemon", "native"], "node"),
+            (
+                &["lifecycle"],
+                &["on-demand", "eager", "per-workspace"],
+                "on-demand",
+            ),
             (&["methods", "*", "access"], &["read", "write"], "read"),
             // `write`: a tool whose access this build cannot read asks before it runs.
             (&["tools", "*", "access"], &["read", "write"], "write"),
@@ -599,6 +604,17 @@ const MANIFEST_ENUM_SITES: &[EnumSite] = &[
         &["settings", "*", "kind"],
         &["text", "secret", "select"],
         "text",
+    ),
+    (
+        &["hooks", "*"],
+        &[
+            "service.before",
+            "service.after",
+            "tool.before",
+            "tool.after",
+            "session.event",
+        ],
+        "service.before",
     ),
     ICON_GLYPH,
     ICON_TONE,
