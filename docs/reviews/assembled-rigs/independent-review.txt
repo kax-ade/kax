@@ -603,9 +603,9 @@ it('rig corrections refuse unbounded input, wrong response game and a context ch
 
 
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/you/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 codex
 1. **High — Correction preparation captures a later frame than the one clicked.**
    **File/section:** `rig-view.ts`, correction button handler and `act()`.
