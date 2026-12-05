@@ -1283,6 +1283,7 @@ pub(super) fn writeback_upload(
     state.server_job = None;
     state.local_apply_status = Some("applied".into());
     state.recovery_required = false;
+    state.cloud_merge = None;
     phase(dir, state, "ready", "源码已上传，本地版本完整覆盖云端。")
 }
 
@@ -1296,6 +1297,9 @@ impl Router {
     ) -> Result<()> {
         if state.action == "push" {
             return self.push_source(root, dir, state).await;
+        }
+        if state.action == "merge" {
+            return self.prepare_cloud_merge(root, dir, state, resume).await;
         }
         let op = operation_dir(dir, state)?;
         std::fs::create_dir_all(&op).map_err(io)?;

@@ -184,3 +184,17 @@ copy; the task log reports savings or conservative fallbacks, while project/sour
 unchanged. See [the user guide](docs/user-guide.md#godot-pacing-measurements).
 
 The **Gear Zero Arcade** editor in Gear Zero Sync reviews explicit public publication of an uploaded playable version and owner-controlled remix permission. Every change asks for a host confirmation and fresh account/game/version checks; private uploads remain explicit and separate. See the [user guide](docs/user-guide.md#publish-an-uploaded-game-and-review-remix-permission).
+
+
+## Review cloud source updates
+
+Gear Zero Sync also offers **Merge cloud changes (review first)** for an existing
+private project with a known source base. It prepares a three-way merge in a
+private snapshot; resolve any conflicts and review the file list before choosing
+**Apply reviewed merge**. This changes local files only. **Undo this merge** restores
+the saved local files and source base while they still match the applied result;
+a later successful upload ends this undo option. New local edits, stale cloud
+versions or changed permissions require another review. Interrupted writes must
+be recovered before another operation. Folder names that differ only by case
+across versions require a consistent local rename before merging. The feature
+requires an updated daemon and source service, and is unavailable in Help delivery.

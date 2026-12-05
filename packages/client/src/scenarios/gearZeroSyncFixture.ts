@@ -3,7 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
+declare global { interface Window { __gearZeroMergeCalls?: { method: string; params: unknown }[]; __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -20,6 +20,7 @@ export function installGearZeroSyncFixture() {
   const arcadeTokens = new Map<string, { action: string; allowRemix?: boolean; revision: number }>();
   window.__gearZeroArcadeFixture = { calls: [], change() { arcadeRevision++; } };
   const arcadeSnapshot = () => ({ server: state.server, accountId: "fixture-owner", gameId: state.binding?.gameId, title: "Pond & Plate", uploadedVersion: { id: "v3", number: 3 }, publishedVersion: arcadePublished ? { id: "v3", number: 3 } : { id: "v2", number: 2 }, publicationAvailable: true, remixAvailable: true, remixSettingsAvailable: true, allowRemix: arcadeRemix });
+  window.__gearZeroMergeCalls = [];
   let active = false;
   let project = ".";
   let uploadBlocker: Reply["uploadBlocker"] = null;
@@ -61,7 +62,7 @@ export function installGearZeroSyncFixture() {
       if (identity.contributionId === "cadre.gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
       if (["project.inspect", "task.poll"].includes(method) && project !== (params as { project: string }).project) { project = String((params as { project: string }).project); state.projectId = project; }
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1, customCoverUpload: 1 } } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, sourceMerge: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1, customCoverUpload: 1 } } };
       if (method === "cover.upload" && state.publication) {
         state.publication.cover = { assetId: "custom-cover", url: "/custom.png", dataUrl: "data:image/jpeg;base64,/9j/AA==" };
         return { ok: true, value: { coverId: "custom-cover" } };
@@ -99,7 +100,18 @@ export function installGearZeroSyncFixture() {
       if (method === "project.bind") state.binding = { gameId: (params as { gameId: string }).gameId, title: "Color Cube", roomPath: "/coop/cube", head: "cloud-head" };
       if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation, content: (params as State).content, cover: (params as State).cover });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
-      if (method === "task.start") state.phase = "ready";
+      if (method === "task.start" && (params as {action:string}).action === "merge") {
+        window.__gearZeroMergeCalls!.push({method,params:structuredClone(params)});
+        Object.assign(state, { action: "merge", operation: "fixture-merge", phase: "merge-review", accountId:"fixture-owner",
+          cloudMerge: { operationId: "fixture-merge", revision: "review-one", phase: "review", base: state.head!, head: "c".repeat(40),
+            changes: { added:["assets/new.png"], modified:["src/game.ts"], deleted:["<img src=x>.txt"] } } });
+      } else if (method === "task.start") state.phase = "ready";
+      if ((method === "merge.apply" || method === "merge.undo") && state.cloudMerge) {
+        window.__gearZeroMergeCalls!.push({method,params:structuredClone(params)});
+        state.cloudMerge.phase = method === "merge.apply" ? "applied" : "undone";
+        state.head = method === "merge.apply" ? state.cloudMerge.head : state.cloudMerge.base;
+        state.phase = "ready";
+      }
       if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
       return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
         ...(["project.inspect", "project.configure"].includes(method) ? { uploadBlocker, gitignores: { ".gitignore": "/artifacts/\n" } } : {}),
