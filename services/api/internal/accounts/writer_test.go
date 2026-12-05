@@ -507,6 +507,127 @@ func TestRevokeRefreshTokenOnceAnswersFalseForAnUnknownHash(t *testing.T) {
 	}
 }
 
+func TestCreateRefreshTokenAssignsDistinctFamiliesAndPreservesExplicitFamily(t *testing.T) {
+	writer, _, dsn, ctx := newWriter(t, "acc_refresh_family_create")
+	dbtest.SeedUser(t, dsn, "u_fam", "Fam", "fam@example.com")
+
+	expires := time.Date(2026, 9, 15, 0, 0, 0, 0, time.UTC)
+	if err := writer.Do(ctx, func(ctx context.Context, session *Session) error {
+		if err := session.CreateRefreshToken(ctx, NewRefreshToken{
+			TokenHash: "hash-a", UserID: "u_fam", ExpiresAt: expires,
+		}); err != nil {
+			return err
+		}
+		if err := session.CreateRefreshToken(ctx, NewRefreshToken{
+			TokenHash: "hash-b", UserID: "u_fam", ExpiresAt: expires,
+		}); err != nil {
+			return err
+		}
+		a, err := session.PeekRefreshToken(ctx, "hash-a")
+		if err != nil {
+			return err
+		}
+		return session.CreateRefreshToken(ctx, NewRefreshToken{
+			TokenHash: "hash-a-child", UserID: "u_fam", FamilyID: a.FamilyID, ExpiresAt: expires,
+		})
+	}); err != nil {
+		t.Fatalf("CreateRefreshToken: %v", err)
+	}
+
+	if err := writer.Do(ctx, func(ctx context.Context, session *Session) error {
+		a, err := session.RefreshTokenByHash(ctx, "hash-a")
+		if err != nil {
+			return err
+		}
+		b, err := session.RefreshTokenByHash(ctx, "hash-b")
+		if err != nil {
+			return err
+		}
+		child, err := session.RefreshTokenByHash(ctx, "hash-a-child")
+		if err != nil {
+			return err
+		}
+		if a.FamilyID == "" || b.FamilyID == "" {
+			t.Fatalf("empty family id: a=%q b=%q", a.FamilyID, b.FamilyID)
+		}
+		if a.FamilyID == b.FamilyID {
+			t.Errorf("two fresh tokens shared family %q", a.FamilyID)
+		}
+		if child.FamilyID != a.FamilyID {
+			t.Errorf("child family %q != parent family %q", child.FamilyID, a.FamilyID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+}
+
+func TestRevokeRefreshTokenFamilyRevokesOnlyLiveRowsInOneFamily(t *testing.T) {
+	writer, _, dsn, ctx := newWriter(t, "acc_revoke_family")
+	dbtest.SeedUser(t, dsn, "u_rf", "RF", "rf@example.com")
+
+	expires := time.Now().Add(time.Hour).UTC()
+	dbtest.SeedRefreshTokenWithFamily(t, dsn, "fam1-ancestor", "u_rf", "", "fam-1", expires, false)
+	dbtest.SeedRefreshTokenWithFamily(t, dsn, "fam1-live-1", "u_rf", "", "fam-1", expires, false)
+	dbtest.SeedRefreshTokenWithFamily(t, dsn, "fam1-live-2", "u_rf", "", "fam-1", expires, false)
+	dbtest.SeedRefreshTokenWithFamily(t, dsn, "fam2-live", "u_rf", "", "fam-2", expires, false)
+
+	// Revoke the ancestor at a known timestamp first so we can assert RevokeRefreshTokenFamily
+	// preserves that audit timestamp.
+	ancestorRevokedAt := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
+	familyRevokedAt := ancestorRevokedAt.Add(5 * time.Minute)
+	var liveBefore, liveAfter bool
+	var count int64
+	if err := writer.Do(ctx, func(ctx context.Context, session *Session) error {
+		if _, err := session.RevokeRefreshTokenOnce(ctx, "fam1-ancestor", ancestorRevokedAt); err != nil {
+			return err
+		}
+		var err error
+		liveBefore, err = session.HasLiveTokensInFamily(ctx, "fam-1")
+		if err != nil {
+			return err
+		}
+		count, err = session.RevokeRefreshTokenFamily(ctx, "fam-1", familyRevokedAt)
+		if err != nil {
+			return err
+		}
+		liveAfter, err = session.HasLiveTokensInFamily(ctx, "fam-1")
+		return err
+	}); err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if !liveBefore || liveAfter {
+		t.Errorf("HasLiveTokensInFamily: before=%v after=%v, want true then false", liveBefore, liveAfter)
+	}
+	if count != 2 {
+		t.Errorf("RevokeRefreshTokenFamily affected %d rows, want 2", count)
+	}
+
+	conn := openFixtureConn(t, dsn)
+	var ancTime, live1Time, otherTime sql.NullTime
+	if err := conn.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."RefreshToken" WHERE "tokenHash" = 'fam1-ancestor'`).Scan(&ancTime); err != nil {
+		t.Fatal(err)
+	}
+	if !ancTime.Valid || !ancTime.Time.Equal(ancestorRevokedAt) {
+		t.Errorf("ancestor revokedAt = %v, want preserved %v", ancTime, ancestorRevokedAt)
+	}
+	if err := conn.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."RefreshToken" WHERE "tokenHash" = 'fam1-live-1'`).Scan(&live1Time); err != nil {
+		t.Fatal(err)
+	}
+	if !live1Time.Valid || !live1Time.Time.Equal(familyRevokedAt) {
+		t.Errorf("fam1-live-1 revokedAt = %v, want %v", live1Time, familyRevokedAt)
+	}
+	if err := conn.QueryRowContext(ctx,
+		`SELECT "revokedAt" FROM public."RefreshToken" WHERE "tokenHash" = 'fam2-live'`).Scan(&otherTime); err != nil {
+		t.Fatal(err)
+	}
+	if otherTime.Valid {
+		t.Errorf("unrelated family token was revoked at %v", otherTime.Time)
+	}
+}
+
 // The epoch a minted token carries is read on the write transaction (§4.2), so it cannot be
 // mixed with a revocation that commits between the read and the mint.
 func TestCurrentEpochReadsTheAuthorizationEpochOnTheWriteTransaction(t *testing.T) {
