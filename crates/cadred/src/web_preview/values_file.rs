@@ -447,7 +447,9 @@ mod win_tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("values.json"), updated).unwrap();
         std::fs::remove_dir_all(&data_dir).unwrap();
+        use std::os::windows::process::CommandExt as _;
         let status = cadre_process::command("cmd")
+            .creation_flags(0x0800_0000)
             .args([
                 "/C",
                 "mklink",

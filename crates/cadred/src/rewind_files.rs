@@ -2590,7 +2590,9 @@ mod tests {
     }
     #[cfg(windows)]
     fn create_junction(link: &Path, target: &Path) {
+        use std::os::windows::process::CommandExt as _;
         let status = cadre_process::command("cmd")
+            .creation_flags(0x0800_0000)
             .args([
                 "/C",
                 "mklink",
@@ -4123,8 +4125,10 @@ mod tests {
         let ads_path = format!("{}:secret", f.root.join("with_ads.txt").to_str().unwrap());
         std::fs::write(&ads_path, b"hidden").unwrap();
 
+        use std::os::windows::process::CommandExt as _;
         f.write("explicit_acl.txt", b"restricted");
         let status = cadre_process::command("icacls")
+            .creation_flags(0x0800_0000)
             .args([
                 f.root.join("explicit_acl.txt").to_str().unwrap(),
                 "/inheritance:d",

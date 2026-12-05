@@ -593,8 +593,10 @@ mod tests {
         let (root, _dir, _state, _rules) = setup();
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("secret.txt"), "outside").unwrap();
+        use std::os::windows::process::CommandExt as _;
         let linked = root.path().join("linked");
         let status = cadre_process::command("cmd")
+            .creation_flags(0x0800_0000)
             .args([
                 "/C",
                 "mklink",
