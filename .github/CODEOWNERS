@@ -33,12 +33,22 @@
 /packages/client/src/platform/recovery-kit.ts @tc-imba
 
 # --- Relay authentication, tokens and identity -------------------------------------------------
+/services/api/internal/accounts/              @tc-imba
 /services/api/internal/auth/                  @tc-imba
+/services/api/internal/challenge/             @tc-imba
+/services/api/internal/clerk/                 @tc-imba
 /services/api/internal/tokens/                @tc-imba
 /services/api/internal/identity/              @tc-imba
 /services/api/internal/password/              @tc-imba
 /services/api/internal/altcha/                @tc-imba
 /services/api/internal/ratelimit/             @tc-imba
+/services/api/internal/secrets/               @tc-imba
+/services/api/internal/server/accounts.go     @tc-imba
+/services/api/internal/server/accounts_writes.go @tc-imba
+/services/api/internal/server/account_delete.go @tc-imba
+/services/api/internal/server/account_export.go @tc-imba
+/services/api/internal/server/clerk.go        @tc-imba
+/services/api/internal/server/reclaim.go      @tc-imba
 /services/api/internal/relay/sharedkeys.go    @tc-imba
 /services/api/internal/rolelattice/           @tc-imba
 # Who may reach a machine, at which role, and the keys that prove it.

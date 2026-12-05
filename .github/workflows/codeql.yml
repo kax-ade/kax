@@ -1,0 +1,91 @@
+# CodeQL code scanning (#740) for Go, JavaScript/TypeScript, Rust, and the workflows themselves.
+#
+# ## It does not run while the repository is private, on purpose
+#
+# Code scanning on a private repository requires GitHub Advanced Security (Code Security), which
+# this repository's free plan does not include (403 on code-scanning endpoints; tracked in #2019).
+# Every job is gated on `github.event.repository.private == false`: while private the jobs show as
+# skipped, and the moment the repository becomes public they start running automatically with no
+# edit here.
+#
+# ## Runners and fork pull requests
+#
+# Runs on GitHub-hosted `ubuntu-latest` (ephemeral, no private submodule needed): `go` builds
+# `services/api` explicitly, while `javascript-typescript`, `rust`, and `actions` use
+# `build-mode: none`. Fork pull requests are skipped because GitHub withholds
+# `security-events: write` from fork tokens; pushes to `main` and the weekly schedule cover
+# everything that merges.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '29 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    if: >-
+      github.event.repository.private == false &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual
+          - language: javascript-typescript
+            build-mode: none
+          - language: rust
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/api/go.mod
+          cache: false
+
+      - if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.96.0'
+          components: rust-src
+
+      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - if: matrix.build-mode == 'manual'
+        name: Build (services/api)
+        working-directory: services/api
+        run: go build ./...
+
+      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: /language:${{ matrix.language }}

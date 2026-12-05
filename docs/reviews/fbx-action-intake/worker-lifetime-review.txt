@@ -385,9 +385,9 @@ it("refuses extra chunks, emitted assets, external or dynamic imports and refere
 });
 
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 codex
 No defects visible in the supplied artifacts.
 

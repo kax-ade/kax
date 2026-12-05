@@ -412,9 +412,9 @@ test('combined dial budgets are enforced on loaded, saved and correction preview
 test('correction endpoint seconds match the actually evaluated short one-shot or loop',t=>{const {root,store}=fixture(t),rp=join(root,'data/rigs/robot.json'),r=JSON.parse(readFileSync(rp));for(const loop of [false,true]){r.moves['robot-wave']={length:0.05,loop,keys:{arm:{turn:[[0,0],[0.05,90]]}}};writeFileSync(rp,JSON.stringify(r));const result=store.requestRig({...request(store),start:'robot-wave',frame:2,note:'Endpoint'}),data=JSON.parse(result.text.slice(result.text.indexOf('{')));assert.equal(data.seconds,loop?0:0.05);}});
 
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 codex
 Found four remaining defects, ranked by impact. These are based solely on the inline artifacts; I did not run tests.
 

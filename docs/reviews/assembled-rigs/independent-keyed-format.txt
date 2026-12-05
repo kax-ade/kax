@@ -168,9 +168,9 @@ export function robotRig(){return {parts:{body:{file:'robot.png',region:[0,0,56,
 export function writeRobot(root,prefix=''){for(const p of [`${prefix}data/rigs`,`${prefix}assets`])mkdirSync(join(root,p),{recursive:true});writeFileSync(join(root,'.cadre-game.json'),JSON.stringify({version:1,id:'robot-game',title:'Robot workshop',engine:'web',notes:'NOTES.md',references:[]}));writeFileSync(join(root,`${prefix}data/things.json`),JSON.stringify({robot:{name:'Tin friend',character:true,look:{code:'makeRobot',rig:'robot'},moves:{Wave:'robot-wave',Walk:{start:'robot-walk',values:'robot_walk'},Bow:'robot-bow'}}}));writeFileSync(join(root,`${prefix}data/rigs/robot.json`),JSON.stringify(robotRig()));writeFileSync(join(root,`${prefix}assets/robot.png`),robotPng());writeFileSync(join(root,`${prefix}data/values.json`),JSON.stringify({custom:{keep:'untouched'},robot_wave:{name:'Wave',values:{speed:{name:'Speed',value:1,min:0.25,max:3,step:0.05},swing:{name:'Arm swing',value:1,min:0,max:2},bounce:{name:'Bounce',value:1,min:0,max:3},squash:{name:'Head squash',value:1,min:0,max:2}}},robot_walk:{values:{speed:{name:'Walk speed',value:1,min:0.25,max:3},stride:{name:'Stride',value:1,min:0,max:2}}}}));}
 
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.
-  user (/Users/liu/.codex/config.toml): `disable_response_storage` is ignored.
+  user (/Users/<you>/.codex/config.toml): `disable_response_storage` is ignored.
 codex
 No specific defects found in the supplied changes.
 
