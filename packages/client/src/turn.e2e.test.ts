@@ -14,7 +14,10 @@ import { createController, type Controller } from "./store/controller.js";
 
 let daemon: RunningDaemon | undefined;
 const engines: Engine[] = [];
+const controllers: Controller[] = [];
 afterEach(async () => {
+  for (const c of controllers) c.dispose?.();
+  controllers.length = 0;
   await Promise.all(engines.map((e) => e.disconnect()));
   engines.length = 0;
   await daemon?.stop();
@@ -29,6 +32,7 @@ function makeClient(url: string, userId: string, name: string): { store: ReturnT
   const engine = createEngine();
   engines.push(engine);
   const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+  controllers.push(controller);
   return { store, controller };
 }
 

@@ -15,6 +15,7 @@ describe("game design through the real native generic Node router", () => {
     const daemon = await startDaemon({ env: { CADRE_PLUGIN_ROOT: resolve("../../plugins") } });
     const engine = createEngine();
     let plugins: PluginClient | undefined;
+    let controller: ReturnType<typeof createController> | undefined;
     try {
       const game = join(daemon.home, "game");
       await mkdir(game);
@@ -28,7 +29,7 @@ describe("game design through the real native generic Node router", () => {
 
       const store = createSessionStore();
       store.getState().setDaemonUrl(daemon.url);
-      const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+      controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
       await controller.connect();
       const machineId = selectLocalMachineId(store.getState()) ?? "local";
       const project = await controller.addDaemonProject(machineId, game);
@@ -84,6 +85,7 @@ describe("game design through the real native generic Node router", () => {
       await expect(plugins.call(identity, "design.read", {})).rejects.toThrow(PLUGIN_CALL_FAILED_MESSAGE);
     } finally {
       plugins?.dispose();
+      controller?.dispose?.();
       await engine.disconnect();
       await daemon.stop();
     }

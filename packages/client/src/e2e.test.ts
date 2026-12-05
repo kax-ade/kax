@@ -15,7 +15,10 @@ import { createController } from "./store/controller.js";
 
 let daemon: RunningDaemon | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
+let controller: ReturnType<typeof createController> | undefined;
 afterEach(async () => {
+  controller?.dispose?.();
+  controller = undefined;
   await engine?.disconnect();
   engine = undefined;
   await daemon?.stop();
@@ -46,7 +49,7 @@ describe("GUI end-to-end through a real daemon", () => {
     store.getState().setUserId("u-solo");
     store.getState().setName("Solo");
     engine = createEngine();
-    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
+    controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
 
     await controller.connect();
     // No adapter is named, and the fake registers under the vendor's *default* id — so this spawn

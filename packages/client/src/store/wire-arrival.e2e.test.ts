@@ -47,11 +47,14 @@ let second: RunningDaemon | undefined;
 /** A state directory that outlives a daemon's own root, so a second boot can inherit it. */
 let kept: string | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
+let controller: ReturnType<typeof createController> | undefined;
 /** The home this test made, so it is removed rather than left as 120 files per run. */
 let home: string | undefined;
 
 afterEach(async () => {
-  engine?.disconnect();
+  controller?.dispose?.();
+  controller = undefined;
+  await engine?.disconnect();
   engine = undefined;
   await daemon?.stop();
   daemon = undefined;
@@ -133,7 +136,7 @@ describe("how title frames arrive off a real wire", () => {
     store.getState().setUserId("u-wire");
     engine = createEngine();
     engine.onEvent(record);
-    createController(store, engine);
+    controller = createController(store, engine);
     // Authenticated: the daemon requires its loopback token by default (#746).
     await engine.connect(daemon.url, { handshake: () => helloFor(daemon!.url, "u-wire", "wire") });
     // Discovery can finish while the daemon starts. Publish the corpus after the listener connects.
@@ -216,12 +219,13 @@ describe("whether a second boot pays for titles again", () => {
       store.getState().setDaemonUrl(which.url);
       store.getState().setUserId("u-wire");
       const own = createEngine();
-      createController(store, own);
+      const ownController = createController(store, own);
       try {
         await own.connect(which.url, { handshake: () => helloFor(which.url, "u-wire", "wire") });
         await until();
       } finally {
-        own.disconnect();
+        ownController.dispose?.();
+        await own.disconnect();
       }
     };
 
