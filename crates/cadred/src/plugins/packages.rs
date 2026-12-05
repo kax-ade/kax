@@ -628,19 +628,17 @@ fn check_package_with(
                         )));
                     }
                     if verify_native_bins {
-                        cadre_plugin_host::NativeExecutablePin::resolve_in_package(dir, entry)
-                            .map_err(|err| {
-                                let reason = match err {
-                                    cadre_plugin_host::PinError::Missing(_) => {
-                                        PluginUnreadableReason::MissingFile
-                                    }
-                                    _ => PluginUnreadableReason::MalformedManifest,
-                                };
-                                PackageRefusal::new(reason, format!("{place}: {err}"))
-                            })?;
-                    } else {
-                        cadre_plugin_host::normalize_native_entry(entry)
-                            .map_err(|err| PackageRefusal::malformed(format!("{place}: {err}")))?;
+                        // Containment and existence check only — cryptographic SHA-256 pinning
+                        // runs lazily in `native_service::Router::ensure_running` at spawn time
+                        // so listing the plugin roster never hashes tens of MiB per binary.
+                        let _ = contained_native_driver_path(dir, entry).map_err(|mut err| {
+                            err.reason = format!("{place}: {}", err.reason);
+                            err
+                        })?;
+                    } else if !is_native_driver_entry(entry) || !stays_inside(entry) {
+                        return Err(PackageRefusal::malformed(format!(
+                            "{place}: {entry:?} is not a valid native service path under bin/"
+                        )));
                     }
                 } else if let Some(entry) = service.entry.as_deref() {
                     named.push(entry);

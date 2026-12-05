@@ -78,6 +78,7 @@ impl OwnedChild {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
         self.child.stdin.take()
     }

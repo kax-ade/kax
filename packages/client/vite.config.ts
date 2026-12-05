@@ -232,8 +232,17 @@ const pluginFrames: Plugin = {
       for (const contribution of manifest.contributions) {
         // Every kind that carries a frame document. A `panelSection` or a `panelView` left out
         // here would be a contribution the app mounts and the dev server cannot serve -- which is
-        // the scenario harness's only stand-in for the daemon's `asset.read`.
-        if (contribution.entry !== undefined) files.push(contribution.entry);
+        // the scenario harness's only stand-in for the daemon's `asset.read`. Backend `service`
+        // entries (Node scripts and native binaries) are never served to the browser.
+        if (
+          (contribution.kind === "editor" ||
+            contribution.kind === "widget" ||
+            contribution.kind === "panelSection" ||
+            contribution.kind === "panelView") &&
+          contribution.entry !== undefined
+        ) {
+          files.push(contribution.entry);
+        }
       }
       for (const file of files) {
         const source = resolve(dist, file);

@@ -702,24 +702,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
     );
-    // Unreal Farm. The one router whose work crosses machines, so it is the one handed the peer
-    // bridge: `config_dir` rather than `state_dir`, because the account it signs peer calls as
-    // lives in `accounts/`, which `--state-dir` deliberately does not move. Its own machine id is
-    // passed so a call naming this machine is answered with "use the local tools" instead of being
-    // sent over the relay to arrive back here.
+    // Cross-machine peer bridge (`cadre.peer` kernel service on the Service Bus): `config_dir`
+    // rather than `state_dir`, because the account it signs peer calls as lives in `accounts/`,
+    // which `--state-dir` deliberately does not move.
     let peer_caller = Arc::new(crate::peer::PeerCaller::new(
         config_dir.clone(),
         Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
     ));
-    plugins_shared.set_peer(Arc::clone(&peer_caller) as Arc<dyn crate::peer::PeerCalls>);
-    let unreal_farm = crate::unreal_farm::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        peer_caller,
-        stamped_machine_id.clone(),
-    );
+    plugins_shared.set_peer(peer_caller as Arc<dyn crate::peer::PeerCalls>);
     // Every daemon-runtime service's router, attached under its id. One router per plugin, attached
     // once; `set_service` keeps the first, so nothing below can swap one out from under a live call.
     plugins_shared.set_service(
@@ -812,26 +802,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(gear_zero_assets),
     );
     plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
-    plugins_shared.set_service(crate::unreal_farm::PLUGIN_ID, Arc::new(unreal_farm));
-    // The forge plugins (GitHub, GitLab) extend the Git panel through these routers. They read a
-    // session's own record through the history service, which is built further down; the cell is
-    // filled there, and a call that lands before it answers without session provenance.
-    let forge_history: Arc<std::sync::OnceLock<Arc<crate::history::HistoryService>>> =
-        Arc::new(std::sync::OnceLock::new());
-    for forge in [crate::forges::Forge::GitHub, crate::forges::Forge::GitLab] {
-        plugins_shared.set_service(
-            forge.plugin_id(),
-            Arc::new(crate::forges::Router::new(
-                forge,
-                crate::asset_studio::StudioAuthorizer::new(
-                    Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                    crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-                ),
-                Arc::clone(&forge_history),
-                state_dir.clone(),
-            )),
-        );
-    }
     // And a generic router for every `node` service the roster holds (UI Studio, today): the same
     // session -> workspace -> role chain in front of a supervised child whose method list is the
     // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
@@ -1032,7 +1002,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&vcs_registry),
         Arc::clone(&projects),
     )));
-    let _ = forge_history.set(Arc::clone(&history));
     plugins_shared.set_history(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
