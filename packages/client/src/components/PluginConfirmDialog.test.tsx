@@ -219,3 +219,12 @@ describe("message coin review", () => {
     expect((screen.getByRole("button", { name: "Set message allowance" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+it("names Arcade public effects and the per-change gate without a web-address disclaimer", async () => {
+  mount();
+  act(() => { void confirmPluginAction(question({ method: "arcade.commit", params: { text: "Publish Garden version 2" } }), { pluginName: "Gear Zero Sync", effectLabel: "plugin.confirm.effectArcade" }); });
+  expect(screen.getByRole("dialog").textContent).toContain("Publish a playable version or change remix permission");
+  expect(screen.getByRole("dialog").textContent).toContain("each public change");
+  expect(screen.getByRole("dialog").textContent).not.toContain("opens a web address");
+  expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+});
