@@ -132,10 +132,9 @@ func TestARemovedMemberWithASurvivingShareIsNotRevoked(t *testing.T) {
 // TestAddingAMemberFansTheShareOutToEveryMachine pins the POST/PATCH order, which is the mirror
 // image: the shares first, then `member.changed`.
 //
-// The `viewer` -> `observer` mapping is asserted because it is the *inverse* of the one the role
-// lattice applies, with the opposite default: `toDaemonShareRole` sends everything that is not a
-// viewer as `collaborator`, where `rolelattice.ShareToRole` reads everything that is not a collaborator as
-// `viewer`. Swapping either default changes what a daemon believes a user may do.
+// The `viewer` -> `observer` mapping is asserted alongside `org.ToDaemonShareRole`'s fail-closed
+// rule (#139): only explicit write roles (`owner`, `admin`, `member`) become `collaborator`,
+// matching `rolelattice.ShareToRole`'s restrictive default.
 func TestAddingAMemberFansTheShareOutToEveryMachine(t *testing.T) {
 	h := newOrgHarness(t, "org_member_fanout", orgHarnessOptions{})
 	h.events.taken()
