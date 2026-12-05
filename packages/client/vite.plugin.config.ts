@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin, type UserConfigFnObject } from "vite";
 import base from "./vite.config";
 import { frameAssembly, type FrameSpec } from "./plugin-frame-assembly";
+import { fbxWorkerSource } from "./plugin-fbx-worker";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -65,12 +66,13 @@ export default defineConfig(async (env) => {
   const output = Array.isArray(rollup.output) ? {} : (rollup.output ?? {});
   return {
     ...config,
-    plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"), singleFile],
-    // Inline workers in an opaque-origin frame must be classic workers. Module
-    // workers fetch their blob URL and fail same-origin checks in this sandbox.
-    worker: { format: "iife" as const },
+    plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"),
+      fbxWorkerSource(resolve(__dirname, "../../plugins/3d-previewer/fbx-converter.worker.mjs")), singleFile],
     // The app's `public/` (its favicon) is not part of a plugin package; nothing is copied.
     publicDir: false as const,
+    // The FBX source plugin emits a classic script whose Blob URL the converter owns.
+    // Opaque sandbox origins cannot fetch module-worker imports or separate worker chunks.
+    worker: { ...config.worker, format: "iife" as const },
     build: {
       ...config.build,
       outDir: OUT_DIR,

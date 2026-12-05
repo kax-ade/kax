@@ -214,7 +214,7 @@ function render() {
   const inTreeText = [
     "## Upstream sources kept in this tree",
     "",
-    "Third-party code checked in as source rather than as a tarball, identified by the `LICENSE` file",
+    "Third-party code and motion data checked in outside tarballs, identified by the `LICENSE` file",
     "it carries under `plugins/` or `packages/assistant-ui-base/`. The latter is compiled into the desktop webview.",
     "The REUI-derived desktop components carry their MIT notice in `licenses/reui.txt`.",
     "Provider SVGs in `packages/client/src/assets/providers/` come from Lobe Icons: https://github.com/lobehub/lobe-icons. Its MIT licence is reproduced below.",

@@ -100,11 +100,23 @@ score/result/merge/capture claims remain unverified and grant no native authorit
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 
-## Matching-rig model actions
+## Offline and imported model actions
 
-[Model actions](./user-guide.md#matching-rig-model-actions) transfers local clips only between
-self-contained GLBs with explicitly mapped skin joints and matching rest transforms/hierarchy.
-It does not create rigs, retarget arbitrary rest poses, tune poses or bundle licensed motions.
+[Model actions](./user-guide.md#offline-and-imported-model-actions) includes 252 offline CC0
+Quaternius motions and bounded world-rest retargeting for explicitly mapped humanoids. It preserves
+target geometry, materials, inverse binds and proportions. Complete finger chains use palm geometry;
+incomplete hands leave all finger tracks unanimated. Unmapped or ambiguous bones need review.
+Nonuniform/negative scales, animated scale/changing limb lengths and unsupported interpolation are
+refused. Local exact-rest copy remains available. Numeric thumbnail cards show the standard library
+person, not target-rig fit or engine compatibility. Per-action preview uses the current reviewed
+joint map. [FBX intake](./user-guide.md#convert-fbx-for-offline-actions) is an explicit, bounded local
+conversion for existing skinned humanoids. Selection no longer passes raw FBX to the main-thread
+renderer. Only binary 7.4/7.5 with supported triangle/quad geometry, transform clips and checked
+PNG/JPEG textures is accepted; unsupported features refuse instead of silently dropping them.
+Phong/Lambert materials use a PBR approximation. Inspect skin, textures and scale before import.
+An import receipt records an unverified source association with independently validated browser
+output; it does not attest derivation. Assembled 2D rigs/move tuning and engine/provider
+orchestration remain separate; this workflow does not create rigs or edit poses.
 The game root must be the viewer's workspace; nested-game redirection is unavailable here.
 Only one non-Final thing's file binding changes; code references and runtime integration remain
 for the author to update and verify. The original model and every retained output stay on disk.
@@ -115,6 +127,11 @@ receipts require manual inspection. An interrupted rollback can be explicitly re
 thing already wears the verified original model. Retained receipts stop at 64; manage files outside
 the editor when full. Files are capped at 4 MiB, selected clips at 24, result clips at 64 and the
 inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
+Preserved float accessors share a 1,048,576-component validation budget, including implicit
+zeros. The checks cover accessor storage, finite floats, skin/mesh accessor references and
+animation references, shapes and increasing times; they are not a complete glTF schema or
+optional-extension validator. Existing valid cubic animations can be retained; importing a
+new cubic animation remains unsupported.
 
 ## Fixed Blender mesh tools
 
@@ -1151,3 +1168,65 @@ The no-follow source snapshot route is supported on macOS; this does not add oth
 Legacy services without cloud path metadata keep all references included; they cannot safely
 trim a path that may already exist in the cloud. File identity and change stamps are checked
 on consent and snapshot, including same-size edits.
+
+## Game Assets catalogue
+
+[Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
+or version 1 `things`/`needs`/`assets` documents, up to 128 rows per source. Unknown supported fields
+and container shape are preserved; ambiguous/future/malformed sources are read-only. Drafts live
+only while the frame remains open. Static literal-path evidence misses computed/runtime references;
+absence is not integration proof. Sources and files are read individually, not transactionally.
+
+Scans cap depth 12, 2,048 entries per walk, 512 assets (4 MiB each/64 MiB total), and 512 supported
+source files (128 KiB each/4 MiB total). Exceeding limits reports warnings and Unknown negative usage.
+Reference shelves hold 32 paths; remaining references stay in their requirement rows and are
+fingerprinted separately, up to 128 unique reference reads / 64 MiB per snapshot. Changed or
+unreadable selected references refuse draft preparation. Snapshots last
+two minutes and four are retained per service process. Large metadata may exceed the 60 KiB page
+bound and requires shorter source content. Explicit baselines are local project files; there is no
+build/chat attribution. Prepared quoted context caps 24,000 characters; pending composer seeds cap
+48,000. Draft preparation never sends a turn or proves a paid-generation consent.
+
+Imports allow two retained staged files of 4 MiB each, using full 24 KiB chunks (except the last)
+and 32 KiB receipts with per-chunk fingerprints. Trash holds 32 files/64 MiB and has no automatic
+expiration; copy restoration does not preserve source timestamps/permissions. Incomplete unknown
+staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
+coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
+owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+### Sprite actions
+
+Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+- Assembled 2D character playback currently covers rig-file data moves, not
+  hidden-window recordings of code-only moves. Correction drafts contain checked
+  text context, frame/time and a normalized mark; they do not attach rendered
+  frame images. Local dial previews do not broadcast to a running game. A saved
+  values file takes effect through the game's own integration/reload behavior.
+  The workflow refuses unsupported rigs instead of evaluating game code: 96 parts
+  and pieces, hierarchy depth 16, 48 moves, 8,000 total keys, a 48 KiB normalized
+  reply, 16 pictures/8 MiB/16 million decoded pixels, and 192 composed canvases/
+  32 million pixels. Combined dial factors are limited to ±16 and conservative
+  posed coordinates to ±100 million; the fit may leave extra margin around a rig.
+  At most 24 dial changes can remain unsaved. See [the guide](user-guide.md#assembled-2d-character-moves).
+
+- **Move films** separately records code-only and rig named starts from an
+  existing local Web build. This first scope requires Chrome and configured Node.js on a Mac
+  daemon; other daemon hosts explicitly refuse capture. It also requires explicit machine-owner consent and a working studio demo contract.
+  Cadre does not build source or attest that an existing bundle matches it.
+  Local tuning works when that build reads the overlaid `data/values.json`.
+  Capture uses the existing owner-access model; the disposable profile is not
+  a protected execution sandbox. HTTP requests outside the frozen build are
+  blocked and WebSockets disabled, but this is not a general network sandbox.
+  Direct native Godot/3D filming and Live propagation are not provided.
+  The snapshot ceiling is 4,096 files, 64 MiB per file, 128 MiB total and depth 24;
+  symlinks, special files and known credential paths are refused or excluded.
+  There are at most 48 moves/128 numeric slots per thing, 24 unsaved values,
+  eight cached films, 30 frames/12 MiB per film and 480 pixels per image edge.
+  Timings are measured and may exceed the nominal 100 ms cadence under load.
+  Source changes invalidate films; restart loses the cache and sweeps abandoned
+  capture runs. View navigation cancels capture; loss of the owner status polling
+  lease stops native work within five seconds. PNG/receipt staging
+  can leave an output on disk if a later write or chat-context check fails.
+  The existing filesystem check/use race against a hostile concurrent OS owner
+  still applies. See [named move films](user-guide.md#film-named-moves-from-a-web-build).

@@ -35,8 +35,18 @@ See the [Antigravity limitations](./known-limitations.md#vendors) for current fe
 
 **Game Library** is bundled and enabled through the Plugin Store. Folder review needs an updated daemon with read-only project inspection and machine-owner access. Godot starters require Godot 4 to run; dependency-free Web starters open in a browser. Creating/adopting a game starts no agent. See [Game Library](./user-guide.md#game-library-starters-and-existing-folders).
 
-**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue and [Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) methods. Toolbox uses the same Node runtime and needs no additional provider account to save drafts or local snapshots.
+**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue and [Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) methods. Toolbox uses the same Node runtime and needs no additional provider account to save drafts or local snapshots. For [offline and imported model actions](./user-guide.md#offline-and-imported-model-actions), also enable **3D Asset Studio**, open the game root as its workspace and update the bundled plugin packages. The bundled 252-motion CC0 library and local GLB retargeting need no provider key or engine installation. Update both plugin packages and the client for offline search and in-memory previews. [Fixed local Blender mesh tools](./user-guide.md#fixed-local-blender-mesh-tools) additionally need a user-installed Blender 4.2–5.x on a local Mac connection; update the daemon and 3D Asset Studio package together. Cadre does not install Blender. Update client, daemon and plugin together for retained Blender receipts; private outputs last seven days, receipts thirty days, and recovery requires fresh confirmed review.
 **Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring and the Builds board need no model call; update Cadre and the plugin for native journal observations, text morning exports and report imports. Native observations require a connected local-owner registered project. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes). The project-scoped **Run Game Build** editor needs an updated macOS/Linux daemon, Git, a clean named branch and your installed Claude/Codex provider. Programs run as your local account with ordinary provider approvals; choose explicit check executables and arguments before accepting an unattended run. Native capture evidence, exact playable handoff and vision appraisals additionally require macOS and matching current Game Preview, Phone Check and Game Build plugins. Vision appraisals require an installed configured Claude provider and an explicit model; every paid turn requires its own host confirmation. See [coordinated execution](./user-guide.md#coordinated-build-execution).
+
+Action thumbnail cards and individual motion previews require Game Design 0.5.0 and 3D Asset
+Studio 0.3.0 together. They use the bundled motion data and need no network or graphics-model
+generation. Older service inventories can still be searched as text.
+
+[FBX intake](./user-guide.md#convert-fbx-for-offline-actions) requires Game Design 0.6.0,
+3D Asset Studio 0.4.0 and the updated client. It uses public Three.js in an isolated browser worker;
+worker ImageBitmap, OffscreenCanvas and FileReader APIs are required. No Blender installation,
+provider account or native converter is needed. Unsupported browser APIs or FBX features cause an
+explicit refusal.
 
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
@@ -640,5 +650,17 @@ the saved local files and source base while they still match the applied result;
 a later successful upload ends this undo option. New local edits, stale cloud
 versions or changed permissions require another review. Interrupted writes must
 be recovered before another operation. Folder names that differ only by case
-across versions require a consistent local rename before merging. The feature
-requires an updated daemon and source service, and is unavailable in Help delivery.
+across versions require a consistent local rename before merging. The feature requires an updated daemon and source service, and is unavailable in Help delivery.
+
+The bundled Game Design plugin includes **Game Assets → 2D rigs** for existing
+assembled-character data files. It needs no provider account or external runtime
+for data-move playback. See the
+[assembled-character guide](user-guide.md#assembled-2d-character-moves).
+
+**Move films** needs Game Design 0.9.0, the updated client and daemon, a configured
+Node.js runtime, and Chrome installed on a Mac daemon. Other daemon hosts
+explicitly refuse native capture until their process-tree teardown is supported. The machine owner
+must explicitly approve running each capture. Provide an existing local Web
+build containing `index.html` and the game's studio demo runtime; build/export it
+yourself after code changes. No provider account or OAuth setup is needed. See
+[named move films](user-guide.md#film-named-moves-from-a-web-build).

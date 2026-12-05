@@ -1,0 +1,3 @@
+1. **Medium — Validation overstates the confirmation boundary.** `docs/reviews/fbx-action-intake/validation.md`, “Browser authority scope,” claims “no preview/import before confirmation.” In `plugin-fbx-intake.spec.ts`, the conversion preview explicitly succeeds before confirmation. Only import is guarded and asserted. Correct the claim to “no import before confirmation.”
+
+2. **Low — Layout validation is overstated.** The same documentation says the 1,280/1,920-pixel layouts “are asserted.” `plugin-fbx-intake.spec.ts` sets viewport widths and captures screenshots, but contains no assertions for overflow, clipping, overlap, or responsive layout. Describe these as viewport runs and captures; retain the theme assertion claim, which is supported.

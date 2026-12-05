@@ -16,6 +16,15 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
 
+The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
+Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
+configured in the target machine's Prompt enhancement settings, including when the working chat uses Codex.
+
+**Game Library** organizes games with covers, pins and search, creates original Godot/Web 2D/3D starters, and [reviews existing folders](./docs/user-guide.md#game-library-starters-and-existing-folders) before adoption. Rename and unlist retain game files and history.
+
+**Game Design** edits project-backed notes, names, art direction, values, leaderboard plans and reference images. Its **Game Assets** catalogue groups things/needs requirements, file descriptions, explicit Final declarations and static usage evidence; reviewed make requests stay unsent. The existing 3D Asset Studio includes [fixed local Blender mesh tools with retained review receipts](./docs/user-guide.md#fixed-local-blender-mesh-tools) and supports [offline and imported humanoid actions](./docs/user-guide.md#offline-and-imported-model-actions), with library-person thumbnail cards, individual previews on your model and [explicit local FBX intake](./docs/user-guide.md#convert-fbx-for-offline-actions) for supported textured humanoids. [Open a game design](./docs/user-guide.md#game-design-in-project-files) to save files that people and agents share.
+
+**Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
@@ -201,3 +210,13 @@ versions or changed permissions require another review. Interrupted writes must
 be recovered before another operation. Folder names that differ only by case
 across versions require a consistent local rename before merging. The feature
 requires an updated daemon and source service, and is unavailable in Help delivery.
+
+Game Assets also plays assembled **2D rigs**: articulated picture parts, named
+data moves, frame controls and local tuning dials. Explicit confirmed saves check
+the complete source snapshot and preserve unrelated values-file bytes. See the
+[assembled-character guide](docs/user-guide.md#assembled-2d-character-moves).
+
+**Game Assets → Move films** records named moves on a Mac daemon from an existing local Web build,
+including code-only characters. Review captured frames, preview numeric tuning,
+and add a marked frame or contact sheet to an unsent chat correction. See
+[named move films](docs/user-guide.md#film-named-moves-from-a-web-build).
