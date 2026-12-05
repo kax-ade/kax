@@ -410,15 +410,47 @@ export function serviceInstallSettings(arch) {
  * tree is reinstalled. For a cross-target build a platform-specific binary is resolved for the
  * *target*, and its absence fails the build rather than shipping the host's.
  */
+function assertSafeNativeEntry(pluginId, label, entry) {
+  if (typeof entry !== "string" || !entry.startsWith("bin/")) {
+    throw new Error(`${pluginId}: ${label} native entry must be under bin/ (got ${JSON.stringify(entry)})`);
+  }
+  const name = entry.slice("bin/".length);
+  if (name === "." || name === ".." || !/^[A-Za-z0-9._-]+$/.test(name)) {
+    throw new Error(`${pluginId}: ${label} native entry has an invalid executable name (${JSON.stringify(entry)})`);
+  }
+  return entry;
+}
+
+/**
+ * Every native executable entry (`bin/<name>`) declared by a manifest, across both
+ * `kind: "service"` (`runtime: "native"`) and `kind: "agentProvider"` (`drivers[].runtime: "native"`).
+ */
+export function nativeBinaryEntries(manifest) {
+  const entries = [];
+  for (const c of manifest.contributions ?? []) {
+    if (c.kind === "service" && c.runtime === "native") {
+      // Legacy test fixtures may use a JS entry with runtime "native"; only native bin/ entries
+      // are packaged as executables (requiredServiceFiles handles legacy non-bin entries).
+      if (typeof c.entry === "string" && c.entry.startsWith("service/")) continue;
+      entries.push(assertSafeNativeEntry(manifest.id, "service", c.entry));
+    } else if (c.kind === "agentProvider") {
+      for (const driver of c.provider?.drivers ?? []) {
+        if (driver.runtime === "native") {
+          entries.push(assertSafeNativeEntry(manifest.id, `agentProvider driver ${driver.id ?? "?"}`, driver.entry));
+        }
+      }
+    }
+  }
+  return entries;
+}
+
 /**
  * Build the native Rust plugin workspace (`plugins/Cargo.toml`) once when any package declares a
- * `runtime: "native"` service. Honors `CADRE_NATIVE_PLUGINS_SKIP_BUILD=1` (reuse prebuilt binaries)
- * and `CADRE_NATIVE_PLUGINS_PROFILE=release|debug` (defaults to `debug` in dev, `release` when set).
+ * `runtime: "native"` service or agent provider driver. Honors `CADRE_NATIVE_PLUGINS_SKIP_BUILD=1`
+ * (reuse prebuilt binaries) and `CADRE_NATIVE_PLUGINS_PROFILE=release|debug` (defaults to `debug`).
  */
 function buildNativePluginWorkspace(packages, triple) {
-  const nativePackages = packages.filter((pkg) =>
-    pkg.manifest.contributions.some((c) => c.kind === "service" && c.runtime === "native"),
-  );
+  const nativePackages = packages.filter((pkg) => nativeBinaryEntries(pkg.manifest).length > 0);
   if (nativePackages.length === 0) return;
   const manifestPath = join(PLUGINS_ROOT, "Cargo.toml");
   if (!existsSync(manifestPath)) return;
@@ -442,42 +474,49 @@ function buildNativePluginWorkspace(packages, triple) {
 }
 
 /**
- * Copy a `runtime: "native"` service executable (`bin/<name>`, with `.exe` on Windows targets)
- * into `<dist>/bin/` when the manifest declares one. Looks beside the package first (`<dir>/bin/`)
- * and falls back to `plugins/target/[<triple>/]{release,debug}/` for Cargo-built native plugins.
+ * Copy every `runtime: "native"` executable (`bin/<name>`, with `.exe` on Windows targets) into
+ * `<dist>/bin/` when the manifest declares one (service or agentProvider driver). Looks beside the
+ * package first (`<dir>/bin/`) and falls back to `plugins/target/[<triple>/]{release,debug}/`.
  */
 function copyNativeServiceBinary(dir, dist, manifest, triple) {
-  const service = manifest.contributions.find((c) => c.kind === "service" && c.runtime === "native");
-  if (service === undefined || typeof service.entry !== "string") return;
-  const binName = service.entry.replace(/^bin\//, "");
+  const entries = nativeBinaryEntries(manifest);
+  if (entries.length === 0) return;
   const isWin = typeof triple === "string" ? triple.includes("windows") : process.platform === "win32";
-  const fileName = isWin && !binName.toLowerCase().endsWith(".exe") ? `${binName}.exe` : binName;
   const targetDir = process.env.CARGO_TARGET_DIR || join(PLUGINS_ROOT, "target");
   const cross = typeof triple === "string" && triple !== hostTriple();
-  const candidates = cross
-    ? [
-        join(dir, "bin", triple, fileName),
-        join(targetDir, triple, "release", fileName),
-        join(targetDir, triple, "debug", fileName),
-      ]
-    : [
-        join(dir, "bin", fileName),
-        ...(typeof triple === "string"
-          ? [join(targetDir, triple, "release", fileName), join(targetDir, triple, "debug", fileName)]
-          : []),
-        join(targetDir, "release", fileName),
-        join(targetDir, "debug", fileName),
-      ];
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (found === undefined) {
-    if (process.env.CADRE_NATIVE_PLUGINS_ALLOW_FOREIGN_SKIP === "1" && cross) {
-      console.log(`[cadre] skipping missing foreign native binary ${fileName} for ${manifest.id} (${triple})`);
-      return;
+  const preferredProfile = process.env.CADRE_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
+  const fallbackProfile = preferredProfile === "release" ? "debug" : "release";
+  for (const entry of entries) {
+    const binName = entry.replace(/^bin\//, "");
+    const fileName = isWin && !binName.toLowerCase().endsWith(".exe") ? `${binName}.exe` : binName;
+    const candidates = cross
+      ? [
+          join(dir, "bin", triple, fileName),
+          join(targetDir, triple, preferredProfile, fileName),
+          join(targetDir, triple, fallbackProfile, fileName),
+        ]
+      : [
+          join(dir, "bin", fileName),
+          ...(typeof triple === "string"
+            ? [
+                join(targetDir, triple, preferredProfile, fileName),
+                join(targetDir, triple, fallbackProfile, fileName),
+              ]
+            : []),
+          join(targetDir, preferredProfile, fileName),
+          join(targetDir, fallbackProfile, fileName),
+        ];
+    const found = candidates.find((candidate) => existsSync(candidate));
+    if (found === undefined) {
+      if (process.env.CADRE_NATIVE_PLUGINS_ALLOW_FOREIGN_SKIP === "1" && cross) {
+        console.log(`[cadre] skipping missing foreign native binary ${fileName} for ${manifest.id} (${triple})`);
+        continue;
+      }
+      throw new Error(`native plugin package ${manifest.id} is missing binary ${fileName} (checked ${candidates.join(", ")})`);
     }
-    throw new Error(`native plugin package ${manifest.id} is missing binary ${fileName} (checked ${candidates.join(", ")})`);
+    mkdirSync(join(dist, "bin"), { recursive: true });
+    cpSync(found, join(dist, "bin", fileName));
   }
-  mkdirSync(join(dist, "bin"), { recursive: true });
-  cpSync(found, join(dist, "bin", fileName));
 }
 
 function buildService(dir, dist, manifest, triple) {

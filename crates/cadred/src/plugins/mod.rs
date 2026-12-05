@@ -2846,8 +2846,23 @@ pub(crate) mod test_support {
                     }
                     PluginContribution::PluginContributionTheme(_)
                     | PluginContribution::PluginContributionExtensionPoint(_)
-                    | PluginContribution::PluginContributionExtension(_)
-                    | PluginContribution::PluginContributionAgentProvider(_) => None,
+                    | PluginContribution::PluginContributionExtension(_) => None,
+                    PluginContribution::PluginContributionAgentProvider(provider) => {
+                        for driver in &provider.provider.drivers {
+                            if driver.runtime
+                                == Some(cadre_protocol::generated::ProviderDriverRuntime::Native)
+                            {
+                                if let Some(entry) = driver.entry.as_deref() {
+                                    let path = packages::native_driver_path(&out, entry);
+                                    if let Some(parent) = path.parent() {
+                                        std::fs::create_dir_all(parent).expect("native bin parent");
+                                    }
+                                    std::fs::write(&path, b"stub").expect("native bin stub");
+                                }
+                            }
+                        }
+                        None
+                    }
                 };
                 if let Some(entry) = entry {
                     let path = entry

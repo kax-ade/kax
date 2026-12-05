@@ -365,6 +365,42 @@ impl ServiceHandler for KernelSettingsService {
                 let config = crate::paths::read_plugin_config(&self.state_dir, plugin_id);
                 Ok(BusResponse::json(Value::Object(config)))
             }
+            "write" => {
+                if !is_owner(&call) || !call.can_write {
+                    return Err(BusError::forbidden(
+                        "cadre.settings.write requires owner write authority",
+                    ));
+                }
+                let Some(plugin_id) = call.caller_plugin.as_deref() else {
+                    return Err(BusError::forbidden(
+                        "cadre.settings.write requires a plugin caller",
+                    ));
+                };
+                let updates = call
+                    .params
+                    .get("values")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| {
+                        BusError::new(
+                            "INVALID_PARAMS",
+                            "missing object `values` for settings write",
+                        )
+                    })?;
+                let mut pairs = std::collections::BTreeMap::new();
+                for (key, value) in updates {
+                    let Some(val) = value.as_str() else {
+                        return Err(BusError::new(
+                            "INVALID_PARAMS",
+                            format!("setting `{key}` must be a string"),
+                        ));
+                    };
+                    pairs.insert(key.clone(), val.to_owned());
+                }
+                crate::paths::write_plugin_config(&self.state_dir, plugin_id, &pairs)
+                    .map_err(|err| BusError::new("SETTINGS_WRITE_FAILED", err.to_string()))?;
+                let config = crate::paths::read_plugin_config(&self.state_dir, plugin_id);
+                Ok(BusResponse::json(Value::Object(config)))
+            }
             other => Err(BusError::new(
                 "UNKNOWN_METHOD",
                 format!("cadre.settings has no method `{other}`"),
