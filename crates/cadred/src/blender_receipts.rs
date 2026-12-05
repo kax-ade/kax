@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(not(windows))]
+use std::{fs::File, io::Write};
 const OUTPUT_DAYS: u64 = 7 * 86400;
 const RECEIPT_DAYS: u64 = 30 * 86400;
 const META_LIMIT: usize = 64 * 1024;
@@ -80,7 +81,18 @@ pub(super) fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
         )
         .map_err(io)?,
     );
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let file = {
+        let parent = path
+            .parent()
+            .ok_or_else(|| error("Invalid Blender custody file path."))?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| error("Invalid Blender custody file name."))?;
+        cadre_daemon_support::win_fs::open_private_file(parent, name, false).map_err(io)?
+    };
+    #[cfg(not(any(unix, windows)))]
     let file = File::open(path).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() || meta.len() > limit as u64 {
@@ -90,6 +102,13 @@ pub(super) fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
     {
         use std::os::unix::fs::MetadataExt;
         if meta.nlink() != 1 {
+            return Err(error("Linked Blender custody files are refused."));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::handle_identity(&file).map_err(io)?;
+        if id.is_reparse_point || id.is_dir || id.links != 1 {
             return Err(error("Linked Blender custody files are refused."));
         }
     }
@@ -103,18 +122,29 @@ pub(super) fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
     Ok(bytes)
 }
 pub(super) fn write(directory: &Path, path: &Path, bytes: &[u8]) -> StudioResult<()> {
-    let mut temporary = tempfile::Builder::new()
-        .prefix(&format!(".pending-{}", uuid::Uuid::new_v4()))
-        .suffix(".tmp")
-        .rand_bytes(0)
-        .tempfile_in(directory)
-        .map_err(io)?;
-    temporary.write_all(bytes).map_err(io)?;
-    temporary.as_file().sync_all().map_err(io)?;
-    temporary.persist(path).map_err(io)?;
-    #[cfg(unix)]
-    File::open(directory).map_err(io)?.sync_all().map_err(io)?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        let name = path
+            .file_name()
+            .ok_or_else(|| error("Invalid Blender custody file name."))?;
+        cadre_daemon_support::win_fs::write_atomic(directory, Path::new(name), bytes, true)
+            .map_err(io)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut temporary = tempfile::Builder::new()
+            .prefix(&format!(".pending-{}", uuid::Uuid::new_v4()))
+            .suffix(".tmp")
+            .rand_bytes(0)
+            .tempfile_in(directory)
+            .map_err(io)?;
+        temporary.write_all(bytes).map_err(io)?;
+        temporary.as_file().sync_all().map_err(io)?;
+        temporary.persist(path).map_err(io)?;
+        #[cfg(unix)]
+        File::open(directory).map_err(io)?.sync_all().map_err(io)?;
+        Ok(())
+    }
 }
 pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
     // The state directory is the daemon's trusted owner-only base. Refuse a substituted
@@ -147,6 +177,14 @@ pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
             || meta.permissions().mode() & 0o077 != 0
         {
             return Err(error("Blender receipt storage must be owner-only."));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::physical_identity(directory)
+            .map_err(|_| error("Blender receipt storage is not a private directory."))?;
+        if !id.is_dir {
+            return Err(error("Blender receipt storage is not a private directory."));
         }
     }
     directory.canonicalize().map_err(io)
@@ -638,9 +676,25 @@ impl Results {
         }
         Ok(bytes)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn project_metadata(root: &Path, parts: &[&str], limit: usize) -> StudioResult<Vec<u8>> {
+        let mut rel = PathBuf::new();
+        for part in parts {
+            rel.push(part);
+        }
+        let target = root.join(&rel);
+        let id = cadre_daemon_support::win_fs::physical_identity(&target)
+            .map_err(|_| error("Project binding evidence is invalid or oversized."))?;
+        if id.is_dir || id.links != 1 || id.size > limit as u64 {
+            return Err(error("Project binding evidence is invalid or oversized."));
+        }
+        cadre_daemon_support::win_fs::read_bounded(root, &rel, limit as u64).map_err(io)
+    }
+    #[cfg(not(any(unix, windows)))]
     fn project_metadata(_: &Path, _: &[&str], _: usize) -> StudioResult<Vec<u8>> {
-        Err(error("Fixed Blender tools currently require macOS."))
+        Err(error(
+            "Fixed Blender tools currently require macOS or Windows.",
+        ))
     }
     /// Reconcile native evidence, never a caller-supplied success flag. A prepared, absent,
     /// ambiguous or unreadable journal remains uncertain and never triggers a replay.

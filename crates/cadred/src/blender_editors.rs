@@ -21,7 +21,6 @@ const MAX_SAVE_REVIEWS: usize = 8;
 // before a new card is admitted.
 const MAX_SNAPSHOTS: usize = 32;
 const SNAPSHOT_BYTES_LIMIT: usize = 256 * 1024 * 1024;
-#[cfg(unix)]
 const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-edit.py"));
 fn now() -> u64 {
     SystemTime::now()
@@ -1086,7 +1085,7 @@ impl Editors {
     }
 }
 /// Fixed scripts run against private copies, never a live document or a frame-supplied script.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub async fn convert(
     engine: &Path,
     scratch: &Path,
@@ -1167,12 +1166,34 @@ pub async fn open(engine: &Path, document: &Path) -> StudioResult<()> {
     }
     Ok(())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub async fn open(engine: &Path, document: &Path) -> StudioResult<()> {
+    let mut cmd = cadre_process::tokio_command(engine);
+    cmd.args([
+        "--factory-startup",
+        "--disable-autoexec",
+        "--python-expr",
+        "import bpy; bpy.context.preferences.filepaths.save_version=0; bpy.context.preferences.view.show_splash=False",
+    ])
+    .arg(document)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    // Detach the interactive Blender GUI from the daemon console and process group
+    // (CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS).
+    .creation_flags(0x0000_0200 | 0x0000_0008);
+    cmd.spawn()
+        .map_err(|_| error("Blender did not open. The retained editing document was kept."))?;
+    Ok(())
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 pub async fn open(_: &Path, _: &Path) -> StudioResult<()> {
-    Err(error("Blender editing currently requires a local Mac."))
+    Err(error(
+        "Blender editing currently requires a local macOS or Windows desktop.",
+    ))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub async fn convert(
     _: &Path,
     _: &Path,
@@ -1180,7 +1201,9 @@ pub async fn convert(
     _: bool,
     _: &(dyn Fn() -> StudioResult<()> + Send + Sync),
 ) -> StudioResult<(Vec<u8>, Value)> {
-    Err(error("Blender editing currently requires a local Mac."))
+    Err(error(
+        "Blender editing currently requires a local macOS or Windows desktop.",
+    ))
 }
 
 #[cfg(test)]

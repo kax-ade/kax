@@ -11,16 +11,37 @@ use std::{
 };
 
 pub const VERSION: &str = "5.2.1";
+#[cfg(not(windows))]
 pub const URL: &str =
     "https://download.blender.org/release/Blender5.2/blender-5.2.1-macos-arm64.dmg";
+#[cfg(not(windows))]
 pub const SHA256: &str = "6409e21de80994db5f4c4a34486b6fd43cea21085b912f7491c53e923acb65a3";
+#[cfg(not(windows))]
 pub const BYTES: u64 = 346264899;
+#[cfg(not(windows))]
+const PREFIX: &str = "release-5.2.1-6409e21d-";
+#[cfg(not(windows))]
+const ARCHIVE: &str = "official.dmg";
+
+#[cfg(windows)]
+pub const URL: &str =
+    "https://download.blender.org/release/Blender5.2/blender-5.2.1-windows-x64.zip";
+#[cfg(windows)]
+pub const SHA256: &str = "0e631dad7d0cad6d5d18abdd2e2550f6c0213215334eda00ddbd3d22b96ecb2c";
+#[cfg(windows)]
+pub const BYTES: u64 = 404_851_964;
+#[cfg(windows)]
+const PREFIX: &str = "release-5.2.1-0e631dad-";
+#[cfg(windows)]
+const ARCHIVE: &str = "official.zip";
+#[cfg(windows)]
+const WINDOWS_ZIP_ROOT: &str = "blender-5.2.1-windows-x64";
+
 const EXPANDED: u64 = 2 * 1024 * 1024 * 1024;
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "macos", windows, all(test, unix)))]
 const MAX_FILES: usize = 40000;
 const RETAINED: usize = 2;
 const META_LIMIT: usize = 16384;
-const PREFIX: &str = "release-5.2.1-6409e21d-";
 type Check<'a> = &'a (dyn Fn() -> StudioResult<()> + Send + Sync);
 type Progress = Arc<Mutex<Option<(String, Value)>>>;
 
@@ -82,9 +103,16 @@ pub struct Install {
 }
 
 fn executable(directory: &Path, installed: &Installed) -> PathBuf {
-    directory
-        .join(&installed.id)
-        .join("Blender.app/Contents/MacOS/Blender")
+    #[cfg(windows)]
+    {
+        directory.join(&installed.id).join("blender.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        directory
+            .join(&installed.id)
+            .join("Blender.app/Contents/MacOS/Blender")
+    }
 }
 fn valid_id(id: &str) -> bool {
     id.strip_prefix(PREFIX)
@@ -197,12 +225,29 @@ impl Toolchains {
                     })
             })
             .count();
-        Ok(
-            json!({"supported":cfg!(all(target_os="macos",target_arch="aarch64")),"release":release(),
-            "revision":saved.as_ref().map(|(_,revision)|revision),
-            "installed":saved.as_ref().and_then(|(record,_)|record.installed.as_ref()).map(|v|json!({"executable":executable(&self.directory,v),"version":v.version,"sha256":v.sha256})),
-            "interrupted":interrupted,"busy":busy,"retainedCount":retained,"orphanedCount":orphaned,"progress":progress}),
-        )
+        Ok(json!({
+            "supported": cfg!(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(windows, target_arch = "x86_64")
+            )),
+            "release": release(),
+            "revision": saved.as_ref().map(|(_, revision)| revision),
+            "installed": saved
+                .as_ref()
+                .and_then(|(record, _)| record.installed.as_ref())
+                .map(|v| json!({
+                    "executable": cadre_fs::paths::strip_verbatim(
+                        &executable(&self.directory, v).to_string_lossy()
+                    ),
+                    "version": v.version,
+                    "sha256": v.sha256
+                })),
+            "interrupted": interrupted,
+            "busy": busy,
+            "retainedCount": retained,
+            "orphanedCount": orphaned,
+            "progress": progress
+        }))
     }
     pub fn begin(&self, params: &Value, scope: &str) -> StudioResult<Install> {
         if params.get("release") != Some(&release()) {
@@ -338,8 +383,15 @@ impl Install {
         self.stage().join("mount")
     }
     fn program(&self) -> PathBuf {
-        self.stage()
-            .join("candidate/Blender.app/Contents/MacOS/Blender")
+        #[cfg(windows)]
+        {
+            self.stage().join("candidate/blender.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            self.stage()
+                .join("candidate/Blender.app/Contents/MacOS/Blender")
+        }
     }
     fn report(&self, phase: &str, bytes: u64) {
         *self.progress.lock().unwrap() = Some((
@@ -363,7 +415,7 @@ impl Install {
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(self.stage().join("official.dmg"))
+            .open(self.stage().join(ARCHIVE))
             .await
             .map_err(io)?;
         #[cfg(test)]
@@ -386,7 +438,7 @@ impl Install {
     }
     fn verify_download(&self, check: Check<'_>) -> StudioResult<()> {
         self.report("verifying", BYTES);
-        let path = self.stage().join("official.dmg");
+        let path = self.stage().join(ARCHIVE);
         let mut file = File::open(path).map_err(io)?;
         if file.metadata().map_err(io)?.len() != BYTES {
             return Err(error("Official Blender image has the wrong size."));
@@ -468,13 +520,30 @@ impl Install {
             .map_err(io)??;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    pub async fn mount_copy(
+        &mut self,
+        check: Arc<dyn Fn() -> StudioResult<()> + Send + Sync>,
+    ) -> StudioResult<()> {
+        check()?;
+        self.report("copying", BYTES);
+        let archive = self.stage().join(ARCHIVE);
+        let destination = self.stage().join("candidate");
+        std::fs::create_dir(&destination).map_err(io)?;
+        tokio::task::spawn_blocking(move || {
+            extract_windows_zip(&archive, &destination, check.as_ref())
+        })
+        .await
+        .map_err(io)??;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     pub async fn mount_copy(
         &mut self,
         _: Arc<dyn Fn() -> StudioResult<()> + Send + Sync>,
     ) -> StudioResult<()> {
         Err(error(
-            "Official Blender installation requires Apple Silicon macOS.",
+            "Official Blender installation requires Apple Silicon macOS or Windows x64.",
         ))
     }
     pub async fn probe(&mut self, check: Check<'_>) -> StudioResult<()> {
@@ -482,7 +551,12 @@ impl Install {
         self.report("checking", BYTES);
         let scratch = tempfile::tempdir_in(self.stage()).map_err(io)?;
         let version = super::probe(&self.program(), scratch.path(), check).await?;
-        if version.lines().next() != Some("Blender 5.2.1") {
+        let parsed = version
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Blender "))
+            .and_then(|rest| rest.split_whitespace().next());
+        if parsed != Some(VERSION) {
             return Err(error(
                 "Copied Blender did not report the exact pinned version 5.2.1.",
             ));
@@ -555,12 +629,16 @@ impl Install {
                 "An immutable Blender installation already uses this identity.",
             ));
         }
-        // Flush the directory entry naming Blender.app before publishing its immutable parent.
-        File::open(self.stage().join("candidate"))
-            .map_err(io)?
-            .sync_all()
-            .map_err(io)?;
+        #[cfg(unix)]
+        {
+            // Flush the directory entry naming Blender.app before publishing its immutable parent.
+            File::open(self.stage().join("candidate"))
+                .map_err(io)?
+                .sync_all()
+                .map_err(io)?;
+        }
         std::fs::rename(self.stage().join("candidate"), &target).map_err(io)?;
+        #[cfg(unix)]
         File::open(&self.directory)
             .map_err(io)?
             .sync_all()
@@ -572,21 +650,40 @@ impl Install {
             installed: Some(installed.clone()),
         };
         let bytes = serde_json::to_vec(&record).map_err(io)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&self.directory).map_err(io)?;
-        temp.write_all(&bytes).map_err(io)?;
-        temp.as_file().sync_all().map_err(io)?;
-        temp.persist(self.directory.join("current.json"))
-            .map_err(io)?;
-        // Atomic replacement is the commit point. A later sync error is a committed warning.
-        let durability = File::open(&self.directory)
-            .and_then(|f| f.sync_all())
-            .err()
-            .map(|_| {
-                "The installation committed, but directory durability could not be confirmed."
-            });
-        Ok(
-            json!({"executable":executable(&self.directory,&installed),"version":VERSION,"sha256":SHA256,"revision":hash(&bytes),"durabilityWarning":durability,"remembered":false}),
-        )
+        #[cfg(windows)]
+        let durability: Option<&str> = {
+            receipts::write(
+                &self.directory,
+                &self.directory.join("current.json"),
+                &bytes,
+            )?;
+            None
+        };
+        #[cfg(not(windows))]
+        let durability = {
+            let mut temp = tempfile::NamedTempFile::new_in(&self.directory).map_err(io)?;
+            temp.write_all(&bytes).map_err(io)?;
+            temp.as_file().sync_all().map_err(io)?;
+            temp.persist(self.directory.join("current.json"))
+                .map_err(io)?;
+            // Atomic replacement is the commit point. A later sync error is a committed warning.
+            File::open(&self.directory)
+                .and_then(|f| f.sync_all())
+                .err()
+                .map(|_| {
+                    "The installation committed, but directory durability could not be confirmed."
+                })
+        };
+        Ok(json!({
+            "executable": cadre_fs::paths::strip_verbatim(
+                &executable(&self.directory, &installed).to_string_lossy()
+            ),
+            "version": VERSION,
+            "sha256": SHA256,
+            "revision": hash(&bytes),
+            "durabilityWarning": durability,
+            "remembered": false
+        }))
     }
 }
 impl Drop for Install {
@@ -744,6 +841,121 @@ fn copy_app(source: &Path, destination: &Path, check: Check<'_>) -> StudioResult
     }
     for dir in sync_dirs.iter().rev() {
         File::open(dir).map_err(io)?.sync_all().map_err(io)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn extract_windows_zip(
+    archive_path: &Path,
+    destination: &Path,
+    check: Check<'_>,
+) -> StudioResult<()> {
+    use std::path::Component;
+    let file = File::open(archive_path).map_err(io)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(io)?;
+    if archive.len() > MAX_FILES {
+        return Err(error("Official Blender archive exceeds its file limit."));
+    }
+    let mut total = 0u64;
+    let mut files = 0usize;
+    for index in 0..archive.len() {
+        check()?;
+        let mut entry = archive.by_index(index).map_err(io)?;
+        if entry.is_symlink()
+            || entry
+                .unix_mode()
+                .is_some_and(|mode| (mode & 0o170000) == 0o120000)
+        {
+            return Err(error("Official Blender archive contains a symlink."));
+        }
+        let enclosed = entry
+            .enclosed_name()
+            .ok_or_else(|| error("Official Blender archive contains an unsafe path."))?;
+        let relative = enclosed
+            .strip_prefix(WINDOWS_ZIP_ROOT)
+            .map_err(|_| error("Official Blender archive contains an unexpected root entry."))?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let components: Vec<_> = relative.components().collect();
+        if components.len() > 40 {
+            return Err(error(
+                "Official Blender archive exceeds its directory depth limit.",
+            ));
+        }
+        for component in &components {
+            let Component::Normal(name) = component else {
+                return Err(error(
+                    "Official Blender archive contains an invalid path component.",
+                ));
+            };
+            let text = name
+                .to_str()
+                .ok_or_else(|| error("Official Blender archive contains a non-UTF-8 entry."))?;
+            let stem = text.split('.').next().unwrap_or(text);
+            let reserved = [
+                "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
+                "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3",
+                "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+            ]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name));
+            if text.is_empty()
+                || text.contains(':')
+                || text.contains('\0')
+                || text.ends_with('.')
+                || text.ends_with(' ')
+                || reserved
+            {
+                return Err(error(
+                    "Official Blender archive contains an invalid Windows filename.",
+                ));
+            }
+        }
+        files += 1;
+        if files > MAX_FILES {
+            return Err(error("Official Blender archive exceeds its file limit."));
+        }
+        let target = destination.join(relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(io)?;
+            let id = cadre_daemon_support::win_fs::physical_identity(&target).map_err(io)?;
+            if !id.is_dir {
+                return Err(error("Official Blender archive target is not a directory."));
+            }
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(io)?;
+        let mut buf = [0u8; 65536];
+        loop {
+            check()?;
+            let n = entry.read(&mut buf).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > EXPANDED {
+                return Err(error("Official Blender archive exceeds 2 GiB expanded."));
+            }
+            output.write_all(&buf[..n]).map_err(io)?;
+        }
+        output.sync_all().map_err(io)?;
+    }
+    let exe = destination.join("blender.exe");
+    let id = cadre_daemon_support::win_fs::physical_identity(&exe)
+        .map_err(|_| error("Official Blender archive did not contain blender.exe."))?;
+    if id.is_dir {
+        return Err(error(
+            "Official Blender archive blender.exe is not a regular file.",
+        ));
     }
     Ok(())
 }
@@ -1093,5 +1305,76 @@ mod tests {
             .unwrap()["selected"]
             .is_null());
         eprintln!("Official Blender {VERSION} private install, exact digest {SHA256}, probe, detach and publication verified; temporary state removed after test.");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn build_zip(entries: &[(&str, &[u8], Option<u32>)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("official.zip");
+        let file = File::create(&path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, bytes, mode) in entries {
+            let mut opts = zip::write::SimpleFileOptions::default();
+            if let Some(m) = mode {
+                opts = opts.unix_permissions(*m);
+            }
+            writer.start_file(*name, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn windows_installer_reports_supported_and_extracts_valid_zip_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Toolchains::new(dir.path().join("state"));
+        let info = store.info("owner", None).unwrap();
+        assert_eq!(info["supported"], json!(cfg!(target_arch = "x86_64")));
+        assert_eq!(info["release"]["sha256"], json!(SHA256));
+        assert_eq!(info["release"]["downloadBytes"], json!(BYTES));
+
+        let (_zdir, good_zip) = build_zip(&[
+            ("blender-5.2.1-windows-x64/blender.exe", b"MZ-test", None),
+            ("blender-5.2.1-windows-x64/5.2/readme.txt", b"ok", None),
+        ]);
+        let dst = dir.path().join("good");
+        std::fs::create_dir(&dst).unwrap();
+        extract_windows_zip(&good_zip, &dst, &|| Ok(())).unwrap();
+        assert_eq!(std::fs::read(dst.join("blender.exe")).unwrap(), b"MZ-test");
+        assert_eq!(std::fs::read(dst.join("5.2/readme.txt")).unwrap(), b"ok");
+
+        // Reject zip-slip, unexpected root, symlinks, duplicate entries, and missing blender.exe.
+        for bad_entries in [
+            vec![(
+                "blender-5.2.1-windows-x64/../escape.exe",
+                b"x".as_slice(),
+                None,
+            )],
+            vec![("other-root/blender.exe", b"x".as_slice(), None)],
+            vec![(
+                "blender-5.2.1-windows-x64/link",
+                b"target".as_slice(),
+                Some(0o120777),
+            )],
+            vec![(
+                "blender-5.2.1-windows-x64/NUL.txt",
+                b"device".as_slice(),
+                None,
+            )],
+            vec![(
+                "blender-5.2.1-windows-x64/readme.txt",
+                b"no-exe".as_slice(),
+                None,
+            )],
+        ] {
+            let (_bdir, bad_zip) = build_zip(&bad_entries);
+            let bad_dst = tempfile::tempdir().unwrap();
+            assert!(extract_windows_zip(&bad_zip, bad_dst.path(), &|| Ok(())).is_err());
+        }
     }
 }
