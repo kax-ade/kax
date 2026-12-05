@@ -544,8 +544,10 @@ mod win_tests {
         assert!(capture.source.changed(&AtomicBool::new(false)).unwrap());
 
         // Adding an NTFS directory junction inside dist must be refused by Capture::create.
+        use std::os::windows::process::CommandExt as _;
         let junction = dist.join("linked");
         let status = cadre_process::command("cmd")
+            .creation_flags(0x0800_0000)
             .args([
                 "/C",
                 "mklink",

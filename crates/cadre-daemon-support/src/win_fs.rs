@@ -1236,8 +1236,10 @@ mod tests {
             );
         }
         // Create an NTFS directory junction (requires no Developer Mode elevation).
+        use std::os::windows::process::CommandExt as _;
         let junction = temp.path().join("linked");
         let status = cadre_process::command("cmd")
+            .creation_flags(0x0800_0000)
             .args([
                 "/C",
                 "mklink",
