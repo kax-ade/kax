@@ -455,6 +455,7 @@ export class MultiMachineTransport implements SessionTransport {
       // the service. Addressed by that field rather than by `sessionMachine`, so a call for a
       // session this pool has not yet heard of still reaches the machine the frame was opened on.
       case "plugin.call":
+      case "plugin.message":
         return route(this.clients.get(command.context.machineId), command);
       case "project.list":
         return broadcast(this.clients.values(), command);
