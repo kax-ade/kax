@@ -21,6 +21,57 @@ struct Record {
     nonce: String,
     choice: Option<Choice>,
 }
+#[cfg(windows)]
+pub(super) fn default_windows_installs() -> Vec<(PathBuf, &'static str)> {
+    let mut locations = Vec::new();
+    let mut scan_foundation = |base: PathBuf, source: &'static str| {
+        let foundation = base.join("Blender Foundation");
+        let Ok(entries) = std::fs::read_dir(&foundation) else {
+            return;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let text = name.to_str()?;
+                if text.starts_with("Blender") {
+                    Some(entry.path())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        for dir in dirs {
+            locations.push((dir.join("blender.exe"), source));
+        }
+    };
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let base = PathBuf::from(pf);
+        if base.is_absolute() {
+            scan_foundation(base, "system");
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let base = PathBuf::from(local).join("Programs");
+        if base.is_absolute() {
+            scan_foundation(base, "user");
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.is_absolute() {
+                let candidate = dir.join("blender.exe");
+                if candidate.is_file() {
+                    locations.push((candidate, "path"));
+                }
+            }
+        }
+    }
+    locations
+}
+
 pub struct Programs {
     directory: PathBuf,
 }
@@ -49,7 +100,27 @@ pub fn identity(path: &Path) -> StudioResult<String> {
             .as_bytes(),
         ))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let id = cadre_daemon_support::win_fs::physical_identity(path)
+            .map_err(|_| error("Blender executable changed or is not a regular file."))?;
+        if id.is_dir {
+            return Err(error(
+                "Blender executable changed or is not a regular file.",
+            ));
+        }
+        Ok(hash(
+            format!(
+                "{}:{}:{}:{:?}",
+                id.volume,
+                id.file_id,
+                id.size,
+                meta.modified().map_err(io)?
+            )
+            .as_bytes(),
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(hash(
             format!("{}:{:?}", meta.len(), meta.modified().map_err(io)?).as_bytes(),
@@ -80,10 +151,7 @@ impl Programs {
         let invalid = record.choice.as_ref().is_some_and(|c| {
             c.executable.len() >= 4096
                 || !Path::new(&c.executable).is_absolute()
-                || Path::new(&c.executable)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    != Some("Blender")
+                || !super::is_blender_executable_name(Path::new(&c.executable))
                 || super::version(c.version.as_bytes()).is_err()
                 || c.identity.len() != 64
                 || !c.identity.bytes().all(|c| c.is_ascii_hexdigit())
@@ -121,19 +189,25 @@ impl Programs {
         receipts::write(&directory, &directory.join("choice.json"), &bytes)
     }
     pub fn discover(&self) -> StudioResult<Value> {
-        let mut locations = vec![(
-            PathBuf::from("/Applications/Blender.app/Contents/MacOS/Blender"),
-            "system",
-        )];
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            if home.is_absolute() {
-                locations.push((
-                    home.join("Applications/Blender.app/Contents/MacOS/Blender"),
-                    "user",
-                ));
+        #[cfg(not(windows))]
+        let mut locations = {
+            let mut list = vec![(
+                PathBuf::from("/Applications/Blender.app/Contents/MacOS/Blender"),
+                "system",
+            )];
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                if home.is_absolute() {
+                    list.push((
+                        home.join("Applications/Blender.app/Contents/MacOS/Blender"),
+                        "user",
+                    ));
+                }
             }
-        }
+            list
+        };
+        #[cfg(windows)]
+        let mut locations = default_windows_installs();
         let warning = match super::installer::candidate(self.directory.parent().unwrap()) {
             Ok(Some(candidate)) => {
                 locations.push((candidate, "private official"));
@@ -155,12 +229,19 @@ impl Programs {
             json!({"executable":choice.executable,"version":choice.version,"available":observed.is_some(),"changed":observed.as_ref().is_some_and(|id|id!=&choice.identity),"source":"remembered"})
         });
         for (path, source) in locations {
+            #[cfg(windows)]
+            if cadre_daemon_support::win_fs::physical_identity(path).is_err() {
+                continue;
+            }
             if let Ok(canonical) = path.canonicalize() {
+                let display = PathBuf::from(cadre_fs::paths::strip_verbatim(
+                    &canonical.to_string_lossy(),
+                ));
                 if canonical.is_file()
-                    && canonical.file_name().and_then(|s| s.to_str()) == Some("Blender")
-                    && seen.insert(canonical.clone())
+                    && super::is_blender_executable_name(&canonical)
+                    && seen.insert(display.clone())
                 {
-                    candidates.push(json!({"executable":canonical,"source":source}));
+                    candidates.push(json!({"executable":display,"source":source}));
                 }
             }
         }
@@ -174,15 +255,16 @@ impl Programs {
         let path = executable
             .to_str()
             .ok_or_else(|| error("Use a UTF-8 Blender path."))?;
+        let display = cadre_fs::paths::strip_verbatim(path);
         if !executable.is_absolute()
-            || path.len() >= 4096
-            || executable.file_name().and_then(|s| s.to_str()) != Some("Blender")
+            || display.len() >= 4096
+            || !super::is_blender_executable_name(executable)
         {
             return Err(error("Choose an absolute Blender executable path."));
         }
         super::version(version.as_bytes())?;
         self.write(Some(Choice {
-            executable: path.into(),
+            executable: display,
             version: version.into(),
             identity: identity(executable)?,
         }))?;
@@ -385,5 +467,60 @@ mod tests {
         assert!(store.discover().is_err());
         std::fs::set_permissions(&store.directory, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(store.discover().is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_program_discover_select_reset_and_custody_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("blender.exe");
+        std::fs::write(&engine, b"not executed").unwrap();
+        let store = Programs::new(dir.path().join("state"));
+        let discovered = store
+            .discover_at(&[(engine.clone(), "system"), (engine.clone(), "user")])
+            .unwrap();
+        assert_eq!(discovered["candidates"].as_array().unwrap().len(), 1);
+        assert!(discovered["selected"].is_null());
+
+        let selected = store
+            .select(
+                &json!({"expectedChoice":null}),
+                &engine,
+                "Blender 5.2.1 LTS",
+            )
+            .unwrap();
+        let expected_display = cadre_fs::paths::strip_verbatim(&engine.to_string_lossy());
+        assert_eq!(selected["selected"]["executable"], json!(expected_display));
+        assert_eq!(selected["selected"]["changed"], json!(false));
+
+        // Replacing the binary at the same path marks it changed without executing it.
+        std::fs::write(&engine, b"different binary bytes").unwrap();
+        assert_eq!(
+            store.discover_at(&[]).unwrap()["selected"]["changed"],
+            json!(true)
+        );
+
+        // Hardlink on choice.json is refused.
+        let choice_path = store.directory.join("choice.json");
+        let linked = dir.path().join("choice-hardlink.json");
+        std::fs::hard_link(&choice_path, &linked).unwrap();
+        assert!(store.discover().is_err());
+        std::fs::remove_file(&linked).unwrap();
+
+        let reset = store
+            .reset(&json!({"expectedChoice":selected["revision"]}))
+            .unwrap();
+        assert!(reset["selected"].is_null());
+        assert!(store
+            .select(
+                &json!({"expectedChoice":null}),
+                &engine,
+                "Blender 5.2.1 LTS"
+            )
+            .is_err());
     }
 }
