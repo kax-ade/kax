@@ -88,21 +88,24 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "film-store.mjs", "film-worker.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [join("node_modules", "fflate", "package.json"), join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")] },
-  "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
+  "cadre.game-design": { hybrid: true, files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "film-store.mjs", "film-worker.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [join("node_modules", "fflate", "package.json"), join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")] },
+  "cadre.phone-check": { hybrid: true, files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
+    hybrid: true,
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     shared: { dir: "game-design", files: ["catalogue.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"] },
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
   "cadre.gear-zero-help": {
+    hybrid: true,
     files: ["service.mjs"],
     shared: GEAR_ZERO_SHARED,
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
     required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
   },
   "cadre.gear-zero-sync": {
+    hybrid: true,
     files: ["service.mjs"],
     shared: GEAR_ZERO_SHARED,
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
@@ -246,18 +249,20 @@ export function buildLoaderFrame() {
  * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
+  const table = SERVICES[manifest.id];
   const service = manifest.contributions.find(
     (c) =>
       c.kind === "service" &&
-      !(c.runtime === "native" && (!c.entry || c.entry.startsWith("bin/"))) &&
+      (!(c.runtime === "native" && (!c.entry || c.entry.startsWith("bin/"))) || table?.hybrid === true) &&
       (c.entry !== undefined || (c.runtime ?? "node") === "node"),
   );
   if (service === undefined) return [];
   if (typeof service.entry !== "string" || service.entry.length === 0) throw new Error(`${manifest.id} needs a service entry`);
-  const table = SERVICES[manifest.id];
   if (table === undefined) throw new Error(`${manifest.id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
   if (table.files.includes(IPC_HELPER_NAME)) throw new Error(`${manifest.id}'s files list names ${IPC_HELPER_NAME}; the build writes the shared helper there itself`);
-  return [service.entry.replace(/^service\//, ""), IPC_HELPER_NAME, ...table.required(pnpmArchitecture(triple))];
+  const isHybridNative = service.runtime === "native" && service.entry.startsWith("bin/") && table.hybrid === true;
+  const entryFile = isHybridNative ? table.files[0] : service.entry.replace(/^service\//, "");
+  return [entryFile, IPC_HELPER_NAME, ...table.required(pnpmArchitecture(triple))];
 }
 
 /** Throws unless every file `requiredServiceFiles` names is under `serviceDir`. */

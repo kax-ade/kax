@@ -40,9 +40,15 @@ pub struct CallerContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contribution_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default)]
     pub is_relay: bool,
+    #[serde(default)]
+    pub supports_binary: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub settings: Value,
 }
@@ -60,6 +66,7 @@ pub enum HookDecision {
 }
 
 /// One typed control message carried in the JSON head of a v2 [`Frame`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum V2Message {
@@ -400,8 +407,11 @@ mod tests {
                     connection_id: Some("c-1".into()),
                     instance_id: Some("inst-1".into()),
                     contribution_id: Some("cadre.asset-studio.editor".into()),
+                    user_id: Some("u-owner".into()),
+                    agent_session_id: Some("agent-1".into()),
                     role: Some("owner".into()),
                     is_relay: false,
+                    supports_binary: true,
                     settings: json!({ "share": "owner" }),
                 },
             },

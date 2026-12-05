@@ -245,6 +245,9 @@ async fn kernel_bridge_services_and_profile_composition_work_on_service_bus() {
             "cadre.sessions".to_string(),
             "cadre.settings".to_string(),
             "cadre.credentials".to_string(),
+            "cadre.runtime".to_string(),
+            "cadre.authz".to_string(),
+            "cadre.inference".to_string(),
         ]
         .into_iter()
         .collect(),
@@ -322,5 +325,125 @@ async fn kernel_bridge_services_and_profile_composition_work_on_service_bus() {
         Some("minimal".to_string())
     );
     assert!(shared.apply_profile(Some("nonexistent-profile")).is_err());
+
+    // 5. `cadre.credentials.plugin.secrets.write` writes & deletes caller's own secrets (write-gated).
+    let write_ro = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.credentials".into(),
+            method: "plugin.secrets.write".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({ "values": { "token": "abc" } }),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+    assert!(write_ro.is_err());
+
+    bus.dispatch(cadre_plugin_host::BusCall {
+        service: "cadre.credentials".into(),
+        method: "plugin.secrets.write".into(),
+        workspace: workspace.to_string_lossy().into_owned(),
+        can_write: true,
+        params: json!({ "values": { "token": "secret-123" } }),
+        caller_plugin: Some("cadre.test".into()),
+        caller: cadre_plugin_host::CallerContext {
+            role: Some("owner".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let read_sec = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.credentials".into(),
+            method: "plugin.secrets".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(read_sec.value["secrets"]["token"], "secret-123");
+
+    // 6. `cadre.sessions.worktree.lock` / `unlock` acquires & releases exclusive worktree lease.
+    let locked = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.sessions".into(),
+            method: "worktree.lock".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: true,
+            params: json!({ "path": workspace.to_string_lossy() }),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let lease_id = locked.value["leaseId"].as_str().unwrap().to_owned();
+    let unlocked = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.sessions".into(),
+            method: "worktree.unlock".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: true,
+            params: json!({ "leaseId": lease_id }),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(unlocked.value["released"], true);
+
+    // 7. `cadre.runtime.node.resolve` and `cadre.inference.models.advertised` answer cleanly.
+    let node_res = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.runtime".into(),
+            method: "node.resolve".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({}),
+            caller_plugin: Some("cadre.test".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(node_res.value.get("node").is_some());
+
+    let inf_ro = bus
+        .dispatch(cadre_plugin_host::BusCall {
+            service: "cadre.inference".into(),
+            method: "ephemeral.turn".into(),
+            workspace: workspace.to_string_lossy().into_owned(),
+            can_write: false,
+            params: json!({ "vendor": "claude", "prompt": "hi" }),
+            caller_plugin: Some("cadre.test".into()),
+            caller: cadre_plugin_host::CallerContext {
+                role: Some("owner".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+    assert!(inf_ro.is_err());
+
     scope.dispose();
 }
