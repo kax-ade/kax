@@ -246,7 +246,12 @@ export function buildLoaderFrame() {
  * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
-  const service = manifest.contributions.find((c) => c.kind === "service" && c.runtime !== "native" && (c.entry !== undefined || (c.runtime ?? "node") === "node"));
+  const service = manifest.contributions.find(
+    (c) =>
+      c.kind === "service" &&
+      !(c.runtime === "native" && (!c.entry || c.entry.startsWith("bin/"))) &&
+      (c.entry !== undefined || (c.runtime ?? "node") === "node"),
+  );
   if (service === undefined) return [];
   if (typeof service.entry !== "string" || service.entry.length === 0) throw new Error(`${manifest.id} needs a service entry`);
   const table = SERVICES[manifest.id];
@@ -428,8 +433,12 @@ function buildNativePluginWorkspace(packages, triple) {
   const argv = ["build", "--manifest-path", manifestPath, "--workspace"];
   if (profile === "release") argv.push("--release");
   if (cross) argv.push("--target", triple);
+  const cargoEnv = { ...process.env };
+  if (!cargoEnv.RUSTUP_TOOLCHAIN && cargoEnv.DAEMON_RUST_TOOLCHAIN) {
+    cargoEnv.RUSTUP_TOOLCHAIN = cargoEnv.DAEMON_RUST_TOOLCHAIN;
+  }
   console.log(`[cadre] building native plugin workspace: cargo ${argv.join(" ")}`);
-  execFileSync("cargo", argv, { cwd: PLUGINS_ROOT, stdio: "inherit" });
+  execFileSync("cargo", argv, { cwd: PLUGINS_ROOT, stdio: "inherit", env: cargoEnv });
 }
 
 /**
@@ -478,7 +487,7 @@ function buildService(dir, dist, manifest, triple) {
   mkdirSync(join(out, "vendor"), { recursive: true });
   for (const file of table.files) {
     mkdirSync(dirname(join(out, file)), { recursive: true });
-    cpSync(join(dir, file), join(out, file));
+    cpSync(join(dir, file), join(out, file), { recursive: true });
   }
   if (table.shared !== undefined) {
     const sharedFiles = typeof table.shared.files === "function" ? table.shared.files() : table.shared.files;
