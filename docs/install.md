@@ -52,7 +52,7 @@ explicit refusal.
 
 To use conversation rewind, update both the desktop app and the engine on the chat's machine.
 An older engine cannot provide recovery; update it if the preview never answers. Rewind
-captures bounded file checkpoints for new managed turns on macOS/Linux; older turns and Windows
+captures bounded file checkpoints for new managed turns on macOS, Linux, and Windows; older turns
 keep project files unchanged. See [the rewind guide](./user-guide.md#rewinding-a-conversation).
 
 Running a command from an assistant reply on Windows needs an updated desktop and engine,

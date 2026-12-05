@@ -261,8 +261,8 @@ show an update-required message before creating a fork.
 
 Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
 keeps the original chat as a suspended audit record and creates a continuation only on explicit
-Send. Optional file restoration is available on macOS/Linux for turns captured by the updated
-daemon; Windows and earlier turns keep files unchanged. Only explicitly selected, conflict-free
+Send. Optional file restoration is available on macOS/Linux/Windows for turns captured by the
+updated daemon; earlier turns keep files unchanged. Only explicitly selected, conflict-free
 paths are restored. Files changed between answers or after the last answer are disabled; changes
 made concurrently during an answer cannot be attributed separately, so pause other writers.
 A second managed agent running in the same, parent or child folder prevents restoration.
@@ -281,11 +281,18 @@ without deleting recovery. Backups remain beside affected files as hidden `.cadr
 files, even after recovery is discarded. An interrupted restore can be partial; retry the saved
 operation or explicitly resume the source to cancel further writes. External processes running
 as the same OS user are not isolated: detected races stop restoration and retain displaced bytes
-for manual recovery. Ordinary permission bits are preserved. Files with extended attributes or
-ACLs, and directories with inherited ACLs, are excluded or refuse restoration; an unreadable ACL
-also refuses. Owner and group are preserved; inability to set them refuses restoration.
-Files carrying special permission bits are excluded. A missing parent directory disables its
-files rather than recreating unknown ownership, permissions or inherited access settings.
+for manual recovery. On macOS/Linux, ordinary permission bits, owner and group are preserved
+(inability to set them refuses restoration), files carrying special permission bits are excluded,
+and files with extended attributes or ACLs — as well as directories with inherited or unreadable
+ACLs — are excluded or refuse restoration. On Windows, the read-only attribute is preserved while
+files with explicit or protected DACLs, named NTFS alternate data streams, reparse points
+(symlinks and junctions), reserved DOS device names, offline/cloud-placeholder files, and
+multi-hardlink files are excluded or refused; case-only renames are flagged as conflicts rather
+than restored independently, and because unprivileged Windows processes cannot flush directory
+handles or read-only file handles, crash-ordering between project renames and the restore journal
+relies on NTFS metadata journaling. A missing parent
+directory disables its files rather than recreating unknown ownership, permissions or inherited
+access settings.
 Checkpoint storage must belong to the daemon user. Its configured state-directory ancestry is
 trusted administrative configuration, not an untrusted project path; same-user tampering with
 that private storage is outside this protection boundary.
