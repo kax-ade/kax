@@ -345,11 +345,14 @@ struct VendorLocator {
     antigravity_data_dirs: Vec<std::path::PathBuf>,
     antigravity_dbs:
         tokio::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedAntigravityDb>>,
+    antigravity_histories:
+        tokio::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedAntigravityHistory>>,
 }
 
 type TitleIndex = Arc<std::collections::HashMap<String, String>>;
 type AntigravitySummaryMap =
     Arc<std::collections::HashMap<String, cadre_daemon_support::antigravity::AntigravitySummary>>;
+type AntigravityHistoryIds = Arc<std::collections::HashSet<String>>;
 
 struct CachedTitleIndex {
     stamp: (std::time::SystemTime, u64),
@@ -361,7 +364,116 @@ struct CachedAntigravityDb {
     summaries: AntigravitySummaryMap,
 }
 
+struct CachedAntigravityHistory {
+    stamp: (std::time::SystemTime, u64),
+    ids: AntigravityHistoryIds,
+}
+
+enum HistoryLookup {
+    Loaded(AntigravityHistoryIds),
+    Missing,
+    Unreadable,
+}
+
+/// Determine whether an Antigravity CLI conversation's root conversation appears in
+/// `history.jsonl`, walking `parent_conversation_id` links up to 16 hops (cycle-safe).
+///
+/// Fails open (`None`) whenever `history.jsonl` is unreadable or when ancestry cannot be proven
+/// back to a confirmed top-level root (missing/unreadable `conversation_summaries.db`, broken
+/// intermediate parent link, cycle, or depth overflow) so an interactive subagent is never
+/// misclassified as headless.
+fn antigravity_root_in_history(
+    summaries: Option<&AntigravitySummaryMap>,
+    conversation_id: &str,
+    history: &HistoryLookup,
+) -> Option<bool> {
+    let history_ids = match history {
+        HistoryLookup::Loaded(ids) => Some(ids),
+        HistoryLookup::Missing => None,
+        HistoryLookup::Unreadable => return None,
+    };
+    let in_history = |id: &str| history_ids.is_some_and(|ids| ids.contains(id));
+
+    if in_history(conversation_id) {
+        return Some(true);
+    }
+    let map = summaries?;
+    let mut current = conversation_id;
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(current);
+    for _ in 0..16 {
+        let row = map.get(current)?;
+        if row.parent_conversation_id.is_empty() {
+            return Some(in_history(current));
+        }
+        let parent = row.parent_conversation_id.as_str();
+        if in_history(parent) {
+            return Some(true);
+        }
+        if !seen.insert(parent) {
+            return None;
+        }
+        current = parent;
+    }
+    None
+}
+
 impl VendorLocator {
+    async fn antigravity_history_ids_for(&self, data_dir: &Path) -> HistoryLookup {
+        use tokio::io::AsyncReadExt as _;
+        let history_path = data_dir.join("history.jsonl");
+        let meta = match tokio::fs::metadata(&history_path).await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return HistoryLookup::Missing;
+            }
+            Err(_) => return HistoryLookup::Unreadable,
+        };
+        if meta.len() > cadre_adapter::gemini_tail::HISTORY_BUDGET {
+            return HistoryLookup::Unreadable;
+        }
+        let Ok(modified) = meta.modified() else {
+            return HistoryLookup::Unreadable;
+        };
+        let stamp = (modified, meta.len());
+        {
+            let guard = self.antigravity_histories.lock().await;
+            if let Some(hit) = guard
+                .get(&history_path)
+                .filter(|entry| entry.stamp == stamp)
+            {
+                return HistoryLookup::Loaded(Arc::clone(&hit.ids));
+            }
+        }
+        let Ok(file) = tokio::fs::File::open(&history_path).await else {
+            return HistoryLookup::Unreadable;
+        };
+        let mut text = String::new();
+        if file
+            .take(cadre_adapter::gemini_tail::HISTORY_BUDGET + 1)
+            .read_to_string(&mut text)
+            .await
+            .is_err()
+        {
+            return HistoryLookup::Unreadable;
+        }
+        if text.len() as u64 > cadre_adapter::gemini_tail::HISTORY_BUDGET {
+            return HistoryLookup::Unreadable;
+        }
+        let ids = Arc::new(cadre_adapter::gemini_tail::parse_history_conversation_ids(
+            &text,
+        ));
+        let mut guard = self.antigravity_histories.lock().await;
+        guard.insert(
+            history_path,
+            CachedAntigravityHistory {
+                stamp,
+                ids: Arc::clone(&ids),
+            },
+        );
+        HistoryLookup::Loaded(ids)
+    }
+
     async fn antigravity_summaries_for(&self, data_dir: &Path) -> Option<AntigravitySummaryMap> {
         let db_path = data_dir.join("conversation_summaries.db");
         let stamp = cadre_daemon_support::antigravity::db_stamp(&db_path)?;
@@ -439,11 +551,27 @@ impl MirrorLocator for VendorLocator {
             Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await,
             Vendor::Gemini => {
                 let parsed = cadre_adapter::gemini_tail::parse_antigravity_transcript_path(path)?;
-                let meta = self
-                    .antigravity_summaries_for(&parsed.data_dir)
-                    .await
+                let summaries = self.antigravity_summaries_for(&parsed.data_dir).await;
+                let in_cli_dir =
+                    cadre_adapter::gemini_tail::is_antigravity_cli_data_dir(&parsed.data_dir);
+                let root_in_history = if in_cli_dir {
+                    let history = self.antigravity_history_ids_for(&parsed.data_dir).await;
+                    antigravity_root_in_history(
+                        summaries.as_ref(),
+                        &parsed.conversation_id,
+                        &history,
+                    )
+                } else {
+                    None
+                };
+                let spawn_origin = cadre_adapter::gemini_tail::AntigravityOriginHint::Resolved(
+                    cadre_adapter::mirror::gemini_spawn_origin(in_cli_dir, root_in_history),
+                );
+                let meta = match summaries
+                    .as_ref()
                     .and_then(|map| map.get(&parsed.conversation_id).cloned())
-                    .map(|row| {
+                {
+                    Some(row) => {
                         let has_parent = !row.parent_conversation_id.is_empty();
                         cadre_adapter::gemini_tail::AntigravityConversationMeta {
                             cwd: cadre_adapter::gemini_tail::first_workspace_cwd(
@@ -452,9 +580,15 @@ impl MirrorLocator for VendorLocator {
                             parent_session_id: has_parent.then_some(row.parent_conversation_id),
                             subagent_path: (has_parent && !row.agent_name.is_empty())
                                 .then_some(row.agent_name),
+                            spawn_origin,
                         }
-                    });
-                cadre_adapter::gemini_tail::locate_antigravity_with_meta(path, meta).await
+                    }
+                    None => cadre_adapter::gemini_tail::AntigravityConversationMeta {
+                        spawn_origin,
+                        ..Default::default()
+                    },
+                };
+                cadre_adapter::gemini_tail::locate_antigravity_with_meta(path, Some(meta)).await
             }
         }?;
         Some(MirrorLocation {
@@ -597,6 +731,7 @@ fn source_with_roots(vendor: Vendor, roots: Vec<std::path::PathBuf>) -> MirrorSo
             indexed: tokio::sync::Mutex::new(None),
             antigravity_data_dirs,
             antigravity_dbs: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            antigravity_histories: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }),
         adapter: Arc::new(TailStarter {
             // `can_set_model: false` — a transcript mirror is read-only; it cannot even `send`.
@@ -1760,6 +1895,202 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn antigravity_headless_sessions_and_subagents_are_listed_as_automated() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-ag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cli_dir = dir.join("antigravity-cli");
+        let ide_dir = dir.join("antigravity");
+        std::fs::create_dir_all(&cli_dir).expect("cli dir");
+        std::fs::create_dir_all(&ide_dir).expect("ide dir");
+
+        let cli_root = "11111111-1111-1111-1111-000000000001";
+        let cli_child = "11111111-1111-1111-1111-000000000002";
+        let cli_grandchild = "11111111-1111-1111-1111-000000000003";
+        let headless_root = "22222222-2222-2222-2222-000000000001";
+        let headless_child = "22222222-2222-2222-2222-000000000002";
+        let ide_root = "33333333-3333-3333-3333-000000000001";
+
+        let write_tx = |base: &std::path::Path, id: &str| {
+            let logs = base
+                .join("brain")
+                .join(id)
+                .join(".system_generated")
+                .join("logs");
+            std::fs::create_dir_all(&logs).expect("logs dir");
+            std::fs::write(
+                logs.join("transcript.jsonl"),
+                "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>\\nhi\\n</USER_REQUEST>\"}\n",
+            )
+            .expect("transcript");
+        };
+        for id in [
+            cli_root,
+            cli_child,
+            cli_grandchild,
+            headless_root,
+            headless_child,
+        ] {
+            write_tx(&cli_dir, id);
+        }
+        write_tx(&ide_dir, ide_root);
+
+        // Only interactive TUI root conversations are logged to `antigravity-cli/history.jsonl`.
+        std::fs::write(
+            cli_dir.join("history.jsonl"),
+            format!("{{\"conversationId\":\"{cli_root}\",\"workspace\":\"C:/work\",\"display\":\"hi\"}}\n"),
+        )
+        .expect("history");
+
+        let seed_db = |base: &std::path::Path, rows: &[(&str, &str, &str)]| {
+            let db_rows: Vec<cadre_daemon_support::antigravity::AntigravitySummary> = rows
+                .iter()
+                .map(
+                    |(id, parent, role)| cadre_daemon_support::antigravity::AntigravitySummary {
+                        conversation_id: (*id).to_string(),
+                        title: String::new(),
+                        workspace_uris: "[\"file:///C:/work\"]".to_string(),
+                        parent_conversation_id: (*parent).to_string(),
+                        agent_name: (*role).to_string(),
+                        nesting_depth: i64::from(!parent.is_empty()),
+                    },
+                )
+                .collect();
+            cadre_daemon_support::antigravity::seed_conversation_summaries_for_test(
+                &base.join("conversation_summaries.db"),
+                &db_rows,
+            )
+            .expect("seed db");
+        };
+        seed_db(
+            &cli_dir,
+            &[
+                (cli_root, "", ""),
+                (cli_child, cli_root, "research"),
+                (cli_grandchild, cli_child, "research"),
+                (headless_root, "", ""),
+                (headless_child, headless_root, "research"),
+            ],
+        );
+        seed_db(&ide_dir, &[(ide_root, "", "")]);
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![
+                source(Vendor::Gemini, cli_dir.join("brain")),
+                source(Vendor::Gemini, ide_dir.join("brain")),
+            ],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            route: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        let mut rows: Vec<(String, Option<bool>, Option<SessionSpawnSource>)> = manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|s| (s.session_id, s.automated, s.spawn_source))
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    cli_root.to_string(),
+                    None,
+                    Some(SessionSpawnSource::GeminiCli)
+                ),
+                (
+                    cli_child.to_string(),
+                    None,
+                    Some(SessionSpawnSource::GeminiCli)
+                ),
+                (
+                    cli_grandchild.to_string(),
+                    None,
+                    Some(SessionSpawnSource::GeminiCli)
+                ),
+                (
+                    headless_root.to_string(),
+                    Some(true),
+                    Some(SessionSpawnSource::GeminiHeadless)
+                ),
+                (
+                    headless_child.to_string(),
+                    Some(true),
+                    Some(SessionSpawnSource::GeminiHeadless)
+                ),
+                (
+                    ide_root.to_string(),
+                    None,
+                    Some(SessionSpawnSource::GeminiDesktop)
+                ),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_root_in_history_fails_open_when_ancestry_is_incomplete_or_cyclic() {
+        use cadre_daemon_support::antigravity::AntigravitySummary;
+        let row = |id: &str, parent: &str| {
+            (
+                id.to_string(),
+                AntigravitySummary {
+                    conversation_id: id.to_string(),
+                    title: String::new(),
+                    workspace_uris: String::new(),
+                    parent_conversation_id: parent.to_string(),
+                    agent_name: String::new(),
+                    nesting_depth: i64::from(!parent.is_empty()),
+                },
+            )
+        };
+        let ids: std::sync::Arc<std::collections::HashSet<String>> =
+            std::sync::Arc::new(["interactive-root".to_string()].into_iter().collect());
+        let loaded = super::HistoryLookup::Loaded(ids);
+
+        // Missing summaries DB: direct hit in history is interactive, absent ID fails open (`None`).
+        assert_eq!(
+            super::antigravity_root_in_history(None, "interactive-root", &loaded),
+            Some(true)
+        );
+        assert_eq!(
+            super::antigravity_root_in_history(None, "unknown-subagent", &loaded),
+            None
+        );
+
+        // Broken parent link (parent row missing from DB) and cycles both fail open (`None`).
+        let map: super::AntigravitySummaryMap = std::sync::Arc::new(
+            [
+                row("orphan-child", "missing-parent"),
+                row("cycle-a", "cycle-b"),
+                row("cycle-b", "cycle-a"),
+                row("headless-root", ""),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            super::antigravity_root_in_history(Some(&map), "orphan-child", &loaded),
+            None
+        );
+        assert_eq!(
+            super::antigravity_root_in_history(Some(&map), "cycle-a", &loaded),
+            None
+        );
+        assert_eq!(
+            super::antigravity_root_in_history(Some(&map), "headless-root", &loaded),
+            Some(false)
+        );
     }
 }
 

@@ -87,6 +87,13 @@ pub(crate) fn escalation_key(session_id: &str, request_id: &str) -> String {
     format!("{session_id}\u{0}{request_id}")
 }
 
+/// Actions that [`State::track_native_id`] needs the async event pump to run outside the state
+/// mutex.
+pub(crate) struct TrackedNativeId {
+    pub(crate) retire_mirror: Option<String>,
+    pub(crate) persist_kept: bool,
+}
+
 /// How this daemon came to know about a session — **internal bookkeeping, never on the wire**.
 ///
 /// This is what is left of the old `SessionClass` after the liveness model replaced it, and the
@@ -1504,10 +1511,24 @@ impl State {
                 .and_then(|record| record.branched_from.as_deref())
                 .and_then(|json| serde_json::from_str(json).ok());
         }
-        // Somebody took it over (#977): theirs, whatever program began it, so never hidden as an
-        // agent's run — on this boot or any later one.
-        if record.is_some_and(|record| record.kept) {
-            summary.automated = None;
+        // Somebody took it over (#977), or CADRE spawned a vendor (Antigravity) that leaves no
+        // client marker in its own transcript: theirs, whatever program the file attributes it to,
+        // so never hidden as an agent's run — on this boot or any later one. Emit `Some(false)`
+        // whenever the row would otherwise read as automated so clients whose fallback inspects
+        // `spawnSource` when `automated` is absent cannot re-hide it.
+        let kept = record.is_some_and(|record| record.kept)
+            || self.has_kept_ancestor(summary.parent_session_id.as_deref());
+        if kept {
+            summary.automated = if summary.automated == Some(true)
+                || summary
+                    .spawn_source
+                    .as_ref()
+                    .is_some_and(cadre_protocol::generated::SessionSpawnSource::is_automated)
+            {
+                Some(false)
+            } else {
+                None
+            };
         }
         match record.and_then(|record| record.name.clone()) {
             Some(name) => summary.name = name,
@@ -2063,17 +2084,27 @@ impl State {
                                 .get("phase")
                                 .and_then(Value::as_str)
                                 .is_some_and(|phase| SETTLED_PHASES.contains(&phase));
-                        let bogus = inner.with_state(|state| {
+                        let tracked = inner.with_state(|state| {
                             state.on_agent_event(&session_id, epoch, event);
                             state.track_native_id(&session_id, epoch, settled)
                         });
-                        // Our own transcript, adopted by discovery before the agent named it: one
-                        // conversation listed twice. Retired off this task, because `stop` awaits.
-                        if let Some(bogus) = bogus {
-                            let manager = crate::manager::SessionManager {
-                                inner: Arc::clone(&inner),
-                            };
-                            tokio::spawn(async move { manager.stop(&bogus).await });
+                        if let Some(tracked) = tracked {
+                            // Our own transcript, adopted by discovery before the agent named it:
+                            // one conversation listed twice. Retired off this task, because `stop`
+                            // awaits.
+                            if let Some(bogus) = tracked.retire_mirror {
+                                let manager = crate::manager::SessionManager {
+                                    inner: Arc::clone(&inner),
+                                };
+                                tokio::spawn(async move { manager.stop(&bogus).await });
+                            }
+                            if tracked.persist_kept {
+                                crate::manager::SessionManager {
+                                    inner: Arc::clone(&inner),
+                                }
+                                .persist_session_meta(&session_id)
+                                .await;
+                            }
                         }
                         if settled {
                             crate::manager::SessionManager {
@@ -2166,6 +2197,50 @@ impl State {
                 .any(|session| session.vendor_session_id().as_deref() == Some(id))
     }
 
+    fn has_kept_ancestor<'a>(&'a self, mut parent: Option<&'a str>) -> bool {
+        let mut hops = 0usize;
+        while let Some(id) = parent {
+            if hops >= 16 {
+                break;
+            }
+            hops += 1;
+            if self.session_meta.get(id).is_some_and(|r| r.kept) {
+                return true;
+            }
+            parent = self
+                .summaries
+                .get(id)
+                .and_then(|s| s.parent_session_id.as_deref());
+        }
+        false
+    }
+
+    /// Repair already-registered descendant summaries whose ancestor is `kept`, covering both
+    /// out-of-order subagent discovery (grandchild registered before its intermediate parent) and
+    /// live take-overs of parents whose subagents were already discovered as automated.
+    pub(crate) fn reconcile_kept_descendants(&mut self) {
+        if !self.session_meta.records().iter().any(|r| r.kept) {
+            return;
+        }
+        let to_update: Vec<String> = self
+            .summaries
+            .entries
+            .iter()
+            .filter(|(id, summary)| {
+                summary.automated == Some(true)
+                    && (self.session_meta.get(id).is_some_and(|r| r.kept)
+                        || self.has_kept_ancestor(summary.parent_session_id.as_deref()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in to_update {
+            if let Some(summary) = self.summaries.get_mut(&id) {
+                summary.automated = Some(false);
+            }
+            self.emit_lifecycle(&id, SessionLifecycleChange::Created, None);
+        }
+    }
+
     /// Follow the id the agent files its transcript under, and get the `artifact` row written.
     ///
     /// **#1476.** The row linking a conversation to its transcript was written by the capture loop
@@ -2178,13 +2253,14 @@ impl State {
     /// Learning a new id records it on the conversation, claims it from discovery, and wakes the
     /// capture loop, whose pass files the row. A settled turn wakes it too while the row is still
     /// missing — the first turn is when the vendor's file exists for certain. Returns a mirror that
-    /// discovery registered for this same transcript before the id was known, to be retired.
+    /// discovery registered for this same transcript before the id was known, to be retired, and
+    /// whether `session_meta` needs persisting for a newly kept native id.
     pub(crate) fn track_native_id(
         &mut self,
         session_id: &str,
         epoch: u64,
         settled: bool,
-    ) -> Option<String> {
+    ) -> Option<TrackedNativeId> {
         let native = self
             .sessions
             .get(session_id)
@@ -2207,12 +2283,39 @@ impl State {
                 capture.poke();
             }
         }
-        if !newly_claimed || native == session_id {
+        if !newly_claimed {
             return None;
         }
-        let discovered = self.origins.get(&native) == Some(&Origin::Discovered)
-            && (self.sessions.contains_key(&native) || self.deferred_mirrors.contains_key(&native));
-        discovered.then_some(native)
+        // Antigravity ACP does not write `history.jsonl` or a client originator into its SQLite
+        // metadata, so a CADRE-spawned Gemini session would rediscover as `gemini-headless` after
+        // a daemon restart unless its native id is marked `kept` in `session_meta`.
+        let persist_kept = if self.origins.get(session_id) == Some(&Origin::Spawned)
+            && self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| s.vendor == Vendor::Gemini)
+        {
+            let now = self.now();
+            let changed = self.session_meta.set_kept(&native, &now);
+            if changed {
+                self.reconcile_kept_descendants();
+            }
+            changed
+        } else {
+            false
+        };
+        let retire_mirror = if native != session_id
+            && self.origins.get(&native) == Some(&Origin::Discovered)
+            && (self.sessions.contains_key(&native) || self.deferred_mirrors.contains_key(&native))
+        {
+            Some(native)
+        } else {
+            None
+        };
+        (retire_mirror.is_some() || persist_kept).then_some(TrackedNativeId {
+            retire_mirror,
+            persist_kept,
+        })
     }
 
     fn on_agent_event(

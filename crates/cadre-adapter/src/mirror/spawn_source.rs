@@ -136,6 +136,41 @@ pub fn codex_spawn_origin(
     })
 }
 
+/// Antigravity (`gemini`) spawn origin, derived from whether the transcript lives under the CLI
+/// data directory (`antigravity-cli`) vs the IDE data directory (`antigravity`), and whether the
+/// conversation's root id appears in `<data_dir>/history.jsonl`.
+///
+/// Observed on real machines (2026-12-05):
+/// - **Antigravity CLI interactive (`agy`)** appends `{ conversationId, ... }` to `history.jsonl`
+///   whenever a person submits a prompt in the TUI. Subagents spawned during that session carry
+///   `parent_conversation_id` and inherit their root conversation's origin.
+/// - **Antigravity CLI headless (`agy -p` / `--print`, external `agy acp`)** writes
+///   `brain/<uuid>/.system_generated/logs/transcript.jsonl` and `conversation_summaries.db`
+///   without writing to `history.jsonl`.
+/// - **Antigravity IDE (`~/.gemini/antigravity`)** does not use `history.jsonl`; its sessions are
+///   interactive desktop/IDE conversations and are never hidden.
+/// - **`root_in_history == None`** means `history.jsonl` could not be read (error or size ceiling):
+///   fail open (`None`) so unreadable metadata never hides a conversation.
+#[must_use]
+pub fn gemini_spawn_origin(in_cli_dir: bool, root_in_history: Option<bool>) -> Option<SpawnOrigin> {
+    if !in_cli_dir {
+        return Some(SpawnOrigin {
+            source: SessionSpawnSource::GeminiDesktop,
+            detail: Some("antigravity".into()),
+        });
+    }
+    match root_in_history? {
+        true => Some(SpawnOrigin {
+            source: SessionSpawnSource::GeminiCli,
+            detail: Some("cli".into()),
+        }),
+        false => Some(SpawnOrigin {
+            source: SessionSpawnSource::GeminiHeadless,
+            detail: Some("headless".into()),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +286,23 @@ mod tests {
                 .detail,
             None
         );
+    }
+
+    #[test]
+    fn gemini_origins_distinguish_interactive_cli_ide_headless_and_unreadable() {
+        let cli = gemini_spawn_origin(true, Some(true)).unwrap();
+        assert_eq!(cli.source, SessionSpawnSource::GeminiCli);
+        assert!(!cli.is_automated());
+
+        let headless = gemini_spawn_origin(true, Some(false)).unwrap();
+        assert_eq!(headless.source, SessionSpawnSource::GeminiHeadless);
+        assert!(headless.is_automated());
+
+        let ide = gemini_spawn_origin(false, None).unwrap();
+        assert_eq!(ide.source, SessionSpawnSource::GeminiDesktop);
+        assert!(!ide.is_automated());
+
+        // Unreadable history.jsonl in antigravity-cli fails open rather than hiding anything.
+        assert_eq!(gemini_spawn_origin(true, None), None);
     }
 }

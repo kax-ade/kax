@@ -40,7 +40,7 @@ describe("Japanese catalog", () => {
     // rows also remain identical because their content belongs to the caller, not the interface.
     const technical = new Set([
       "PID", "v", "1M", "Git", "Perforce", "CLI", "Claude", "OpenAI", "Gemini", "Antigravity", "P2P",
-      "URL", "sha256", "Node.js", "KB", "MB", "Claude Code CLI", "Codex CLI",
+      "URL", "sha256", "Node.js", "KB", "MB", "Claude Code CLI", "Codex CLI", "Antigravity CLI", "Antigravity IDE",
       "https://…/v1", "https://example.com/plugin-1.0.0.tgz", "feat/my-change", "claude-fable-5, claude-sonnet-5",
       "<condition> | clear | pause | resume", "<interval> <prompt> | clear | pause | resume",
     ]);

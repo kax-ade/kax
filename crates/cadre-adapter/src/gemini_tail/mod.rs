@@ -11,7 +11,7 @@ pub mod normalize;
 pub(crate) use normalize::normalize_antigravity_record;
 pub use normalize::normalize_antigravity_transcript;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +22,9 @@ use serde_json::Value;
 
 use crate::claude_tail::TailSession;
 use crate::mirror::tail::{FileTailer, FileTailerOptions};
-use crate::mirror::{first_line, MirrorLocation, TranscriptNormalizeOptions};
+use crate::mirror::{
+    first_line, gemini_spawn_origin, MirrorLocation, SpawnOrigin, TranscriptNormalizeOptions,
+};
 use crate::queue::{self, Events};
 use crate::types::{AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions};
 
@@ -33,12 +35,26 @@ pub struct AntigravityTranscriptPath {
     pub data_dir: PathBuf,
 }
 
+/// How [`locate_antigravity_with_meta`] should resolve a transcript's [`SpawnOrigin`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AntigravityOriginHint {
+    /// Derive the origin from `<data_dir>` and `<data_dir>/history.jsonl`.
+    #[default]
+    Infer,
+    /// Use a pre-resolved origin (including `None` when `history.jsonl` was unreadable) without
+    /// re-reading `history.jsonl` from disk.
+    Resolved(Option<SpawnOrigin>),
+}
+
 /// Optional metadata resolved from Antigravity's `conversation_summaries.db`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AntigravityConversationMeta {
     pub cwd: Option<String>,
     pub parent_session_id: Option<String>,
     pub subagent_path: Option<String>,
+    /// Pre-classified spawn origin (computed by the daemon from its cached `history.jsonl` and
+    /// root-ancestor walk across `conversation_summaries.db`).
+    pub spawn_origin: AntigravityOriginHint,
 }
 
 fn uuid_pattern() -> &'static Regex {
@@ -183,6 +199,43 @@ pub fn first_workspace_cwd(workspace_uris_json: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+/// Parse `<data_dir>/history.jsonl` into the set of all interactive conversation IDs.
+///
+/// Antigravity CLI appends an entry with `conversationId` whenever a person submits a prompt in
+/// the interactive TUI (even if `workspace` is absent on slash commands or short entries), whereas
+/// headless `agy -p` / `agy --print` and `agy acp` sessions never write to `history.jsonl`.
+#[must_use]
+pub fn parse_history_conversation_ids(text: &str) -> HashSet<String> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "conversationId")]
+        conversation_id: Option<String>,
+    }
+    let mut ids = HashSet::new();
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Entry>(line.trim_start_matches('\u{feff}')) else {
+            continue;
+        };
+        if let Some(id) = entry.conversation_id {
+            let id = id.trim();
+            if !id.is_empty() {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// Whether `data_dir` is Antigravity CLI's data directory (`~/.gemini/antigravity-cli`) rather
+/// than Antigravity IDE's (`~/.gemini/antigravity`).
+#[must_use]
+pub fn is_antigravity_cli_data_dir(data_dir: &Path) -> bool {
+    data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("antigravity-cli"))
+}
+
 /// Parse `<data_dir>/history.jsonl` into a `conversationId -> workspace` fallback map.
 #[must_use]
 pub fn parse_history_workspaces(text: &str) -> HashMap<String, String> {
@@ -219,7 +272,7 @@ pub fn is_antigravity_step_line(line: &str) -> bool {
 
 /// Derive mirror metadata from an Antigravity `transcript.jsonl` path and optional DB summary.
 ///
-/// Falls back to `<data_dir>/history.jsonl` when `meta` supplies no `cwd`.
+/// Falls back to `<data_dir>/history.jsonl` when `meta` supplies no `cwd` or `spawn_origin`.
 pub async fn locate_antigravity_with_meta(
     path: &Path,
     meta: Option<AntigravityConversationMeta>,
@@ -230,38 +283,97 @@ pub async fn locate_antigravity_with_meta(
         return None;
     }
     let meta = meta.unwrap_or_default();
+    let in_cli_dir = is_antigravity_cli_data_dir(&parsed.data_dir);
+    let need_history_cwd = meta.cwd.as_deref().is_none_or(|c| c.trim().is_empty());
+    let need_history_origin =
+        matches!(meta.spawn_origin, AntigravityOriginHint::Infer) && in_cli_dir;
+    let history = if need_history_cwd || need_history_origin {
+        Some(read_history_file(&parsed.data_dir).await)
+    } else {
+        None
+    };
+
     let cwd = match meta.cwd.filter(|c| !c.trim().is_empty()) {
         Some(cwd) => cwd,
-        None => read_history_workspace(&parsed.data_dir, &parsed.conversation_id).await?,
+        None => match history.as_ref()? {
+            HistoryFile::Loaded(text) => {
+                parse_history_workspaces(text).remove(&parsed.conversation_id)?
+            }
+            HistoryFile::Missing | HistoryFile::Unreadable => return None,
+        },
+    };
+    let parent_session_id = meta.parent_session_id.filter(|id| !id.is_empty());
+    let origin = match meta.spawn_origin {
+        AntigravityOriginHint::Resolved(origin) => origin,
+        AntigravityOriginHint::Infer => {
+            let root_id = parent_session_id
+                .as_deref()
+                .unwrap_or(parsed.conversation_id.as_str());
+            let root_in_history = if in_cli_dir {
+                match history.as_ref() {
+                    Some(HistoryFile::Loaded(text)) => {
+                        Some(parse_history_conversation_ids(text).contains(root_id))
+                    }
+                    Some(HistoryFile::Missing) => Some(false),
+                    Some(HistoryFile::Unreadable) | None => None,
+                }
+            } else {
+                None
+            };
+            gemini_spawn_origin(in_cli_dir, root_in_history)
+        }
     };
     Some(MirrorLocation {
         vendor: Vendor::Gemini,
         session_id: parsed.conversation_id.clone(),
         resume_id: parsed.conversation_id,
         cwd,
-        parent_session_id: meta.parent_session_id.filter(|id| !id.is_empty()),
+        parent_session_id,
         parent_tool_call_id: None,
         subagent_path: meta.subagent_path.filter(|name| !name.is_empty()),
-        spawn_source: None,
-        spawn_source_detail: None,
+        spawn_source: origin.as_ref().map(|o| o.source.clone()),
+        spawn_source_detail: origin.and_then(|o| o.detail),
     })
 }
 
-async fn read_history_workspace(data_dir: &Path, conversation_id: &str) -> Option<String> {
+/// Bounded read result for `<data_dir>/history.jsonl`.
+#[derive(Debug)]
+enum HistoryFile {
+    Loaded(String),
+    Missing,
+    Unreadable,
+}
+
+/// Maximum size of `<data_dir>/history.jsonl` read into memory.
+pub const HISTORY_BUDGET: u64 = 16 * 1024 * 1024;
+
+async fn read_history_file(data_dir: &Path) -> HistoryFile {
     use tokio::io::AsyncReadExt as _;
-    const BUDGET: u64 = 16 * 1024 * 1024;
     let history = data_dir.join("history.jsonl");
-    let file = tokio::fs::File::open(&history).await.ok()?;
-    let meta = file.metadata().await.ok()?;
-    if meta.len() > BUDGET {
-        return None;
+    let file = match tokio::fs::File::open(&history).await {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HistoryFile::Missing,
+        Err(_) => return HistoryFile::Unreadable,
+    };
+    let Ok(meta) = file.metadata().await else {
+        return HistoryFile::Unreadable;
+    };
+    if meta.len() > HISTORY_BUDGET {
+        return HistoryFile::Unreadable;
     }
     let mut text = String::new();
-    file.take(BUDGET + 1).read_to_string(&mut text).await.ok()?;
-    if text.len() as u64 > BUDGET {
-        return None;
+    if file
+        .take(HISTORY_BUDGET + 1)
+        .read_to_string(&mut text)
+        .await
+        .is_err()
+    {
+        return HistoryFile::Unreadable;
     }
-    parse_history_workspaces(&text).remove(conversation_id)
+    if text.len() as u64 > HISTORY_BUDGET {
+        return HistoryFile::Unreadable;
+    }
+    HistoryFile::Loaded(text)
 }
 
 /// Fallback title derivation from the first human prompt in an Antigravity `transcript.jsonl`.
@@ -475,6 +587,7 @@ mod tests {
                 cwd: Some("D:\\cadre".into()),
                 parent_session_id: Some("433bdf7b-207a-4b5a-80ac-53386191a621".into()),
                 subagent_path: Some("research".into()),
+                spawn_origin: AntigravityOriginHint::Infer,
             }),
         )
         .await
@@ -507,6 +620,111 @@ mod tests {
             antigravity_title(&transcript).await.as_deref(),
             Some("Fix Antigravity mirror discovery")
         );
+    }
+
+    #[tokio::test]
+    async fn classifies_antigravity_cli_headless_interactive_ide_and_unreadable_history() {
+        let root = tempfile::tempdir().unwrap();
+        let make_transcript = |base: &Path, id: &str| {
+            let logs = base
+                .join("brain")
+                .join(id)
+                .join(".system_generated")
+                .join("logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let transcript = logs.join("transcript.jsonl");
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n",
+                    json!({
+                        "step_index": 0,
+                        "source": "USER_EXPLICIT",
+                        "type": "USER_INPUT",
+                        "status": "DONE",
+                        "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>"
+                    })
+                ),
+            )
+            .unwrap();
+            transcript
+        };
+        let meta = || {
+            Some(AntigravityConversationMeta {
+                cwd: Some("D:\\cadre".into()),
+                parent_session_id: None,
+                subagent_path: None,
+                spawn_origin: AntigravityOriginHint::Infer,
+            })
+        };
+
+        // 1. Antigravity CLI dir (`antigravity-cli`): interactive vs headless (`agy -p` / `agy acp`).
+        let cli_dir = root.path().join("antigravity-cli");
+        let cli_id = "11111111-1111-1111-1111-111111111111";
+        let headless_id = "22222222-2222-2222-2222-222222222222";
+        let cli_tx = make_transcript(&cli_dir, cli_id);
+        let headless_tx = make_transcript(&cli_dir, headless_id);
+
+        // Missing history.jsonl in `antigravity-cli` means no interactive TUI prompt was recorded.
+        let headless_no_hist = locate_antigravity_with_meta(&headless_tx, meta())
+            .await
+            .expect("located");
+        assert_eq!(
+            headless_no_hist.spawn_source,
+            Some(cadre_protocol::generated::SessionSpawnSource::GeminiHeadless)
+        );
+        assert_eq!(
+            headless_no_hist.spawn_source_detail.as_deref(),
+            Some("headless")
+        );
+
+        // With history.jsonl containing `cli_id` only, `cli_id` is interactive and `headless_id` is automated.
+        std::fs::write(
+            cli_dir.join("history.jsonl"),
+            format!(
+                "{}\n",
+                json!({ "conversationId": cli_id, "workspace": "D:\\cadre", "display": "hi" })
+            ),
+        )
+        .unwrap();
+        let cli_loc = locate_antigravity_with_meta(&cli_tx, meta())
+            .await
+            .expect("located");
+        assert_eq!(
+            cli_loc.spawn_source,
+            Some(cadre_protocol::generated::SessionSpawnSource::GeminiCli)
+        );
+        assert_eq!(cli_loc.spawn_source_detail.as_deref(), Some("cli"));
+
+        let headless_loc = locate_antigravity_with_meta(&headless_tx, meta())
+            .await
+            .expect("located");
+        assert_eq!(
+            headless_loc.spawn_source,
+            Some(cadre_protocol::generated::SessionSpawnSource::GeminiHeadless)
+        );
+
+        // 2. Unreadable history.jsonl fails open (`None`, never misclassified as automated).
+        let broken_dir = root.path().join("broken").join("antigravity-cli");
+        let broken_tx = make_transcript(&broken_dir, headless_id);
+        std::fs::create_dir_all(broken_dir.join("history.jsonl")).unwrap();
+        let broken_loc = locate_antigravity_with_meta(&broken_tx, meta())
+            .await
+            .expect("located");
+        assert_eq!(broken_loc.spawn_source, None);
+
+        // 3. Antigravity IDE dir (`antigravity`) does not write history.jsonl and is always interactive.
+        let ide_dir = root.path().join("antigravity");
+        let ide_id = "33333333-3333-3333-3333-333333333333";
+        let ide_tx = make_transcript(&ide_dir, ide_id);
+        let ide_loc = locate_antigravity_with_meta(&ide_tx, meta())
+            .await
+            .expect("located");
+        assert_eq!(
+            ide_loc.spawn_source,
+            Some(cadre_protocol::generated::SessionSpawnSource::GeminiDesktop)
+        );
+        assert_eq!(ide_loc.spawn_source_detail.as_deref(), Some("antigravity"));
     }
 
     #[tokio::test]

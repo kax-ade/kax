@@ -264,16 +264,19 @@ function withDerivedState(value: unknown): unknown {
  *
  * Derived from the vendor's own transcript metadata, never guessed from the path:
  *
- * | value | Claude Code (`entrypoint`) | Codex (`session_meta`) |
- * |---|---|---|
- * | `cadre` | `sdk-rs` — CADRE's own SDK host | `originator: "cadre"` |
- * | `claude-cli` | `cli` — the interactive terminal UI | — |
- * | `claude-desktop` | `claude-desktop`, `claude-vscode`, … — an app or IDE host | — |
- * | `claude-sdk` | `sdk-cli` (`claude -p`, stream-json hosts), `sdk-ts`, `sdk-py` | — |
- * | `codex-cli` | — | `source: "cli"` (the TUI) |
- * | `codex-desktop` | — | `source: "vscode"` (app-server: the desktop app and IDEs) |
- * | `codex-exec` | — | `source: "exec"` / `"mcp"` (`codex exec`, Codex as an MCP server) |
- * | `other` | a value not listed above | a value not listed above |
+ * | value | Claude Code (`entrypoint`) | Codex (`session_meta`) | Antigravity (`antigravity-cli` / `antigravity`) |
+ * |---|---|---|---|
+ * | `cadre` | `sdk-rs` — CADRE's own SDK host | `originator: "cadre"` | CADRE-spawned ACP session |
+ * | `claude-cli` | `cli` — the interactive terminal UI | — | — |
+ * | `claude-desktop` | `claude-desktop`, `claude-vscode`, … — an app or IDE host | — | — |
+ * | `claude-sdk` | `sdk-cli` (`claude -p`, stream-json hosts), `sdk-ts`, `sdk-py` | — | — |
+ * | `codex-cli` | — | `source: "cli"` (the TUI) | — |
+ * | `codex-desktop` | — | `source: "vscode"` (app-server: the desktop app and IDEs) | — |
+ * | `codex-exec` | — | `source: "exec"` / `"mcp"` (`codex exec`, Codex as an MCP server) | — |
+ * | `gemini-cli` | — | — | `antigravity-cli` interactive TUI (root conversation recorded in `history.jsonl`) |
+ * | `gemini-desktop` | — | — | Antigravity IDE (`~/.gemini/antigravity`) |
+ * | `gemini-headless` | — | — | `antigravity-cli` non-interactive (`agy -p`, external `agy acp`; root absent from `history.jsonl`) |
+ * | `other` | a value not listed above | a value not listed above | a value not listed above |
  *
  * No metadata at all is **no field**, not `other`: `other` says "it said something this daemon does
  * not recognise" and carries the word in `spawnSourceDetail`. (Not spelled `unknown`, because the
@@ -290,6 +293,9 @@ export const SessionSpawnSource = openEnum([
   "codex-cli",
   "codex-desktop",
   "codex-exec",
+  "gemini-cli",
+  "gemini-desktop",
+  "gemini-headless",
   "other",
 ]);
 export type SessionSpawnSource = z.infer<typeof SessionSpawnSource>;
