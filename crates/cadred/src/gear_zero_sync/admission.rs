@@ -8,6 +8,7 @@ impl Router {
             fail_language_probe: self.0.fail_language_probe,
             #[cfg(test)]
             capture_result: self.0.capture_result.clone(),
+            arcade: Mutex::new(HashMap::new()),
             plugin_id: HELP_PLUGIN_ID,
             authorizer: self.0.authorizer.clone(),
             state_dir: self.0.state_dir.clone(),
@@ -48,9 +49,18 @@ impl Router {
                     || project
                     || matches!(
                         method,
-                        "games.list" | "games.get" | "cover.upload" | "project.unbind"
+                        "games.list"
+                            | "games.get"
+                            | "cover.upload"
+                            | "project.unbind"
+                            | "merge.apply"
+                            | "merge.undo"
                     )
             }
+            (PLUGIN_ID, "cadre.gear-zero-sync.arcade") => matches!(
+                method,
+                "arcade.inspect" | "arcade.prepare" | "arcade.commit"
+            ),
             (HELP_PLUGIN_ID, "cadre.gear-zero-help.editor") => {
                 common || method.starts_with("help.")
             }
@@ -93,6 +103,12 @@ impl Router {
         } else {
             action
         };
+        if effective == "merge" && self.0.plugin_id != PLUGIN_ID {
+            return Err(fail(
+                "MERGE_SCOPE",
+                "Cloud merge is available in the Sync editor.",
+            ));
+        }
         if self.0.plugin_id == HELP_PLUGIN_ID && effective == "push" {
             return Err(fail(
                 "HELP_PLAYABLE_REQUIRED",

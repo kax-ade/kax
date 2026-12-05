@@ -78,6 +78,8 @@ export const workspace = {
     titlePurchase: "Confirm {{plugin}} purchase",
     effectPurchase: "Buy account ownership of this asset at the exact coin price shown.",
     limitPurchase: "CADRE asks for every purchase, whatever your settings. This does not approve future spending.",
+    effectArcade: "Publish a playable version or change remix permission on Gear Zero.",
+    limitEveryArcade: "CADRE asks for each public change, whatever your settings. Check the game, account, environment and effect before allowing it.",
     title: "{{plugin}} wants to act",
     effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
     effectWriteFile: "Write files on \u2039{{machine}}\u203a.",

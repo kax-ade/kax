@@ -3,7 +3,7 @@ import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
 let installed = false;
-declare global { interface Window { __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
+declare global { interface Window { __gearZeroSourcePlanCalls?: { method: string; params: unknown }[]; __gearZeroMergeCalls?: { method: string; params: unknown }[]; __gearZeroArcadeFixture?: { calls: string[]; change(): void }; __gearZeroUploadBlockerFixture?: (blocker: Reply["uploadBlocker"]) => void; __gearZeroSyncFixture?: (patch: Partial<State>, active: boolean) => void; __gearZeroHelpFixture?: (mode: "normal" | "empty" | "loading" | "error" | "long") => void } }
 /** Product iframe and host bridge, with a daemon double. No network or build side effects. */
 export function installGearZeroSyncFixture() {
   if (installed) return;
@@ -15,6 +15,13 @@ export function installGearZeroSyncFixture() {
     head: "b718c04503e86219a661cb8d92b1706c90a05a81", conflicts: [],
     binding: { gameId: "fixture_game", title: "鱼塘小馆 · 云端游戏", roomPath: "/coop/fixture", versionId: "fixture_version" },
     log: ["已复制 24 个源码文件", "npm ci · npm run build", "已上传源码和试玩 · 私有版本 3", "可以打开私有房间继续开发。"] };
+  // Explicit scenario daemon substitute: fake public effects stay in browser memory.
+  let arcadePublished = false, arcadeRemix = false, arcadeRevision = 0;
+  const arcadeTokens = new Map<string, { action: string; allowRemix?: boolean; revision: number }>();
+  window.__gearZeroArcadeFixture = { calls: [], change() { arcadeRevision++; } };
+  const arcadeSnapshot = () => ({ server: state.server, accountId: "fixture-owner", gameId: state.binding?.gameId, title: "Pond & Plate", uploadedVersion: { id: "v3", number: 3 }, publishedVersion: arcadePublished ? { id: "v3", number: 3 } : { id: "v2", number: 2 }, publicationAvailable: true, remixAvailable: true, remixSettingsAvailable: true, allowRemix: arcadeRemix });
+  window.__gearZeroMergeCalls = [];
+  window.__gearZeroSourcePlanCalls = [];
   let active = false;
   let project = ".";
   let uploadBlocker: Reply["uploadBlocker"] = null;
@@ -33,6 +40,21 @@ export function installGearZeroSyncFixture() {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
       }
+      if (method.startsWith("arcade.")) {
+        window.__gearZeroArcadeFixture!.calls.push(method);
+        if (method === "arcade.inspect") return { ok: true, value: arcadeSnapshot() };
+        if (method === "arcade.prepare") {
+          const p = params as { action: string; allowRemix?: boolean }, token = `arcade-${arcadeTokens.size}-${Date.now()}`;
+          arcadeTokens.set(token, { ...p, revision: arcadeRevision });
+          return { ok: true, value: { token, snapshot: arcadeSnapshot(), action: p.action, allowRemix: p.allowRemix } };
+        }
+        const p = arcadeTokens.get((params as { token: string }).token);
+        arcadeTokens.delete((params as { token: string }).token);
+        if (!p || p.revision !== arcadeRevision) return { ok: false, error: { code: "ARCADE_REVIEW", message: "The game changed. Refresh Arcade and review again." } };
+        if (p.action === "publish") arcadePublished = true; else arcadeRemix = p.allowRemix === true;
+        arcadeRevision++;
+        return { ok: true, value: { committed: true, action: p.action } };
+      }
       if (method === "project.directories") {
         const path = (params as { path: string }).path;
         const directories: Record<string, string[]> = { ".": ["bus-jam", "games", "pond-kitchen"], games: ["鱼塘 小馆"], "games/鱼塘 小馆": [] };
@@ -41,7 +63,7 @@ export function installGearZeroSyncFixture() {
       if (identity.contributionId === "cadre.gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
       if (["project.inspect", "task.poll"].includes(method) && project !== (params as { project: string }).project) { project = String((params as { project: string }).project); state.projectId = project; }
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
-      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1, customCoverUpload: 1 } } };
+      if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, sourceMerge: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1, customCoverUpload: 1 } } };
       if (method === "cover.upload" && state.publication) {
         state.publication.cover = { assetId: "custom-cover", url: "/custom.png", dataUrl: "data:image/jpeg;base64,/9j/AA==" };
         return { ok: true, value: { coverId: "custom-cover" } };
@@ -69,6 +91,7 @@ export function installGearZeroSyncFixture() {
         { gameId: "game_cloud_cube", title: "Color Cube", engine: "threejs", updatedAt: "2026-09-08T08:00:00Z", hasSource: true, busy: false },
         { gameId: "game_cloud_busy", title: "森林冒险", engine: "godot", updatedAt: "2026-09-08T07:00:00Z", hasSource: true, busy: true },
       ] } };
+      if (method === "scope.confirm" && (params as {sourcePlanRevision?:string}).sourcePlanRevision && state.sourcePlan) state.sourcePlan.confirmed = true;
       if (method === "task.start" && (params as { action: string }).action === "download") Object.assign(state, {
         projectId: (params as { project: string }).project, action: "download", configured: false,
         title: "鱼塘小馆 · 云端原作", presentation: null, build: { kind: "godot", outputDir: "build" },
@@ -79,9 +102,22 @@ export function installGearZeroSyncFixture() {
       if (method === "project.bind") state.binding = { gameId: (params as { gameId: string }).gameId, title: "Color Cube", roomPath: "/coop/cube", head: "cloud-head" };
       if (method === "project.configure") Object.assign(state, { configured: true, title: (params as { title: string }).title, presentation: (params as { presentation: State["presentation"] }).presentation, content: (params as State).content, cover: (params as State).cover });
       if (method === "project.unbind") { state.binding = undefined; state.head = undefined; }
-      if (method === "task.start") state.phase = "ready";
+      if (state.phase === "source-plan" && ["scope.confirm", "task.start"].includes(method)) window.__gearZeroSourcePlanCalls!.push({ method, params: structuredClone(params) });
+      if (method === "scope.confirm" && (params as {sourcePlanRevision?:string}).sourcePlanRevision && state.sourcePlan) state.sourcePlan.confirmed = true;
+      if (method === "task.start" && (params as {action:string}).action === "merge") {
+        window.__gearZeroMergeCalls!.push({method,params:structuredClone(params)});
+        Object.assign(state, { action: "merge", operation: "fixture-merge", phase: "merge-review", accountId:"fixture-owner",
+          cloudMerge: { operationId: "fixture-merge", revision: "review-one", phase: "review", base: state.head!, head: "c".repeat(40),
+            changes: { added:["assets/new.png"], modified:["src/game.ts"], deleted:["<img src=x>.txt"] } } });
+      } else if (method === "task.start") state.phase = "ready";
+      if ((method === "merge.apply" || method === "merge.undo") && state.cloudMerge) {
+        window.__gearZeroMergeCalls!.push({method,params:structuredClone(params)});
+        state.cloudMerge.phase = method === "merge.apply" ? "applied" : "undone";
+        state.head = method === "merge.apply" ? state.cloudMerge.head : state.cloudMerge.base;
+        state.phase = "ready";
+      }
       if ((method === "project.inspect" || method === "project.configure") && uploadBlocker) return { ok: true, value: { state: structuredClone(state), uploadBlocker } };
-      return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), active, localChanges: 0, cloudChanged: false,
+      return { ok: true, value: { path: `/games/${state.titleHint || "pond-kitchen"}`, workspaceName: state.titleHint || "pond-kitchen", state: structuredClone(state), ...(method === "scope.confirm" ? {confirmed:true} : {}), active, localChanges: 0, cloudChanged: false,
         ...(["project.inspect", "project.configure"].includes(method) ? { uploadBlocker, gitignores: { ".gitignore": "/artifacts/\n" } } : {}),
         files: ["index.html", "package.json", "package-lock.json", "src/game.ts", "vite.config.ts"].map(path => ({ path, size: 1024 })) } };
     },
