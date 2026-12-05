@@ -36,6 +36,10 @@ pub struct CallerContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contribution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default)]
     pub is_relay: bool,
@@ -394,6 +398,8 @@ mod tests {
                 caller: CallerContext {
                     session_id: Some("s-1".into()),
                     connection_id: Some("c-1".into()),
+                    instance_id: Some("inst-1".into()),
+                    contribution_id: Some("cadre.asset-studio.editor".into()),
                     role: Some("owner".into()),
                     is_relay: false,
                     settings: json!({ "share": "owner" }),
