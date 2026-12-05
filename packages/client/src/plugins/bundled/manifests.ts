@@ -34,6 +34,9 @@ import unrealInsightsManifest from "../../../../../plugins/unreal-insights/manif
 import unrealAssetsManifest from "../../../../../plugins/unreal-assets/manifest.json" with { type: "json" };
 import unrealLiveManifest from "../../../../../plugins/unreal-live/manifest.json" with { type: "json" };
 import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json" with { type: "json" };
+import claudeManifest from "../../../../../plugins/claude/manifest.json" with { type: "json" };
+import codexManifest from "../../../../../plugins/codex/manifest.json" with { type: "json" };
+import geminiManifest from "../../../../../plugins/gemini/manifest.json" with { type: "json" };
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
@@ -45,5 +48,5 @@ export const BUNDLED_MANIFESTS: BundledManifests = [
   gameExportManifest,
   gameIdeasManifest,
   tripoManifest,
-  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
+  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest, claudeManifest, codexManifest, geminiManifest,
 ].map((manifest) => manifest as PluginManifestMsg);

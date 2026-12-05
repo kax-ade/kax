@@ -164,8 +164,13 @@ jobs:
       # "Build installer", and so a compile error in the CLI reads as one. The packer's own
       # `cargo build` is then a no-op that only copies.
       - name: Build the native CLI and provider plugins
-        working-directory: crates
-        run: cargo build -p cadre-cli -p cadre-acp -p cadre-provider-codex -p cadre-provider-claude --release --locked
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path crates/Cargo.toml -p cadre-cli --release --locked
+          if [ -f plugins/Cargo.toml ]; then
+            cargo build --manifest-path plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --release --locked
+          fi
 
       # The relay this distribution offers on the first step of sign-in, from the one file that
       # names it (packages/client/distribution.env, which documents the value and how to switch

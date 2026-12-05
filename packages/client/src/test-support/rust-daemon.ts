@@ -245,12 +245,6 @@ export function buildCadreBinary(): string {
       "build",
       "-p",
       "cadre-cli",
-      "-p",
-      "cadre-acp",
-      "-p",
-      "cadre-provider-codex",
-      "-p",
-      "cadre-provider-claude",
       "--locked",
     ],
     {
@@ -271,6 +265,32 @@ export function buildCadreBinary(): string {
   }
   if (build.error !== undefined) throw build.error;
   if (build.status !== 0) throw new Error(`cargo build -p cadre-cli failed (${build.status})`);
+  const pluginsDir = join(REPO_ROOT, "plugins");
+  if (existsSync(join(pluginsDir, "Cargo.toml"))) {
+    const providerBuild = spawnSync(
+      "cargo",
+      [
+        "build",
+        "-p",
+        "cadre-provider-claude",
+        "-p",
+        "cadre-provider-codex",
+        "-p",
+        "cadre-acp",
+        "--locked",
+      ],
+      {
+        cwd: pluginsDir,
+        encoding: "utf8",
+        stdio: ["ignore", "inherit", "inherit"],
+        timeout: 15 * 60_000,
+      },
+    );
+    if (providerBuild.error !== undefined) throw providerBuild.error;
+    if (providerBuild.status !== 0) {
+      throw new Error(`cargo build native providers in plugins/ failed (${providerBuild.status})`);
+    }
+  }
   return BINARY;
 }
 
