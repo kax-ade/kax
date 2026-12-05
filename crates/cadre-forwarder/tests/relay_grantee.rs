@@ -168,54 +168,43 @@ async fn a_withdrawn_relay_offer_rotates_every_key() {
     .await;
     let recorded = h
         .relay
-        .wait_for("the relay's machine grant", |r| {
-            relay_grants(r)
-                .iter()
-                .any(|g| g.scope == FrameScope::Machine)
+        .wait_for("the relay's machine and session grants", |r| {
+            let grants = relay_grants(r);
+            grants.iter().any(|g| g.scope == FrameScope::Machine)
+                && grants.iter().any(|g| g.scope == FrameScope::Session)
         })
         .await;
-    let held = latest(
+    let held_machine = latest(
         &recorded,
         RELAY_GRANTEE_USER_ID,
         FrameScope::Machine,
         &relay.secret_key,
     )
     .expect("the relay holds the machine key");
-    let relay_before = relay_grants(&recorded).len();
-
-    offer(&h.rest, None);
-    let recorded = h
-        .relay
-        .wait_for("a rotated machine key for the owner", |r| {
-            latest(r, "u-owner", FrameScope::Machine, &h.rest.owner.secret_key)
-                .is_some_and(|key| key != held)
-        })
-        .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let recorded = {
-        let _ = recorded;
-        h.relay.recorded()
-    };
-    assert_eq!(
-        relay_grants(&recorded).len(),
-        relay_before,
-        "the relay was sealed a key after it stopped holding this machine's keys"
-    );
-    let owners = latest(
-        &recorded,
-        "u-owner",
-        FrameScope::Session,
-        &h.rest.owner.secret_key,
-    )
-    .expect("the owner holds a session key");
-    let relays_session = latest(
+    let held_session = latest(
         &recorded,
         RELAY_GRANTEE_USER_ID,
         FrameScope::Session,
         &relay.secret_key,
     )
-    .expect("the relay held the old session key");
-    assert_ne!(owners, relays_session, "the session key was not rotated");
+    .expect("the relay holds the session key");
+    let relay_before = relay_grants(&recorded).len();
+
+    offer(&h.rest, None);
+    h.relay
+        .wait_for("rotated machine and session keys for the owner", |r| {
+            latest(r, "u-owner", FrameScope::Machine, &h.rest.owner.secret_key)
+                .is_some_and(|key| key != held_machine)
+                && latest(r, "u-owner", FrameScope::Session, &h.rest.owner.secret_key)
+                    .is_some_and(|key| key != held_session)
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        relay_grants(&h.relay.recorded()).len(),
+        relay_before,
+        "the relay was sealed a key after it stopped holding this machine's keys"
+    );
 }
 
 /// A `share.revoked` naming the relay's reserved id is not a revocation. It is checked through a
