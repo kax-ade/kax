@@ -227,7 +227,7 @@ impl RoutingTranscriptVault {
 
     /// Build the closure `Deps::vault_resolver` expects.
     #[must_use]
-    pub fn resolver(self: &Arc<Self>) -> Arc<dyn Fn(&str) -> Arc<TranscriptVault> + Send + Sync> {
+    pub fn resolver(self: &Arc<Self>) -> cadre_daemon::manager::VaultResolver {
         let this = Arc::clone(self);
         Arc::new(move |cwd: &str| this.vault_for_cwd(cwd))
     }

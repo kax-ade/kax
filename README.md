@@ -57,7 +57,8 @@ itself after that.
 ## Quick start (about five minutes)
 
 **Before you start:** install at least one agent CLI and sign in to it, the way you normally
-would. CADRE drives the agent as you, and never signs in for you.
+would. CADRE drives the agent as you, and never signs in for you. You are responsible for your
+own vendor accounts and their terms.
 
 - Claude Code: <https://docs.claude.com/en/docs/claude-code/setup>, then `claude` on your PATH
 - Codex CLI: <https://developers.openai.com/codex/cli/>, then `codex` on your PATH

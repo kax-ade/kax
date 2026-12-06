@@ -246,6 +246,10 @@ var indexesAddedAfterBaseline = map[string]string{
 	// Migration 00026 (#95). Partial index over live tokens by family, backing the replay-detection
 	// check and family revocation without keeping historically rotated rows in the index.
 	"RefreshToken.RefreshToken_familyId_live_idx": "migration 00026; live refresh tokens by family id for replay revocation (#95)",
+	// Migration 00027 (#203 §C). Enforces per-workspace `(machineId, path, workspaceId)` uniqueness
+	// even when `daemonProjectId` is NULL, with a supporting lookup index for collision checks.
+	"ProjectCheckout.ProjectCheckout_machineId_path_workspaceId_idx": "migration 00027; lookup index for (machineId, path, workspaceId) checkout uniqueness (#203)",
+	"ProjectCheckout.ProjectCheckout_machineId_path_workspaceId_key": "migration 00027; one checkout per (machineId, path) within a workspace (#203)",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
