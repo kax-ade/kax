@@ -207,38 +207,101 @@ func checkOutput(t *testing.T, at string, v vector, input any, parsed map[string
 	}
 }
 
-// catchDependent names the vectors whose verdict depends on zod's `.catch()` fallback
-// (PathStyleField, src/paths.ts). Draft 2020-12 has no fallback keyword, so the artifact
-// describes the strict two-value enum and rejects a style it does not know, while zod degrades
-// the field to "the peer did not say" and keeps the rest of the message. That divergence is
-// #108, and it is the artifact's, not this runner's: validating these here would report
-// ok=false against a corpus that says ok=true and would be asserting the bug.
-//
-// Keyed by "schema/label", not by schema name the way transformDependent is, and the difference
-// is deliberate. Every SessionSummary vector needs the preprocess, so the schema is the right
-// unit there. Only the *degrading* pathStyle vectors need the fallback: a known `windows` style
-// and an unknown `startedBy` are both decided by the artifact alone, and skipping them because
-// of their schema would have thrown away three vectors of genuinely portable coverage and made
-// the split look worse than it is.
-//
-// Skipping the rest is honest but it is not coverage, and the gap is worth naming. Rust closes
-// it by running the same vectors through generated types that port the fallback
-// (crates/cadre-protocol/src/serde_support.rs, `optional_degrading`). Go has no generated types
-// here at all — this package is a validator, `~emersion/go-jsonschema` structs are not built in
-// CI, and validation alone can never express a fallback. Covering the degrade path in Go
-// therefore needs the same three things Rust needed: a struct generator wired into the build, a
-// per-field degrading unmarshaller, and a hand-maintained list of which enums a peer may
-// extend — because, as `codegen.rs`'s OPEN_ENUMS records, that list cannot be read off the
-// artifact.
-const catchReason = "expect.ok depends on the PathStyleField .catch() fallback"
+// stripDegradedForValidation returns a shallow copy of `input` with any field the generated Go
+// struct degraded removed, so the JSON Schema validator checks every other field and cross-field
+// constraint without failing on the `.catch(undefined)` fallback (#161).
+func stripDegradedForValidation(input any, fields map[string]DegradingFieldState) any {
+	row, ok := input.(map[string]any)
+	if !ok {
+		return input
+	}
+	hasDegraded := false
+	for _, st := range fields {
+		if st.Degraded {
+			hasDegraded = true
+			break
+		}
+	}
+	if !hasDegraded {
+		return input
+	}
+	out := make(map[string]any, len(row))
+	for k, v := range row {
+		if st, ok := fields[k]; ok && st.Degraded {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
 
-var catchDependent = map[string]string{
-	"DaemonInfoResult/an unknown style degrades and the rest of the result survives":                 catchReason,
-	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum": catchReason,
-	"DaemonInfoResult/a non-string style degrades rather than being a type error":                    catchReason,
-	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type":          catchReason,
-	"UplinkHello/an unknown style does not cost the machine its session list":                        catchReason,
-	"MachineInfo/the relay's copy degrades the same way the uplink's does":                           catchReason,
+// checkDegradedOutput verifies `expect.degraded` and `expect.output` against the generated Go
+// struct's decode state and re-marshaled wire JSON (#161).
+//
+// Asserting `output` against `carrier.MarshalWireJSON()` proves the typed Go struct actually kept
+// the surviving fields (url, capabilities, machineId, valid pathStyle) while omitting degraded
+// fields on the wire, matching zod (`undefined`) and Rust (`None`).
+func checkDegradedOutput(t *testing.T, at string, v vector, input any, carrier DegradingCarrier) {
+	t.Helper()
+	wireBytes, err := carrier.MarshalWireJSON()
+	if err != nil {
+		t.Errorf("%s: MarshalWireJSON: %v", at, err)
+		return
+	}
+	wireVal, err := jsonschema.UnmarshalJSON(bytes.NewReader(wireBytes))
+	if err != nil {
+		t.Errorf("%s: wire JSON is invalid: %v", at, err)
+		return
+	}
+	wireMap, ok := wireVal.(map[string]any)
+	if !ok {
+		t.Errorf("%s: wire JSON is not an object", at)
+		return
+	}
+	inputRow, _ := input.(map[string]any)
+	fields := carrier.DegradingFields()
+	wantDegraded := make(map[string]bool, len(v.Expect.Degraded))
+	for _, key := range v.Expect.Degraded {
+		wantDegraded[key] = true
+		if _, carried := inputRow[key]; !carried {
+			t.Errorf("%s: expect.degraded names %s, which the input never carried", at, key)
+		}
+		st, known := fields[key]
+		if !known {
+			t.Errorf("%s: expect.degraded names %s, which is not a degrading field on %s", at, key, v.Schema)
+			continue
+		}
+		if !st.Degraded || st.Valid {
+			t.Errorf("%s: %s state = %+v, want Degraded=true Valid=false", at, key, st)
+		}
+		if got, present := wireMap[key]; present {
+			t.Errorf("%s: degraded key %s must be omitted from wire JSON, got %v", at, key, got)
+		}
+	}
+	for key, st := range fields {
+		if st.Degraded && !wantDegraded[key] {
+			t.Errorf("%s: %s degraded unexpectedly (state=%+v), and expect.degraded does not name it", at, key, st)
+		}
+	}
+	for _, key := range v.Expect.Absent {
+		if got, present := wireMap[key]; present {
+			t.Errorf("%s: absent key %s must be omitted from wire JSON, got %v", at, key, got)
+		}
+	}
+	for key, raw := range v.Expect.Output {
+		want, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			t.Errorf("%s: expect.output.%s is not JSON: %v", at, key, err)
+			continue
+		}
+		got, present := wireMap[key]
+		switch {
+		case !present:
+			t.Errorf("%s: output.%s want %v got <absent> (wire=%s)", at, key, want, wireBytes)
+		case !reflect.DeepEqual(got, want):
+			t.Errorf("%s: output.%s want %v got %v", at, key, want, got)
+		}
+	}
 }
 
 // vector is one corpus entry.
@@ -249,10 +312,10 @@ var catchDependent = map[string]string{
 // zero value `false` and the vector would go on reporting green while asserting a verdict
 // nobody wrote. vectors.test.ts makes it a required boolean; nil here is a load error.
 //
-// `Output`/`Absent` are asserted for the transform-dependent schemas only, after the migration
-// and the post-parse step (checkOutput). Elsewhere they, and `Degraded` everywhere, are accepted
-// but unused: they assert the result of a fallback or a default this runner does not model.
-// Declaring them is what makes DisallowUnknownFields safe.
+// `Output`/`Absent` are asserted for the transform-dependent schemas after the migration and
+// post-parse step (checkOutput), and `Output`/`Degraded` are asserted for the `.catch()`-carrying
+// schemas through their generated Go structs (checkDegradedOutput, #161). Declaring all fields is
+// what makes DisallowUnknownFields safe.
 type vector struct {
 	Schema string          `json:"schema"`
 	Label  string          `json:"label"`
@@ -546,8 +609,7 @@ func TestConformanceVectors(t *testing.T) {
 
 	c, _, defs := loadArtifact(t)
 	cache := map[string]*jsonschema.Schema{}
-	ran, skipped, migrated := 0, 0, 0
-	skipReasons := map[string]int{}
+	ran, skipped, migrated, degradedRan := 0, 0, 0, 0
 	// Collected as labels, not merely counted, so the pinned sets below can name a vector
 	// that moved across the executed/skipped boundary.
 	var ranLabels, skippedLabels []string
@@ -562,14 +624,6 @@ func TestConformanceVectors(t *testing.T) {
 			continue
 		}
 
-		reason, skip := catchDependent[v.Schema+"/"+v.Label]
-		if skip {
-			skipped++
-			skippedLabels = append(skippedLabels, v.Schema+"/"+v.Label)
-			skipReasons[fmt.Sprintf("%s: %s", v.Schema, reason)]++
-			continue
-		}
-
 		input, err := jsonschema.UnmarshalJSON(bytes.NewReader(v.Input))
 		if err != nil {
 			t.Errorf("%s: input is not valid JSON: %v", at, err)
@@ -581,6 +635,7 @@ func TestConformanceVectors(t *testing.T) {
 		// here and the last-wins claim would be asserted against itself. That the two agree is
 		// Go's half of the duplicate-key expectation: `encoding/json` takes the last occurrence,
 		// and this is where that is written down rather than assumed.
+		rawInput := []byte(v.Input)
 		if v.InputPairs != nil {
 			text := textFromPairs(v.InputPairs)
 			reparsed, perr := jsonschema.UnmarshalJSON(bytes.NewReader([]byte(text)))
@@ -595,6 +650,7 @@ func TestConformanceVectors(t *testing.T) {
 				continue
 			}
 			input = reparsed
+			rawInput = []byte(text)
 		}
 
 		// The migration runs before validation, never after: see migrateLegacyClass.
@@ -611,7 +667,23 @@ func TestConformanceVectors(t *testing.T) {
 			migrated++
 		}
 
-		err = sch.Validate(instance)
+		// Schemas carrying a `.catch(undefined)` field run through their generated Go struct's
+		// degrading unmarshaller (#161) before JSON Schema validation checks every other field.
+		carrier := newDegradingCarrier(v.Schema)
+		var unmarshalErr error
+		if carrier != nil {
+			unmarshalErr = json.Unmarshal(rawInput, carrier)
+			if unmarshalErr == nil {
+				instance = stripDegradedForValidation(instance, carrier.DegradingFields())
+			}
+			degradedRan++
+		}
+
+		if unmarshalErr != nil {
+			err = unmarshalErr
+		} else {
+			err = sch.Validate(instance)
+		}
 		got := err == nil
 		if got != *v.Expect.OK {
 			why := ""
@@ -629,45 +701,31 @@ func TestConformanceVectors(t *testing.T) {
 				checkOutput(t, at, v, input, parsed)
 			}
 		}
+		if carrier != nil && got && *v.Expect.OK {
+			checkDegradedOutput(t, at, v, input, carrier)
+		}
 		ranLabels = append(ranLabels, v.Schema+"/"+v.Label)
 		ran++
 	}
 
 	// A runner that quietly skips everything reports green forever. Make the split visible.
-	reasons := make([]string, 0, len(skipReasons))
-	for reason, n := range skipReasons {
-		reasons = append(reasons, fmt.Sprintf("%d x %s", n, reason))
-	}
-	sort.Strings(reasons)
-	t.Logf("vectors: %d total, %d ran (%d of them migrated first), %d skipped", len(vectors), ran, migrated, skipped)
-	for _, reason := range reasons {
-		t.Logf("skipped: %s", reason)
-	}
+	t.Logf("vectors: %d total, %d ran (%d migrated first, %d via generated degrading structs), %d skipped",
+		len(vectors), ran, migrated, degradedRan, skipped)
 
 	if ran == 0 {
 		t.Fatalf("no vectors ran: %d of %d were skipped", skipped, len(vectors))
 	}
-	// The mirror of the check above, and the less obvious one. The migration is matched by
-	// schema *name*, so renaming SessionSummary on both sides would send its 15 vectors down
-	// the plain validating path instead — where the permissive artifact accepts the legacy rows
-	// it cannot interpret, and the corpus would report green while nothing derived a state.
-	// Zero migrations means the map has gone stale. The skip list gets the same check.
+	// The mirror of the check above, and the less obvious one. The migration and degrading struct
+	// paths are matched by schema *name*, so renaming SessionSummary or DaemonInfoResult on both
+	// sides would send their vectors down the plain validating path instead. Zero hits means the
+	// dispatch table has gone stale.
 	if migrated == 0 {
 		t.Errorf("no vectors were migrated, but %v are transform-dependent: the map is stale", keys(transformDependent))
 	}
-	if skipped == 0 {
-		t.Errorf("no vectors were skipped, but %v are .catch()-dependent: the skip list is stale", keys(catchDependent))
+	if degradedRan == 0 {
+		t.Errorf("no vectors ran through generated degrading structs, but DegradingEnumDefs=%v", DegradingEnumDefs)
 	}
 
-	// `ran > 0` and `skipped > 0` together still admit 1 ran of 90, which would be a green
-	// run validating almost nothing. The TypeScript runner pins its own per-file counts but
-	// cannot observe how many vectors reach *this* validator: a typo in the skip map, or a
-	// genuine port of a fallback, changes the split here and nowhere else.
-	//
-	// Pinned by LABEL, not by count, because counts admit a compensating swap: one
-	// intended-executed vector becoming skipped while a skipped one starts executing leaves
-	// 83/6 unchanged and the misclassification invisible. Verified by simulating exactly
-	// that swap — the counts held and these assertions named all four movements.
 	assertSameSet(t, "executed", ranLabels, wantRan)
 	assertSameSet(t, "skipped", skippedLabels, wantSkipped)
 }
@@ -705,8 +763,13 @@ var wantRan = []string{
 	"BinaryFrameHeader/the delimiter is part of the prefix: 'shellish.x' is not a shell frame",
 	"BinaryFrameHeader/the prefix is anchored: 'x.shell.y' is not a shell frame",
 	"BinaryFrameHeader/the prefix is case-sensitive: 'Shell.output' is not a shell frame",
+	"DaemonInfoResult/a non-string style degrades rather than being a type error",
+	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
+	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
 	"DaemonInfoResult/a style this build knows is kept, not degraded",
+	"DaemonInfoResult/an unknown style degrades and the rest of the result survives",
 	"DaemonInfoResult/degrading is scoped to pathStyle: a closed enum elsewhere still rejects",
+	"MachineInfo/the relay's copy degrades the same way the uplink's does",
 	"PluginScope/app may reach up to session",
 	"PluginScope/machine may not stop at app",
 	"PluginScope/min may equal max",
@@ -726,6 +789,7 @@ var wantRan = []string{
 	"WorkspaceArchiveSettingsRequest/org-key with a key",
 	"WorkspaceArchiveSettingsRequest/org-key with an absent key",
 	"UplinkHello/a known style crosses the uplink unchanged",
+	"UplinkHello/an unknown style does not cost the machine its session list",
 	"FsError/a denial reason from a newer daemon is preserved, not dropped and not refused",
 	"FsError/a denial reason this build knows survives unchanged",
 	"FsError/an underscore-namespaced extension value is nothing special to the parser",
@@ -781,18 +845,9 @@ var wantRan = []string{
 	"SessionSummary/unrecognised legacy class falls to the app-managed branch",
 }
 
-// wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword
-// can express and this runner does not port: the PathStyleField `.catch()` fallback (#161).
-// Porting it is what moves these across, and doing so should fail this test until both lists
-// are updated.
-var wantSkipped = []string{
-	"DaemonInfoResult/a non-string style degrades rather than being a type error",
-	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
-	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
-	"DaemonInfoResult/an unknown style degrades and the rest of the result survives",
-	"MachineInfo/the relay's copy degrades the same way the uplink's does",
-	"UplinkHello/an unknown style does not cost the machine its session list",
-}
+// wantSkipped is empty now that generated Go structs port the PathStyleField `.catch()` fallback
+// (#161), so all 90 corpus vectors execute in Go.
+var wantSkipped []string
 
 // assertSameSet reports the two directions separately, so a vector that moved across the
 // boundary is named rather than reduced to two numbers that no longer match.
