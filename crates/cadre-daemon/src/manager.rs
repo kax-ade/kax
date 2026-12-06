@@ -280,6 +280,11 @@ pub struct PtyTuning {
     pub max_pause_ms: Option<u64>,
 }
 
+/// Per-account transcript vault router (#203 §B): given a session's `cwd`, returns the
+/// [`TranscriptVault`] rooted under that owning account's `accounts/<accountId>/transcripts/`
+/// (or `accounts/_local/transcripts/`).
+pub type VaultResolver = Arc<dyn Fn(&str) -> Arc<TranscriptVault> + Send + Sync>;
+
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
     /// Native-only adapter acceptance observer; never fed from public DaemonEvent.
@@ -376,7 +381,7 @@ pub struct Deps {
     /// Per-account transcript vault router (#203 §B): given a session's `cwd`, returns the
     /// [`TranscriptVault`] rooted under that owning account's `accounts/<accountId>/transcripts/`
     /// (or `accounts/_local/transcripts/`). When set, takes precedence over [`Self::vault`].
-    pub vault_resolver: Option<Arc<dyn Fn(&str) -> Arc<TranscriptVault> + Send + Sync>>,
+    pub vault_resolver: Option<VaultResolver>,
     /// Where a vendor transcript is *now*. Shared by archiving and durability — see
     /// [`crate::archive::LocateTranscript`] for why it is one trait rather than two.
     pub locate_transcript: Option<Arc<dyn LocateTranscript>>,

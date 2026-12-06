@@ -351,7 +351,7 @@ mod tests {
     }
 
     fn write_account(
-        config_dir: &PathBuf,
+        config_dir: &std::path::Path,
         relay_url: &str,
         user_id: &str,
         pk: &str,
@@ -379,7 +379,7 @@ mod tests {
     }
 
     fn write_binding(
-        config_dir: &PathBuf,
+        config_dir: &std::path::Path,
         binding_id: &str,
         relay_url: &str,
         machine_id: &str,
@@ -487,12 +487,13 @@ mod tests {
             .expect("create_archive");
         assert_eq!(info.owner_user_id, "u-bob");
 
-        let recorded = http.recorded.lock().unwrap();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].bearer, "Bearer jwt-for-u-bob");
-        assert_eq!(recorded[0].owner_user_id, "u-bob");
-        assert_eq!(recorded[0].workspace_id, "ws-bob");
-        drop(recorded);
+        {
+            let recorded = http.recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].bearer, "Bearer jwt-for-u-bob");
+            assert_eq!(recorded[0].owner_user_id, "u-bob");
+            assert_eq!(recorded[0].workspace_id, "ws-bob");
+        }
 
         // Signing out Bob immediately stops Bob's archive resolution while Alice stays active.
         crate::paths::sign_out_account(&dir, relay, "u-bob").unwrap();
