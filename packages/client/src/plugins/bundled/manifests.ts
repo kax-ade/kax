@@ -37,6 +37,8 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import claudeManifest from "../../../../../plugins/claude/manifest.json" with { type: "json" };
 import codexManifest from "../../../../../plugins/codex/manifest.json" with { type: "json" };
 import geminiManifest from "../../../../../plugins/gemini/manifest.json" with { type: "json" };
+import computerUseManifest from "../../../../../plugins/computer-use/manifest.json" with { type: "json" };
+import promptEnhanceManifest from "../../../../../plugins/prompt-enhance/manifest.json" with { type: "json" };
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
@@ -48,5 +50,5 @@ export const BUNDLED_MANIFESTS: BundledManifests = [
   gameExportManifest,
   gameIdeasManifest,
   tripoManifest,
-  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest, claudeManifest, codexManifest, geminiManifest,
+  assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest, claudeManifest, codexManifest, geminiManifest, computerUseManifest, promptEnhanceManifest,
 ].map((manifest) => manifest as PluginManifestMsg);

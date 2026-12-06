@@ -5184,4 +5184,57 @@ mod tests {
             "the corrupt record is left for the operator, not replaced"
         );
     }
+
+    #[test]
+    fn split_enablement_is_one_time_and_preserves_explicit_disable() {
+        let dir = tempfile::tempdir().unwrap();
+        set_plugin_enabled(dir.path(), "cadre.gear-zero-sync", true).unwrap();
+        migrate_zero_plugins(dir.path()).unwrap();
+        assert!(read_enabled_plugins(dir.path()).contains("cadre.gear-zero-help"));
+        set_plugin_enabled(dir.path(), "cadre.gear-zero-help", false).unwrap();
+        migrate_zero_plugins(dir.path()).unwrap();
+        assert!(!read_enabled_plugins(dir.path()).contains("cadre.gear-zero-help"));
+    }
+
+    #[test]
+    fn new_installs_do_not_enable_the_other_package_and_inherited_settings_are_independent() {
+        let fresh = tempfile::tempdir().unwrap();
+        migrate_zero_plugins(fresh.path()).unwrap();
+        set_plugin_enabled(fresh.path(), "cadre.gear-zero-sync", true).unwrap();
+        migrate_zero_plugins(fresh.path()).unwrap();
+        assert!(!read_enabled_plugins(fresh.path()).contains("cadre.gear-zero-help"));
+        let old = tempfile::tempdir().unwrap();
+        write_plugin_config(
+            old.path(),
+            "cadre.gear-zero-sync",
+            &std::collections::BTreeMap::from([
+                ("server".into(), "https://zero.alayalab.ai".into()),
+                ("godotPath".into(), "/my/godot".into()),
+            ]),
+        )
+        .unwrap();
+        migrate_zero_plugins(old.path()).unwrap();
+        assert_eq!(
+            read_plugin_config(old.path(), "cadre.gear-zero-help")["godotPath"],
+            "/my/godot"
+        );
+        write_plugin_config(
+            old.path(),
+            "cadre.gear-zero-help",
+            &std::collections::BTreeMap::from([(
+                "server".into(),
+                "https://zero-staging.alayalab.ai".into(),
+            )]),
+        )
+        .unwrap();
+        migrate_zero_plugins(old.path()).unwrap();
+        assert_eq!(
+            read_plugin_config(old.path(), "cadre.gear-zero-help")["server"],
+            "https://zero-staging.alayalab.ai"
+        );
+        assert_eq!(
+            read_plugin_config(old.path(), "cadre.gear-zero-sync")["server"],
+            "https://zero.alayalab.ai"
+        );
+    }
 }

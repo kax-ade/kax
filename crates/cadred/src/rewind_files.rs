@@ -1004,8 +1004,8 @@ mod unix {
     struct Walk<'a> {
         owner: &'a Checkpoints,
         cwd: &'a str,
-        matcher: crate::gear_zero_sync::ignore::Matcher,
-        rules: crate::gear_zero_sync::ignore::Rules,
+        matcher: crate::ignore_rules::Matcher,
+        rules: crate::ignore_rules::Rules,
         result: Snapshot,
         count: usize,
         bytes: usize,
@@ -1026,7 +1026,7 @@ mod unix {
                 FsAccess::Read,
             ))?;
             if let Some((_, bytes)) = read_at(directory, ".gitignore", &rule_path)? {
-                if bytes.len() > crate::gear_zero_sync::ignore::MAX_BYTES as usize {
+                if bytes.len() > crate::ignore_rules::MAX_BYTES as usize {
                     return Err("checkpoint ignore rules are too large".into());
                 }
                 self.rules.files.insert(
@@ -1034,7 +1034,7 @@ mod unix {
                     String::from_utf8(bytes).map_err(io)?,
                 );
                 self.rules.validate().map_err(|error| error.message)?;
-                self.matcher = crate::gear_zero_sync::ignore::Matcher::new(&self.rules)
+                self.matcher = crate::ignore_rules::Matcher::new(&self.rules)
                     .map_err(|error| error.message)?;
             }
             let mut dir = Dir::read_from(directory).map_err(io)?;
@@ -1198,9 +1198,9 @@ mod unix {
             deadline: std::time::Instant,
         ) -> Result<Snapshot, String> {
             let (fd, identity) = root(cwd)?;
-            let rules = crate::gear_zero_sync::ignore::Rules::default();
-            let matcher = crate::gear_zero_sync::ignore::Matcher::new(&rules)
-                .map_err(|error| error.message)?;
+            let rules = crate::ignore_rules::Rules::default();
+            let matcher =
+                crate::ignore_rules::Matcher::new(&rules).map_err(|error| error.message)?;
             let mut walk = Walk {
                 owner: self,
                 cwd,
@@ -1940,8 +1940,8 @@ mod windows {
     struct Walk<'a> {
         owner: &'a Checkpoints,
         cwd: &'a str,
-        matcher: crate::gear_zero_sync::ignore::Matcher,
-        rules: crate::gear_zero_sync::ignore::Rules,
+        matcher: crate::ignore_rules::Matcher,
+        rules: crate::ignore_rules::Rules,
         result: Snapshot,
         count: usize,
         bytes: usize,
@@ -1968,7 +1968,7 @@ mod windows {
                 FsAccess::Read,
             ))?;
             if let Some((_, bytes)) = read_at_mode(directory, ".gitignore", false)? {
-                if bytes.len() > crate::gear_zero_sync::ignore::MAX_BYTES as usize {
+                if bytes.len() > crate::ignore_rules::MAX_BYTES as usize {
                     return Err("checkpoint ignore rules are too large".into());
                 }
                 self.rules.files.insert(
@@ -1976,7 +1976,7 @@ mod windows {
                     String::from_utf8(bytes).map_err(io)?,
                 );
                 self.rules.validate().map_err(|error| error.message)?;
-                self.matcher = crate::gear_zero_sync::ignore::Matcher::new(&self.rules)
+                self.matcher = crate::ignore_rules::Matcher::new(&self.rules)
                     .map_err(|error| error.message)?;
             }
             for entry in std::fs::read_dir(&directory.final_path).map_err(io)? {
@@ -2161,9 +2161,9 @@ mod windows {
             deadline: std::time::Instant,
         ) -> Result<Snapshot, String> {
             let (dir, identity) = root(cwd)?;
-            let rules = crate::gear_zero_sync::ignore::Rules::default();
-            let matcher = crate::gear_zero_sync::ignore::Matcher::new(&rules)
-                .map_err(|error| error.message)?;
+            let rules = crate::ignore_rules::Rules::default();
+            let matcher =
+                crate::ignore_rules::Matcher::new(&rules).map_err(|error| error.message)?;
             let mut walk = Walk {
                 owner: self,
                 cwd,
