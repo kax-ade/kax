@@ -251,6 +251,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	}
 	reportPrincipalKeyOverlaps(startupCtx, structured, identity.NewRepository(database.Reader))
 	reportEmailCaseCollisions(startupCtx, structured, identity.NewRepository(database.Reader))
+	reportCheckoutPathCollisions(startupCtx, structured, org.NewRepository(database.Reader))
 
 	// The three write paths, over the read-write pool.
 	//
@@ -683,6 +684,24 @@ func reportEmailCaseCollisions(ctx context.Context, logger *slog.Logger, repo *i
 			"signs in with its exact spelling, and nobody can register the address again; decide which "+
 			"is the owner and delete or re-address the others, then recreate User_email_lower_key "+
 			"without its exclusion", "accountIds", ids)
+	}
+}
+
+// reportCheckoutPathCollisions logs every `(machineId, path, workspaceId)` tuple that already had
+// duplicate ProjectCheckout rows when migration 00027 ran (#203 §C). Non-fatal: CreateCheckout
+// refuses adding further duplicates on those paths, and this line gives operators the exact IDs
+// and remediation steps.
+func reportCheckoutPathCollisions(ctx context.Context, logger *slog.Logger, repo *org.Repository) {
+	collisions, err := repo.CheckoutPathCollisions(ctx)
+	if err != nil {
+		logger.Warn("cadre-api: could not check for duplicate checkout paths", "error", err)
+		return
+	}
+	for _, c := range collisions {
+		logger.Error("cadre-api: multiple ProjectCheckout rows claim the same (machineId, path, workspaceId) (#203). "+
+			"Delete the unwanted duplicate checkout(s) via DELETE /checkouts/{id}, then recreate "+
+			"ProjectCheckout_machineId_path_workspaceId_key without its WHERE exclusion",
+			"workspaceId", c.WorkspaceID, "machineId", c.MachineID, "path", c.Path, "checkoutIds", c.CheckoutIDs)
 	}
 }
 

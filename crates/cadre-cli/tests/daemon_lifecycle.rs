@@ -324,7 +324,12 @@ fn a_daemon_start_tightens_the_state_dir_and_says_so_in_the_log() {
     );
     assert_running(&start, &dir);
 
-    let mode = std::fs::metadata(&db).expect("stat").permissions().mode() & 0o777;
+    let migrated_db = cadred::account_stores::account_db_path(dir.path(), None);
+    let mode = std::fs::metadata(&migrated_db)
+        .expect("stat")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600, "mode {mode:o} after a daemon start");
     assert!(
         !debris.exists(),

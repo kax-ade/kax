@@ -17,6 +17,10 @@ import (
 // 23505 from any other index on the table must keep arriving as a 500. See isUniqueViolation.
 const checkoutDaemonProjectIndex = "ProjectCheckout_daemonProjectId_workspaceId_key"
 
+// checkoutPathWorkspaceIndex is the per-workspace path unique index migration 00027 creates
+// (#203 §C): one checkout per `("machineId", "path", "workspaceId")`.
+const checkoutPathWorkspaceIndex = "ProjectCheckout_machineId_path_workspaceId_key"
+
 // ErrCheckoutFolderHeld reports that another checkout already names this daemon project -- which,
 // since the daemon registers one project per `(machine, path)`, means another project already
 // holds this folder on this machine.
@@ -80,12 +84,16 @@ type CheckoutHeldError struct {
 func (e *CheckoutHeldError) Named() bool { return e.ProjectID != "" }
 
 func (e *CheckoutHeldError) Error() string {
-	if e.Named() {
-		return fmt.Sprintf("%s: daemon project %q is checkout %q of project %q",
-			ErrCheckoutFolderHeld.Error(), e.DaemonProjectID, e.CheckoutID, e.ProjectID)
+	subject := fmt.Sprintf("daemon project %q", e.DaemonProjectID)
+	if e.DaemonProjectID == "" {
+		subject = "folder"
 	}
-	return fmt.Sprintf("%s: daemon project %q, held outside this workspace",
-		ErrCheckoutFolderHeld.Error(), e.DaemonProjectID)
+	if e.Named() {
+		return fmt.Sprintf("%s: %s is checkout %q of project %q",
+			ErrCheckoutFolderHeld.Error(), subject, e.CheckoutID, e.ProjectID)
+	}
+	return fmt.Sprintf("%s: %s, held outside this workspace",
+		ErrCheckoutFolderHeld.Error(), subject)
 }
 
 // Is makes `errors.Is(err, ErrCheckoutFolderHeld)` the way this is matched, so a caller that only
@@ -231,6 +239,61 @@ func (r *Repository) ListCheckoutsForUser(ctx context.Context, userID string) ([
 	return out, nil
 }
 
+// CheckoutPathCollision is one `(machineId, path, workspaceId)` tuple that already has more than
+// one `ProjectCheckout` row — left untouched by migration 00027 so operators can decide which row
+// to keep, and reported on every `cadre-api` startup (#203 §C).
+type CheckoutPathCollision struct {
+	MachineID   string
+	Path        string
+	WorkspaceID string
+	CheckoutIDs []string
+}
+
+// CheckoutPathCollisions lists every `(machineId, path, workspaceId)` group with more than one
+// checkout row, ordered deterministically for startup preflight diagnostics (#203 §C).
+func (r *Repository) CheckoutPathCollisions(ctx context.Context) ([]CheckoutPathCollision, error) {
+	rows, err := r.reader.QueryContext(ctx,
+		`SELECT "machineId", "path", "workspaceId", "id"
+		   FROM public."ProjectCheckout" c
+		  WHERE EXISTS (
+		    SELECT 1
+		      FROM public."ProjectCheckout" o
+		     WHERE o."id" <> c."id"
+		       AND o."machineId" = c."machineId"
+		       AND o."path" = c."path"
+		       AND o."workspaceId" = c."workspaceId"
+		  )
+		  ORDER BY "workspaceId" ASC, "machineId" ASC, "path" ASC, "createdAt" ASC, "id" ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("org: checking for duplicate checkout paths: %w", err)
+	}
+	var out []CheckoutPathCollision
+	for rows.Next() {
+		var machineID, path, workspaceID, id string
+		if err := rows.Scan(&machineID, &path, &workspaceID, &id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("org: reading a duplicate checkout path: %w", err)
+		}
+		if n := len(out); n > 0 &&
+			out[n-1].MachineID == machineID &&
+			out[n-1].Path == path &&
+			out[n-1].WorkspaceID == workspaceID {
+			out[n-1].CheckoutIDs = append(out[n-1].CheckoutIDs, id)
+			continue
+		}
+		out = append(out, CheckoutPathCollision{
+			MachineID:   machineID,
+			Path:        path,
+			WorkspaceID: workspaceID,
+			CheckoutIDs: []string{id},
+		})
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("org: checking for duplicate checkout paths: %w", err)
+	}
+	return out, nil
+}
+
 // --- writes ---------------------------------------------------------------------------------
 
 // CreateCheckout inserts a checkout, **refusing unless the machine and the project agree on a
@@ -283,6 +346,39 @@ func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Che
 	if checkout.DaemonProjectID != "" {
 		daemonProjectID = checkout.DaemonProjectID
 	}
+
+	// Guard `(machineId, path, workspaceId)` before the INSERT (#203 §C). This catches:
+	//  - duplicates with NULL or differing `daemonProjectId` (which the ON CONFLICT target below
+	//    cannot match in the same statement), and
+	//  - pre-existing excluded collision groups left by migration 00027 until resolved.
+	// Scoped by `m."workspaceId" = asked."workspaceId"` so a scope mismatch never leaks a holder.
+	var holderID, holderProject, holderName string
+	err = s.tx.QueryRowContext(ctx,
+		`SELECT held."id", held."projectId", holder."name"
+		   FROM public."WorkspaceProject" asked
+		   JOIN public."Machine" m ON m."workspaceId" = asked."workspaceId"
+		   JOIN public."ProjectCheckout" held
+		     ON held."machineId" = m."id"
+		    AND held."path" = $3
+		    AND held."workspaceId" = asked."workspaceId"
+		   JOIN public."WorkspaceProject" holder ON holder."id" = held."projectId"
+		  WHERE asked."id" = $1 AND m."id" = $2
+		  ORDER BY held."createdAt" ASC, held."id" ASC
+		  LIMIT 1`,
+		checkout.ProjectID, checkout.MachineID, checkout.Path,
+	).Scan(&holderID, &holderProject, &holderName)
+	if err == nil {
+		return Checkout{}, &CheckoutHeldError{
+			DaemonProjectID: checkout.DaemonProjectID,
+			CheckoutID:      holderID,
+			ProjectID:       holderProject,
+			ProjectName:     holderName,
+		}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Checkout{}, fmt.Errorf("org: checking for an existing checkout on this path: %w", err)
+	}
+
 	created, err := scanCheckout(s.tx.QueryRowContext(ctx,
 		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "daemonProjectId", "workspaceId")
 		 SELECT $1, p."id", m."id", $4, $5, p."workspaceId"
@@ -298,11 +394,10 @@ func (s *Session) CreateCheckout(ctx context.Context, checkout NewCheckout) (Che
 		return Checkout{}, s.explainUninsertedCheckout(ctx, checkout)
 	}
 	if err != nil {
-		// Defence in depth, the shape CreateMachine uses: if the conflict target is ever narrowed
-		// or the index renamed out from under the clause above, a raised violation still arrives as
-		// the answer the route promises rather than as a 500. It cannot carry the holder -- the
-		// transaction is aborted by the time this runs and no further read is possible on it.
-		if isUniqueViolation(err, checkoutDaemonProjectIndex) {
+		// Defence in depth, the shape CreateMachine uses: if a concurrent insert wins the race on
+		// either unique index, a raised violation still arrives as the answer the route promises
+		// rather than as a 500.
+		if isUniqueViolation(err, checkoutDaemonProjectIndex) || isUniqueViolation(err, checkoutPathWorkspaceIndex) {
 			return Checkout{}, &CheckoutHeldError{DaemonProjectID: checkout.DaemonProjectID}
 		}
 		return Checkout{}, fmt.Errorf("org: creating a checkout: %w", err)

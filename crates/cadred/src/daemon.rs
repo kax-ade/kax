@@ -428,12 +428,25 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Some(Arc::clone(&agent_tools)),
         Some(Arc::clone(&computer_use)),
     ));
+    // Migrate legacy root `state.json`, `cadre.db`, and `transcripts/` into per-account roots
+    // (`accounts/<accountId>/` or `accounts/_local/`, #203 §B) before opening any store.
+    if let Err(err) = crate::account_migration::migrate_legacy_stores(&state_dir, &config_dir) {
+        eprintln!("[cadred] legacy store migration failed ({err})");
+    }
+    let project_owners = Arc::new(crate::attribution::ProjectOwners::load(&state_dir));
+    let binding_accounts: crate::attribution::BindingAccounts = if options.relay {
+        crate::attribution::bindings_on_disk(config_dir.clone())
+    } else {
+        Arc::new(Vec::new)
+    };
     // One registry, shared with `vcs.status` below so a root is detected the way a project is.
     let vcs_registry = Arc::new(create_vcs_registry());
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
         vcs: Arc::clone(&vcs_registry),
-        store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
-            state_dir.join("state.json"),
+        store: Arc::new(crate::account_stores::RoutingProjectStore::new(
+            state_dir.clone(),
+            Arc::clone(&project_owners),
+            Arc::clone(&binding_accounts),
         )),
         worktree_root: Some(state_dir.join("worktrees")),
         new_id: cadre_daemon_support::projects::uuid_ids(),
@@ -513,15 +526,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `session_meta_store` below, because `session_meta` is a table in this very database and a
     // second `SqliteConversationStore` would be a second connection — and therefore a second lock —
     // on one file.
-    let conversations = Arc::new(
-        cadre_daemon_support::conversation::SqliteConversationStore::new(
-            state_dir.join("cadre.db"),
-        ),
-    );
-    deps.conversations = Some(Arc::clone(&conversations) as Arc<_>);
-    deps.vault = Some(Arc::new(
-        cadre_daemon_support::conversation::TranscriptVault::new(state_dir.join("transcripts")),
+    let conversations = Arc::new(crate::account_stores::RoutingConversationStore::new(
+        state_dir.clone(),
+        Arc::clone(&project_owners),
+        Arc::clone(&binding_accounts),
     ));
+    deps.conversations = Some(Arc::clone(&conversations) as Arc<_>);
+    let vault_router = Arc::new(crate::account_stores::RoutingTranscriptVault::new(
+        state_dir.clone(),
+        Arc::clone(&project_owners),
+        Arc::clone(&binding_accounts),
+    ));
+    deps.vault_resolver = Some(vault_router.resolver());
     deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts::new(
         &state_dir,
     )));
@@ -532,12 +548,21 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
     // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
     deps.portable_history = Some(Arc::new(crate::portable_history::PortableHistory));
-    // `archive` stays `None`, which `cadre-daemon` documents as a *supported* configuration rather
-    // than a degraded one: grants release at epoch 0 and everything else is unchanged. It is not
-    // wired because `archiveDepsFor` needs a relay-authenticated `ArchiveClient` — a signed
-    // challenge against `user.json` — and this crate has no relay credential flow (`cadre login` is
-    // among the CLI commands deliberately not ported here). The key store above is shared anyway,
-    // so turning archiving on later is one field, not a re-plumbing.
+    // Per-account archive environment (#203 §E): resolves each session's binding to its owning
+    // signed-in account and authenticates archive uploads as that account. Shares the single HTTP
+    // client and reads live relay grantees from `BindingUplinks` once constructed below.
+    let daemon_http: Arc<dyn cadre_archive::HttpTransport> =
+        Arc::new(crate::http::DaemonHttpTransport::new());
+    let uplinks_for_archive: Arc<
+        std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>,
+    > = Arc::new(std::sync::OnceLock::new());
+    if options.relay {
+        deps.archive = Some(Arc::new(crate::archive_env::CadredArchiveEnv::new(
+            config_dir.clone(),
+            Arc::clone(&daemon_http),
+            Arc::clone(&uplinks_for_archive),
+        )));
+    }
     let mirror_config = crate::paths::read_mirror_config(&state_dir);
     if let Some(max) = mirror_config.max_live_mirrors {
         deps.max_live_mirrors = max;
@@ -578,7 +603,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     crate::boot::enter(boot, "reading cadre.db");
     if let Err(err) = cadre_daemon_support::session_meta::fold_legacy_done_file(
         &state_dir.join("done.json"),
-        &conversations,
+        &conversations.default_bucket_store(),
         session_meta_cap,
         &crate::timestamps::now_utc_millis(),
     )
@@ -773,19 +798,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(first) = bindings.first() {
         default_binding.claim_if_unset(&first.binding_id);
     }
-    // Which binding a session belongs to, by the folder it runs in (#203 SD). The default binding
-    // above is now only the answer when every enrolled binding is one account's; see
-    // `crate::attribution`. Bindings are read from disk on each question, so a binding enrolled
-    // while the daemon runs is routed to from then on. The owner index lives in the state dir,
-    // beside `state.json`, which is the registry it annotates.
-    let project_owners = Arc::new(crate::attribution::ProjectOwners::load(&state_dir));
+    // Which binding a session belongs to, by the folder it runs in (#203 §C/§D).
     let attribution = Arc::new(crate::attribution::Attribution::new(
         Arc::clone(&project_owners),
-        if options.relay {
-            crate::attribution::bindings_on_disk(config_dir.clone())
-        } else {
-            Arc::new(Vec::new)
-        },
+        Arc::clone(&binding_accounts),
         default_binding.clone(),
     ));
     // Folders registered before the owner index existed are recorded as the one account's, once
@@ -928,9 +944,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 // The same store the local socket writes through, so a name set from either
                 // surface is the one every binding advertises.
                 machine_name: Arc::clone(&machine_name),
-                // One client, one trust policy, shared by every binding: two would resolve the
-                // platform trust store twice and could disagree about it.
-                http: Arc::new(crate::http::DaemonHttpTransport::new()),
+                // One client, one trust policy, shared by every binding and by per-account
+                // archive uploads (#203 §E).
+                http: Arc::clone(&daemon_http),
                 // The same service the local socket answers with, so a search over a binding
                 // enumerates the same history -- and, once discovery fills the cell, the same
                 // mirror index. A second service would compile, and would silently answer from a
@@ -949,6 +965,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // that races the first connect still finds the forwarder it should tell.
     if let Some(uplinks) = uplinks.as_ref() {
         let _ = uplinks_for_name.set(Arc::downgrade(uplinks));
+        let _ = uplinks_for_archive.set(Arc::downgrade(uplinks));
     }
 
     // The port is not known until `start()` returns, and `daemon.info` must report the bound one.
@@ -1725,8 +1742,47 @@ pub(crate) fn provider_probe(
 // One argument per subsystem the relay chain wraps, deliberately: a params struct here would
 // only move the same list somewhere a caller can forget to fill in, and `UplinkDeps` — which is
 // that struct — is already the one place that assembles them.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn binding_host(
+    binding_id: &str,
+    machine_id: &str,
+    machine_secret_key: &str,
+    manager: &SessionManager,
+    registry: Arc<cadre_daemon::AdapterRegistry>,
+    shells: Arc<ShellManager>,
+    projects: Arc<ProjectManager>,
+    fs: cadre_fs::FsManager,
+    models: Arc<crate::models::ModelsStore>,
+    machine_name: Arc<crate::machine_name::MachineNameStore>,
+    search: Arc<crate::search::SearchService>,
+    history: Arc<crate::history::HistoryService>,
+    plugins: Arc<crate::plugins::PluginsShared>,
+    prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    project_owners: Option<Arc<crate::attribution::ProjectOwners>>,
+) -> Arc<dyn cadre_forwarder::ForwarderHost> {
+    binding_host_with_scope(
+        binding_id,
+        machine_id,
+        machine_secret_key,
+        manager,
+        registry,
+        shells,
+        projects,
+        fs,
+        models,
+        machine_name,
+        search,
+        history,
+        plugins,
+        prompt_enhancer,
+        project_owners,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn binding_host_with_scope(
     binding_id: &str,
     // The machine id **this binding** is known by on its relay, stamped on every search hit it
     // answers with. Per binding rather than per daemon: two bindings can carry different ids, which
@@ -1747,8 +1803,10 @@ pub(crate) fn binding_host(
     plugins: Arc<crate::plugins::PluginsShared>,
     // The machine's one prompt-enhancement service (#1001); `None` leaves its commands unanswered.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
-    // Records folders added over this binding as its own (#203 SD); `None` records nothing.
+    // Records folders added over this binding as its own (#203 §C/§D); `None` records nothing.
     project_owners: Option<Arc<crate::attribution::ProjectOwners>>,
+    // Binding account/relay/workspace identity for §C conflict checks and `project.list` scoping.
+    project_scope: Option<crate::projects::BindingProjectScope>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
@@ -1776,6 +1834,10 @@ pub(crate) fn binding_host(
     );
     let host = match project_owners {
         Some(owners) => host.with_owners(owners),
+        None => host,
+    };
+    let host = match project_scope {
+        Some(scope) => host.with_binding_scope(scope),
         None => host,
     };
     let project_host = Arc::new(host);

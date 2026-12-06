@@ -430,4 +430,136 @@ mod tests {
             "{err}"
         );
     }
+
+    /// Decision 5 end-to-end (#203 §F): signing out one of two accounts sharing a relay revokes
+    /// only its refresh token via `POST /auth/logout` and preserves the machine binding, the
+    /// stored keypair (so a subsequent re-login reuses it without minting), and the per-account
+    /// local state on disk.
+    #[tokio::test]
+    async fn sign_out_revokes_refresh_token_and_keeps_binding_keypair_and_local_state() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingHttp {
+            calls: Arc<Mutex<Vec<(String, String, String)>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl HttpTransport for RecordingHttp {
+            async fn send(
+                &self,
+                req: cadre_archive::HttpRequest,
+            ) -> cadre_archive::Result<cadre_archive::HttpResponse> {
+                let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[])).into_owned();
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((req.method.to_owned(), req.url, body));
+                Ok(cadre_archive::HttpResponse {
+                    status: 204,
+                    body: vec![],
+                })
+            }
+        }
+
+        let dir = store("decision5-e2e");
+        let relay = "https://shared-relay.example";
+
+        let mut alice = held(relay, "u-alice");
+        alice.public_key = "alice-pub-keep".to_owned();
+        alice.secret_key = "alice-sec-keep".to_owned();
+        alice.usk = Some("alice-usk-keep".to_owned());
+        alice.refresh_token = Some("rt-alice-secret".to_owned());
+        let bob = held(relay, "u-bob");
+
+        let alice_id = alice.account_id.clone();
+        let bob_id = bob.account_id.clone();
+        cadred::paths::append_account(&dir, &alice).expect("append alice");
+        cadred::paths::append_account(&dir, &bob).expect("append bob");
+
+        // Machine binding for Alice on the shared relay + local per-account DB state.
+        let bindings_dir = dir.join("bindings");
+        std::fs::create_dir_all(&bindings_dir).unwrap();
+        let binding_file = bindings_dir.join("b-alice.json");
+        std::fs::write(
+            &binding_file,
+            serde_json::json!({
+                "bindingId": "b-alice",
+                "relayUrl": relay,
+                "machineId": "m-shared",
+                "workspaceId": "ws-a",
+                "accountId": alice_id,
+                "publicKey": "mach-pk",
+                "secretKey": "mach-sk",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let alice_db = cadred::account_stores::account_db_path(&dir, Some(&alice_id));
+        std::fs::create_dir_all(alice_db.parent().unwrap()).unwrap();
+        std::fs::write(&alice_db, b"alice-local-state").unwrap();
+
+        // Sign out Alice (explicit --user because two accounts share `relay`).
+        let selected = select_account(&dir, Some(relay), Some("u-alice")).expect("select alice");
+        assert_eq!(selected.account_id, alice_id);
+        let token = selected.refresh_token.clone();
+        cadred::paths::sign_out_account(&dir, &selected.relay_url, &selected.user_id)
+            .expect("sign out alice");
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let http = RecordingHttp {
+            calls: Arc::clone(&calls),
+        };
+        let rev = revoke_refresh_token(&http, relay, token.as_deref()).await;
+        assert_eq!(rev, Revocation::Revoked);
+
+        // 1. Refresh token revocation posted to Alice's relay with Alice's token.
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "POST");
+        assert_eq!(recorded[0].1, format!("{relay}/auth/logout"));
+        assert!(
+            recorded[0].2.contains("rt-alice-secret"),
+            "{}",
+            recorded[0].2
+        );
+        drop(recorded);
+
+        // 2. Machine binding survives sign-out intact, and Bob stays signed in.
+        assert!(binding_file.exists(), "binding must survive sign-out");
+        let bindings = cadred::paths::read_bindings(&dir);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].binding_id, "b-alice");
+        let all_accounts = cadred::paths::read_accounts(&dir);
+        let bob_after = all_accounts
+            .iter()
+            .find(|a| a.account_id == bob_id)
+            .expect("bob remains");
+        assert!(bob_after.is_signed_in(), "Bob must stay signed in");
+
+        // 3. Alice's keypair, USK, and per-account local state survive intact, and re-login
+        //    reads back the existing keypair rather than minting a new one.
+        let alice_after = all_accounts
+            .iter()
+            .find(|a| a.account_id == alice_id)
+            .expect("alice file kept");
+        assert!(!alice_after.is_signed_in());
+        assert!(alice_after.refresh_token.is_none());
+        assert_eq!(alice_after.public_key, "alice-pub-keep");
+        assert_eq!(alice_after.secret_key, "alice-sec-keep");
+        assert_eq!(alice_after.usk.as_deref(), Some("alice-usk-keep"));
+        assert_eq!(std::fs::read(&alice_db).unwrap(), b"alice-local-state");
+
+        // Re-login preserves the stored keypair and clears signed_out.
+        let mut relogin = alice_after.clone();
+        relogin.signed_out = false;
+        relogin.refresh_token = Some("rt-alice-new".to_owned());
+        cadred::paths::append_account(&dir, &relogin).expect("re-login");
+        let alice_relogged = cadred::paths::read_accounts(&dir)
+            .into_iter()
+            .find(|a| a.account_id == alice_id)
+            .expect("alice relogged");
+        assert!(alice_relogged.is_signed_in());
+        assert_eq!(alice_relogged.public_key, "alice-pub-keep");
+        assert_eq!(alice_relogged.secret_key, "alice-sec-keep");
+    }
 }

@@ -183,9 +183,12 @@
 #![forbid(unsafe_code)]
 
 pub mod account_backups;
+pub mod account_migration;
+pub mod account_stores;
 pub mod adapters;
 pub mod agent_skills;
 pub mod agent_tools;
+pub mod archive_env;
 pub mod asset_studio;
 pub mod attribution;
 pub mod bindings;

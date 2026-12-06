@@ -236,6 +236,16 @@ impl BindingUplinks {
         self.retries.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The relay archive grantee accepted by the active forwarder for `binding_id`, if any (#203 §E).
+    #[must_use]
+    pub fn relay_archive_grantee(
+        &self,
+        binding_id: &str,
+    ) -> Option<cadre_archive::RelayArchiveGrantee> {
+        let active = self.active.lock().expect("uplinks mutex poisoned");
+        active.get(binding_id)?.forwarder.relay_archive_grantee()
+    }
+
     /// The bindings this daemon is **carrying**, for `daemon.info` (§7.3: ids and URLs only, never
     /// key material).
     ///
@@ -426,7 +436,14 @@ impl BindingUplinks {
         // including the wrappers that answer `fs.*` and the nine `project.*`/`worktree.*` commands.
         // A layer missing from it is not a refusal but silence: `SessionManager::handle` ends in
         // `_ => {}`. See [`crate::daemon::binding_host`].
-        let host = crate::daemon::binding_host(
+        let project_scope = crate::projects::BindingProjectScope {
+            binding_id: binding.binding_id.clone(),
+            account_id: binding.account_id.clone(),
+            relay_url: binding.relay_url.clone(),
+            workspace_id: (!binding.workspace_id.is_empty()).then(|| binding.workspace_id.clone()),
+            bindings: crate::attribution::bindings_on_disk(self.config_dir.clone()),
+        };
+        let host = crate::daemon::binding_host_with_scope(
             &binding.binding_id,
             &binding.machine_id,
             &binding.secret_key,
@@ -442,6 +459,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.plugins),
             self.deps.prompt_enhancer.clone(),
             self.deps.project_owners.clone(),
+            Some(project_scope),
         );
         let mut options = crate::daemon::forwarder_options(
             binding,

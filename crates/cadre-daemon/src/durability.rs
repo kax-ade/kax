@@ -170,8 +170,20 @@ impl SessionManager {
     /// conversation something else took over — are the ones this crate is growing towards. What
     /// actually stops a mirror being copied today is that `adopt` starts no loop at all *and* that
     /// [`Self::capture_pass`] needs a conversation row a mirror does not have.
+    fn vault_for_cwd(
+        &self,
+        cwd: &str,
+    ) -> Option<Arc<cadre_daemon_support::conversation::TranscriptVault>> {
+        if let Some(resolver) = &self.inner.deps.vault_resolver {
+            return Some(resolver(cwd));
+        }
+        self.inner.deps.vault.clone()
+    }
+
     pub(crate) fn start_capture(&self, session_id: &str) {
-        if self.inner.deps.vault.is_none() || self.inner.deps.locate_transcript.is_none() {
+        if (self.inner.deps.vault.is_none() && self.inner.deps.vault_resolver.is_none())
+            || self.inner.deps.locate_transcript.is_none()
+        {
             return;
         }
         let interval = Duration::from_millis(self.inner.deps.capture_interval_ms);
@@ -219,9 +231,6 @@ impl SessionManager {
     /// is why the final pass runs before that deletion rather than after it — a pass that ran after
     /// would silently copy nothing.
     async fn capture_pass(&self, session_id: &str) {
-        let Some(vault) = self.inner.deps.vault.clone() else {
-            return;
-        };
         let Some(locate) = self.inner.deps.locate_transcript.clone() else {
             return;
         };
@@ -240,9 +249,13 @@ impl SessionManager {
                 native_id,
                 summary.vendor,
                 summary.machine_id.clone(),
+                summary.cwd.clone(),
             ))
         });
-        let Some((conversation_id, native_id, vendor, machine_id)) = plan else {
+        let Some((conversation_id, native_id, vendor, machine_id, cwd)) = plan else {
+            return;
+        };
+        let Some(vault) = self.vault_for_cwd(&cwd) else {
             return;
         };
         let Some(path) = locate
@@ -316,13 +329,17 @@ impl SessionManager {
         session_id: &str,
         native_id: &str,
     ) {
-        let Some(vault) = self.inner.deps.vault.clone() else {
-            return;
-        };
         let Some(locate) = self.inner.deps.locate_transcript.clone() else {
             return;
         };
         let Some(dest) = self.inner.deps.vendor_transcript_path.clone() else {
+            return;
+        };
+        let cwd = self
+            .inner
+            .with_state(|state| state.conversation_of.get(session_id).map(|c| c.cwd.clone()))
+            .unwrap_or_default();
+        let Some(vault) = self.vault_for_cwd(&cwd) else {
             return;
         };
         // A located path means the vendor still has it; nothing to restore, and
@@ -334,10 +351,6 @@ impl SessionManager {
         {
             return;
         }
-        let cwd = self
-            .inner
-            .with_state(|state| state.conversation_of.get(session_id).map(|c| c.cwd.clone()))
-            .unwrap_or_default();
         let Some(dest) = dest.path_for(vendor, native_id, &cwd) else {
             return;
         };
