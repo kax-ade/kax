@@ -378,12 +378,20 @@ pub fn canonical_path(path: &str) -> String {
     } else {
         // Walk up to the longest existing ancestor so symlinks in parent dirs (e.g. macOS
         // `/var -> /private/var`) still resolve even for paths not yet created on disk.
+        //
+        // Use `components().next_back()` rather than `file_name()`: `Path::file_name()` returns
+        // `None` for `..`, which silently dropped parent-dir segments whenever an ancestor existed
+        // (such as `C:/` on Windows or `/tmp` on Unix).
         let mut cur = p;
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
         let mut base: Option<PathBuf> = None;
         while let Some(parent) = cur.parent() {
-            if let Some(name) = cur.file_name() {
-                tail.push(name.to_os_string());
+            match cur.components().next_back() {
+                Some(std::path::Component::Normal(name)) => tail.push(name.to_os_string()),
+                Some(std::path::Component::ParentDir) => {
+                    tail.push(std::ffi::OsString::from(".."));
+                }
+                _ => {}
             }
             if !parent.as_os_str().is_empty() {
                 if let Ok(canon) = std::fs::canonicalize(parent) {
@@ -992,5 +1000,38 @@ mod tests {
                 .expect_err("case-variant spelling on case-insensitive FS must be refused for Bob");
             assert_eq!(case_conflict.owner_account_id.as_deref(), Some("acc-alice"));
         }
+    }
+
+    #[test]
+    fn parent_dir_segments_under_existing_ancestor_are_preserved_across_platforms() {
+        // Regression: when an ancestor exists on disk (such as `C:/` on Windows or `dir` on Unix)
+        // and the leaf path does not, `canonical_path` must not drop `..` via `Path::file_name()`.
+        let dir = temp_dir("parent-dir-ancestor");
+        let owners = Arc::new(ProjectOwners::load(&dir));
+        let bob = dir.join("nonexistent-work").join("bob-repo");
+        let alice = dir.join("nonexistent-work").join("alice-repo");
+        owners.record(&bob.to_string_lossy(), "b-bob");
+        owners.record(&alice.to_string_lossy(), "b-alice");
+        let route = Attribution::new(
+            Arc::clone(&owners),
+            enrolled(&[("b-alice", "acc-alice"), ("b-bob", "acc-bob")]),
+            default_of("b-bob"),
+        );
+        let traversed = format!("{}/../alice-repo", bob.to_string_lossy());
+        assert_eq!(
+            key(&traversed),
+            key(&alice.to_string_lossy()),
+            "`..` must resolve to the same normalized key as alice-repo"
+        );
+        assert_eq!(
+            owners.owner_of(&traversed).as_deref(),
+            Some("b-alice"),
+            "`..` must match alice-repo rather than being dropped into bob-repo/alice-repo"
+        );
+        assert_eq!(
+            route.route(&traversed).as_deref(),
+            Some("b-alice"),
+            "routing must land on alice's binding"
+        );
     }
 }

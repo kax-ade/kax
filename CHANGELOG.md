@@ -27,7 +27,21 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 
 ### Highlights
 
-_Written by hand when 0.3.0 is cut._
+- **Public-alpha readiness.** Abuse controls for a public relay (Redis-backed rate limiting with
+  IPv6 `/64` keying, per-IP and per-node WebSocket caps verified by load test, coturn quotas,
+  soft machine/session quotas, `cadre-api admin` tooling, self-service account deletion, and
+  self-service account data export in the desktop app and web UI).
+- **Multi-account isolation on one machine.** One daemon can enrol with multiple accounts on one
+  or more relays with per-account storage roots, canonical path-ownership conflict checks, and
+  folder-based session attribution (#203).
+- **Microkernel native plugin architecture.** Provider adapters (Claude, Codex, Gemini) and
+  studio subsystems now run through the native plugin runtime and IPC v2 kernel bridges (#120).
+- **Broader Windows parity.** Win32 safe-FS and Credential Manager support, rewind file
+  checkpoints, native Tauri Game Preview, Blender mesh tools, web preview, move films, and
+  Windows x64 official installer support.
+- **Hardened token and role handling.** Refresh-token replay detection revokes the entire
+  rotation family (#95), unknown share roles fail closed (#139), and Go protocol structs degrade
+  gracefully on forward-compatible `.catch()` fields (#161).
 
 ### Breaking
 
@@ -50,7 +64,22 @@ _Written by hand when 0.3.0 is cut._
 
 ### Known issues
 
-_Written by hand when 0.3.0 is cut._
+- **Unsigned installers.** macOS and Windows builds are not code-signed or notarized yet; follow
+  the Gatekeeper and SmartScreen steps in [docs/install.md](docs/install.md) (#743).
+- **Sessions live on one machine (`distributed` storage only).** Server-side session archives are
+  off for the alpha; if a machine's `~/.cadre` data is lost, its session history is lost too
+  (#169).
+- **Local security boundary.** Agents run as the same OS user as the daemon (unless the Windows
+  sandbox is enabled), and account keys are trusted on first use; see
+  [docs/known-limitations.md](docs/known-limitations.md#local-security-boundary) and
+  [DESIGN.md](DESIGN.md).
+- **Clerk sign-in and recovery.** Clerk sign-in does not recover CADRE encryption keys; keep your
+  first-device recovery code or exported recovery key, or approve new devices from an existing
+  device.
+- **Provider scope.** Claude Code and Codex are supported; Gemini and Antigravity are
+  experimental. You are responsible for your own vendor accounts and their terms.
+- **Full list.** See [docs/known-limitations.md](docs/known-limitations.md) for every alpha
+  limitation, including relay quotas, sharing caveats, and browser-build bounds.
 
 ## [0.2.25] — 2026-11-04
 

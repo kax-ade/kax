@@ -1,12 +1,12 @@
 // Actual browser/runtime integration; page/layout are explicit static test fixtures.
 import { readFileSync } from "node:fs";
 import { test, expect } from "./_fixtures.js";
-const runtime = readFileSync(new URL("../../../crates/cadred/src/touch_controls/runtime.js", import.meta.url), "utf8");
+const runtime = readFileSync(new URL("../../../plugins/game-export/native/src/touch_controls/runtime.js", import.meta.url), "utf8");
 const layout = {stick:["KeyW","KeyD","KeyS","KeyA"],buttons:[{id:"jump",key:"Space",labels:["Jump","跳跃","ジャンプ"],hidden:false},{id:"also",key:"Space",labels:["Also","也跳跃","もう一つ"],hidden:false}]};
 async function game(page: import("@playwright/test").Page) {
   await page.route("http://touch-controls.test/**", route => {
     if(new URL(route.request().url()).pathname === "/runtime.js") return route.fulfill({contentType:"text/javascript; charset=utf-8",body:`(()=>{const layout=${JSON.stringify(layout)};${runtime}\n})()`});
-    const html=readFileSync(new URL("../../../crates/cadred/src/touch_controls/fixture.html",import.meta.url),"utf8");
+    const html=readFileSync(new URL("../../../plugins/game-export/native/src/touch_controls/fixture.html",import.meta.url),"utf8");
     return route.fulfill({contentType:"text/html; charset=utf-8",body:html.replace("</body>",'<script src="runtime.js" defer></script></body>')});
   });
   await page.goto("http://touch-controls.test/?lang=zh");
