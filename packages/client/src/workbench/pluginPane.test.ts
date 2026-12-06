@@ -8,7 +8,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
-import { PLUGIN_PANEL_RENDER, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import { PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
   PLUGIN_FRAME_REBUILD_BUDGET,
@@ -324,7 +324,7 @@ describe("PluginFrameController", () => {
   }
 
   /** A controller wired to a detached host, plus the rejections it asked for. */
-  function mount(panel?: { render(document: PluginPanelDocumentMsg | undefined): void }): {
+  function mount(panel?: { render(document: PluginPanelDocumentMsg | undefined): void; resize?(height: number | undefined): void }): {
     controller: PluginFrameController;
     host: HTMLElement;
     rejected: PluginFrameTarget[];
@@ -1214,6 +1214,26 @@ describe("PluginFrameController", () => {
     expect(render).toHaveBeenCalledWith(undefined);
     expect(host.querySelector('[role="alert"]')).not.toBeNull();
     controller.dispose();
+  });
+
+  it("forwards panel section height reports and clears them on teardown (#1103)", async () => {
+    setMachinePlugins("m-1", [assetStudio(true)]);
+    installRuntime(() => true);
+    const render = vi.fn();
+    const resize = vi.fn();
+    const { controller, host } = mount({ render, resize });
+    document.body.appendChild(host);
+    controller.setTarget(TARGET);
+    await settle();
+    const iframe = controller.frame!;
+    const loaded = await loadFrame(iframe);
+    expect(await call(loaded, "resize-1", PLUGIN_PANEL_RESIZE, { height: 280 })).toMatchObject({
+      type: "cadre-plugin-bridge.result",
+      result: { height: 280 },
+    });
+    expect(resize).toHaveBeenLastCalledWith(280);
+    controller.dispose();
+    expect(resize).toHaveBeenLastCalledWith(undefined);
   });
 
   it("does not rebuild a frame the pane has already let go of", async () => {

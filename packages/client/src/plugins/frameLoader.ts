@@ -19,12 +19,14 @@
 
 /** A document above this many UTF-8 bytes is refused before it is parsed. */
 export const PLUGIN_FRAME_MAX_BYTES = 32 * 1024 * 1024;
-/** Host → loader: `{ type, html }`, the package's self-contained frame document. */
+/** Host → loader: `{ type, html, autoHeight? }`, the package's self-contained frame document. */
 export const PLUGIN_FRAME_DOCUMENT_MESSAGE = "cadre-plugin-bridge.document";
 /** Loader → host: `{ type }` once every module ran, or `{ type, error }` when one could not. */
 export const PLUGIN_FRAME_LOADED_MESSAGE = "cadre-plugin-bridge.loaded";
+/** Loader → host: `{ type, height }`, intrinsic content height in CSS pixels for auto-sized sections (#1103). */
+export const PLUGIN_FRAME_HEIGHT_MESSAGE = "cadre-plugin-bridge.frame.height";
 
-export type DocumentPlan = { kind: "run"; html: string } | { kind: "refuse"; reason: string };
+export type DocumentPlan = { kind: "run"; html: string; autoHeight?: boolean } | { kind: "refuse"; reason: string };
 
 const FETCHES_A_SCRIPT = /<script\b[^>]*\bsrc\s*=/i;
 const HAS_INLINE_MODULE = /<script\b[^>]*type="module"[^>]*>[^<]/;
@@ -41,7 +43,7 @@ export function isSelfContainedPluginDocument(html: string): boolean {
 /** Refuse anything that is not a self-contained document: no `<script src>`, at least one module. */
 export function planDocument(raw: unknown): DocumentPlan {
   if (typeof raw !== "object" || raw === null) return { kind: "refuse", reason: "not a message" };
-  const data = raw as { type?: unknown; html?: unknown };
+  const data = raw as { type?: unknown; html?: unknown; autoHeight?: unknown };
   if (data.type !== PLUGIN_FRAME_DOCUMENT_MESSAGE) return { kind: "refuse", reason: "not a document message" };
   if (typeof data.html !== "string") return { kind: "refuse", reason: "no html" };
   // Bytes, as the daemon's own cap on the file is, not UTF-16 units: a string's `length` undercounts
@@ -52,7 +54,7 @@ export function planDocument(raw: unknown): DocumentPlan {
   }
   if (FETCHES_A_SCRIPT.test(data.html)) return { kind: "refuse", reason: "document fetches a script" };
   if (!HAS_INLINE_MODULE.test(data.html)) return { kind: "refuse", reason: "document has no module script" };
-  return { kind: "run", html: data.html };
+  return data.autoHeight === true ? { kind: "run", html: data.html, autoHeight: true } : { kind: "run", html: data.html };
 }
 
 /** `import()` of a URL the loader minted; injectable so the loop can be tested without a module loader. */
@@ -81,6 +83,146 @@ export async function executeModules(doc: Document, importModule: ImportModule =
 }
 
 /**
+ * Measure a loaded document's intrinsic content height in CSS pixels without tying it to the
+ * iframe viewport's own height (`body.scrollHeight` expands to fill `height: 100%` and cannot
+ * shrink back down). Uses direct body children's bounding boxes when laid out, falling back to
+ * `scrollHeight` when children carry no layout boxes (e.g. text-only body or headless DOMs).
+ */
+export function measureDocumentHeight(win: Window): number {
+  const body = win.document.body;
+  if (!body) return 0;
+  const styleOf = (el: Element): CSSStyleDeclaration | null =>
+    typeof win.getComputedStyle === "function" ? win.getComputedStyle(el) : null;
+  const px = (value: string | undefined): number => {
+    const n = Number.parseFloat(value ?? "");
+    return Number.isFinite(n) ? n : 0;
+  };
+  const bodyStyle = styleOf(body);
+  const bodyRect = body.getBoundingClientRect();
+  const scrollY = typeof win.scrollY === "number" && Number.isFinite(win.scrollY) ? win.scrollY : 0;
+  const marginTop = px(bodyStyle?.marginTop);
+  const marginBottom = px(bodyStyle?.marginBottom);
+  const padBottom = px(bodyStyle?.paddingBottom);
+  const borderBottom = px(bodyStyle?.borderBottomWidth);
+  let maxBottom = 0;
+  for (const child of Array.from(body.children)) {
+    const rect = child.getBoundingClientRect();
+    const childStyle = styleOf(child);
+    const overflowVisible = !childStyle || (childStyle.overflowY !== "hidden" && childStyle.overflowY !== "clip" && childStyle.overflowY !== "auto" && childStyle.overflowY !== "scroll");
+    const effectiveBottom = overflowVisible ? Math.max(rect.bottom, rect.top + child.scrollHeight) : rect.bottom;
+    const childBottom = effectiveBottom + scrollY + px(childStyle?.marginBottom);
+    if ((rect.height > 0 || (overflowVisible && child.scrollHeight > 0)) && childBottom > maxBottom) {
+      maxBottom = childBottom;
+    }
+  }
+  const baseHeight = maxBottom > 0
+    ? Math.ceil(maxBottom + padBottom + borderBottom + marginBottom)
+    : Math.ceil(Math.max(body.scrollHeight, bodyRect.height) + marginTop + marginBottom);
+  // If descendants overflow past a shorter direct child, scrollHeight exceeds the current iframe
+  // viewport even when direct children report a smaller box. Only include scrollHeight when it
+  // exceeds the viewport so shrinking content can still reduce the frame's height.
+  const viewportHeight = typeof win.innerHeight === "number" && Number.isFinite(win.innerHeight) ? win.innerHeight : 0;
+  const docScrollHeight = Math.max(win.document.documentElement?.scrollHeight ?? 0, body.scrollHeight);
+  if (docScrollHeight > viewportHeight && docScrollHeight > baseHeight) {
+    return Math.ceil(docScrollHeight);
+  }
+  return baseHeight;
+}
+
+function observeFrameHeight(win: Window): void {
+  const body = win.document.body;
+  if (!body) return;
+  let lastHeight: number | undefined;
+  let lastViewportHeight: number | undefined;
+  let mutatedSinceReport = false;
+  let scheduled = false;
+  let disposed = false;
+
+  const viewportHeightOf = (): number =>
+    typeof win.innerHeight === "number" && Number.isFinite(win.innerHeight) ? win.innerHeight : 0;
+
+  const report = (): void => {
+    scheduled = false;
+    if (disposed) return;
+    const height = measureDocumentHeight(win);
+    const viewportHeight = viewportHeightOf();
+    const hadMutation = mutatedSinceReport;
+    mutatedSinceReport = false;
+    if (!Number.isFinite(height) || height <= 0 || height === lastHeight) {
+      lastViewportHeight = viewportHeight;
+      return;
+    }
+    // Break viewport-proportional feedback loops (e.g. `min-height: 100vh` inside a body with
+    // margins): if no DOM mutation occurred and the measured height grew by the same amount the
+    // iframe viewport just grew, stop walking up to the host's cap.
+    if (
+      !hadMutation
+      && lastHeight !== undefined
+      && lastViewportHeight !== undefined
+      && viewportHeight > lastViewportHeight
+      && height > lastHeight
+      && Math.abs((height - lastHeight) - (viewportHeight - lastViewportHeight)) <= 2
+    ) {
+      lastViewportHeight = viewportHeight;
+      return;
+    }
+    lastHeight = height;
+    lastViewportHeight = viewportHeight;
+    win.parent.postMessage({ type: PLUGIN_FRAME_HEIGHT_MESSAGE, height }, "*");
+  };
+
+  const schedule = (): void => {
+    if (disposed || scheduled) return;
+    scheduled = true;
+    if (typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(report);
+    else queueMicrotask(report);
+  };
+
+  const observers: Array<{ disconnect(): void }> = [];
+  const winGlobals = win as Window & typeof globalThis;
+  const observedChildren = new Set<Element>();
+  let resizeObserver: ResizeObserver | undefined;
+  const syncChildResizeObservers = (): void => {
+    if (!resizeObserver) return;
+    const current = new Set(Array.from(body.children));
+    for (const el of observedChildren) {
+      if (!current.has(el)) {
+        resizeObserver.unobserve(el);
+        observedChildren.delete(el);
+      }
+    }
+    for (const el of current) {
+      if (!observedChildren.has(el)) {
+        resizeObserver.observe(el);
+        observedChildren.add(el);
+      }
+    }
+  };
+  if (typeof winGlobals.ResizeObserver === "function") {
+    resizeObserver = new winGlobals.ResizeObserver(schedule);
+    resizeObserver.observe(body);
+    syncChildResizeObservers();
+    observers.push(resizeObserver);
+  }
+  if (typeof winGlobals.MutationObserver === "function") {
+    const mutation = new winGlobals.MutationObserver(() => {
+      mutatedSinceReport = true;
+      syncChildResizeObservers();
+      schedule();
+    });
+    mutation.observe(body, { childList: true, subtree: true, attributes: true, characterData: true });
+    observers.push(mutation);
+  }
+  if (typeof win.addEventListener === "function") {
+    win.addEventListener("pagehide", () => {
+      disposed = true;
+      for (const observer of observers) observer.disconnect();
+    }, { once: true });
+  }
+  report();
+}
+
+/**
  * Wire the loader to `win`. One document per frame: the first accepted `document` message from
  * `win.parent` wins and every later one is ignored, as is any message from another source. The
  * outcome goes back to the parent as a `loaded` message; on failure it carries the error's text,
@@ -99,6 +241,7 @@ export function runLoader(win: Window = window, importModule: ImportModule = imp
       win.document.documentElement.innerHTML = plan.html;
       await executeModules(win.document, importModule);
       win.parent.postMessage({ type: PLUGIN_FRAME_LOADED_MESSAGE }, "*");
+      if (plan.autoHeight) observeFrameHeight(win);
     } catch (error) {
       win.parent.postMessage({ type: PLUGIN_FRAME_LOADED_MESSAGE, error: String(error instanceof Error ? error.message : error) }, "*");
     }

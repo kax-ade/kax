@@ -319,12 +319,14 @@ The registry validates every published manifest against the schema embedded in i
 no runtime override, so the registry accepts a new kind or permission only once it is **rebuilt and
 redeployed** from a `main` that has the change. Like the relay, it is deployed by hand.
 
-Skip this step and the refusal surfaces in the wrong place. `cadre plugin pack`, the daemon's
-loader, the embedded schema on `main` and the plugin repository's own CI all accept the package.
-The only failure is the publish step in the plugin repository's CI, which reports
-`manifest is invalid at /contributions/0/kind: ...` under a generic exit code. That is how
-`cadre.git-panel@0.1.0` was refused on 2026-10-01. Nothing reports which commit a deployed registry
-was built from, so check the deploy record before you publish, not the job status after.
+Each deployed registry advertises its embedded manifest schema capabilities at
+`GET /registry/v1/schema` (`sha256`, `contributionKinds`, and `permissions`). Before authenticating
+or uploading an archive, `cadre plugin publish` checks that endpoint and refuses early — naming the
+unsupported contribution kind(s) or permission(s) and instructing a registry redeploy — whenever the
+target registry predates what the archive declares. Older registries that do not serve
+`/registry/v1/schema` fall through to the upload, where the refusal surfaces at publish time as
+`manifest is invalid at /contributions/0/kind: ...` (as happened with `cadre.git-panel@0.1.0` on
+2026-10-01).
 
 ### A new contribution kind waits until no supported pair can differ
 

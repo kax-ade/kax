@@ -7,7 +7,10 @@ persistent section folds, and five-row overflow. The Git plugin uses this API.
 
 The contribution still declares an `entry` and runs in its existing sandbox. Its frame
 becomes a hidden data controller after the first accepted native document; the visible
-content is rendered in the host. Other iframe sections continue working as before.
+content is rendered in the host. Other iframe sections continue working as before, and
+auto-size to their content between `64 px` and `600 px` (via the frame loader's height
+observer or an explicit `bridge.call("cadre-plugin-bridge.panel.resize", { height })`,
+scrolling inside the frame past `600 px`).
 No plugin JavaScript, HTML, or CSS executes in the host document.
 
 ## Publishing Content

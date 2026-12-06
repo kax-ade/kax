@@ -618,6 +618,7 @@ func TestRoutesCacheControlOnTheAnonymousReads(t *testing.T) {
 	f.seed(t, "acme.widgets", "1.0.0", "Widgets", "A box", "any", "user_acme", true)
 
 	for _, c := range []struct{ path, want, why string }{
+		{RoutePrefix + "/schema", searchCacheControl, "the embedded schema moves on a registry redeploy"},
 		{RoutePrefix + "/plugins", searchCacheControl, "a search result is mutable"},
 		{RoutePrefix + "/plugins/acme.widgets", searchCacheControl, "a version list is mutable"},
 		{RoutePrefix + "/plugins/acme.widgets/versions/1.0.0", versionCacheControl,

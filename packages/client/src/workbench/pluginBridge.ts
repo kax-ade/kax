@@ -1,9 +1,9 @@
 import { samePluginScope, validPluginScope } from "./pluginContext.js";
 import { machinePlugin } from "./pluginRegistry.js";
-import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_HEIGHT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 import { readPluginFrameTokens, type PluginFrameTokens } from "./pluginTokens.js";
 import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
-import { PluginPanelDocument, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_ACTION, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import { PluginPanelDocument, PluginPanelResize, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, PLUGIN_PANEL_ACTION, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 /**
  * The generic host-side half of a plugin editor's message bridge.
  *
@@ -1496,10 +1496,21 @@ export interface PluginBridgeHost {
   pushLocale(): void;
 }
 
+/** Minimum and maximum host-enforced height for an HTML `panelSection` iframe (#1103). */
+export const PLUGIN_SECTION_MIN_HEIGHT_PX = 64;
+export const PLUGIN_SECTION_MAX_HEIGHT_PX = 600;
+
+/** Clamp a reported HTML section height into the host's safe display range. */
+export function clampPluginSectionHeight(height: number): number {
+  return Math.min(PLUGIN_SECTION_MAX_HEIGHT_PX, Math.max(PLUGIN_SECTION_MIN_HEIGHT_PX, Math.ceil(height)));
+}
+
 export interface PluginBridgeHostOptions {
   isCurrent?: () => boolean;
   /** Only a panel-section host offers native presentation; other placements refuse it. */
   onPanelRender?: (document: PluginPanelDocumentMsg | undefined) => void;
+  /** Only a panel-section host accepts iframe height reports; other placements refuse them (#1103). */
+  onPanelResize?: (height: number | undefined) => void;
   /**
    * Told once, after a second `load` has revoked the channel and the frame's dataset reads
    * `"revoked"`. The bridge itself never grants the new document anything -- it cannot tell a
@@ -1588,15 +1599,22 @@ export function attachPluginBridge(
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   /** Undoes the wait for the loader's `loaded`: the window listener and its deadline. */
   let cancelLoadedWait: (() => void) | undefined;
+  /** Undoes the window listener for loader auto-height messages on an HTML panel section. */
+  let cancelHeightListen: (() => void) | undefined;
 
   const closeChannel = (): void => {
     // Native content is the channel's: once the frame can no longer answer its actions, the host must
     // stop drawing them, whichever way the channel ended (an `end` fence, revocation, disposal).
-    if (session !== undefined) options.onPanelRender?.(undefined);
+    if (session !== undefined) {
+      options.onPanelRender?.(undefined);
+      options.onPanelResize?.(undefined);
+    }
     clearTimeout(reloadTimer);
     reloadTimer = undefined;
     cancelLoadedWait?.();
     cancelLoadedWait = undefined;
+    cancelHeightListen?.();
+    cancelHeightListen = undefined;
     session?.dispose();
     session = undefined;
     if (port) {
@@ -1670,7 +1688,11 @@ export function attachPluginBridge(
     window.addEventListener("message", onLoaded);
     // The document is the package's own bytes, read from its machine; the loader checks it before
     // running anything (`planDocument`). `"*"` for the reason `init` below gives.
-    contentWindow.postMessage({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: options.document }, "*");
+    contentWindow.postMessage({
+      type: PLUGIN_FRAME_DOCUMENT_MESSAGE,
+      html: options.document,
+      ...(options.onPanelResize === undefined ? {} : { autoHeight: true }),
+    }, "*");
   };
 
   /** The channel and the `init` that carries its port -- the grant, made exactly once per frame. */
@@ -1679,19 +1701,51 @@ export function attachPluginBridge(
     // Captured in locals as well as in the mutable slots: a handler still awaiting when a later
     // `load` swaps both must answer on -- and be checked against -- the pair it began under, and
     // must not post at all once that pair is no longer the live one.
-    const panelRegistration = options.onPanelRender === undefined ? undefined : (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined =>
-      request.method !== PLUGIN_PANEL_RENDER ? undefined : {
-        effect: "read",
-        handler: (params) => {
-          const document = params === null ? undefined : PluginPanelDocument.parse(params);
-          options.onPanelRender!(document);
-          return { rendered: document !== undefined };
-        },
+    const panelRegistration = options.onPanelRender === undefined && options.onPanelResize === undefined
+      ? undefined
+      : (request: PluginBridgeCallRequest): PluginBridgeMethodRegistration | undefined => {
+        if (request.method === PLUGIN_PANEL_RENDER && options.onPanelRender !== undefined) {
+          return {
+            effect: "read",
+            handler: (params) => {
+              const document = params === null ? undefined : PluginPanelDocument.parse(params);
+              options.onPanelRender!(document);
+              return { rendered: document !== undefined };
+            },
+          };
+        }
+        if (request.method === PLUGIN_PANEL_RESIZE && options.onPanelResize !== undefined) {
+          return {
+            effect: "read",
+            handler: (params) => {
+              const parsed = PluginPanelResize.parse(params);
+              const height = clampPluginSectionHeight(parsed.height);
+              // Explicit resize takes precedence over automatic loader observations for this frame.
+              cancelHeightListen?.();
+              cancelHeightListen = undefined;
+              options.onPanelResize!(height);
+              return { height };
+            },
+          };
+        }
+        return undefined;
       };
     const boundSession = new PluginBridgeSession(identity, canWrite, undefined, confirm, dataRegistration, openRegistration, dataPermissions, panelRegistration);
     const boundPort = channel.port1;
     session = boundSession;
     port = boundPort;
+    if (options.onPanelResize !== undefined) {
+      const onHeight = (event: MessageEvent): void => {
+        if (event.source !== contentWindow || disposed || revoked || port !== boundPort) return;
+        if (options.isCurrent?.() === false) return;
+        const data = event.data as { type?: unknown; height?: unknown } | null;
+        if (typeof data !== "object" || data === null || data.type !== PLUGIN_FRAME_HEIGHT_MESSAGE) return;
+        if (typeof data.height !== "number" || !Number.isFinite(data.height) || data.height < 0) return;
+        options.onPanelResize!(clampPluginSectionHeight(data.height));
+      };
+      window.addEventListener("message", onHeight);
+      cancelHeightListen = () => window.removeEventListener("message", onHeight);
+    }
     boundPort.onmessage = (event: MessageEvent) => {
       if (options.isCurrent?.() === false) { closeChannel(); return; }
       /*

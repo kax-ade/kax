@@ -21,14 +21,22 @@ package registry
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 )
 
 // artifactPath locates the emitted artifact relative to this package, the way
@@ -385,6 +393,152 @@ func TestValidateManifestAcceptsAnUnknownField(t *testing.T) {
 	if err := ValidateManifest(raw); err != nil {
 		t.Fatalf("an unknown top-level field was refused, which breaks additive forward "+
 			"compatibility: %v", err)
+	}
+}
+
+func TestManifestSchemaCapabilitiesMatchesEmbeddedArtifact(t *testing.T) {
+	info, err := ManifestSchemaCapabilities()
+	if err != nil {
+		t.Fatalf("ManifestSchemaCapabilities: %v", err)
+	}
+	wantSum := sha256.Sum256(manifestSchemaJSON)
+	if want := hex.EncodeToString(wantSum[:]); info.SHA256 != want {
+		t.Fatalf("SHA256 = %q, want %q", info.SHA256, want)
+	}
+	if !slices.IsSorted(info.ContributionKinds) || !slices.IsSorted(info.Permissions) {
+		t.Fatalf("capabilities must be sorted: kinds=%v permissions=%v", info.ContributionKinds, info.Permissions)
+	}
+	for _, kind := range []string{"editor", "widget", "theme", "service", "panelSection", "panelView"} {
+		if !slices.Contains(info.ContributionKinds, kind) {
+			t.Errorf("ContributionKinds missing %q: %v", kind, info.ContributionKinds)
+		}
+	}
+	for _, perm := range []string{"network", "storage", "downloads", "panel", "data:sessions", "data:git", "data:files"} {
+		if !slices.Contains(info.Permissions, perm) {
+			t.Errorf("Permissions missing %q: %v", perm, info.Permissions)
+		}
+	}
+	// Every kind and permission used by any bundled manifest must be advertised.
+	for _, path := range bundledManifests(t) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var m struct {
+			Permissions   []string `json:"permissions"`
+			Contributions []struct {
+				Kind string `json:"kind"`
+			} `json:"contributions"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		for _, p := range m.Permissions {
+			if !slices.Contains(info.Permissions, p) {
+				t.Errorf("%s uses permission %q not advertised in %v", path, p, info.Permissions)
+			}
+		}
+		for _, c := range m.Contributions {
+			if !slices.Contains(info.ContributionKinds, c.Kind) {
+				t.Errorf("%s uses contribution kind %q not advertised in %v", path, c.Kind, info.ContributionKinds)
+			}
+		}
+	}
+	// Mutating the returned slices must not corrupt the cached copy.
+	info.ContributionKinds[0] = "mutated"
+	info.Permissions[0] = "mutated"
+	again, err := ManifestSchemaCapabilities()
+	if err != nil {
+		t.Fatalf("second ManifestSchemaCapabilities: %v", err)
+	}
+	if slices.Contains(again.ContributionKinds, "mutated") || slices.Contains(again.Permissions, "mutated") {
+		t.Fatalf("cached capabilities were mutated by caller")
+	}
+}
+
+func TestExtractManifestSchemaInfoFailsOnUnrecognizedContributionArm(t *testing.T) {
+	// A future arm composed via `allOf` or a dangling `$ref` must fail extraction rather than
+	// returning an incomplete kind list that would cause the CLI to reject a valid publish (#1103 review).
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "allOf arm without direct properties.kind",
+			raw: `{
+				"$defs": {
+					"PluginPermission": {"type": "string", "enum": ["panel"]},
+					"PluginContribution": {"anyOf": [
+						{"properties": {"kind": {"const": "editor"}}},
+						{"allOf": [{"properties": {"kind": {"const": "future"}}}]}
+					]}
+				}
+			}`,
+		},
+		{
+			name: "dangling ref",
+			raw: `{
+				"$defs": {
+					"PluginPermission": {"type": "string", "enum": ["panel"]},
+					"PluginContribution": {"anyOf": [
+						{"properties": {"kind": {"const": "editor"}}},
+						{"$ref": "#/$defs/MissingArm"}
+					]}
+				}
+			}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := extractManifestSchemaInfo([]byte(tc.raw)); err == nil {
+				t.Fatalf("extractManifestSchemaInfo unexpectedly succeeded for %s", tc.name)
+			}
+		})
+	}
+}
+
+type noopVerifier struct{}
+
+func (noopVerifier) Verify(context.Context, string) (auth.Principal, error) {
+	return auth.Principal{}, errors.New("unauthorized")
+}
+
+func TestSchemaRouteServesEmbeddedCapabilitiesWithoutAuth(t *testing.T) {
+	handler := Routes(RoutesConfig{
+		Store:        &Store{},
+		Publications: &Publications{},
+		Verifier:     noopVerifier{},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, RoutePrefix+"/schema", nil)
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s/schema = %d, want 200: %s", RoutePrefix, rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != searchCacheControl {
+		t.Errorf("Cache-Control = %q, want %q", got, searchCacheControl)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	var got ManifestSchemaInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	want, err := ManifestSchemaCapabilities()
+	if err != nil {
+		t.Fatalf("ManifestSchemaCapabilities: %v", err)
+	}
+	if got.SHA256 != want.SHA256 || !slices.Equal(got.ContributionKinds, want.ContributionKinds) || !slices.Equal(got.Permissions, want.Permissions) {
+		t.Fatalf("route body = %+v, want %+v", got, want)
+	}
+
+	// Non-GET methods must not succeed.
+	postRec := httptest.NewRecorder()
+	handler.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, RoutePrefix+"/schema", nil))
+	if postRec.Code != http.StatusMethodNotAllowed && postRec.Code != http.StatusNotFound {
+		t.Errorf("POST %s/schema = %d, want 405 or 404", RoutePrefix, postRec.Code)
 	}
 }
 

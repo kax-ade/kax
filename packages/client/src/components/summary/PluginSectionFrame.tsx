@@ -119,13 +119,21 @@ export function PluginSectionFrame({
   const host = useRef<HTMLDivElement>(null);
   const [placeholder, setPlaceholder] = useState<PlaceholderShown | undefined>();
   const [panelState, setPanelState] = useState<{ document: PluginPanelDocumentMsg; onAction?: (id: string) => void } | undefined>();
+  const [frameHeight, setFrameHeight] = useState<number | undefined>();
   const panelDocument = panelState?.document;
   const controller = useRef<PluginFrameController | undefined>(undefined);
+  // Definite initial pixel height before the frame's first height measurement arrives: without a
+  // definite parent height, `<iframe style="height:100%">` resolves to `auto` and falls back to
+  // the browser's 150px replaced-element default with clipped overflow (#1103).
+  const htmlHeight = frameHeight ?? (collapsible ? 150 : 240);
 
   useEffect(() => {
     if (collapsed || !host.current) return;
     const frames = new PluginFrameController(() => {}, {
-      panel: { render: (document, onAction) => setPanelState(document === undefined ? undefined : { document, onAction }) },
+      panel: {
+        render: (document, onAction) => setPanelState(document === undefined ? undefined : { document, onAction }),
+        resize: (height) => setFrameHeight(height),
+      },
       // The section is never closed by the host, so its own close request is a no-op: there is no
       // tab to close. The placeholder still reports why a section is not showing, which is the one
       // thing a reader needs when it is blank.
@@ -140,6 +148,7 @@ export function PluginSectionFrame({
       frames.dispose();
       controller.current = undefined;
       setPlaceholder(undefined);
+      setFrameHeight(undefined);
     };
   }, [collapsed]);
 
@@ -198,7 +207,12 @@ export function PluginSectionFrame({
               onClose={() => setPlaceholder(undefined)}
             />
           )}
-          <div ref={host} aria-hidden={panelDocument === undefined ? undefined : true} className={panelDocument === undefined ? "min-h-16" : "hidden"} style={{ height: "100%" }} />
+          <div
+            ref={host}
+            aria-hidden={panelDocument === undefined ? undefined : true}
+            className={panelDocument === undefined ? "min-h-16" : "hidden"}
+            style={panelDocument === undefined ? { height: `${htmlHeight}px` } : undefined}
+          />
         </div>
       </DisclosureBody>
     </div>
