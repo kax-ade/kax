@@ -153,6 +153,8 @@ describe("the bundled packages and the data family (#1113)", () => {
       "cadre.unreal-farm",
       // Native agent-provider plugins ship out-of-process Rust provider binaries and no UI frames.
       "cadre.claude", "cadre.codex", "cadre.gemini",
+      // Native kernel-extracted service plugins with no UI frames or data-family access.
+      "cadre.computer-use", "cadre.prompt-enhance",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {

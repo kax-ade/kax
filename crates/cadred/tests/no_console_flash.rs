@@ -29,26 +29,6 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
-        "cadred/src/gear_zero_assets.rs",
-        "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
-    ),
-    (
-        "cadred/src/gear_zero_api.rs",
-        "Shared Gear Zero device login opens the system browser only after the local macOS gate",
-    ),
-    (
-        "cadred/src/gear_zero_sync/mod.rs",
-        "Gear Zero Sync rejects non-macOS callers before opening the system browser",
-    ),
-    (
-        "cadred/src/gear_zero_sync/project.rs",
-        "Gear Zero Sync rejects non-macOS callers before running snapshot Git commands",
-    ),
-    (
-        "cadred/src/gear_zero_sync/workflow.rs",
-        "Gear Zero Sync rejects non-macOS callers before starting local builds",
-    ),
-    (
         "cadre-adapter/src/pty/shell.rs",
         "a pty *is* a terminal: ConPTY owns the console here, and CREATE_NO_WINDOW on the child \
          would be a claim about a window this code does not create",
@@ -77,10 +57,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "cadre-process/src/lib.rs",
         "the constructor every other spawn goes through (#1526); hiding the console is each \
          caller's decision, and this scan holds each caller to it",
-    ),
-    (
-        "cadred/src/build_execution/checks.rs",
-        "build_execution::checks is #[cfg(unix)]; it never compiles or spawns on Windows",
     ),
     (
         "cadre-cli/src/verbs/provider_accounts_verb.rs",

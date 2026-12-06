@@ -51,16 +51,6 @@ fake-adapter = []
 cadre-process = { path = "../cadre-process" }
 base64 = { workspace = true }
 tempfile = "3"
-# Native directory identity prevents case aliases on case-insensitive APFS/NTFS bypassing custody.
-# Already in the workspace lockfile through the filesystem watcher.
-same-file = "1"
-# One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
-# a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
-socket2 = "0.6"
-# Bounded HTTP parsing and UTF-8 URL decoding for the static-preview substrate.
-# Both are already resolved by the transport stack in Cargo.lock.
-httparse = "1.10.1"
-percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 # Microkernel plugin host: spatiotemporal ServiceGraph, PluginScope LIFO teardown, ServiceBus,
@@ -138,8 +128,6 @@ url = "2.5"
 # graph -- against shelling out to a `tar` that a minimal container may not have. Zed makes the same
 # choice for the same runtime. `zip` with `deflate` only: nodejs.org's archives use nothing else.
 flate2 = "1"
-# Decode required playable screenshots before trusting or transferring them.
-png = "0.18.1"
 tar = "0.4"
 # On every platform, not only Windows, since `src/plugins/packages.rs`'s successor unpacks plugin
 # packages (spec 2026-09-08 §2.2) and those ship as zips everywhere. Same `deflate`-only reasoning.
@@ -148,28 +136,15 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # daemon's version is a semver, and the comparison is the one thing standing between a package
 # built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
 semver = "1"
-qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
-unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 # Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
 libc = "0.2"
 # Safe uid checks and unreaped process-group settlement on supported Unix hosts.
-# Descriptor-relative no-follow Blender snapshots and safe uid checks on Unix. Keep the exited
-# Godot leader unreaped until its process group is killed; this waitid wrapper supports Darwin.
 rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-caseless = "0.2.2"
 exacl = "0.13"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-read-fonts = "0.47"
-regex = "1"
-security-framework = "3"
-skera = "0.10"
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-skrifa = "0.50"
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as

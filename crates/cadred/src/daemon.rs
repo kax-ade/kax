@@ -462,8 +462,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
-    let gear_zero_inputs = crate::gear_zero_input::Controller::new(&state_dir);
-    deps.input_observer = Some(gear_zero_inputs.clone());
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -663,13 +661,6 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
     plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
-    let gear_zero_sync = crate::gear_zero_sync::Router::new(
-        crate::asset_studio::StudioAuthorizer::new(
-            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-        ),
-        state_dir.clone(),
-    );
     // Cross-machine peer bridge (`cadre.peer` kernel service on the Service Bus): `config_dir`
     // rather than `state_dir`, because the account it signs peer calls as lives in `accounts/`,
     // which `--state-dir` deliberately does not move.
@@ -678,67 +669,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
     ));
     plugins_shared.set_peer(peer_caller as Arc<dyn crate::peer::PeerCalls>);
-    #[cfg(any(target_os = "macos", windows))]
-    let hidden_store = crate::build_execution::proofs::HiddenReceiptStore::new(&config_dir);
-    #[cfg(any(unix, windows))]
-    let builds = {
-        let builds = crate::build_execution::router::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ),
-            manager.clone(),
-            config_dir.clone(),
-        );
-        #[cfg(any(target_os = "macos", windows))]
-        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
-        plugins_shared.set_service(
-            crate::build_execution::router::PLUGIN_ID,
-            Arc::new(builds.clone()),
-        );
-        builds
-    };
-    plugins_shared.set_service(
-        crate::coordinator::router::PLUGIN_ID,
-        Arc::new(crate::coordinator::router::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ),
-            manager.clone(),
-            config_dir.clone(),
-        )),
-    );
-    // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
-    // directory locks, so they are views of its router rather than routers of their own.
-    let gear_zero_help = gear_zero_sync.help_router();
-    let gear_zero_assets =
-        gear_zero_sync
-            .assets_router()
-            .with_tripo_bus(plugins_shared.service_bus().clone(), {
-                let shared = Arc::downgrade(&plugins_shared);
-                Arc::new(move || {
-                    shared
-                        .upgrade()
-                        .is_some_and(|p| p.plugin_enabled("cadre.tripo"))
-                })
-            });
-    #[cfg(any(unix, windows))]
-    let gear_zero_assets = gear_zero_assets.with_builds(builds);
-    let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
-    plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
-    plugins_shared.set_service(
-        crate::gear_zero_sync::HELP_PLUGIN_ID,
-        Arc::new(gear_zero_help),
-    );
-    plugins_shared.set_service(
-        crate::gear_zero_assets::PLUGIN_ID,
-        Arc::new(gear_zero_assets),
-    );
-    // And a generic router for every `node` service the roster holds (UI Studio, today): the same
-    // session -> workspace -> role chain in front of a supervised child whose method list is the
-    // manifest's. After the daemon routers, so the first-wins rule above cannot be pre-empted by a
-    // package that declared a `node` service under one of their ids.
+    // Every plugin service now runs out of process — either as a supervised `node` service or a
+    // standalone `native` Rust binary communicating over the microkernel Service Bus.
     let node_services = plugins_shared.attach_node_services(
         || {
             crate::asset_studio::StudioAuthorizer::new(
