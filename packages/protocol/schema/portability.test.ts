@@ -50,17 +50,12 @@ const UNPORTABLE = [
  * it *rejects* exactly the value the TypeScript peer degrades.
  *
  * The artifact still cannot say this — #108 settled it the other way, by making the *generated
- * peers* degrade instead of teaching the artifact a fallback it has no keyword for. Rust does
- * (`crates/cadre-protocol/src/codegen.rs`, `OPEN_ENUMS`, and `serde_support::optional_degrading`);
- * Go's runner is a validator with no generated types and skips the degrade vectors, counted and
- * logged. So the exemption stands, and what changed is that the divergence is now *measured*:
- * `vectors/path-style.json` runs the same inputs through zod and through the Rust types, and
- * "openness lives in the zod source alone" is fenced by the cross-language test below rather
+ * peers* degrade instead of teaching the artifact a fallback it has no keyword for. Both Rust
+ * (`crates/cadre-protocol/src/codegen.rs`, `OPEN_ENUMS`, and `serde_support::optional_degrading`)
+ * and Go (`packages/protocol/go/codegen.go`, `DegradingEnumDefs`, and `degrading.go`, #161) port
+ * the degrade in generated types and run all 9 `vectors/path-style.json` cases. "Openness lives
+ * in the zod source alone" is fenced for both languages by the cross-language tests below rather
  * than left to a doc comment.
- *
- * The remaining gap is Go's, and the recommendation the implementation came back with is on the
- * issue: mark open-vs-closed in the artifact, so a third peer derives the list instead of
- * transcribing it.
  *
  * The first entry is the doc comment that explains the second; the guard matches source text and
  * does not know a comment from code.
@@ -204,6 +199,20 @@ describe("portability guards", () => {
     );
     const list = /\npub const OPEN_ENUM_DEFS: &\[&str\] = &\[(.*)\];\n/.exec(rust);
     expect(list, "OPEN_ENUM_DEFS is not where this test expects it in generated.rs").not.toBeNull();
+    const open = [...(list?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!).sort();
+    expect(open).toEqual(caught);
+  });
+
+  it("the Go generator opens exactly the schemas zod catches", async () => {
+    const caught = Object.entries(protocol as Record<string, unknown>)
+      .filter(([, value]) => value instanceof z.ZodCatch)
+      .map(([name]) => name)
+      .sort();
+    expect(caught).toEqual(["PathStyleField"]);
+
+    const go = await readFile(new URL("../go/generated.go", import.meta.url), "utf8");
+    const list = /\nvar DegradingEnumDefs = \[\]string\{(.*)\}\n/.exec(go);
+    expect(list, "DegradingEnumDefs is not where this test expects it in go/generated.go").not.toBeNull();
     const open = [...(list?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!).sort();
     expect(open).toEqual(caught);
   });
