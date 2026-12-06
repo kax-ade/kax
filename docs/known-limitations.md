@@ -631,21 +631,17 @@ reading in full rather than skimming:
   Git is turned on for that machine in the Store. A Git or GitHub update still waiting on its
   permission screen is left off. Turning Git off afterwards removes the section until it is turned
   back on.
-- **HTML panel sections have a fixed height, and a panel view's input needs the plugin's help.** Three
-  gaps in the panel API itself, all recorded here because a plugin author meets them by writing
+- **HTML panel sections are height-clamped, and a panel view's input needs the plugin's help.** Three
+  limits in the panel API itself, all recorded here because a plugin author meets them by writing
   against the schema rather than by reading a changelog:
-  - **HTML sections are fixed at 150 px, so taller content is clipped.** A
-    section's body is `<div class="min-h-16" style="height:100%">` holding an `<iframe
-    style="height:100%">`, and nothing above either has a definite height — so the percentage
-    resolves to `auto` and the frame falls back to the browser's **default replaced-element height
-    of 150 px**. A frame whose content is taller is **cut off**, not scrolled: `overflow` is
-    `visible`, so the last rows are unreachable and there is no scrollbar to reveal them. Any
-    frame-drawn section with more than a handful of rows will be. There is no
-    bridge message by which a frame reports its own height, so this needs a host-side answer (a
-    definite height from the section's `sizeHint`, or a frame→host size report) rather than a
-    plugin-side one. Sections using the [native panel API](./plugin-panel-api.md), including Git
-    and Core, use the host's normal layout and overflow controls and do not have this iframe-height
-    limit.
+  - **HTML sections auto-size within `64 px`–`600 px` and scroll past the cap.** An HTML
+    `panelSection` starts at a definite initial height (`150 px` for `sizeHint: "compact"`,
+    `240 px` for `sizeHint: "full"`) and grows or shrinks to fit its content via the frame loader's
+    height observer or an explicit `cadre-plugin-bridge.panel.resize` `{ height }` call, clamped to
+    `64 px`–`600 px`. Content taller than `600 px` scrolls inside the frame rather than expanding
+    the Summary card without bound. Sections using the [native panel API](./plugin-panel-api.md),
+    including Git and Core, use the host's normal layout and overflow controls and are not subject
+    to the iframe cap.
   - **A view's input reaches the frame only if the plugin reads it.** A frame can now open one of
     its own plugin's panel views with an input, and ask the host to open a web address behind a
     confirmation ([how](./plugin-panel-api.md#opening-things-from-a-frame)). The input arrives on

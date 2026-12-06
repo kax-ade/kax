@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PluginPanelDocument } from "./plugin-panel.js";
+import { PluginPanelDocument, PluginPanelResize } from "./plugin-panel.js";
 
 describe("native plugin panel documents", () => {
   const document = (row: unknown) => ({ version: 1, blocks: [{ kind: "section", id: "files", title: "Files", rows: [row] }] });
@@ -47,4 +47,14 @@ it("admits bounded section help on visible version 3 headings", () => {
   expect(PluginPanelDocument.safeParse({ version: 3, blocks: [section] }).success).toBe(true);
   expect(PluginPanelDocument.safeParse({ version: 2, blocks: [section] }).success).toBe(false);
   expect(PluginPanelDocument.safeParse({ version: 3, blocks: [{ ...section, heading: "hidden" }] }).success).toBe(false);
+});
+
+it("validates bounded panel section height reports", () => {
+  expect(PluginPanelResize.safeParse({ height: 220 }).success).toBe(true);
+  expect(PluginPanelResize.safeParse({ height: 0 }).success).toBe(true);
+  expect(PluginPanelResize.safeParse({ height: -1 }).success).toBe(false);
+  expect(PluginPanelResize.safeParse({ height: 10_001 }).success).toBe(false);
+  expect(PluginPanelResize.safeParse({ height: Number.NaN }).success).toBe(false);
+  expect(PluginPanelResize.safeParse({ height: Number.POSITIVE_INFINITY }).success).toBe(false);
+  expect(PluginPanelResize.safeParse({ height: 220, extra: true }).success).toBe(false);
 });

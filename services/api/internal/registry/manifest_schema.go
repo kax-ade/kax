@@ -39,7 +39,10 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -105,6 +108,151 @@ func (e *ManifestError) Error() string {
 		return "manifest is invalid: " + e.Detail
 	}
 	return fmt.Sprintf("manifest is invalid at %s: %s", e.Path, e.Detail)
+}
+
+// ManifestSchemaInfo describes the plugin manifest contract this registry validates against.
+//
+// Derived once from the embedded manifest.schema.json -- never from a second hand-maintained list
+// -- so `GET /registry/v1/schema` cannot drift from ValidateManifest (#1103). A publisher (or CI)
+// can check this before authenticating or uploading an archive and learn immediately when the
+// deployed registry predates a new contribution kind or permission.
+type ManifestSchemaInfo struct {
+	SHA256            string   `json:"sha256"`
+	ContributionKinds []string `json:"contributionKinds"`
+	Permissions       []string `json:"permissions"`
+}
+
+// ManifestSchemaCapabilities returns the digest and accepted manifest vocabularies of the embedded
+// schema. The slices are fresh copies so callers cannot mutate the cached snapshot.
+func ManifestSchemaCapabilities() (ManifestSchemaInfo, error) {
+	info, err := manifestSchemaInfo()
+	if err != nil {
+		return ManifestSchemaInfo{}, err
+	}
+	return ManifestSchemaInfo{
+		SHA256:            info.SHA256,
+		ContributionKinds: append([]string(nil), info.ContributionKinds...),
+		Permissions:       append([]string(nil), info.Permissions...),
+	}, nil
+}
+
+var manifestSchemaInfo = sync.OnceValues(func() (ManifestSchemaInfo, error) {
+	return extractManifestSchemaInfo(manifestSchemaJSON)
+})
+
+// extractManifestSchemaInfo parses the embedded protocol schema for its digest, contribution kinds
+// and permissions. Kept separate from the sync.OnceValues wrapper so tests can exercise malformed
+// inputs directly.
+func extractManifestSchemaInfo(raw []byte) (ManifestSchemaInfo, error) {
+	var doc struct {
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ManifestSchemaInfo{}, fmt.Errorf("parse embedded manifest schema: %w", err)
+	}
+
+	permissions, err := schemaStringValues(doc.Defs["PluginPermission"])
+	if err != nil || len(permissions) == 0 {
+		return ManifestSchemaInfo{}, fmt.Errorf("extract PluginPermission enum from embedded schema: %v", err)
+	}
+
+	kinds, err := extractContributionKinds(doc.Defs)
+	if err != nil || len(kinds) == 0 {
+		return ManifestSchemaInfo{}, fmt.Errorf("extract PluginContribution kinds from embedded schema: %v", err)
+	}
+
+	sum := sha256.Sum256(raw)
+	return ManifestSchemaInfo{
+		SHA256:            hex.EncodeToString(sum[:]),
+		ContributionKinds: kinds,
+		Permissions:       permissions,
+	}, nil
+}
+
+func schemaStringValues(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("missing definition")
+	}
+	var def struct {
+		Const string   `json:"const"`
+		Enum  []string `json:"enum"`
+	}
+	if err := json.Unmarshal(raw, &def); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	if def.Const != "" {
+		seen[def.Const] = true
+		out = append(out, def.Const)
+	}
+	for _, value := range def.Enum {
+		if value != "" && !seen[value] {
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func extractContributionKinds(defs map[string]json.RawMessage) ([]string, error) {
+	raw, ok := defs["PluginContribution"]
+	if !ok {
+		return nil, errors.New("missing PluginContribution definition")
+	}
+	var union struct {
+		AnyOf []json.RawMessage `json:"anyOf"`
+		OneOf []json.RawMessage `json:"oneOf"`
+	}
+	if err := json.Unmarshal(raw, &union); err != nil {
+		return nil, err
+	}
+	arms := append(union.AnyOf, union.OneOf...)
+	if len(arms) == 0 {
+		arms = []json.RawMessage{raw}
+	}
+	seen := map[string]bool{}
+	var kinds []string
+	for index, armRaw := range arms {
+		var arm struct {
+			Ref        string                     `json:"$ref"`
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(armRaw, &arm); err != nil {
+			return nil, err
+		}
+		targetProps := arm.Properties
+		if arm.Ref != "" {
+			const prefix = "#/$defs/"
+			if !strings.HasPrefix(arm.Ref, prefix) {
+				return nil, fmt.Errorf("PluginContribution arm %d has unsupported $ref %q", index, arm.Ref)
+			}
+			targetRaw, exists := defs[strings.TrimPrefix(arm.Ref, prefix)]
+			if !exists {
+				return nil, fmt.Errorf("PluginContribution arm %d references missing definition %q", index, arm.Ref)
+			}
+			var target struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(targetRaw, &target); err != nil {
+				return nil, err
+			}
+			targetProps = target.Properties
+		}
+		kindValues, err := schemaStringValues(targetProps["kind"])
+		if err != nil || len(kindValues) == 0 {
+			return nil, fmt.Errorf("PluginContribution arm %d has no extractable kind discriminator", index)
+		}
+		for _, kindValue := range kindValues {
+			if !seen[kindValue] {
+				seen[kindValue] = true
+				kinds = append(kinds, kindValue)
+			}
+		}
+	}
+	sort.Strings(kinds)
+	return kinds, nil
 }
 
 // ValidateManifest holds a published manifest to the protocol's contract.

@@ -348,7 +348,10 @@ export interface PluginPlaceholder {
 export interface PluginFrameControllerOptions {
   /** Absent: a host that wants nothing drawn while the frame is not there (the widget layer). */
   placeholder?: PluginPlaceholder;
-  panel?: { render(document: PluginPanelDocumentMsg | undefined, onAction?: (id: string) => void): void };
+  panel?: {
+    render(document: PluginPanelDocumentMsg | undefined, onAction?: (id: string) => void): void;
+    resize?(height: number | undefined): void;
+  };
 }
 
 /**
@@ -652,6 +655,7 @@ export class PluginFrameController {
   private showNotice(text: string): void {
     if (this.disposed || !this.host || this.notice) return;
     this.options.panel?.render(undefined);
+    this.options.panel?.resize?.(undefined);
     const notice = document.createElement("div");
     notice.setAttribute("role", "alert");
     notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
@@ -735,6 +739,10 @@ export class PluginFrameController {
           if (this.iframe === iframe) this.bridge?.pushPanelAction?.(id);
         });
       },
+      onPanelResize: this.options.panel?.resize === undefined ? undefined : (height) => {
+        if (this.iframe !== iframe) return;
+        this.options.panel?.resize?.(height);
+      },
       onBlocked: (reason) => {
         if (this.iframe !== iframe) return;
         this.showNotice(`This plugin's editor could not start: ${reason}. Close and reopen the tab to try again.`);
@@ -801,6 +809,7 @@ export class PluginFrameController {
   private replaceRevokedFrame(iframe: HTMLIFrameElement): void {
     if (this.disposed || this.iframe !== iframe) return;
     this.options.panel?.render(undefined);
+    this.options.panel?.resize?.(undefined);
     const now = Date.now();
     this.rebuilds = this.rebuilds.filter((at) => now - at < PLUGIN_FRAME_REBUILD_WINDOW_MS);
     if (this.rebuilds.length >= PLUGIN_FRAME_REBUILD_BUDGET) return;
@@ -815,6 +824,7 @@ export class PluginFrameController {
     clearTimeout(this.previewTimer);
     this.previewTimer = undefined;
     this.options.panel?.render(undefined);
+    this.options.panel?.resize?.(undefined);
     this.nativeFrame?.dispose();
     this.nativeFrame = undefined;
     this.notice?.remove();

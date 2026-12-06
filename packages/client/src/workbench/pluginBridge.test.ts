@@ -44,7 +44,8 @@ import {
 } from "./pluginBridge.js";
 import { GEAR_ZERO_PURCHASE_QUOTE, GEAR_ZERO_PURCHASE_CONFIRM } from "../plugins/gearZeroPurchase.js";
 import { PLUGIN_BRIDGE_OPEN_METHOD, pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
-import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_HEIGHT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
+import { PLUGIN_PANEL_RESIZE } from "@cadre/protocol/plugin-panel";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
 import type { PluginContributionMsg, PluginManifestMsg } from "@cadre/protocol";
@@ -1633,7 +1634,67 @@ describe("attachPluginBridge", () => {
   it("refuses native panel rendering outside an opted-in panel host", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     expect(await session.handle(request({ method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [] } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await session.handle(request({ method: PLUGIN_PANEL_RESIZE, params: { height: 220 } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
     session.dispose();
+  });
+
+  it("clamps and forwards panel height reports from both the port and the loader, and clears on end (#1103)", async () => {
+    const iframe = fakeIframe();
+    const contentWindow = iframe.contentWindow!;
+    const posted: unknown[] = [];
+    let port: MessagePort | undefined;
+    contentWindow.postMessage = ((data: unknown, _target?: unknown, transfer?: Transferable[]) => {
+      posted.push(data);
+      if (transfer?.[0]) port = transfer[0] as MessagePort;
+    }) as typeof contentWindow.postMessage;
+
+    const resize = vi.fn();
+    const host = attachPluginBridge(iframe, IDENTITY, () => false, {
+      document: '<html><body><script type="module">1</script></body></html>',
+      onPanelResize: resize,
+    });
+    iframe.dispatchEvent(new Event("load"));
+    expect(posted[0]).toEqual({
+      type: PLUGIN_FRAME_DOCUMENT_MESSAGE,
+      html: '<html><body><script type="module">1</script></body></html>',
+      autoHeight: true,
+    });
+
+    // Finish the loader handshake so the channel and height listener are active.
+    window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_LOADED_MESSAGE } }));
+    expect(port).toBeDefined();
+
+    // Loader-reported height from the same contentWindow is clamped to [64, 600].
+    window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 179.2 } }));
+    expect(resize).toHaveBeenLastCalledWith(180);
+    window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 9999 } }));
+    expect(resize).toHaveBeenLastCalledWith(600);
+    window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 12 } }));
+    expect(resize).toHaveBeenLastCalledWith(64);
+
+    // Another window cannot resize this section.
+    window.dispatchEvent(new MessageEvent("message", { source: window, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 300 } }));
+    expect(resize).toHaveBeenLastCalledWith(64);
+
+    // Explicit bridge call over the authenticated port works and refuses invalid payloads.
+    const call = (nonce: string, params: unknown) => new Promise<unknown>((resolve) => {
+      port!.onmessage = (event) => resolve(event.data);
+      port!.postMessage(request({ nonce, method: PLUGIN_PANEL_RESIZE, params }));
+    });
+    expect(await call("resize-ok", { height: 245 })).toMatchObject({ type: "cadre-plugin-bridge.result", result: { height: 245 } });
+    expect(resize).toHaveBeenLastCalledWith(245);
+    expect(await call("resize-bad", { height: -5 })).toMatchObject({ type: "cadre-plugin-bridge.error" });
+
+    // Once a plugin explicitly calls panel.resize, subsequent automatic loader reports do not overwrite it.
+    window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 120 } }));
+    expect(resize).toHaveBeenLastCalledWith(245);
+
+    // Ending the channel clears the height override.
+    port!.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "end" }));
+    await vi.waitFor(() => expect(resize).toHaveBeenLastCalledWith(undefined));
+    host.dispose();
+    port!.close();
+    iframe.remove();
   });
 
   it("hands the frame the host's resolved design tokens, read from the document", () => {

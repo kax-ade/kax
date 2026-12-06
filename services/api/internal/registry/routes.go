@@ -1,7 +1,8 @@
 package registry
 
-// §4.3's ten routes.
+// §4.3's ten routes, plus the anonymous schema-capabilities read (#1103).
 //
+//	GET    /registry/v1/schema                                    accepted manifest schema capabilities
 //	GET    /registry/v1/plugins                                   search
 //	GET    /registry/v1/plugins/{id}                              the plugin and its versions
 //	GET    /registry/v1/plugins/{id}/versions/{version}           the manifest and its assets
@@ -190,6 +191,7 @@ func Routes(config RoutesConfig) http.Handler {
 	mux := http.NewServeMux()
 	// Go 1.22 method+wildcard patterns. A pattern with no trailing slash matches that path exactly,
 	// so `GET /registry/v1/plugins` cannot swallow `/registry/v1/plugins/x`.
+	mux.HandleFunc("GET "+RoutePrefix+"/schema", r.schema)
 	mux.HandleFunc("GET "+RoutePrefix+"/plugins", r.search)
 	mux.HandleFunc("GET "+RoutePrefix+"/plugins/{id}", r.plugin)
 	mux.HandleFunc("GET "+RoutePrefix+"/plugins/{id}/versions/{version}", r.version)
@@ -216,6 +218,15 @@ func Routes(config RoutesConfig) http.Handler {
 // ---------------------------------------------------------------------------------------------
 // The anonymous reads
 // ---------------------------------------------------------------------------------------------
+
+func (r *routes) schema(w http.ResponseWriter, _ *http.Request) {
+	info, err := ManifestSchemaCapabilities()
+	if err != nil {
+		r.fail(w, "reading the manifest schema", err)
+		return
+	}
+	r.writeJSON(w, http.StatusOK, searchCacheControl, info)
+}
 
 func (r *routes) search(w http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
