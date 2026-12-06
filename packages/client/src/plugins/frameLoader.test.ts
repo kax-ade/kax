@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeModules,
   isSelfContainedPluginDocument,
+  measureDocumentHeight,
   planDocument,
   runLoader,
   PLUGIN_FRAME_DOCUMENT_MESSAGE,
+  PLUGIN_FRAME_HEIGHT_MESSAGE,
   PLUGIN_FRAME_LOADED_MESSAGE,
   PLUGIN_FRAME_MAX_BYTES,
 } from "./frameLoader.js";
@@ -45,8 +47,10 @@ describe("isSelfContainedPluginDocument", () => {
 describe("planDocument", () => {
   const ok = { type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: SELF_CONTAINED };
 
-  it("runs a self-contained document", () => {
+  it("runs a self-contained document and preserves autoHeight only when true", () => {
     expect(planDocument(ok)).toEqual({ kind: "run", html: SELF_CONTAINED });
+    expect(planDocument({ ...ok, autoHeight: false })).toEqual({ kind: "run", html: SELF_CONTAINED });
+    expect(planDocument({ ...ok, autoHeight: true })).toEqual({ kind: "run", html: SELF_CONTAINED, autoHeight: true });
   });
 
   it("refuses a document that fetches a script, whatever the spacing", () => {
@@ -282,5 +286,125 @@ describe("runLoader", () => {
     deliver(document1);
     await settled();
     expect(parent.postMessage).toHaveBeenCalledWith({ type: PLUGIN_FRAME_LOADED_MESSAGE, error: "plain" }, "*");
+  });
+
+  it("reports intrinsic content height after loading when autoHeight is enabled (#1103)", async () => {
+    const { win, parent, doc, deliver } = fakeWindow();
+    const importer = vi.fn(async () => {
+      // `innerHTML` replaces `doc.body`, so define `scrollHeight` on the loaded body during module execution.
+      Object.defineProperty(doc.body, "scrollHeight", { configurable: true, get: () => 260 });
+    });
+    runLoader(win, importer);
+    deliver({ ...document1, autoHeight: true });
+    await settled();
+    expect(parent.postMessage).toHaveBeenNthCalledWith(1, { type: PLUGIN_FRAME_LOADED_MESSAGE }, "*");
+    expect(parent.postMessage).toHaveBeenNthCalledWith(2, { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 260 }, "*");
+  });
+
+  it("measures children's layout bottom plus margins when laid out, independent of scrollY", () => {
+    const doc = document.implementation.createHTMLDocument("measure");
+    const section = doc.createElement("section");
+    doc.body.appendChild(section);
+    section.getBoundingClientRect = () => ({ top: -40, bottom: 180, height: 220, left: 0, right: 200, width: 200, x: 0, y: -40, toJSON: () => ({}) });
+    doc.body.getBoundingClientRect = () => ({ top: -50, bottom: 180, height: 230, left: 0, right: 200, width: 200, x: 0, y: -50, toJSON: () => ({}) });
+    const win = {
+      document: doc,
+      scrollY: 50,
+      getComputedStyle: (el: Element) => (el === doc.body
+        ? { marginTop: "0px", marginBottom: "8px", paddingBottom: "4px", borderBottomWidth: "2px" }
+        : { marginBottom: "6px" }) as CSSStyleDeclaration,
+    } as unknown as Window;
+    // child bottom (180) + scrollY (50) + child marginBottom (6) + body padBottom (4) + borderBottom (2) + marginBottom (8) = 250
+    expect(measureDocumentHeight(win)).toBe(250);
+  });
+
+  it("includes documentElement.scrollHeight when descendants overflow a shorter direct child (#1103 review)", () => {
+    const doc = document.implementation.createHTMLDocument("overflow");
+    const wrapper = doc.createElement("div");
+    doc.body.appendChild(wrapper);
+    wrapper.getBoundingClientRect = () => ({ top: 0, bottom: 80, height: 80, left: 0, right: 200, width: 200, x: 0, y: 0, toJSON: () => ({}) });
+    doc.body.getBoundingClientRect = () => ({ top: 0, bottom: 80, height: 80, left: 0, right: 200, width: 200, x: 0, y: 0, toJSON: () => ({}) });
+    Object.defineProperty(doc.documentElement, "scrollHeight", { configurable: true, get: () => 300 });
+    const win = {
+      document: doc,
+      innerHeight: 150,
+      scrollY: 0,
+      getComputedStyle: () => ({ marginTop: "0px", marginBottom: "0px", paddingBottom: "0px", borderBottomWidth: "0px" }) as CSSStyleDeclaration,
+    } as unknown as Window;
+    expect(measureDocumentHeight(win)).toBe(300);
+  });
+
+  it("breaks 100vh + margin feedback loops and observes direct body children for late growth (#1103 review)", async () => {
+    const listeners: Array<(event: MessageEvent) => void> = [];
+    const parent = { postMessage: vi.fn() };
+    const doc = document.implementation.createHTMLDocument("vh-loop");
+    let viewportHeight = 240;
+    let extraChildGrowth = 0;
+    const observed = new Set<Element>();
+    let fireResize: (() => void) | undefined;
+
+    class FakeResizeObserver {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        fireResize = cb;
+      }
+      observe(el: Element) { observed.add(el); }
+      unobserve(el: Element) { observed.delete(el); }
+      disconnect() { observed.clear(); }
+    }
+
+    const win = {
+      parent,
+      document: doc,
+      get innerHeight() { return viewportHeight; },
+      scrollY: 0,
+      ResizeObserver: FakeResizeObserver,
+      getComputedStyle: (el: Element) => (el === doc.body
+        ? { marginTop: "8px", marginBottom: "8px", paddingBottom: "0px", borderBottomWidth: "0px" }
+        : { marginBottom: "0px" }) as CSSStyleDeclaration,
+      addEventListener(type: string, listener: (event: MessageEvent) => void) {
+        if (type === "message") listeners.push(listener);
+      },
+    } as unknown as Window;
+
+    const importer = vi.fn(async () => {
+      const main = doc.querySelector("main")!;
+      main.getBoundingClientRect = () => {
+        const h = viewportHeight + extraChildGrowth;
+        return { top: 8, bottom: 8 + h, height: h, left: 0, right: 200, width: 200, x: 0, y: 8, toJSON: () => ({}) };
+      };
+      doc.body.getBoundingClientRect = () => ({ top: 8, bottom: 8 + viewportHeight, height: viewportHeight, left: 0, right: 200, width: 200, x: 0, y: 8, toJSON: () => ({}) });
+    });
+
+    runLoader(win, importer);
+    for (const listener of listeners) {
+      listener({
+        source: parent,
+        data: {
+          type: PLUGIN_FRAME_DOCUMENT_MESSAGE,
+          html: '<html><body><main>hi</main><script type="module">1</script></body></html>',
+          autoHeight: true,
+        },
+      } as unknown as MessageEvent);
+    }
+    await settled();
+    // Initial report: 8 + 240 + 8 = 256. Also direct child <main> is observed alongside <body>.
+    expect(observed.has(doc.body)).toBe(true);
+    expect(observed.has(doc.querySelector("main")!)).toBe(true);
+    expect(parent.postMessage).toHaveBeenLastCalledWith({ type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 256 }, "*");
+
+    // Host resizes iframe to 256 -> <main> is 100vh so measured height becomes 272 (+16 === viewport delta +16).
+    // Feedback guard must suppress this step instead of walking up to 600.
+    viewportHeight = 256;
+    fireResize?.();
+    await settled();
+    expect(parent.postMessage).toHaveBeenCalledTimes(2); // loaded + 256 only, no 272!
+
+    // Genuine child content growth (without viewport change) still reports immediately.
+    extraChildGrowth = 100;
+    fireResize?.();
+    await settled();
+    expect(parent.postMessage).toHaveBeenLastCalledWith({ type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 372 }, "*");
   });
 });

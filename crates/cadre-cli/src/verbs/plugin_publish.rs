@@ -86,6 +86,10 @@ const ANY_PLATFORM: &str = "any";
 pub struct LocalArchive {
     pub plugin_id: String,
     pub version: String,
+    /// Distinct contribution `kind` values declared by the manifest, sorted.
+    pub contribution_kinds: Vec<String>,
+    /// Distinct `permissions` declared by the manifest, sorted.
+    pub permissions: Vec<String>,
     /// Lower-case hex of the sha256 of the file's bytes, printed on success so it can be compared
     /// with what the registry reports having stored.
     pub sha256: String,
@@ -156,13 +160,18 @@ pub fn read_archive(path: &Path) -> Result<LocalArchive, String> {
     // tar entry read.
     unpack_archive(&bytes, kind, &staging.0, MAX_UNPACKED_BYTES)
         .map_err(|reason| format!("{}: {reason}", path.display()))?;
-    let manifest = read_manifest(&staging.0.join("manifest.json"))
-        .map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let manifest_path = staging.0.join("manifest.json");
+    let manifest =
+        read_manifest(&manifest_path).map_err(|reason| format!("{}: {reason}", path.display()))?;
     validate_package(&staging.0, &manifest)
+        .map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let (contribution_kinds, permissions) = manifest_requirements(&manifest_path)
         .map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok(LocalArchive {
         plugin_id: manifest.id,
         version: manifest.version,
+        contribution_kinds,
+        permissions,
         sha256: sha256_hex(&bytes),
         content_type: match kind {
             ArchiveKind::TarGz => "application/gzip",
@@ -170,6 +179,37 @@ pub fn read_archive(path: &Path) -> Result<LocalArchive, String> {
         },
         bytes,
     })
+}
+
+/// Distinct, sorted contribution kinds and permissions declared by a validated `manifest.json`.
+///
+/// Read from JSON rather than matching on Rust enum variants so a newly added kind or permission is
+/// checked automatically against `GET /registry/v1/schema` without a second table here (#1103).
+fn manifest_requirements(manifest_path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let raw = std::fs::read(manifest_path)
+        .map_err(|err| format!("manifest.json could not be read: {err}"))?;
+    let value: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|err| format!("manifest.json could not be parsed: {err}"))?;
+    let mut kinds = std::collections::BTreeSet::new();
+    if let Some(items) = value.get("contributions").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(kind) = item.get("kind").and_then(|v| v.as_str()) {
+                kinds.insert(kind.to_string());
+            }
+        }
+    }
+    let mut permissions = std::collections::BTreeSet::new();
+    if let Some(items) = value.get("permissions").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(perm) = item.as_str() {
+                permissions.insert(perm.to_string());
+            }
+        }
+    }
+    Ok((
+        kinds.into_iter().collect(),
+        permissions.into_iter().collect(),
+    ))
 }
 
 fn over_cap(path: &Path) -> String {
@@ -350,6 +390,85 @@ pub fn platform_word(platform: &str) -> Result<&str, String> {
         "{platform:?} is not a platform a plugin package can be published for; \
          use one of: {}",
         PLATFORMS.join(", ")
+    ))
+}
+
+/// Check `GET {registry}/registry/v1/schema` before authenticating or uploading (#1103).
+///
+/// If the target registry advertises its accepted contribution kinds and permissions, refuse early
+/// when this archive requires one the deployed registry does not yet know — instead of minting a
+/// token, uploading up to 256 MiB, and failing with a generic 422. An older registry that answers
+/// 404/405 (or any non-200 / unreachable response) is allowed through so the publish path remains
+/// backward-compatible and reports transport/auth errors the usual way.
+pub async fn check_registry_schema(
+    http: &dyn HttpTransport,
+    registry: &str,
+    archive: &LocalArchive,
+) -> Result<(), String> {
+    if archive.contribution_kinds.is_empty() && archive.permissions.is_empty() {
+        return Ok(());
+    }
+    let url = format!("{registry}{REGISTRY_ROUTE_PREFIX}/schema");
+    let Ok(response) = http
+        .send(HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![("accept".to_string(), "application/json".to_string())],
+            body: None,
+        })
+        .await
+    else {
+        return Ok(());
+    };
+    if response.status != 200 {
+        return Ok(());
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SchemaCapabilities {
+        #[serde(default)]
+        contribution_kinds: Vec<String>,
+        #[serde(default)]
+        permissions: Vec<String>,
+    }
+    let Ok(caps) = serde_json::from_slice::<SchemaCapabilities>(&response.body) else {
+        return Ok(());
+    };
+    let mut problems = Vec::new();
+    if !caps.contribution_kinds.is_empty() {
+        let missing: Vec<&str> = archive
+            .contribution_kinds
+            .iter()
+            .filter(|kind| !caps.contribution_kinds.iter().any(|k| k == *kind))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "unsupported contribution kind(s): {}",
+                missing.join(", ")
+            ));
+        }
+    }
+    if !caps.permissions.is_empty() {
+        let missing: Vec<&str> = archive
+            .permissions
+            .iter()
+            .filter(|perm| !caps.permissions.iter().any(|p| p == *perm))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            problems.push(format!("unsupported permission(s): {}", missing.join(", ")));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{registry} does not yet accept the manifest schema {} {} requires ({}); \
+         redeploy cadre-registry before publishing",
+        archive.plugin_id,
+        archive.version,
+        problems.join("; ")
     ))
 }
 
@@ -607,6 +726,9 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
     } else {
         transport
     });
+    if let Err(message) = check_registry_schema(http.as_ref(), &registry, &archive).await {
+        return report_error(&message);
+    }
     let token = if args.github_oidc {
         let audience = args
             .oidc_audience
@@ -1518,5 +1640,80 @@ mod tests {
         assert!(parse(&["--github-oidc", "--oidc-audience", "a"]).is_ok());
         assert!(parse(&["--oidc-audience", "a"]).is_err());
         assert!(parse(&["--github-oidc", "--relay-url", "https://r.example"]).is_err());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Schema-version handshake (#1103)
+    // -----------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn schema_check_accepts_a_registry_advertising_the_archives_kinds_and_permissions() {
+        let scratch = temp("schema-ok");
+        let archive = read_archive(&packed(&scratch)).expect("reads");
+        assert!(
+            archive.contribution_kinds.iter().any(|k| k == "editor"),
+            "fixture declares an editor contribution: {:?}",
+            archive.contribution_kinds
+        );
+
+        let http = Canned::new(
+            200,
+            r#"{"sha256":"abc","contributionKinds":["editor","panelSection"],"permissions":["network","panel","data:git"]}"#,
+        );
+        check_registry_schema(http.as_ref(), "http://r.test", &archive)
+            .await
+            .expect("accepted");
+        let req = http.only();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.url, "http://r.test/registry/v1/schema");
+        assert_eq!(header(&req, "authorization"), None);
+    }
+
+    #[tokio::test]
+    async fn schema_check_refuses_early_when_registry_lacks_required_kind_or_permission() {
+        let archive = LocalArchive {
+            plugin_id: "cadre.git-panel".to_string(),
+            version: "0.1.0".to_string(),
+            contribution_kinds: vec!["panelSection".to_string()],
+            permissions: vec!["data:git".to_string(), "panel".to_string()],
+            sha256: "0".repeat(64),
+            content_type: "application/gzip",
+            bytes: Vec::new(),
+        };
+        let outdated = Canned::new(
+            200,
+            r#"{"sha256":"old","contributionKinds":["editor","widget","theme","service"],"permissions":["network","storage","downloads"]}"#,
+        );
+        let err = check_registry_schema(outdated.as_ref(), "https://registry.example", &archive)
+            .await
+            .expect_err("outdated registry must be refused");
+        assert!(err.contains("cadre.git-panel 0.1.0"), "{err}");
+        assert!(err.contains("panelSection"), "{err}");
+        assert!(err.contains("data:git"), "{err}");
+        assert!(err.contains("panel"), "{err}");
+        assert!(err.contains("redeploy cadre-registry"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn schema_check_degrades_gracefully_for_older_registries_without_the_route() {
+        let archive = LocalArchive {
+            plugin_id: "cadre.git-panel".to_string(),
+            version: "0.1.0".to_string(),
+            contribution_kinds: vec!["panelSection".to_string()],
+            permissions: vec!["panel".to_string()],
+            sha256: "0".repeat(64),
+            content_type: "application/gzip",
+            bytes: Vec::new(),
+        };
+        for (status, body) in [
+            (404, r#"{"error":"not found"}"#),
+            (405, ""),
+            (200, "not-json"),
+        ] {
+            let http = Canned::new(status, body);
+            check_registry_schema(http.as_ref(), "https://registry.example", &archive)
+                .await
+                .unwrap_or_else(|err| panic!("status {status} should degrade gracefully: {err}"));
+        }
     }
 }

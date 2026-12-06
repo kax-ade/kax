@@ -1,7 +1,15 @@
 import { z } from "./zod.js";
 
 export const PLUGIN_PANEL_RENDER = "cadre-plugin-bridge.panel.render";
+export const PLUGIN_PANEL_RESIZE = "cadre-plugin-bridge.panel.resize";
 export const PLUGIN_PANEL_ACTION = "cadre-plugin-bridge.panel.action";
+
+/** Bounded height report from an HTML `panelSection` frame to its host container (#1103). */
+export const PluginPanelResize = z.object({
+  height: z.number().min(0).max(10_000),
+}).strict();
+
+export type PluginPanelResizeMsg = z.infer<typeof PluginPanelResize>;
 
 const literal = z.string().max(8192);
 const text = z.union([literal, z.object({ message: z.string().max(256), values: z.record(z.string(), z.union([literal, z.number(), z.boolean()])).optional() }).strict()]);
