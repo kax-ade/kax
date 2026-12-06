@@ -71,6 +71,31 @@ describe("reportRegistryFailure", () => {
     ]);
   });
 
+  it("attaches a 'Sign in again' action for a revoked device and omits it for a suspended account (#203 §F)", () => {
+    const onSignInAgain = vi.fn();
+    const next = reportRegistryFailure(
+      new RelayCredentialRefusedError("device-revoked", ACCOUNT.relayUrl),
+      ACCOUNT,
+      vi.fn(),
+      onSignInAgain,
+    );
+    expect(next).toBe("final");
+    const revokedProblem = workbenchProblems()[0];
+    expect(revokedProblem?.action?.label).toBe("Sign in again");
+    revokedProblem?.action?.onAction();
+    expect(onSignInAgain).toHaveBeenCalledTimes(1);
+
+    resetWorkbenchProblems();
+    reportRegistryFailure(
+      new RelayCredentialRefusedError("account-suspended", ACCOUNT.relayUrl),
+      ACCOUNT,
+      vi.fn(),
+      onSignInAgain,
+    );
+    expect(workbenchProblems()[0]?.what).toBe(ACCOUNT_SUSPENDED);
+    expect(workbenchProblems()[0]?.action).toBeUndefined();
+  });
+
   it("clears every notice a failed start left once one succeeds", () => {
     reportRegistryFailure(new RelayCredentialRefusedError("device-revoked", ACCOUNT.relayUrl), ACCOUNT, vi.fn());
     reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, new Error("x"));

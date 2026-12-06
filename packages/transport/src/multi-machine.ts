@@ -1,6 +1,13 @@
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
-import { RelayCredentials, RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
+import {
+  RelayCredentialRefusedError,
+  RelayCredentials,
+  RelayTransportClient,
+  relayAuthenticate,
+  type RelayIdentity,
+  type RelayTransportClientOptions,
+} from "./relay-client.js";
 import { canReceiveBinaryFrames } from "./session-transport.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
@@ -66,6 +73,12 @@ export interface MachineDialFailure {
   reason: string;
   /** Epoch ms; {@link MultiMachineTransport.addMachine} declines to dial before this. */
   retryAfter: number;
+  /**
+   * True when the failure is permanent for this pool's credentials (device revoked or account
+   * suspended, #203 §F). Retrying cannot change the relay's answer, so `addMachine` will not dial
+   * again and callers must not schedule a backoff retry timer.
+   */
+  final?: boolean;
 }
 
 /**
@@ -148,6 +161,8 @@ export class MultiMachineTransport implements SessionTransport {
   private closed = false;
   /** Machines whose last dial failed, and the window before the next one. See {@link addMachine}. */
   private readonly failures = new Map<string, MachineDialFailure>();
+  /** Set once any dial fails with {@link RelayCredentialRefusedError}: the pool's identity is dead (#203 §F). */
+  private credentialRefused?: RelayCredentialRefusedError;
   private readonly dialHandlers = new Set<(change: MachineDialChange) => void>();
 
   private readonly credentials: RelayCredentials;
@@ -182,7 +197,14 @@ export class MultiMachineTransport implements SessionTransport {
     // reconciler runs off a store subscription - could repopulate a transport nobody is reading.
     if (this.closed || this.clients.has(machineId)) return;
     const held = this.failures.get(machineId);
-    if (held && this.clock() < held.retryAfter) return;
+    if (held && (held.final || this.clock() < held.retryAfter)) return;
+    // Once the relay has permanently refused this pool's credential (revoked device or suspended
+    // account), skip hitting the network for every remaining machine in the pool (#203 §F).
+    if (this.credentialRefused) {
+      this.recordDialFailure(machineId, this.credentialRefused);
+      this.announceCloseIfEmpty(`no machine in the pool could be reached (last: "${machineId}")`);
+      return;
+    }
     /**
      * Building the client and subscribing to it are inside the guard too.
      *
@@ -611,6 +633,7 @@ export class MultiMachineTransport implements SessionTransport {
     this.worktreeOwner.clear();
     // Announced, not merely forgotten: a subscriber holding "machine unreachable" for a pool that no
     // longer exists would keep a row marked unreachable after the connection it belonged to is gone.
+    this.credentialRefused = undefined;
     for (const machineId of [...this.failures.keys()]) this.clearDialFailure(machineId);
     this.dialHandlers.clear();
     await Promise.all(clients.map((client) => this.closeClient(client)));
@@ -631,6 +654,19 @@ export class MultiMachineTransport implements SessionTransport {
    */
   private recordDialFailure(machineId: string, err: unknown): void {
     const attempts = (this.failures.get(machineId)?.attempts ?? 0) + 1;
+    if (err instanceof RelayCredentialRefusedError) {
+      this.credentialRefused = err;
+      const failure: MachineDialFailure = {
+        machineId,
+        attempts,
+        reason: err.message,
+        retryAfter: Number.POSITIVE_INFINITY,
+        final: true,
+      };
+      this.failures.set(machineId, failure);
+      this.announceDialChange({ machineId, failure });
+      return;
+    }
     const baseMs = this.options.dialBackoff?.baseMs ?? DIAL_BASE_MS;
     const maxMs = this.options.dialBackoff?.maxMs ?? DIAL_MAX_MS;
     const failure: MachineDialFailure = {

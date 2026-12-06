@@ -97,4 +97,22 @@ describe("workbench problems", () => {
     act(() => { reportWorkbenchProblem("The editor could not start", new Error("boom"), { offerReload: true }); });
     expect(await screen.findByRole("button", { name: "Reload" })).not.toBeNull();
   });
+
+  it("renders a labelled action button and invokes it without dismissing the card (#203 §F)", async () => {
+    const user = userEvent.setup();
+    const onAction = vi.fn();
+    render(<WorkbenchProblems />);
+
+    act(() => {
+      reportWorkbenchProblem("This account was revoked on this device", "Sign in again.", {
+        sticky: true,
+        action: { label: "Sign in again", onAction },
+      });
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Sign in again" }));
+
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(workbenchProblems()).toHaveLength(1);
+  });
 });

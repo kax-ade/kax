@@ -373,6 +373,10 @@ pub struct Deps {
     /// Local transcript mirror (§2.2 layers 2 and 3). Requires [`Self::locate_transcript`] to know
     /// where the vendor keeps the file; absent, nothing is copied and nothing is restored.
     pub vault: Option<Arc<TranscriptVault>>,
+    /// Per-account transcript vault router (#203 §B): given a session's `cwd`, returns the
+    /// [`TranscriptVault`] rooted under that owning account's `accounts/<accountId>/transcripts/`
+    /// (or `accounts/_local/transcripts/`). When set, takes precedence over [`Self::vault`].
+    pub vault_resolver: Option<Arc<dyn Fn(&str) -> Arc<TranscriptVault> + Send + Sync>>,
     /// Where a vendor transcript is *now*. Shared by archiving and durability — see
     /// [`crate::archive::LocateTranscript`] for why it is one trait rather than two.
     pub locate_transcript: Option<Arc<dyn LocateTranscript>>,
@@ -497,6 +501,7 @@ impl Deps {
             archive_locate_attempts: 6,
             archive_locate_delay_ms: 500,
             vault: None,
+            vault_resolver: None,
             locate_transcript: None,
             capture_interval_ms: 10_000,
             vendor_transcript_path: None,

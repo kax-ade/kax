@@ -1,4 +1,4 @@
-//! Which relay binding a session belongs to, decided by the folder it runs in (#203 §D).
+//! Which relay binding / account owns each registered folder (#203 §C, §D).
 //!
 //! One daemon can be enrolled by several accounts, one binding each. Until this module, every
 //! mirrored conversation inside a registered folder was stamped with `bindings.first()` -- the first
@@ -6,31 +6,24 @@
 //! two accounts that files a session a human started in account B's folder under account A, and
 //! the relay then shows it to A's workspace.
 //!
-//! # The rule
+//! # The path-ownership index (§C) and attribution rule (§D)
 //!
-//! 1. **A folder added over a binding belongs to that binding.** `project.add` arriving over a
-//!    relay records `(path → bindingId)` in [`ProjectOwners`]. A session whose cwd is inside it
-//!    (the innermost such folder wins) is that binding's, provided the binding is still enrolled.
-//!    If it is not, the session stays local rather than falling to some other account.
-//! 2. **A folder nobody recorded** -- added from the desktop app, or registered before this file
-//!    existed -- has no owner to read. When every enrolled binding belongs to one account, there is
-//!    only one human to attribute it to, and it takes the daemon's default binding as before
-//!    (decision 7: pre-existing state belongs to the one account it was written under). When the
-//!    bindings span several accounts it is **unattributed and stays local** (decision 8): guessing
-//!    would hand one account's conversation to another's workspace.
-//!
-//! Mirror discovery still applies its publish scope first, so a conversation outside every
-//! registered folder stays local whatever this answers. A local spawn has no such scope (#184 needs
-//! a spawned session to be attachable over the relay), so for a spawn rule 2 applies to any cwd.
-//!
-//! # What this is not
-//!
-//! Not the §C path-ownership index: there is no canonical directory identity here (no symlink or
-//! 8.3 resolution; paths compare separator-normalised and component-wise with `.` and `..`
-//! resolved, case-folded on Windows only) and no refusal of a second claim -- though a folder
-//! already registered is never re-owned by a later add. It records which binding *added* a folder, which is the one fact the
-//! daemon can observe today. The index file lives in the state directory, not in an account root,
-//! because accounts have to be able to see each other's claims.
+//! 1. **Canonical directory identity.** Paths are resolved through [`canonical_path`] (symlink,
+//!    junction, and Windows 8.3 resolution via `std::fs::canonicalize` on the longest existing
+//!    ancestor, `\\?\` prefix stripping, separator normalisation, `.`/`..` resolution, and
+//!    case-folding on Windows). Two spellings of the same physical directory compare equal.
+//! 2. **Machine-global cross-account ownership.** `<state dir>/project-owners.json` lives at the
+//!    machine state root (never inside an account root, so accounts see each other's claims) and
+//!    records `(canonicalPath -> bindingId, accountId, relayUrl, workspaceId)`.
+//!    - Re-adding a directory owned by the **same account** succeeds and returns the existing
+//!      project (and preserves migration 00008's rule that one account may file the same folder in
+//!      multiple workspaces).
+//!    - Claiming a directory owned by a **different account** is refused with a
+//!      [`PathOwnershipConflict`] naming the current owner.
+//! 3. **Session attribution (§D).** A session whose cwd is inside a recorded folder (innermost wins)
+//!    belongs to that folder's binding, provided the binding is still enrolled. An unrecorded folder
+//!    takes the unambiguous single-account default (decision 7) or stays local when enrolled
+//!    bindings span several accounts (decision 8).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -45,24 +38,74 @@ pub fn project_owners_path(state_dir: &Path) -> PathBuf {
     state_dir.join("project-owners.json")
 }
 
+/// One recorded folder claim in `<state dir>/project-owners.json` (#203 §C, §D).
+///
+/// Backward-compatible with pre-§C entries that carried only `{path, bindingId}`: the newer
+/// canonical path and account/relay/workspace metadata fields default to `None` when absent.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct Owner {
-    path: String,
-    binding_id: String,
+pub struct PathOwnership {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_path: Option<String>,
+    pub binding_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
+
+/// Refusal raised when a second account attempts to claim a directory already owned by another
+/// account on this machine (#203 §C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathOwnershipConflict {
+    pub existing_path: String,
+    pub owner_binding_id: String,
+    pub owner_account_id: Option<String>,
+    pub owner_relay_url: Option<String>,
+    pub owner_workspace_id: Option<String>,
+}
+
+impl std::fmt::Display for PathOwnershipConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let who = match (&self.owner_account_id, &self.owner_relay_url) {
+            (Some(acc), Some(relay)) if !acc.is_empty() && !relay.is_empty() => {
+                format!(
+                    "account {acc} on {relay} (binding {})",
+                    self.owner_binding_id
+                )
+            }
+            (Some(acc), _) if !acc.is_empty() => {
+                format!("account {acc} (binding {})", self.owner_binding_id)
+            }
+            _ => format!("binding {}", self.owner_binding_id),
+        };
+        write!(
+            f,
+            "folder '{}' is already claimed by {who}; one physical directory cannot belong to two accounts",
+            self.existing_path
+        )
+    }
+}
+
+impl std::error::Error for PathOwnershipConflict {}
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct OwnersFile {
     #[serde(default)]
-    owners: Vec<Owner>,
+    owners: Vec<PathOwnership>,
 }
 
-/// Which binding added each registered folder. See the module docs.
+/// Machine-global path-ownership index (`<state dir>/project-owners.json`). See module docs.
 #[derive(Debug)]
 pub struct ProjectOwners {
     path: PathBuf,
-    owners: RwLock<Vec<Owner>>,
+    owners: RwLock<Vec<PathOwnership>>,
+    /// Serialises check-then-add-then-record sequences across concurrent `project.add` commands
+    /// so two accounts racing on the same directory cannot both pass `check_claim` (#203 §C).
+    claim_lock: tokio::sync::Mutex<()>,
 }
 
 impl ProjectOwners {
@@ -87,45 +130,161 @@ impl ProjectOwners {
         Self {
             path,
             owners: RwLock::new(owners),
+            claim_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     /// Record that `binding_id` added the folder at `path`, replacing any earlier owner of the same
     /// folder. A write failure is logged: the in-memory answer still holds for this process.
     pub fn record(&self, path: &str, binding_id: &str) {
-        let mut owners = self.owners.write().expect("project owners poisoned");
-        owners.retain(|owner| !same_folder(&owner.path, path));
-        owners.push(Owner {
+        self.record_claim(PathOwnership {
             path: path.to_owned(),
+            canonical_path: Some(canonical_path(path)),
             binding_id: binding_id.to_owned(),
+            account_id: None,
+            relay_url: None,
+            workspace_id: None,
         });
+    }
+
+    /// Acquire the async claim lock guarding a `check_claim -> project.add -> record_claim`
+    /// transaction so concurrent `project.add` commands from two accounts cannot race (#203 §C).
+    pub async fn lock_claims(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.claim_lock.lock().await
+    }
+
+    /// Record a full ownership claim (`canonicalPath -> bindingId, accountId, relayUrl, workspaceId`).
+    pub fn record_claim(&self, mut claim: PathOwnership) {
+        if claim.canonical_path.is_none() {
+            claim.canonical_path = Some(canonical_path(&claim.path));
+        }
+        let mut owners = self.owners.write().expect("project owners poisoned");
+        owners.retain(|owner| !same_folder(owner.effective_path(), claim.effective_path()));
+        owners.push(claim);
         self.persist(&owners);
+    }
+
+    /// Check whether `caller_binding_id` (belonging to `caller_account_id`) may claim `path`
+    /// (#203 §C).
+    ///
+    /// Returns `Ok(())` when `path` is unclaimed or already owned by the **same account**
+    /// (respecting migration 00008's rule that one account may file a folder in multiple
+    /// workspaces). Returns `Err(PathOwnershipConflict)` naming the current owner when a
+    /// **different account** already holds the same physical directory.
+    pub fn check_claim(
+        &self,
+        path: &str,
+        caller_binding_id: &str,
+        caller_account_id: Option<&str>,
+        bindings: &[(String, String)],
+    ) -> Result<(), PathOwnershipConflict> {
+        let target_key = key(path);
+        if target_key.is_empty() {
+            return Ok(());
+        }
+        let caller_identity =
+            resolved_account_identity(caller_binding_id, caller_account_id, bindings);
+        let owners = self.owners.read().expect("project owners poisoned");
+        for owner in owners.iter() {
+            if key(owner.effective_path()) != target_key {
+                continue;
+            }
+            let owner_identity =
+                resolved_account_identity(&owner.binding_id, owner.account_id.as_deref(), bindings);
+            if owner_identity == caller_identity {
+                return Ok(());
+            }
+            let resolved_owner_acc =
+                owner
+                    .account_id
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        bindings
+                            .iter()
+                            .find(|(b, _)| b == &owner.binding_id)
+                            .map(|(_, a)| a.clone())
+                            .filter(|s| !s.is_empty())
+                    });
+            return Err(PathOwnershipConflict {
+                existing_path: owner.path.clone(),
+                owner_binding_id: owner.binding_id.clone(),
+                owner_account_id: resolved_owner_acc,
+                owner_relay_url: owner.relay_url.clone(),
+                owner_workspace_id: owner.workspace_id.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Forget the owner of the folder at `path`, if it had one.
     pub fn forget(&self, path: &str) {
         let mut owners = self.owners.write().expect("project owners poisoned");
         let before = owners.len();
-        owners.retain(|owner| !same_folder(&owner.path, path));
+        owners.retain(|owner| !same_folder(owner.effective_path(), path));
         if owners.len() != before {
             self.persist(&owners);
         }
     }
 
-    /// The binding that added the innermost recorded folder containing `cwd`.
+    /// The full recorded ownership entry for the innermost recorded folder containing `cwd`.
     #[must_use]
-    pub fn owner_of(&self, cwd: &str) -> Option<String> {
+    pub fn entry_for(&self, cwd: &str) -> Option<PathOwnership> {
         let cwd = key(cwd);
         self.owners
             .read()
             .expect("project owners poisoned")
             .iter()
             .filter(|owner| {
-                let root = key(&owner.path);
+                let root = key(owner.effective_path());
                 !root.is_empty() && cwd.starts_with(&root)
             })
-            .max_by_key(|owner| key(&owner.path).len())
-            .map(|owner| owner.binding_id.clone())
+            .max_by_key(|owner| key(owner.effective_path()).len())
+            .cloned()
+    }
+
+    /// The binding that added the innermost recorded folder containing `cwd`.
+    #[must_use]
+    pub fn owner_of(&self, cwd: &str) -> Option<String> {
+        self.entry_for(cwd).map(|owner| owner.binding_id)
+    }
+
+    /// The account ID owning the innermost recorded folder containing `cwd`, if recorded or
+    /// resolvable through `bindings`.
+    #[must_use]
+    pub fn account_of(&self, cwd: &str, bindings: &[(String, String)]) -> Option<String> {
+        let entry = self.entry_for(cwd)?;
+        entry.account_id.filter(|s| !s.is_empty()).or_else(|| {
+            bindings
+                .iter()
+                .find(|(b, _)| b == &entry.binding_id)
+                .map(|(_, a)| a.clone())
+                .filter(|s| !s.is_empty())
+        })
+    }
+
+    /// Whether `path` belongs to `caller_binding_id` (or the same account) — used to scope
+    /// `project.list` over a relay binding (#203 §B/§C).
+    #[must_use]
+    pub fn visible_to_binding(
+        &self,
+        path: &str,
+        caller_binding_id: &str,
+        caller_account_id: Option<&str>,
+        bindings: &[(String, String)],
+    ) -> bool {
+        let Some(entry) = self.entry_for(path) else {
+            // Unrecorded legacy folders stay visible only when every enrolled binding belongs to
+            // a single account (decision 7); with multiple accounts they stay local (decision 8).
+            let caller_id =
+                resolved_account_identity(caller_binding_id, caller_account_id, bindings);
+            return !bindings.is_empty()
+                && bindings.iter().all(|(b, a)| {
+                    resolved_account_identity(b, Some(a.as_str()), bindings) == caller_id
+                });
+        };
+        resolved_account_identity(&entry.binding_id, entry.account_id.as_deref(), bindings)
+            == resolved_account_identity(caller_binding_id, caller_account_id, bindings)
     }
 
     /// Whether the index file exists yet -- the marker for [`migrate_legacy_owners`].
@@ -140,7 +299,7 @@ impl ProjectOwners {
         self.persist(&owners);
     }
 
-    fn persist(&self, owners: &[Owner]) {
+    fn persist(&self, owners: &[PathOwnership]) {
         let body = match serde_json::to_string_pretty(&OwnersFile {
             owners: owners.to_vec(),
         }) {
@@ -164,15 +323,104 @@ impl ProjectOwners {
     }
 }
 
-/// A folder as owner matching compares it: components, `.` dropped and `..` resolved lexically,
-/// case-folded only where the filesystem is (Windows). Not `crate::mirror::within`, which folds case
-/// everywhere: on a case-sensitive disk `/work/Repo` and `/work/repo` are two folders, and folding
-/// them would hand one account's folder to the other. (Raised by an independent review.)
+impl PathOwnership {
+    fn effective_path(&self) -> &str {
+        self.canonical_path.as_deref().unwrap_or(&self.path)
+    }
+}
+
+fn resolved_account_identity(
+    binding_id: &str,
+    account_id: Option<&str>,
+    bindings: &[(String, String)],
+) -> String {
+    if let Some(acc) = account_id.filter(|s| !s.is_empty()) {
+        return format!("account:{acc}");
+    }
+    if let Some((_, acc)) = bindings
+        .iter()
+        .find(|(b, a)| b == binding_id && !a.is_empty())
+    {
+        return format!("account:{acc}");
+    }
+    format!("binding:{binding_id}")
+}
+
+/// Strip Windows extended-length verbatim prefixes (`\\?\` and `\\?\UNC\`) so canonicalized
+/// Windows paths compare identically to normal drive/UNC paths.
+fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return format!("//{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return rest.to_owned();
+    }
+    raw.to_owned()
+}
+
+/// Resolve a directory path to its canonical physical identity (#203 §C):
+/// - Calls `std::fs::canonicalize` on `path` (or its longest existing ancestor, re-appending
+///   remaining components) so symlinks, junctions, Windows 8.3 short names, and case-insensitive
+///   volume casing (macOS APFS/HFS+, Windows NTFS) resolve to the real on-disk directory.
+/// - Strips Windows `\\?\` verbatim prefixes and normalises slashes + trailing separators.
+#[must_use]
+pub fn canonical_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let p = Path::new(trimmed);
+    let resolved = if let Ok(canon) = std::fs::canonicalize(p) {
+        canon
+    } else {
+        // Walk up to the longest existing ancestor so symlinks in parent dirs (e.g. macOS
+        // `/var -> /private/var`) still resolve even for paths not yet created on disk.
+        let mut cur = p;
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        let mut base: Option<PathBuf> = None;
+        while let Some(parent) = cur.parent() {
+            if let Some(name) = cur.file_name() {
+                tail.push(name.to_os_string());
+            }
+            if !parent.as_os_str().is_empty() {
+                if let Ok(canon) = std::fs::canonicalize(parent) {
+                    base = Some(canon);
+                    break;
+                }
+            }
+            cur = parent;
+        }
+        match base {
+            Some(mut b) => {
+                for seg in tail.into_iter().rev() {
+                    b.push(seg);
+                }
+                b
+            }
+            None => p.to_path_buf(),
+        }
+    };
+    let clean = strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+    if clean.len() > 1 && !(clean.len() == 3 && clean.as_bytes()[1] == b':' && clean.ends_with('/'))
+    {
+        clean.trim_end_matches('/').to_owned()
+    } else {
+        clean
+    }
+}
+
+/// A folder as owner matching compares it: canonicalized via [`canonical_path`] (resolving
+/// symlinks, junctions, 8.3 names, and on-disk casing), then split into components with `.`
+/// dropped and `..` resolved, case-folded on Windows.
 pub(crate) fn key(path: &str) -> Vec<String> {
+    let canon = canonical_path(path);
     let mut parts: Vec<String> = Vec::new();
     // A drive (`C:`) is a root: `..` stops there rather than erasing it, as the OS resolves it.
     let mut floor = 0;
-    for part in path.replace('\\', "/").split('/') {
+    for part in canon.replace('\\', "/").split('/') {
         match part {
             "" | "." => {}
             ".." => {
@@ -660,5 +908,89 @@ mod tests {
 
         std::fs::remove_file(&file).unwrap();
         assert!(reader().is_empty());
+    }
+
+    #[test]
+    fn canonical_path_ownership_refuses_cross_account_claim_including_symlinks_and_trailing_slashes(
+    ) {
+        let dir = temp_dir("canonical-conflict");
+        let real_repo = dir.join("RealRepo");
+        std::fs::create_dir_all(&real_repo).unwrap();
+        let owners = ProjectOwners::load(&dir);
+
+        let bindings = vec![
+            ("b-alice".to_string(), "acc-alice".to_string()),
+            ("b-alice-ws2".to_string(), "acc-alice".to_string()),
+            ("b-bob".to_string(), "acc-bob".to_string()),
+        ];
+
+        owners.record_claim(PathOwnership {
+            path: real_repo.to_string_lossy().into_owned(),
+            canonical_path: None,
+            binding_id: "b-alice".to_string(),
+            account_id: Some("acc-alice".to_string()),
+            relay_url: Some("https://relay-a.example".to_string()),
+            workspace_id: Some("ws-1".to_string()),
+        });
+
+        // Trailing separator spelling is recognized as the same directory and refused for Bob,
+        // naming Alice's account and relay.
+        let with_slash = format!("{}/", real_repo.to_string_lossy());
+        let conflict = owners
+            .check_claim(&with_slash, "b-bob", Some("acc-bob"), &bindings)
+            .expect_err("Bob must be refused on Alice's directory");
+        let msg = conflict.to_string();
+        assert!(
+            msg.contains("acc-alice"),
+            "conflict should name owner account: {msg}"
+        );
+        assert!(
+            msg.contains("https://relay-a.example"),
+            "conflict should name owner relay: {msg}"
+        );
+
+        // Same account (even on a second workspace/binding, preserving 00008) is allowed.
+        owners
+            .check_claim(&with_slash, "b-alice-ws2", Some("acc-alice"), &bindings)
+            .expect("same account may re-claim or file in a second workspace");
+
+        // Symlink to the same directory is also recognized and refused for Bob.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-to-repo");
+            std::os::unix::fs::symlink(&real_repo, &link).unwrap();
+            let sym_conflict = owners
+                .check_claim(&link.to_string_lossy(), "b-bob", Some("acc-bob"), &bindings)
+                .expect_err("symlink alias must be refused for Bob");
+            assert_eq!(sym_conflict.owner_account_id.as_deref(), Some("acc-alice"));
+            // And visibility scopes Bob out of Alice's folder while allowing Alice.
+            assert!(owners.visible_to_binding(
+                &link.to_string_lossy(),
+                "b-alice",
+                Some("acc-alice"),
+                &bindings
+            ));
+            assert!(!owners.visible_to_binding(
+                &link.to_string_lossy(),
+                "b-bob",
+                Some("acc-bob"),
+                &bindings
+            ));
+        }
+
+        // Case-variant spelling on case-insensitive volumes (macOS APFS / Windows NTFS) resolves
+        // to the same physical directory.
+        let lower_repo = dir.join("realrepo");
+        if std::fs::canonicalize(&lower_repo).is_ok() {
+            let case_conflict = owners
+                .check_claim(
+                    &lower_repo.to_string_lossy(),
+                    "b-bob",
+                    Some("acc-bob"),
+                    &bindings,
+                )
+                .expect_err("case-variant spelling on case-insensitive FS must be refused for Bob");
+            assert_eq!(case_conflict.owner_account_id.as_deref(), Some("acc-alice"));
+        }
     }
 }

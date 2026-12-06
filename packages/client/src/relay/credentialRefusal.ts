@@ -72,11 +72,19 @@ export function reportRegistryFailure(
   error: unknown,
   account: RefusedAccount,
   retry: () => void,
+  onSignInAgain?: () => void,
 ): "retry" | "final" {
   const refusal = describeCredentialRefusal(error, account);
   if (refusal) {
     clearWorkbenchProblem(MACHINE_LIST_UNAVAILABLE);
-    reportWorkbenchProblem(refusal.what, refusal.detail, { sticky: true });
+    const canSignInAgain =
+      error instanceof RelayCredentialRefusedError &&
+      error.reason === "device-revoked" &&
+      onSignInAgain !== undefined;
+    reportWorkbenchProblem(refusal.what, refusal.detail, {
+      sticky: true,
+      action: canSignInAgain ? { label: "Sign in again", onAction: onSignInAgain } : undefined,
+    });
     return "final";
   }
   reportWorkbenchProblem(MACHINE_LIST_UNAVAILABLE, error, { retry });

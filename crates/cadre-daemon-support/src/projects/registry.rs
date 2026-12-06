@@ -217,7 +217,7 @@ impl ProjectRegistry {
             };
             let held = projects.iter().position(|existing| {
                 existing.machine_id == project.machine_id
-                    && cadre_vcs::path::paths_equal(&existing.path, &project.path)
+                    && canonical_paths_equal(&existing.path, &project.path)
             });
             // Returned rather than refused: "add the folder I am already working in" is a request
             // that has been satisfied, and the caller wants the project it names.
@@ -391,4 +391,24 @@ fn fold_linked_worktrees(projects: &mut Vec<ProjectInfo>, home: &std::path::Path
         }
     }
     changed
+}
+
+/// Compare two project root paths using canonical filesystem identity when both exist on disk
+/// (resolving symlinks, junctions, Windows 8.3 short names, and volume casing), falling back to
+/// lexical path equality (#203 §C).
+fn canonical_paths_equal(a: &str, b: &str) -> bool {
+    if cadre_vcs::path::paths_equal(a, b) {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => {
+            if cfg!(windows) {
+                ca.to_string_lossy()
+                    .eq_ignore_ascii_case(&cb.to_string_lossy())
+            } else {
+                ca == cb
+            }
+        }
+        _ => false,
+    }
 }
