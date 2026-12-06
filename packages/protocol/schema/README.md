@@ -223,20 +223,16 @@ Fourteen test files, each guarding one class of silent loss.
   `expect.rejectedBy` (see "What the corpus is for"): zod *and* the artifact must admit every
   input the corpus says another language refuses, or the divergence is not one.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 669 `$defs` and reproduces 84 of the 90 verdicts. 69
-  come from the artifact alone; the other 15 are gap 1's, and run through a hand-port of the
+  never seen the zod source compiles all 669 `$defs` and reproduces all 90 of the 90 verdicts. 69
+  come from the artifact alone; 15 are gap 1's, and run through a hand-port of the
   `stateFromLegacyClass` migration **before** validation, then through a strip and the
   artifact's `default`s, so their asserted `output`/`absent` are checked and not only their
-  verdict. The remaining 6 are `.catch()`-dependent (gap 7) and are skipped, counted, and
-  logged. The `.catch()`
-  skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
-  style, and an unknown `startedBy` in the same struct — are decided by the artifact alone and
-  are executed here, because skipping a whole file because part of it diverges overstates what
-  a validator cannot do. `ran > 0` and `skipped > 0` are floors, but they are not the fence:
-  `wantRan` and `wantSkipped` pin the split **by label**, which is stronger than the per-file
-  counts `vectors.test.ts` pins, because a compensating swap — one intended-executed vector
-  becoming skipped while a skipped one starts executing — leaves every count unchanged and
-  still names all four movements here.
+  verdict; the remaining 6 are gap 7's `.catch()` vectors (#161) and run through generated Go
+  structs (`go/generated.go`, emitted by `go/codegen.go` and fenced for freshness by
+  `go/generated_fresh_test.go`) whose `PathStyleField` unmarshaller degrades unreadable values
+  and omits them on re-marshal, with `output` and `degraded` checked against the re-marshaled
+  wire JSON. `wantRan` and `wantSkipped` pin the split **by label** (all 90 executed, 0 skipped),
+  which is stronger than the per-file counts `vectors.test.ts` pins.
 - **`divergence.test.ts`** — the boundary cases gap 3 states as measured, executed: all 5
   `format` sites and the `datetime({offset: true})` grammar, plus two divergences zod 4 closed
   and that stay pinned as agreements — string length in code points, and gap 8's 2^53 rounding
@@ -375,18 +371,15 @@ a second implementation that passes the artifact and is still wrong.
    one**. A peer generated from it alone therefore rejects an `uplink.hello` over an unreadable
    `pathStyle` and loses the capabilities, sessions and URL travelling with it (#108).
 
-   Closed for Rust, open for Go. The Rust types port the fallback per field
-   (`crates/cadre-protocol/src/serde_support.rs`, `optional_degrading`) from a hand-written list
-   of the `$defs` a peer may extend (`codegen.rs`, `OPEN_ENUMS`) — hand-written *because* the
-   artifact cannot say it, and kept honest by `portability.test.ts` comparing that list against
-   the barrel's `z.ZodCatch` exports (read out of `generated.rs`, which the freshness gate ties
-   to that list, rather than out of the generator's source, where a commented-out entry would
-   still match a regex). `vectors/path-style.json` runs 9 inputs through zod and through the
-   Rust types; the Go runner executes the 3 the artifact can decide and skips the 6 that
-   diverge, because it has no generated types and a validator cannot express a fallback at all.
-   Closing the Go half needs a struct generator in CI, a degrading unmarshaller, and — again —
-   the openness list, which is the argument for marking open-vs-closed in the artifact rather
-   than transcribing it per language.
+   Closed for both Rust and Go (#108, #161). The Rust types port the fallback per field
+   (`crates/cadre-protocol/src/serde_support.rs`, `optional_degrading`) from `OPEN_ENUMS`
+   (`codegen.rs`), and the Go module ports it in generated structs (`packages/protocol/go/generated.go`,
+   emitted by `codegen.go`, with `degrading.go` implementing the `.catch(undefined)` unmarshaller
+   and wire omission). Both generators' openness lists (`OPEN_ENUM_DEFS` in `generated.rs` and
+   `DegradingEnumDefs` in `go/generated.go`) are kept honest by `portability.test.ts` comparing
+   each against the barrel's `z.ZodCatch` exports (read out of the generated files, which each
+   language's freshness test ties back to its generator). `vectors/path-style.json` runs all 9
+   inputs through zod, the Rust types, and the Go structs.
 
    **That argument has since been acted on, for the *other* forward-compatibility mechanism.**
    `openEnum` (`../src/open-enum.ts`) is "preserve any unknown string" rather than "degrade an
@@ -445,11 +438,11 @@ what zod rejects or transforms — and are therefore harmless to that invariant.
 accepts an `uplink.hello` whose `pathStyle` it cannot read and the permissive artifact rejects
 it, which is exactly the "a second implementation refuses legitimate traffic" failure the
 invariant exists to prevent. It is not fixable in the artifact — draft 2020-12 has no fallback
-keyword — so it is closed *outside* it, by the generated Rust types degrading the field the way
-zod does, and it remains open for any peer that validates and stops there. Do not read the
-paragraph below as saying the artifact is never stricter than zod; read it as saying there is
-one place where it is, it is enumerated, and it is fenced in the two languages that have
-generated types.
+keyword — so it is closed *outside* it, by the generated Rust and Go types degrading the field
+the way zod does, and it remains open only for a peer that validates and stops there. Do not read
+the paragraph below as saying the artifact is never stricter than zod; read it as saying there is
+one place where it is, it is enumerated, and it is fenced across all three languages (TypeScript,
+Rust, and Go).
 
 **zod 4 added a second, narrow one.** A record key spelled `__proto__` is skipped by zod 4
 without its value being validated — a guard against prototype pollution — while the artifact's
@@ -485,5 +478,5 @@ tolerated-but-not-stripped keys travel back out across a trust boundary a TypeSc
 have closed.
 
 So the artifact is **not yet a substitute for zod**. What closes the remainder is the
-conformance corpus, and it closes it only for the 20 schemas and 90 cases that exist — with 6
-of those 90 not yet executed by any Go code, all of them the gap 7 `.catch()` vectors.
+conformance corpus, and it closes it only for the 20 schemas and 90 cases that exist — all 90 of
+which now run in TypeScript, Rust, and Go (#161).
