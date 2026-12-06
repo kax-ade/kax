@@ -8,6 +8,7 @@ import {
   type MachineDialChange,
   type MultiMachineTransportOptions,
 } from "./multi-machine.js";
+import { RelayCredentialRefusedError } from "./credential-refusal.js";
 import type { SessionTransport, TransportInfo } from "./session-transport.js";
 
 class FakeRelayClient implements SessionTransport {
@@ -1463,6 +1464,46 @@ describe("project command ownership", () => {
     expect(transport.connectedMachines()).toEqual(["m-mine"]);
     expect(mine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "User One" });
     expect(transport.machineDialFailure("m-theirs")).toBeDefined();
+    await transport.close();
+  });
+
+  it("stops retrying and skips remaining machines when the relay permanently refuses the credential (#203 §F)", async () => {
+    let now = 1_000;
+    const dialAttempts: string[] = [];
+    const changes: MachineDialChange[] = [];
+    const transport = new MultiMachineTransport({
+      relayUrl: "https://relay.example",
+      identity: { userId: "u-1", ...generateSigningKeyPair() },
+      now: () => now,
+      clientFactory: (machineId) => {
+        dialAttempts.push(machineId);
+        const client = new FakeRelayClient(machineId);
+        client.connect = async () => {
+          throw new RelayCredentialRefusedError("device-revoked", "https://relay.example");
+        };
+        return client;
+      },
+    });
+    transport.onMachineDialChange((c) => changes.push(c));
+
+    await transport.addMachine("m-a");
+    const failureA = transport.machineDialFailure("m-a");
+    expect(failureA?.final).toBe(true);
+    expect(failureA?.retryAfter).toBe(Number.POSITIVE_INFINITY);
+
+    // Even hours later, addMachine must not redial the revoked credential.
+    now += 60 * 60 * 1_000;
+    await transport.addMachine("m-a");
+    expect(dialAttempts).toEqual(["m-a"]);
+
+    // Subsequent machines in the same pool are marked final immediately without hitting the network.
+    await transport.addMachine("m-b");
+    expect(dialAttempts).toEqual(["m-a"]);
+    const failureB = transport.machineDialFailure("m-b");
+    expect(failureB?.final).toBe(true);
+    expect(failureB?.retryAfter).toBe(Number.POSITIVE_INFINITY);
+    expect(changes.map((c) => c.machineId)).toEqual(["m-a", "m-b"]);
+
     await transport.close();
   });
 });

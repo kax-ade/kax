@@ -156,7 +156,8 @@ async fn a_boot_keeps_the_title_of_a_conversation_in_a_registered_folder() {
     // it. The sleep is not a synchronisation device — it is slack for the store's own write queue.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    let store = SqliteConversationStore::new(config_dir.join("cadre.db"));
+    let store =
+        SqliteConversationStore::new(cadred::account_stores::account_db_path(&config_dir, None));
     let rows = MirrorTitleStore::load(&store).await.expect("load");
 
     assert_eq!(

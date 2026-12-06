@@ -14,6 +14,7 @@ import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspaceP
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
+import { SignInDialog } from "./SignInDialog.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
@@ -107,6 +108,7 @@ export function AppShell() {
   const backgroundGate = useMemo(() => scopedSetupController(controller, store, () => translation.current("settings.quickSetup.workspaceChanged"), true), [controller, store]);
   const backgroundController = useSyncExternalStore(backgroundGate.subscribe, backgroundGate.getController);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reauthRelayUrl, setReauthRelayUrl] = useState<string | undefined>(undefined);
   const [setup, setSetup] = useState<QuickSetupIntent>();
   const [setupReady, setSetupReady] = useState(false);
   const [setupDecisionMade, setSetupDecisionMade] = useState(false);
@@ -744,7 +746,7 @@ export function AppShell() {
         if (cancelledStart) return;
         if (retryTimer !== undefined) clearTimeout(retryTimer);
         retryTimer = undefined;
-        reportRegistryFailure(error, server, attempt);
+        reportRegistryFailure(error, server, attempt, () => setReauthRelayUrl(server.relayUrl));
       },
     });
     /*
@@ -798,7 +800,7 @@ export function AppShell() {
           if (cancelledStart) return;
           // A revoked device or a suspended account is said as such, and not retried: the relay
           // answered, and asking it again every minute cannot change its answer (#203 §F).
-          if (reportRegistryFailure(error, server, attempt) === "final") return;
+          if (reportRegistryFailure(error, server, attempt, () => setReauthRelayUrl(server.relayUrl)) === "final") return;
           retryTimer = setTimeout(attempt, retryDelay);
           retryDelay = Math.min(60_000, retryDelay * 2);
         });
@@ -838,7 +840,7 @@ export function AppShell() {
           // A device revoked mid-session is refused here first, and is told the same way - and a
           // retry an earlier failed start armed goes with it, or it would ask again anyway.
           if (cancelledStart) return;
-          if (reportRegistryFailure(error, server, attempt) === "final" && retryTimer !== undefined) {
+          if (reportRegistryFailure(error, server, attempt, () => setReauthRelayUrl(server.relayUrl)) === "final" && retryTimer !== undefined) {
             clearTimeout(retryTimer);
             retryTimer = undefined;
           }
@@ -1051,6 +1053,19 @@ export function AppShell() {
         </div>
       </div>
       <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      {reauthRelayUrl !== undefined ? (
+        <SignInDialog
+          initialRelayUrl={reauthRelayUrl}
+          onClose={() => setReauthRelayUrl(undefined)}
+          onSignedIn={(joined) => {
+            store.getState().addServer(joined);
+            store.getState().ensureContextForServer(joined);
+            setReauthRelayUrl(undefined);
+            clearRegistryProblems();
+            void controller.switchContext({ contextId: joined.serverId });
+          }}
+        />
+      ) : null}
       {setup ? null : <MachineSettingsDialog />}
       {setup ? null : <WorkspaceDialogHost />}
       {setup ? <AppProvider value={{ store, controller }}><QuickSetupHost target={setup.target} ready={setupReady} onExit={exitSetup} /></AppProvider> : null}

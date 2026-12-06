@@ -174,7 +174,7 @@ func TestCreateCheckoutAllowsManyCheckoutsWithNoDaemonProject(t *testing.T) {
 	for _, target := range []struct{ project, path string }{
 		{"p1", "/src/one"},
 		{"p1b", "/src/two"},
-		{"p1b", "/src/one"}, // the same folder, unregistered on both sides: still not a collision
+		{"p1b", "/src/three"}, // distinct unregistered folders with NULL daemonProjectId still coexist
 	} {
 		f.write(t, func(ctx context.Context, s *Session) error {
 			_, err := s.CreateCheckout(ctx, NewCheckout{
@@ -184,7 +184,17 @@ func TestCreateCheckoutAllowsManyCheckoutsWithNoDaemonProject(t *testing.T) {
 		})
 	}
 	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."ProjectCheckout"`); n != 3 {
-		t.Errorf("%d checkout rows, want 3 -- a NULL daemonProjectId must not collide with another", n)
+		t.Errorf("%d checkout rows, want 3 -- a NULL daemonProjectId must not collide on distinct paths", n)
+	}
+	// The same (machineId, path, workspaceId) is refused even with NULL daemonProjectId (#203 §C).
+	dupErr := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.CreateCheckout(ctx, NewCheckout{
+			ProjectID: "p1b", MachineID: "m1", Path: "/src/one",
+		})
+		return err
+	})
+	if !errors.Is(dupErr, ErrCheckoutFolderHeld) {
+		t.Errorf("duplicate (machineId, path, workspaceId) with NULL daemonProjectId = %v, want ErrCheckoutFolderHeld", dupErr)
 	}
 }
 

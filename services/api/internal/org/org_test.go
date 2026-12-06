@@ -166,6 +166,7 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"FindCheckout":                       true,
 		"ListCheckoutsForProject":            true,
 		"ListCheckoutsForUser":               true,
+		"CheckoutPathCollisions":             true,
 		"ListAuthKeys":                       true,
 		"ListMachines":                       true,
 		"ListMachinesInWorkspace":            true,

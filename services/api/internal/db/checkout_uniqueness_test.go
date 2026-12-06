@@ -207,10 +207,11 @@ func TestMigration00006RefusesASecondCheckoutOfOneDaemonProject(t *testing.T) {
 			"folder is back to belonging to two projects inside one workspace")
 	}
 
-	// The same insert with no daemon project is legal, twice over.
+	// The same insert with no daemon project is legal for distinct paths, twice over.
+	// (Duplicate (machineId, path, workspaceId) is now refused by migration 00027.)
 	if _, err := conn.ExecContext(ctx,
 		`INSERT INTO public."ProjectCheckout" ("id", "projectId", "machineId", "path", "workspaceId")
-		 SELECT 'c_null_b', 'p2', 'm1', '/src/unregistered', p."workspaceId"
+		 SELECT 'c_null_b', 'p2', 'm1', '/src/unregistered-2', p."workspaceId"
 		   FROM public."WorkspaceProject" p WHERE p."id" = 'p2'`); err != nil {
 		t.Errorf("a second checkout with no daemonProjectId was refused: %v\nThe index must be "+
 			"partial: a checkout the machine has not registered yet is an ordinary state.", err)

@@ -164,6 +164,17 @@ struct BindingProjectRoles {
 /// from head-of-line blocking `session.list`, `project.list`, or `session.rounds` over relay.
 const RELAY_PROJECT_READ_CONCURRENCY: usize = 16;
 
+/// Identity of the relay binding served by a [`RelayProjectHost`], for §C path-ownership checks
+/// and per-account `project.list` scoping (#203).
+#[derive(Clone)]
+pub struct BindingProjectScope {
+    pub binding_id: String,
+    pub account_id: String,
+    pub relay_url: String,
+    pub workspace_id: Option<String>,
+    pub bindings: crate::attribution::BindingAccounts,
+}
+
 /// Answers the nine project/worktree commands for one relay binding, and passes the rest down.
 pub struct RelayProjectHost {
     inner: Arc<dyn ForwarderHost>,
@@ -189,9 +200,12 @@ pub struct RelayProjectHost {
     /// A drop clears the slot only while it still owns it. (Raised by an independent review.)
     handler: Arc<Mutex<Option<(u64, EventHandler)>>>,
     generation: std::sync::atomic::AtomicU64,
-    /// Where a folder added over this binding is recorded as this binding's (#203 SD). `None`
+    /// Where a folder added over this binding is recorded as this binding's (#203 §C/§D). `None`
     /// records nothing, which leaves every folder to `crate::attribution`'s rule 2.
     owners: Option<Arc<crate::attribution::ProjectOwners>>,
+    /// The binding's account/relay/workspace metadata for §C conflict checks and `project.list`
+    /// scoping.
+    binding_scope: Option<BindingProjectScope>,
     /// Caps spawned read-only `worktree.list` / `project.inspect` tasks.
     read_permits: Arc<tokio::sync::Semaphore>,
 }
@@ -253,6 +267,7 @@ impl RelayProjectHost {
             handler,
             generation: std::sync::atomic::AtomicU64::new(0),
             owners: None,
+            binding_scope: None,
             read_permits: Arc::new(tokio::sync::Semaphore::new(RELAY_PROJECT_READ_CONCURRENCY)),
         }
     }
@@ -276,6 +291,14 @@ impl RelayProjectHost {
     #[must_use]
     pub fn with_owners(mut self, owners: Arc<crate::attribution::ProjectOwners>) -> Self {
         self.owners = Some(owners);
+        self
+    }
+
+    /// Attach this binding's account/relay/workspace identity for §C cross-account refusal and
+    /// `project.list` scoping (#203).
+    #[must_use]
+    pub fn with_binding_scope(mut self, scope: BindingProjectScope) -> Self {
+        self.binding_scope = Some(scope);
         self
     }
 
@@ -536,6 +559,86 @@ impl ForwarderHost for RelayProjectHost {
                 });
                 return;
             }
+            if matches!(project_command, ProjectCommand::ProjectList) {
+                if let (Some(owners), Some(binding_id)) =
+                    (&self.owners, caller.ctx().binding_id.as_deref())
+                {
+                    let enrolled = self
+                        .binding_scope
+                        .as_ref()
+                        .map(|s| (s.bindings)())
+                        .unwrap_or_default();
+                    let caller_account = self
+                        .binding_scope
+                        .as_ref()
+                        .map(|s| s.account_id.as_str())
+                        .filter(|s| !s.is_empty());
+                    let scoped: Vec<_> = self
+                        .projects
+                        .list_projects()
+                        .into_iter()
+                        .filter(|p| {
+                            owners.visible_to_binding(
+                                &p.path,
+                                binding_id,
+                                caller_account,
+                                &enrolled,
+                            )
+                        })
+                        .collect();
+                    caller.reply(DaemonEvent::ProjectListResult(ProjectListResult {
+                        r#type: ProjectListResult::TYPE.to_string(),
+                        projects: scoped,
+                    }));
+                    return;
+                }
+            }
+            // Hold the machine-global claim lock across `check_claim -> handle -> record_claim`
+            // on `project.add` so two accounts racing to claim the same directory cannot both pass
+            // `check_claim` (#203 §C).
+            let _claim_guard = match (&project_command, &self.owners) {
+                (ProjectCommand::ProjectAdd { .. }, Some(owners)) => {
+                    Some(owners.lock_claims().await)
+                }
+                _ => None,
+            };
+            if let ProjectCommand::ProjectAdd { ref path, .. } = project_command {
+                if let (Some(owners), Some(binding_id)) =
+                    (&self.owners, caller.ctx().binding_id.as_deref())
+                {
+                    let enrolled = self
+                        .binding_scope
+                        .as_ref()
+                        .map(|s| (s.bindings)())
+                        .unwrap_or_default();
+                    let caller_account = self
+                        .binding_scope
+                        .as_ref()
+                        .map(|s| s.account_id.as_str())
+                        .filter(|s| !s.is_empty());
+                    // Check both the requested path and (when inside a git worktree) its main
+                    // checkout root so a second account cannot bypass §C via a linked worktree
+                    // or symlink.
+                    let mut candidates = vec![path.clone()];
+                    if let Some(main_root) =
+                        cadre_vcs::repo_root::main_checkout_root(std::path::Path::new(path))
+                    {
+                        candidates.push(main_root.display().to_string());
+                    }
+                    for candidate in &candidates {
+                        if let Err(conflict) =
+                            owners.check_claim(candidate, binding_id, caller_account, &enrolled)
+                        {
+                            caller.reply(vcs_error(
+                                &conflict.to_string(),
+                                command_request_id(&command),
+                                &self.now,
+                            ));
+                            return;
+                        }
+                    }
+                }
+            }
             let changes = OwnerChanges::before(&self.projects, &project_command);
             self.projects
                 .handle(project_command, &self.reply_for(caller))
@@ -545,7 +648,20 @@ impl ForwarderHost for RelayProjectHost {
             {
                 let (added, removed) = changes.after(&self.projects);
                 for path in &added {
-                    owners.record(path, binding_id);
+                    if let Some(scope) = &self.binding_scope {
+                        owners.record_claim(crate::attribution::PathOwnership {
+                            path: path.clone(),
+                            canonical_path: Some(crate::attribution::canonical_path(path)),
+                            binding_id: binding_id.to_owned(),
+                            account_id: (!scope.account_id.is_empty())
+                                .then(|| scope.account_id.clone()),
+                            relay_url: (!scope.relay_url.is_empty())
+                                .then(|| scope.relay_url.clone()),
+                            workspace_id: scope.workspace_id.clone(),
+                        });
+                    } else {
+                        owners.record(path, binding_id);
+                    }
                 }
                 for path in &removed {
                     owners.forget(path);
@@ -1705,5 +1821,148 @@ mod tests {
             "spawned worktree.list must still deliver its reply"
         );
         let _ = std::fs::remove_dir_all(state);
+    }
+
+    #[tokio::test]
+    async fn cross_account_project_add_is_refused_and_project_list_is_scoped_per_account() {
+        let state = tempdir("scope-state");
+        let alice_dir = tempdir("scope-alice-repo");
+        let bob_dir = tempdir("scope-bob-repo");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
+        let bindings: crate::attribution::BindingAccounts = Arc::new(|| {
+            vec![
+                ("b-alice".to_string(), "acc-alice".to_string()),
+                ("b-bob".to_string(), "acc-bob".to_string()),
+            ]
+        });
+
+        let alice_host = RelayProjectHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(
+                manager.clone(),
+                "b-alice",
+            )),
+            Arc::clone(&projects),
+            cadre_daemon_support::projects::iso_clock(),
+        )
+        .with_owners(Arc::clone(&owners))
+        .with_binding_scope(BindingProjectScope {
+            binding_id: "b-alice".to_string(),
+            account_id: "acc-alice".to_string(),
+            relay_url: "https://relay-a.example".to_string(),
+            workspace_id: Some("ws-a".to_string()),
+            bindings: Arc::clone(&bindings),
+        });
+        alice_host.set_machine_owner("u-alice");
+
+        let bob_host = RelayProjectHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b-bob")),
+            Arc::clone(&projects),
+            cadre_daemon_support::projects::iso_clock(),
+        )
+        .with_owners(Arc::clone(&owners))
+        .with_binding_scope(BindingProjectScope {
+            binding_id: "b-bob".to_string(),
+            account_id: "acc-bob".to_string(),
+            relay_url: "https://relay-b.example".to_string(),
+            workspace_id: Some("ws-b".to_string()),
+            bindings: Arc::clone(&bindings),
+        });
+        bob_host.set_machine_owner("u-bob");
+
+        let caller_for = |wire: &Arc<Wire>, user: &str, binding_id: &str| {
+            let mut ctx = (*wire.caller(user).ctx()).clone();
+            ctx.binding_id = Some(binding_id.to_owned());
+            Caller::new(ctx, Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {}))
+        };
+
+        // Alice adds alice_dir; Bob adds bob_dir.
+        let alice_wire = Arc::new(Wire::default());
+        alice_host
+            .handle(
+                add(&alice_dir, "req-a1"),
+                &caller_for(&alice_wire, "u-alice", "b-alice"),
+            )
+            .await;
+        assert!(alice_wire.errors().is_empty(), "{:?}", alice_wire.errors());
+
+        let bob_wire = Arc::new(Wire::default());
+        bob_host
+            .handle(
+                add(&bob_dir, "req-b1"),
+                &caller_for(&bob_wire, "u-bob", "b-bob"),
+            )
+            .await;
+        assert!(bob_wire.errors().is_empty(), "{:?}", bob_wire.errors());
+
+        // Bob tries to claim Alice's directory -> refused naming acc-alice.
+        let bob_conflict_wire = Arc::new(Wire::default());
+        bob_host
+            .handle(
+                add(&alice_dir, "req-b2"),
+                &caller_for(&bob_conflict_wire, "u-bob", "b-bob"),
+            )
+            .await;
+        let errs = bob_conflict_wire.errors();
+        assert_eq!(errs.len(), 1, "expected cross-account refusal error");
+        assert!(
+            errs[0].contains("acc-alice") && errs[0].contains("https://relay-a.example"),
+            "refusal must name owning account and relay: {}",
+            errs[0]
+        );
+
+        // Alice re-adding her own directory succeeds (returns existing project, zero errors).
+        let alice_readd_wire = Arc::new(Wire::default());
+        alice_host
+            .handle(
+                add(&alice_dir, "req-a2"),
+                &caller_for(&alice_readd_wire, "u-alice", "b-alice"),
+            )
+            .await;
+        assert!(
+            alice_readd_wire.errors().is_empty(),
+            "same-account re-add must succeed: {:?}",
+            alice_readd_wire.errors()
+        );
+
+        // project.list on Alice's binding sees ONLY alice_dir; Bob's sees ONLY bob_dir.
+        let alice_list_wire = Arc::new(Wire::default());
+        alice_host
+            .handle(
+                ClientCommand::ProjectListCmd(ProjectListCmd {
+                    r#type: ProjectListCmd::TYPE.to_string(),
+                }),
+                &caller_for(&alice_list_wire, "u-alice", "b-alice"),
+            )
+            .await;
+        let alice_lists = alice_list_wire.project_lists();
+        assert_eq!(alice_lists.len(), 1);
+        assert_eq!(alice_lists[0].projects.len(), 1);
+        assert_eq!(
+            crate::attribution::canonical_path(&alice_lists[0].projects[0].path),
+            crate::attribution::canonical_path(&alice_dir.display().to_string())
+        );
+
+        let bob_list_wire = Arc::new(Wire::default());
+        bob_host
+            .handle(
+                ClientCommand::ProjectListCmd(ProjectListCmd {
+                    r#type: ProjectListCmd::TYPE.to_string(),
+                }),
+                &caller_for(&bob_list_wire, "u-bob", "b-bob"),
+            )
+            .await;
+        let bob_lists = bob_list_wire.project_lists();
+        assert_eq!(bob_lists.len(), 1);
+        assert_eq!(bob_lists[0].projects.len(), 1);
+        assert_eq!(
+            crate::attribution::canonical_path(&bob_lists[0].projects[0].path),
+            crate::attribution::canonical_path(&bob_dir.display().to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(state);
+        let _ = std::fs::remove_dir_all(alice_dir);
+        let _ = std::fs::remove_dir_all(bob_dir);
     }
 }

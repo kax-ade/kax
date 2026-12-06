@@ -3245,7 +3245,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * scheduling the next one.
    */
   function scheduleFanoutRetry(at: number): void {
-    if (disposed) return;
+    if (disposed || !Number.isFinite(at)) return;
     if (fanoutRetryTimer !== undefined && fanoutRetryAt !== undefined && fanoutRetryAt <= at) return;
     cancelFanoutRetry();
     fanoutRetryAt = at;
@@ -3269,7 +3269,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const now = Date.now();
     let earliest: number | undefined;
     for (const failure of fanoutTransport?.machineDialFailures() ?? []) {
-      if (failure.retryAfter <= now) continue;
+      if (failure.final || !Number.isFinite(failure.retryAfter) || failure.retryAfter <= now) continue;
       if (earliest === undefined || failure.retryAfter < earliest) earliest = failure.retryAfter;
     }
     if (earliest !== undefined) scheduleFanoutRetry(earliest);
@@ -6935,7 +6935,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             This site is already a store writer for the same event, so it costs no new publish.
           */
           store.getState().settleSessionList(machineId);
-          scheduleFanoutRetry(failure.retryAfter);
+          if (!failure.final && Number.isFinite(failure.retryAfter)) {
+            scheduleFanoutRetry(failure.retryAfter);
+          }
         }
       });
       /*

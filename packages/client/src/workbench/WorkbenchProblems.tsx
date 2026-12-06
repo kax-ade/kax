@@ -80,6 +80,16 @@ function ProblemCard({ problem }: { problem: WorkbenchProblem }) {
             Reload
           </Button>
         ) : null}
+        {problem.action ? (
+          <Button
+            type="button"
+            data-workbench-problem-action
+            variant="default" className="h-control px-3"
+            onClick={() => problem.action?.onAction()}
+          >
+            {problem.action.label}
+          </Button>
+        ) : null}
         {problem.retry ? (
           <Button
             type="button"

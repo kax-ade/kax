@@ -40,6 +40,8 @@ export interface WorkbenchProblem {
   readonly detail: string;
   /** Present when there is something to press. Absent for a failure nothing can retry. */
   readonly retry?: () => void;
+  /** Optional labelled action button (e.g. "Sign in again" on a revoked-device notice, #203 §F). */
+  readonly action?: { readonly label: string; readonly onAction: () => void };
   /**
    * Offer a full reload beside the retry.
    *
@@ -83,7 +85,12 @@ export function subscribeToWorkbenchProblems(listener: () => void): () => void {
 export function reportWorkbenchProblem(
   what: string,
   error: unknown,
-  options: { retry?: () => void; sticky?: boolean; offerReload?: boolean } = {},
+  options: {
+    retry?: () => void;
+    action?: { readonly label: string; readonly onAction: () => void };
+    sticky?: boolean;
+    offerReload?: boolean;
+  } = {},
 ): string {
   console.error(`[cadre] ${what}`, error);
   const problem: WorkbenchProblem = {
@@ -91,6 +98,7 @@ export function reportWorkbenchProblem(
     what,
     detail: describeError(error),
     retry: options.retry,
+    action: options.action,
     offerReload: options.offerReload ?? false,
     sticky: options.sticky ?? false,
   };
