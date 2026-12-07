@@ -228,6 +228,7 @@ fn session_writes() -> Vec<(&'static str, ClientCommand)> {
         json!({ "type": "question.answer", "sessionId": "s-1", "requestId": "r-1", "userId": "x", "outcome": "skipped", "answers": [] }),
         json!({ "type": "session.rename", "sessionId": "s-1", "name": "mine now" }),
         json!({ "type": "session.setDone", "sessionId": "s-1", "done": true }),
+        json!({ "type": "session.keepCopy", "sessionId": "s-1" }),
         json!({ "type": "session.loop.set", "sessionId": "s-1", "prompt": "go", "schedule": { "mode": "interval", "everySeconds": 600 } }),
         json!({ "type": "session.loop.setStatus", "sessionId": "s-1", "status": "paused" }),
         json!({ "type": "session.takeover", "sessionId": "s-1", "userId": "x", "clientMsgId": "m-2", "force": true }),

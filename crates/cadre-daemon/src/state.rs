@@ -1513,6 +1513,14 @@ impl State {
         self.tracked_sessions.get(session_id) == Some(&true)
     }
 
+    /// Read Claude's `cleanupPeriodDays` fresh from `<vendor_home>/.claude/settings.json` so
+    /// changes to the user's retention setting are never stale (#998 §3 / #373).
+    fn claude_cleanup_period_days(&self) -> Option<f64> {
+        cadre_daemon_support::conversation::vault::read_claude_cleanup_period_days(
+            &self.deps.vendor_home,
+        )
+    }
+
     /// A summary as it goes on the wire: the stored row plus the two axes derived *now*.
     ///
     /// State is derived and never stored, so it exists only at the boundary. Every
@@ -1528,11 +1536,62 @@ impl State {
         let tracked = self.is_tracked(session_id);
         self.last_broadcast_state
             .insert(session_id.to_string(), state_key(state, occupant.as_ref()));
+        let cleanup_period_days = if state == SessionState::Dead
+            && self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| s.vendor == Vendor::Claude)
+        {
+            self.claude_cleanup_period_days()
+        } else {
+            None
+        };
+        let now_ms = crate::session::parse_ms(&self.now());
+        let native_id = self.native_id_of(session_id);
+        let user_named = Some(
+            self.session_meta
+                .get(session_id)
+                .and_then(|record| record.name.as_ref())
+                .is_some(),
+        );
         let summary = self.summaries.get(session_id)?;
         let mut row = summary.clone();
         row.state = state;
         row.tracked = Some(tracked);
         row.occupant = occupant;
+        row.user_named = user_named;
+        // Durability layer 1 (#998 §3 / #373): warn only when (1) threatened within 7 days,
+        // (2) the local transcript vault does not already hold a copy, and (3) the session is dead
+        // (neither alive nor occupied).
+        row.cleanup_threat = if summary.vendor == Vendor::Claude && state == SessionState::Dead {
+            let vault = self.deps.vault_for_cwd(&summary.cwd);
+            match (vault, now_ms) {
+                (Some(vault), Some(now_ms)) if !vault.has_copy(summary.vendor, &native_id) => {
+                    let modified_str = summary
+                        .modified_at
+                        .as_deref()
+                        .unwrap_or(&summary.started_at);
+                    crate::session::parse_ms(modified_str).and_then(|modified_at_ms| {
+                        let threat = cadre_daemon_support::conversation::vault::cleanup_threat(
+                            cadre_daemon_support::conversation::vault::CleanupInput {
+                                cleanup_period_days,
+                                modified_at_ms,
+                                now_ms,
+                                warn_within_days: None,
+                            },
+                        );
+                        threat.threatened.then_some(
+                            cadre_protocol::generated::SessionCleanupThreat {
+                                days_left: threat.days_left,
+                            },
+                        )
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         // **`mode` is stripped unless the conversation is `alive`**, which makes the rule structural
         // rather than documentary: a mode describes a binding, and a `dead` or `occupied`
         // conversation has none. Leaving the last one on the row would let a client read a stale
@@ -4528,6 +4587,8 @@ pub(crate) fn discovered_summary_with_repo_root(
         // the row through [`State::apply_session_meta`] before inserting it. `None` rather than
         // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
+        user_named: None,
+        cleanup_threat: None,
         parent_session_id: None,
         parent_tool_call_id: None,
         subagent_path: None,
@@ -4595,6 +4656,8 @@ pub(crate) fn spawned_summary(
         occupant: None,
         // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
+        user_named: None,
+        cleanup_threat: None,
         parent_session_id: None,
         parent_tool_call_id: None,
         subagent_path: None,

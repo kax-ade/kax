@@ -67,6 +67,7 @@ function noop(): Controller {
     resumeSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
+    keepTranscriptCopy: vi.fn(() => true),
     setLoopStatus: vi.fn(() => true),
     setGoal: vi.fn(() => true),
     setGoalStatus: vi.fn(() => true),

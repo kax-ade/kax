@@ -143,6 +143,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::QuestionAnswer(_)
         | ClientCommand::SessionRename(_)
         | ClientCommand::SessionSetDone(_)
+        | ClientCommand::SessionKeepCopy(_)
         | ClientCommand::SessionLoopSet(_)
         | ClientCommand::SessionLoopSetStatus(_)
         | ClientCommand::SessionTakeover(_)
@@ -188,6 +189,7 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
         ClientCommand::QuestionAnswer(c) => &c.session_id,
         ClientCommand::SessionRename(c) => &c.session_id,
         ClientCommand::SessionSetDone(c) => &c.session_id,
+        ClientCommand::SessionKeepCopy(c) => &c.session_id,
         ClientCommand::SessionLoopSet(c) => &c.session_id,
         ClientCommand::SessionLoopSetStatus(c) => &c.session_id,
         ClientCommand::SessionTakeover(c) => &c.session_id,
@@ -478,6 +480,16 @@ pub trait SpawnTargetResolver: Send + Sync {
 }
 
 impl Deps {
+    pub(crate) fn vault_for_cwd(
+        &self,
+        cwd: &str,
+    ) -> Option<Arc<cadre_daemon_support::conversation::TranscriptVault>> {
+        if let Some(resolver) = &self.vault_resolver {
+            return Some(resolver(cwd));
+        }
+        self.vault.clone()
+    }
+
     /// Defaults matching `SessionManagerDeps`.
     #[must_use]
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
@@ -1321,6 +1333,7 @@ impl SessionManager {
             // for why persisting it is what makes the gate mandatory rather than tidy.
             ClientCommand::SessionRename(cmd) => self.rename(&cmd, ctx).await,
             ClientCommand::SessionSetDone(cmd) => self.set_done(&cmd, ctx).await,
+            ClientCommand::SessionKeepCopy(cmd) => self.keep_copy(&cmd, ctx).await,
             // Standing automation. Synchronous, unlike their neighbours: both are a gate plus a
             // state mutation, and the one thing they *cause* — a turn — happens later on a timer.
             ClientCommand::SessionLoopSet(cmd) => self.loop_set(&cmd, ctx),

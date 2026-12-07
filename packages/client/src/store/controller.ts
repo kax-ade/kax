@@ -582,6 +582,11 @@ export interface Controller {
    */
   setSessionDone(sessionId: string, done: boolean): boolean;
   /**
+   * Copy a dead session's vendor transcript into the local transcript vault (durability layers 2–3)
+   * so the vendor's cleanup sweep cannot delete it (#998 §3 / #373).
+   */
+  keepTranscriptCopy(sessionId: string): boolean;
+  /**
    * Pause, resume or clear the session's loop.
    *
    * **States the target status** rather than naming an action, for the reason `setSessionDone` does:
@@ -7711,6 +7716,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           failure: () => ({
             sessionId,
             what: translate(done ? "spawn.sendFailure.markDone" : "spawn.sendFailure.notDone"),
+          }),
+        },
+      );
+    },
+    keepTranscriptCopy(sessionId) {
+      return send(
+        { type: "session.keepCopy", sessionId, requestId: nextRequestId() },
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate("spawn.sendFailure.keepCopy"),
           }),
         },
       );

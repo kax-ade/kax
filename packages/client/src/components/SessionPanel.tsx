@@ -29,6 +29,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { CleanupThreatHint } from "./transcript/CleanupThreatHint.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { ContextControls } from "./transcript/ContextControls.js";
 import { useOpenNewChat } from "./newChat.js";
@@ -2287,6 +2288,12 @@ export function SessionPanel({
           */}
           {/* #1383: once the conversation fills much of the context window, suggest a new one —
               in the same folder on the same machine, which is what "start over" means here. */}
+          <CleanupThreatHint
+            session={session}
+            events={events}
+            writable={!isObserver}
+            onKeepCopy={() => controller.keepTranscriptCopy(sessionId)}
+          />
           <LongConversationHint
             sessionId={sessionId}
             events={events}

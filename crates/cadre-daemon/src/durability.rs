@@ -170,14 +170,11 @@ impl SessionManager {
     /// conversation something else took over — are the ones this crate is growing towards. What
     /// actually stops a mirror being copied today is that `adopt` starts no loop at all *and* that
     /// [`Self::capture_pass`] needs a conversation row a mirror does not have.
-    fn vault_for_cwd(
+    pub(crate) fn vault_for_cwd(
         &self,
         cwd: &str,
     ) -> Option<Arc<cadre_daemon_support::conversation::TranscriptVault>> {
-        if let Some(resolver) = &self.inner.deps.vault_resolver {
-            return Some(resolver(cwd));
-        }
-        self.inner.deps.vault.clone()
+        self.inner.deps.vault_for_cwd(cwd)
     }
 
     pub(crate) fn start_capture(&self, session_id: &str) {

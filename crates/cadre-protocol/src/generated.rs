@@ -1507,6 +1507,8 @@ pub enum ClientCommand {
     SessionRename(SessionRename),
     /// `type`: `session.setDone`
     SessionSetDone(SessionSetDone),
+    /// `type`: `session.keepCopy`
+    SessionKeepCopy(SessionKeepCopy),
     /// `type`: `session.goal.set`
     SessionGoalSet(SessionGoalSet),
     /// `type`: `session.goal.setStatus`
@@ -1842,6 +1844,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.setDone") => serde_json::from_value(value)
                 .map(Self::SessionSetDone)
+                .map_err(D::Error::custom),
+            Some("session.keepCopy") => serde_json::from_value(value)
+                .map(Self::SessionKeepCopy)
                 .map_err(D::Error::custom),
             Some("session.goal.set") => serde_json::from_value(value)
                 .map(Self::SessionGoalSet)
@@ -12161,6 +12166,15 @@ pub struct SessionBranchOrigin {
     pub vendor: Vendor,
 }
 
+/// `#/$defs/SessionCleanupThreat`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionCleanupThreat {
+    #[serde(rename = "daysLeft")]
+    pub days_left: f64,
+}
+
 /// `#/$defs/SessionCommands`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -12516,6 +12530,23 @@ pub struct SessionJoin {
 impl SessionJoin {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.join";
+}
+
+/// `#/$defs/SessionKeepCopy`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionKeepCopy {
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionKeepCopy {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.keepCopy";
 }
 
 /// `#/$defs/SessionLeave`
@@ -13524,6 +13555,8 @@ pub struct SessionSummary {
     pub automated: Option<bool>,
     #[serde(rename = "branchedFrom", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub branched_from: Option<SessionBranchOrigin>,
+    #[serde(rename = "cleanupThreat", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cleanup_threat: Option<SessionCleanupThreat>,
     #[serde(rename = "conversationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub conversation_id: Option<ConversationId>,
     pub cwd: String,
@@ -13582,6 +13615,8 @@ pub struct SessionSummary {
     pub title_pending: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub tracked: Option<bool>,
+    #[serde(rename = "userNamed", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub user_named: Option<bool>,
     pub vendor: Vendor,
     #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub worktree_id: Option<WorktreeId>,

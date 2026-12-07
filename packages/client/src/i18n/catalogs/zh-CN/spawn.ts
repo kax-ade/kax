@@ -139,6 +139,7 @@ export const spawn = {
     rename: "您的重命名未发送",
     markDone: "您的“标记为完成”未发送",
     notDone: "您的“取消完成”未发送",
+    keepCopy: "您的“保留副本”请求未发送",
     loopStatus: "您对循环的更改未发送",
     goal: "您的目标未发送",
     goalStatus: "您对目标的更改未发送",

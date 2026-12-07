@@ -28,6 +28,19 @@ pub fn read_cleanup_period_days(settings: &serde_json::Value) -> Option<f64> {
     (raw.is_finite() && raw > 0.0).then_some(raw)
 }
 
+/// Read Claude Code's `cleanupPeriodDays` directly from `<vendor_home>/.claude/settings.json`.
+///
+/// Returns `None` when the file is absent, unreadable, invalid JSON, or omits a positive finite
+/// `cleanupPeriodDays` (in which case [`cleanup_threat`] falls back to
+/// [`DEFAULT_CLEANUP_PERIOD_DAYS`]).
+#[must_use]
+pub fn read_claude_cleanup_period_days(vendor_home: &Path) -> Option<f64> {
+    let path = vendor_home.join(".claude").join("settings.json");
+    let bytes = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    read_cleanup_period_days(&value)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CleanupThreat {
     /// Days until the vendor's own sweep is entitled to delete this transcript. Never negative.
@@ -139,6 +152,14 @@ impl TranscriptVault {
         self.root
             .join(vendor)
             .join(format!("{native_session_id}.jsonl"))
+    }
+
+    /// Whether the vault already holds a non-empty mirrored copy of this vendor transcript
+    /// (#998 §3 / #373).
+    #[must_use]
+    pub fn has_copy(&self, vendor: Vendor, native_session_id: &str) -> bool {
+        std::fs::metadata(self.copy_path(vendor, native_session_id))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
     }
 
     /// Append everything the vendor has written since the last pass.

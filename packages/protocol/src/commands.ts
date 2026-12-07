@@ -729,6 +729,17 @@ export const SessionSetDone = z.object({
 export type SessionSetDoneMsg = z.infer<typeof SessionSetDone>;
 
 /**
+ * Copy a dead session's vendor transcript into the local transcript vault (durability layers 2–3)
+ * so the vendor's retention sweep cannot delete it (#998 §3 / #373).
+ */
+export const SessionKeepCopy = z.object({
+  type: z.literal("session.keepCopy"),
+  sessionId: SessionId,
+  requestId: RequestId.optional(),
+});
+export type SessionKeepCopyMsg = z.infer<typeof SessionKeepCopy>;
+
+/**
  * Set the session's standing objective — `/goal <condition>`.
  *
  * **Replaces any goal already set**, which is what both vendor CLIs do and the only sane answer to
@@ -1469,6 +1480,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionDetach,
   SessionRename,
   SessionSetDone,
+  SessionKeepCopy,
   // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
   // `goal`/`loop` event back learns this machine's daemon has no automation engine.
   SessionGoalSet,
