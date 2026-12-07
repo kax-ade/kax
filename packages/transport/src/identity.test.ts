@@ -179,16 +179,9 @@ describe("TransportClient sends the loopback token only to a daemon that proved 
     expect(tokenSent(listener.sent)).toBe(false);
   });
 
-  describe("an older daemon, which cannot answer the challenge (compatibility window)", () => {
-    it("is trusted when its pre-auth daemon.info reports the boot nonce daemon.lock records", async () => {
-      const listener = fakeListener(olderDaemon(BOOT_NONCE));
-      const { connected } = dial(listener, { bootNonce: BOOT_NONCE });
-      await connected;
-      expect(listener.sent.at(-1)).toMatchObject({ type: "client.hello", token: TOKEN });
-    });
-
-    it("is refused when the nonce differs, is redacted, or the client holds none", async () => {
-      for (const [reported, held] of [["another-nonce", BOOT_NONCE], [DAEMON_INFO_REDACTED, DAEMON_INFO_REDACTED], [BOOT_NONCE, undefined]] as const) {
+  describe("an older daemon that ignores the challenge (legacy window removed at 0.3.0)", () => {
+    it("is refused even when its pre-auth daemon.info reports the boot nonce daemon.lock records", async () => {
+      for (const [reported, held] of [[BOOT_NONCE, BOOT_NONCE], ["another-nonce", BOOT_NONCE], [DAEMON_INFO_REDACTED, DAEMON_INFO_REDACTED], [BOOT_NONCE, undefined]] as const) {
         const listener = fakeListener(olderDaemon(reported));
         const { connected } = dial(listener, held === undefined ? {} : { bootNonce: held });
         await expect(connected, `${reported} / ${held}`).rejects.toThrow(/could not prove/);

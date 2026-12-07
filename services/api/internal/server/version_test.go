@@ -11,19 +11,22 @@ import (
 // decision rather than a build detail. 0.2.16 is the first build whose local daemon requires its
 // loopback token and checks Origin (#746); 0.2.17 is the first whose daemon enforces the machine
 // share role on relay commands (#867); 0.2.18 is the first that sends device-key proof (#871,
-// #903). A floor below it lets a relay that requires the proof hand older builds a failed sign-in
-// instead of an "update" message, and admits builds a sharee can drive past their role. Lowering
-// it again needs a reason that outweighs that, so this pins it rather than letting a revert slip
-// through as a one-character diff.
+// #903); 0.3.0 is the first that signs domain-separated key-binding proofs and challenges the
+// local daemon before presenting its loopback token (#995 §1, §2). Lowering it again needs a
+// reason that outweighs that, so this pins it rather than letting a revert slip through as a
+// one-character diff.
 func TestMinClientVersionAdmitsNoBuildWithoutKeyProof(t *testing.T) {
-	const floor = "0.2.18"
+	const floor = "0.3.0"
 	// The client lets every build in when the floor is not three bare numbers (compareVersions in
 	// packages/client/src/relay/version.ts fails open), so a mistyped floor is a disabled gate.
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(MinClientVersion) {
 		t.Fatalf("MinClientVersion = %q is not MAJOR.MINOR.PATCH; the client would ignore it", MinClientVersion)
 	}
 	if compareVersions(MinClientVersion, floor) < 0 {
-		t.Fatalf("MinClientVersion = %s, below %s, the first build that sends device-key proof", MinClientVersion, floor)
+		t.Fatalf("MinClientVersion = %s, below %s, the first build that sends domain-separated key-binding proofs (#995)", MinClientVersion, floor)
+	}
+	if !LegacyKeyProofRefused() {
+		t.Fatalf("LegacyKeyProofRefused() = false at MinClientVersion = %s; want true at or above %s", MinClientVersion, KeyBindingProofSince)
 	}
 }
 

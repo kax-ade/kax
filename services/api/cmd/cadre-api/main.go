@@ -368,9 +368,6 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	orgEvents := orgsink.New(orgCarrier)
 	defer func() { _ = orgCarrier.Close() }()
 
-	// One challenge store for every route that redeems a `POST /auth/challenge` challenge: sign-in,
-	// the device-binding routes, and machine enrolment (#995 §2).
-	challenges := challenge.New(challenge.Config{})
 	var clerkClient *clerk.Client
 	if cfg.Clerk != nil {
 		clerkClient, err = clerk.New(*cfg.Clerk)
@@ -384,121 +381,27 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		reclaims.Cancel()
 		<-done
 	}()
-	apiHandler, err := server.New(server.Config{
-		Signer: signer,
-		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
-		// the reporter, so this route cannot be turned into a database amplifier by an
-		// anonymous caller.
-		Health: server.HealthProbes{
-			Postgres: database.Ping,
-			// Always wired, so the key is always present on a real deployment. It is the only
-			// place a missing carrier shows: every org route still answers 200 and every token
-			// still verifies while the decisions those routes make reach nobody.
-			//
-			// Both halves, because neither alone is enough: the publisher's own state cannot
-			// see an outage on a deployment that has published nothing, and a PING cannot see a
-			// reachable Redis whose publishes are failing.
-			OrgBus:          orgEvents.Health,
-			OrgBusReachable: orgPing,
-		},
-		// The recovery routes (§10.1). Both *repositories* take the reader, so Postgres
-		// refuses a write on their sessions even if the code grew one -- see
-		// internal/db.DB.Reader and internal/recovery's package doc. Writes is the separate
-		// generation-gated path over the writer pool, and is nil until an operator
-		// configures the generation this process claims.
-		Recovery: &server.RecoveryRoutes{
-			Verifier: verifier,
-			Recovery: recovery.NewRepository(database.Reader),
-			Identity: identity.NewRepository(database.Reader),
-			Writes:   recoveryWrites,
-		},
-		// The account surface (§10.1). Same shape as Recovery: the reads go through the
-		// read-only pool, and Writes is the separate generation-gated path over the writer
-		// pool -- nil until an operator configures the generation this process claims, which
-		// makes the six mutating routes answer 501.
-		//
-		// The challenge store is built here and held for the process's lifetime because it
-		// *is* process state: see internal/challenge for why that is the right place for it
-		// and what it costs when this service runs more than one replica.
-		Accounts: &server.AccountRoutes{
-			Clerk:      clerkClient,
-			ClerkOnly:  cfg.AuthMode == config.AuthClerk,
-			Verifier:   verifier,
-			Identity:   identity.NewRepository(database.Reader),
-			Issuer:     issuer,
-			Epoch:      epochFloor,
-			Lifecycle:  lifecycleStore,
-			Challenges: challenges,
-			Writes:     accountWrites,
-			// `DELETE /auth/account` (#747): the deletion spans workspaces and machines, so it
-			// runs on the org writer, in one transaction.
-			Erase: orgWrites,
-			// `GET /auth/account/export` (#992 §5): one read-only snapshot over the reader pool.
-			Export:                   accountexport.New(database.Reader, cfg.DatabaseSchema),
-			Events:                   orgEvents,
-			RefreshTokenTTL:          cfg.RefreshTokenTTL,
-			RequireEmailVerification: cfg.RequireEmailVerification,
-			Reclaims:                 reclaims,
-			RequireKeyProof:          cfg.RequireKeyProof,
-			// #995 §2: the bare-nonce binding proof is accepted until the floor passes the
-			// first build that sends the transcript; raising MinClientVersion ends the window.
-			RefuseLegacyKeyProof: server.LegacyKeyProofRefused(),
-			Email:                mailer,
-			WebBaseURL:           cfg.WebBaseURL,
-			// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
-			// that there is no raw key here to pass by mistake. See altcha.DeriveKey.
-			AltchaHMACKey: cfg.AltchaHMACKey,
-			// Security events on the account surface: a refused refresh-token reuse
-			// (issue #95). Warn level, so it survives the default Info threshold.
-			Logger: structured,
-		},
-		// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
-		// auth keys, enrolment and the user directory. Same shape again -- reads through the
-		// read-only pool, writes through the generation-gated path.
-		//
-		// The three dependencies that live in the *other* binary, and how each crosses:
-		//
-		//   - **Events** are a message. The `org`, `share` and `share.revoked` decisions these
-		//     routes make are transitions, and the state they describe is already in Postgres,
-		//     which the relay's visibility sweep re-reads on a timer. So they go over Redis
-		//     pub/sub for latency with the sweep as the correctness floor: a message lost to a
-		//     disconnected subscriber makes a revocation *late*, never *never*. See
-		//     internal/relay/orgbus.go.
-		//   - **Presence** is shared state. "Who is online" is a set, and a set rebuilt from
-		//     published transitions is one lost message away from a ghost that never leaves --
-		//     nothing corrects a missed `offline`. So it is read from the `online:<userId>`
-		//     keys the relay already maintains, one pipelined EXISTS per user in the directory
-		//     being served. Nil when there is no Redis, and everybody then reads as offline.
-		//   - **ArchiveConfigured** is neither. Object storage is deployment configuration
-		//     rather than runtime state, so both binaries simply read `S3_BUCKET` and friends
-		//     and no channel is involved. False still answers 409 to a request that *enables*
-		//     the archive; disabling it, and every other archive setting, is unaffected.
-		Org: &server.OrgRoutes{
-			Verifier: verifier,
-			Org:      org.NewRepository(database.Reader),
-			Writes:   orgWrites,
-			Events:   orgEvents,
-			// The enrolment quota (#747). Zero takes server.DefaultMaxMachinesPerAccount.
-			MaxMachinesPerAccount: cfg.MaxMachinesPerAccount,
-			// The enrolment proof (#995 §2) redeems a challenge from `POST /auth/challenge`,
-			// so it is the account routes' store, not a second one.
-			Challenges:            challenges,
-			RequireEnrollProof:    cfg.RequireEnrollProof,
-			AllowPublicWorkspaces: cfg.AllowPublicWorkspaces,
-			Presence:              presence,
-			ArchiveConfigured:     cfg.ArchiveConfigured,
-		},
-		// The per-client bound, in front of everything and before authentication. It is not
-		// optional and has no "off": see internal/ratelimit. `Trust` decides whether
-		// `X-Forwarded-For` may name the bucket, and defaults to trusting nothing -- with it
-		// on and no proxy actually in front, a caller names its own bucket.
-		RateLimit: server.RateLimit{
-			Global:     cfg.RateLimit,
-			Credential: cfg.CredentialRateLimit,
-			Trust:      cfg.TrustProxy,
-			Shared:     rateLimitStore,
-		},
+	apiConfig := buildAPIServerConfig(apiServerDeps{
+		cfg:            cfg,
+		signer:         signer,
+		verifier:       verifier,
+		issuer:         issuer,
+		database:       database,
+		recoveryWrites: recoveryWrites,
+		accountWrites:  accountWrites,
+		orgWrites:      orgWrites,
+		epochFloor:     epochFloor,
+		lifecycleStore: lifecycleStore,
+		clerkClient:    clerkClient,
+		reclaims:       reclaims,
+		orgEvents:      orgEvents,
+		presence:       presence,
+		orgPing:        orgPing,
+		rateLimitStore: rateLimitStore,
+		mailer:         mailer,
+		logger:         structured,
 	})
+	apiHandler, err := server.New(apiConfig)
 	if err != nil {
 		return err
 	}
@@ -724,5 +627,100 @@ func sweepExpiredUnverified(ctx context.Context, logger *slog.Logger, writer *ac
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+type apiServerDeps struct {
+	cfg            *config.Config
+	signer         *tokens.Signer
+	verifier       *auth.Verifier
+	issuer         *tokens.Issuer
+	database       *db.DB
+	recoveryWrites *recovery.Writer
+	accountWrites  *accounts.Writer
+	orgWrites      *org.Writer
+	epochFloor     *auth.LifecycleFloor
+	lifecycleStore *lifecycle.Store
+	clerkClient    *clerk.Client
+	reclaims       *server.ReclaimWorkers
+	orgEvents      *orgsink.Sink
+	presence       server.OnlineUsers
+	orgPing        server.Probe
+	rateLimitStore ratelimit.Shared
+	mailer         email.Transport
+	logger         *slog.Logger
+}
+
+// buildAPIServerConfig assembles the server.Config for cadre-api. Keeping it as a pure builder
+// lets tests verify cross-surface wiring -- in particular that the account and org/enrolment
+// surfaces share one challenge store and follow server.LegacyKeyProofRefused() (#995 §2).
+func buildAPIServerConfig(d apiServerDeps) server.Config {
+	// One challenge store for every route that redeems a `POST /auth/challenge` challenge: sign-in,
+	// the device-binding routes, and machine enrolment (#995 §2).
+	challenges := challenge.New(challenge.Config{})
+	var reader *sql.DB
+	var postgresPing server.Probe
+	if d.database != nil {
+		reader = d.database.Reader
+		postgresPing = d.database.Ping
+	}
+	var orgBusHealth func() server.OrgBusHealth
+	if d.orgEvents != nil {
+		orgBusHealth = d.orgEvents.Health
+	}
+	return server.Config{
+		Signer: d.signer,
+		Health: server.HealthProbes{
+			Postgres:        postgresPing,
+			OrgBus:          orgBusHealth,
+			OrgBusReachable: d.orgPing,
+		},
+		Recovery: &server.RecoveryRoutes{
+			Verifier: d.verifier,
+			Recovery: recovery.NewRepository(reader),
+			Identity: identity.NewRepository(reader),
+			Writes:   d.recoveryWrites,
+		},
+		Accounts: &server.AccountRoutes{
+			Clerk:                    d.clerkClient,
+			ClerkOnly:                d.cfg.AuthMode == config.AuthClerk,
+			Verifier:                 d.verifier,
+			Identity:                 identity.NewRepository(reader),
+			Issuer:                   d.issuer,
+			Epoch:                    d.epochFloor,
+			Lifecycle:                d.lifecycleStore,
+			Challenges:               challenges,
+			Writes:                   d.accountWrites,
+			Erase:                    d.orgWrites,
+			Export:                   accountexport.New(reader, d.cfg.DatabaseSchema),
+			Events:                   d.orgEvents,
+			RefreshTokenTTL:          d.cfg.RefreshTokenTTL,
+			RequireEmailVerification: d.cfg.RequireEmailVerification,
+			Reclaims:                 d.reclaims,
+			RequireKeyProof:          d.cfg.RequireKeyProof,
+			RefuseLegacyKeyProof:     server.LegacyKeyProofRefused(),
+			Email:                    d.mailer,
+			WebBaseURL:               d.cfg.WebBaseURL,
+			AltchaHMACKey:            d.cfg.AltchaHMACKey,
+			Logger:                   d.logger,
+		},
+		Org: &server.OrgRoutes{
+			Verifier:              d.verifier,
+			Org:                   org.NewRepository(reader),
+			Writes:                d.orgWrites,
+			Events:                d.orgEvents,
+			MaxMachinesPerAccount: d.cfg.MaxMachinesPerAccount,
+			Challenges:            challenges,
+			RequireEnrollProof:    d.cfg.RequireEnrollProof,
+			AllowPublicWorkspaces: d.cfg.AllowPublicWorkspaces,
+			Presence:              d.presence,
+			ArchiveConfigured:     d.cfg.ArchiveConfigured,
+		},
+		RateLimit: server.RateLimit{
+			Global:     d.cfg.RateLimit,
+			Credential: d.cfg.CredentialRateLimit,
+			Trust:      d.cfg.TrustProxy,
+			Shared:     d.rateLimitStore,
+		},
 	}
 }
