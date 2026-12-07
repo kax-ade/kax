@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
-import { workspaceTrustMode, type WorkspaceTrustMode } from "@cadre/protocol";
+import {
+  workspaceTrustMode,
+  workspaceVisibility,
+  type WorkspaceTrustMode,
+  type WorkspaceVisibility,
+} from "@cadre/protocol";
 import { useController } from "../../react/context.js";
 import type { ActiveWorkspace } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { describeWorkspaceWriteError } from "./errors.js";
 
 /** What each role may do, in the fewest words that distinguish them. */
@@ -42,6 +48,13 @@ export function GeneralSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const currentVisibility = workspaceVisibility(workspace);
+  const currentDescription = workspace.description ?? "";
+  const [visibility, setVisibility] = useState<WorkspaceVisibility>(currentVisibility);
+  const [description, setDescription] = useState(currentDescription);
+  const [discoveryBusy, setDiscoveryBusy] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string>();
+  const [discoverySaved, setDiscoverySaved] = useState(false);
 
   /*
    * Re-seeded when the *workspace* changes, not on every render of the name.
@@ -55,8 +68,34 @@ export function GeneralSection({
     setName(workspace.name);
     setError(undefined);
     setSaved(false);
+    setVisibility(workspaceVisibility(workspace));
+    setDescription(workspace.description ?? "");
+    setDiscoveryError(undefined);
+    setDiscoverySaved(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-seeded per workspace, not per name, see above
   }, [workspace.workspaceId]);
+
+  const discoveryChanged =
+    visibility !== currentVisibility || description.trim() !== currentDescription.trim();
+
+  async function saveDiscovery(): Promise<void> {
+    if (!workspace.workspaceId || !discoveryChanged) return;
+    setDiscoveryBusy(true);
+    setDiscoveryError(undefined);
+    setDiscoverySaved(false);
+    try {
+      const trimmedDesc = description.trim();
+      await controller.updateWorkspace?.(workspace.workspaceId, {
+        visibility,
+        description: trimmedDesc === "" ? null : trimmedDesc,
+      });
+      setDiscoverySaved(true);
+    } catch (err) {
+      setDiscoveryError(describeWorkspaceWriteError(err));
+    } finally {
+      setDiscoveryBusy(false);
+    }
+  }
 
   const trimmed = name.trim();
   const changed = trimmed !== "" && trimmed !== workspace.name;
@@ -137,6 +176,69 @@ export function GeneralSection({
           </span>
           <p className="text-xs text-muted-foreground">{TRUST_MODE_MEANING[workspaceTrustMode(workspace)]}</p>
         </div>
+      )}
+
+      {workspace.local ? null : (
+        <form
+          className="grid gap-2 border-t border-divider pt-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveDiscovery();
+          }}
+        >
+          <span className="text-xs font-medium">Visibility</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={visibility}
+              disabled={!canManage || discoveryBusy}
+              onValueChange={(next) => setVisibility(next as WorkspaceVisibility)}
+            >
+              <SelectTrigger className="w-40" aria-label="workspace visibility">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="private">Private</SelectItem>
+                <SelectItem value="public">Public</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {visibility === "public"
+              ? "Signed-in users on this server can find this workspace and request to join. Approved requests always land as viewer."
+              : "Only invited members can see or join this workspace."}
+          </p>
+          <label className="text-xs font-medium" htmlFor="workspace-general-description">
+            Description
+          </label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="workspace-general-description"
+              aria-label="workspace description"
+              placeholder="Optional summary shown to people discovering this workspace"
+              className="max-w-md"
+              maxLength={500}
+              value={description}
+              disabled={!canManage || discoveryBusy}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              aria-label="save visibility"
+              disabled={discoveryBusy || !canManage || !discoveryChanged}
+            >
+              Save
+            </Button>
+          </div>
+          {discoveryError ? (
+            <p role="alert" aria-label="visibility error" className="text-xs text-destructive">
+              {discoveryError}
+            </p>
+          ) : null}
+          {discoverySaved && !discoveryError ? (
+            <p className="text-xs text-muted-foreground">Saved.</p>
+          ) : null}
+        </form>
       )}
 
       {workspace.createdAt ? (

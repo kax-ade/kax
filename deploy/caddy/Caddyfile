@@ -99,7 +99,7 @@ import /etc/caddy/sites.d/*.caddy
 	# packages on cadre-registry (plugin-packages design §4.1).
 	#
 	#   /auth/*  /users  /org  /workspaces  /workspaces/*  /projects/*  /checkouts/*
-	#   /invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
+	#   /invites  /invites/*  /invitations  /invitations/*  /enroll/*  /.well-known/* -> cadre-api
 	#   /machines  /machines/*  /ice-servers  /relay/v1  /archives
 	#   /archives/*                                                       -> cadre-relay
 	#   /registry/v1  /registry/v1/*                                       -> cadre-registry
@@ -115,7 +115,7 @@ import /etc/caddy/sites.d/*.caddy
 	# `/workspaces/*`): Caddy's `path` matcher is exact unless a wildcard says otherwise,
 	# so `/invites/*` alone would leave `POST /invites` - the 410 tombstone an old client
 	# still calls - to fall through to the SPA and answer 404 instead.
-	@api path /version /auth/* /users /users/* /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
+	@api path /version /auth/* /users /users/* /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /invitations /invitations/* /enroll/* /.well-known/*
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
 	# Both forms, for the reason the paragraph above gives: cadre-registry mounts every route
 	# under `/registry/v1/`, so the starred form is the one that carries traffic - but the bare

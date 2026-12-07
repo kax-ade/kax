@@ -7294,11 +7294,15 @@ pub struct OrgTree {
 pub struct OrgWorkspaceNode {
     #[serde(rename = "createdAt")]
     pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
     pub name: String,
     pub projects: Vec<OrgProjectNode>,
     pub role: WorkspaceRole,
     #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub trust_mode: Option<WorkspaceTrustMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub visibility: Option<WorkspaceVisibility>,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
 }
@@ -10581,6 +10585,20 @@ impl<'de> serde::Deserialize<'de> for PtyTarget {
             None => Err(D::Error::custom("PtyTarget: missing string `kind`")),
         }
     }
+}
+
+/// `#/$defs/PublicWorkspaceSummary`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PublicWorkspaceSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    #[serde(rename = "memberCount")]
+    pub member_count: i64,
+    pub name: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
 }
 
 /// `#/$defs/QuestionAnswer`
@@ -15382,12 +15400,68 @@ pub struct WorkspaceCreateRequest {
 pub struct WorkspaceInfo {
     #[serde(rename = "createdAt")]
     pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
     pub name: String,
     pub role: WorkspaceRole,
     #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub trust_mode: Option<WorkspaceTrustMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub visibility: Option<WorkspaceVisibility>,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
+}
+
+/// `#/$defs/WorkspaceInvitationCreateRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceInvitationCreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub email: Option<String>,
+    #[serde(default = "default_workspace_invitation_create_request_role")]
+    pub role: AuthKeyRole,
+    #[serde(rename = "userId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub user_id: Option<UserId>,
+}
+
+/// `#/$defs/WorkspaceInvitationInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceInvitationInfo {
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    #[serde(rename = "decidedAt", deserialize_with = "crate::serde_support::required_nullable")]
+    pub decided_at: Option<Timestamp>,
+    pub id: String,
+    #[serde(rename = "invitedByDisplayName")]
+    pub invited_by_display_name: String,
+    #[serde(rename = "invitedByUserId")]
+    pub invited_by_user_id: UserId,
+    #[serde(rename = "invitedUserDisplayName")]
+    pub invited_user_display_name: String,
+    #[serde(rename = "invitedUserId")]
+    pub invited_user_id: UserId,
+    pub role: WorkspaceRole,
+    pub status: WorkspaceInvitationStatus,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "workspaceName")]
+    pub workspace_name: String,
+}
+
+/// `#/$defs/WorkspaceInvitationStatus`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceInvitationStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "declined")]
+    Declined,
+    #[serde(rename = "revoked")]
+    Revoked,
 }
 
 /// `#/$defs/WorkspaceInviteConsumeRequest`
@@ -15418,6 +15492,66 @@ pub struct WorkspaceInviteResponse {
     pub role: WorkspaceRole,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
+}
+
+/// `#/$defs/WorkspaceJoinRequestCreateRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceJoinRequestCreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub message: Option<String>,
+}
+
+/// `#/$defs/WorkspaceJoinRequestDecisionRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceJoinRequestDecisionRequest {
+    pub decision: WorkspaceJoinRequestDecisionRequestDecision,
+}
+
+/// `WorkspaceJoinRequestDecisionRequest.decision`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceJoinRequestDecisionRequestDecision {
+    #[serde(rename = "approve")]
+    Approve,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
+/// `#/$defs/WorkspaceJoinRequestInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceJoinRequestInfo {
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    #[serde(rename = "decidedAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub decided_at: Option<Timestamp>,
+    #[serde(rename = "decidedByUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub decided_by_user_id: Option<UserId>,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub message: Option<String>,
+    pub status: WorkspaceJoinRequestStatus,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+/// `#/$defs/WorkspaceJoinRequestStatus`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceJoinRequestStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "approved")]
+    Approved,
+    #[serde(rename = "denied")]
+    Denied,
 }
 
 /// `#/$defs/WorkspaceMemberInfo`
@@ -15471,7 +15605,21 @@ pub enum WorkspaceTrustMode {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceUpdateRequest {
-    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
+    pub description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub visibility: Option<WorkspaceVisibility>,
+}
+
+/// `#/$defs/WorkspaceVisibility`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceVisibility {
+    #[serde(rename = "private")]
+    Private,
+    #[serde(rename = "public")]
+    Public,
 }
 
 /// `#/$defs/WorktreeCreateCmd`
@@ -15871,6 +16019,11 @@ fn default_uplink_hello_capabilities() -> Vec<Vendor> {
     serde_json::from_str("[]").expect("artifact default parses as its own field type")
 }
 
+/// `WorkspaceInvitationCreateRequest.role`'s `default` in the artifact: `"member"`.
+fn default_workspace_invitation_create_request_role() -> AuthKeyRole {
+    serde_json::from_str("\"member\"").expect("artifact default parses as its own field type")
+}
+
 /// `WorkspaceInviteRequest.role`'s `default` in the artifact: `"member"`.
 fn default_workspace_invite_request_role() -> AuthKeyRole {
     serde_json::from_str("\"member\"").expect("artifact default parses as its own field type")
@@ -15919,6 +16072,7 @@ mod default_selfcheck {
         let _ = super::default_session_takeover_kill();
         let _ = super::default_shell_snapshot_truncated();
         let _ = super::default_uplink_hello_capabilities();
+        let _ = super::default_workspace_invitation_create_request_role();
         let _ = super::default_workspace_invite_request_role();
     }
 }

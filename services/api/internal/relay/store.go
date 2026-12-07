@@ -41,6 +41,10 @@ type Machine struct {
 	// WorkspaceTrusted is whether WorkspaceID names a `trustMode = 'trusted'` workspace (issue
 	// #980): the condition for the relay to hold this machine's keys. False with no workspace.
 	WorkspaceTrusted bool
+	// WorkspacePublic is whether WorkspaceID names a `visibility = 'public'` workspace (#999 §1):
+	// used by the composition guard so viewers in a public workspace cannot derive write access
+	// from a machine role grid. False with no workspace.
+	WorkspacePublic bool
 	// PublicKey is the machine's enrolled ed25519 identity (base64), `Machine."publicKey"`. It is
 	// what the relay authenticates a grant the machine sealed to it against (issue #980), never the
 	// grant row's own `senderPublicKey`, which the uplink asserted.

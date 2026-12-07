@@ -28,6 +28,28 @@ type Workspace struct {
 	// TrustMode is who the workspace trusts with its sessions. Always TrustModeTrusted today: the
 	// column's constraint (migration 00021) admits nothing else until private mode ships.
 	TrustMode TrustMode
+	// Visibility controls whether authenticated users can discover the workspace and request to
+	// join it (#999 §1). Defaults to VisibilityPrivate.
+	Visibility Visibility
+	// Description is an optional human-readable summary shown in settings and public discovery.
+	Description sql.NullString
+}
+
+// Visibility is `WorkspaceVisibility` (`packages/protocol/src/relay.ts`).
+type Visibility string
+
+const (
+	VisibilityPrivate Visibility = "private"
+	VisibilityPublic  Visibility = "public"
+)
+
+// WorkspaceUpdate is a partial update of a workspace's mutable properties (`PATCH /workspaces/{id}`).
+// ClearDescription distinguishes omitting `description` from explicitly clearing it with `null`.
+type WorkspaceUpdate struct {
+	Name             *string
+	Visibility       *Visibility
+	Description      *string
+	ClearDescription bool
 }
 
 // TrustMode is `WorkspaceTrustMode` (`packages/protocol/src/relay.ts`).
@@ -45,12 +67,12 @@ const (
 // workspaceColumns is the projection scanWorkspace reads, in Workspace's field order, so the two
 // cannot disagree about what a workspace row is.
 const workspaceColumns = `"id", "name", "createdAt", "archiveEnabled", "archiveRetentionDays", ` +
-	`"recoveryMode", "orgRecoveryPublicKey", "trustMode"`
+	`"recoveryMode", "orgRecoveryPublicKey", "trustMode", "visibility", "description"`
 
 func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 	var w Workspace
 	err := row.Scan(&w.ID, &w.Name, &w.CreatedAt, &w.ArchiveEnabled, &w.ArchiveRetentionDays,
-		&w.RecoveryMode, &w.OrgRecoveryPublicKey, &w.TrustMode)
+		&w.RecoveryMode, &w.OrgRecoveryPublicKey, &w.TrustMode, &w.Visibility, &w.Description)
 	return w, err
 }
 
@@ -149,6 +171,7 @@ func (r *Repository) ListWorkspacesForUser(ctx context.Context, userID string) (
 			&membership.Workspace.CreatedAt, &membership.Workspace.ArchiveEnabled,
 			&membership.Workspace.ArchiveRetentionDays, &membership.Workspace.RecoveryMode,
 			&membership.Workspace.OrgRecoveryPublicKey, &membership.Workspace.TrustMode,
+			&membership.Workspace.Visibility, &membership.Workspace.Description,
 			&membership.Role); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("org: reading a workspace membership: %w", err)
@@ -253,14 +276,33 @@ func (s *Session) CreateWorkspace(ctx context.Context, name, ownerUserID string)
 // which the row can be deleted between the two -- which over there turns a successful rename into
 // a `null` and so into the route's 401.
 func (s *Session) RenameWorkspace(ctx context.Context, workspaceID, name string) (Workspace, error) {
+	return s.UpdateWorkspace(ctx, workspaceID, WorkspaceUpdate{Name: &name})
+}
+
+// UpdateWorkspace applies a partial update to a workspace's name, visibility, and description.
+func (s *Session) UpdateWorkspace(ctx context.Context, workspaceID string, update WorkspaceUpdate) (Workspace, error) {
+	var visibility any
+	if update.Visibility != nil {
+		visibility = string(*update.Visibility)
+	}
+	var description any
+	setDescription := update.ClearDescription || update.Description != nil
+	if update.Description != nil && !update.ClearDescription {
+		description = *update.Description
+	}
 	workspace, err := scanWorkspace(s.tx.QueryRowContext(ctx,
-		`UPDATE public."Workspace" SET "name" = $2 WHERE "id" = $1
-		 RETURNING `+workspaceColumns, workspaceID, name))
+		`UPDATE public."Workspace" SET
+		   "name"        = COALESCE($2, "name"),
+		   "visibility"  = COALESCE($3, "visibility"),
+		   "description" = CASE WHEN $4 THEN $5 ELSE "description" END
+		 WHERE "id" = $1
+		 RETURNING `+workspaceColumns,
+		workspaceID, update.Name, visibility, setDescription, description))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, fmt.Errorf("%w: no workspace %q", ErrNotFound, workspaceID)
 	}
 	if err != nil {
-		return Workspace{}, fmt.Errorf("org: renaming a workspace: %w", err)
+		return Workspace{}, fmt.Errorf("org: updating a workspace: %w", err)
 	}
 	return workspace, nil
 }
@@ -395,6 +437,10 @@ func (s *Session) DeleteWorkspace(ctx context.Context, workspaceID string) error
 			  WHERE "projectId" IN (` + projectsOfWorkspace + `)`},
 		{"deleting the workspace's invites",
 			`DELETE FROM public."WorkspaceInvite" WHERE "workspaceId" = $1`},
+		{"deleting the workspace's addressed invitations",
+			`DELETE FROM public."WorkspaceInvitation" WHERE "workspaceId" = $1`},
+		{"deleting the workspace's join requests",
+			`DELETE FROM public."WorkspaceJoinRequest" WHERE "workspaceId" = $1`},
 		// Not in the relay's cascade, which is exactly why the relay cannot delete a workspace
 		// that has ever issued one. See the doc comment.
 		{"deleting the workspace's auth keys",

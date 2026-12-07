@@ -353,3 +353,51 @@ func TestADerivedShareCarriesTheShareesRoot(t *testing.T) {
 		t.Fatalf("a rootless account's share carries root %q, want none", got)
 	}
 }
+
+// TestPublicWorkspaceViewerNeverGetsCollaboratorShare pins #999 §1 decision 4 on the relay's
+// share derivation and effective-role paths: a viewer in a public workspace never receives a
+// `collaborator` share from a machine role grid, even when the machine owner configured
+// `viewer: write` in the grid.
+func TestPublicWorkspaceViewerNeverGetsCollaboratorShare(t *testing.T) {
+	store := NewFixtureStore(Fixture{
+		Machines: []FixtureMachine{
+			{ID: testMachine, OwnerUserID: testOwner, WorkspaceID: testWorkspace, Shared: true, WorkspacePublic: true},
+		},
+		WorkspaceMembers: []FixtureMember{
+			{WorkspaceID: testWorkspace, UserID: testOwner, Role: RoleOwner},
+			{WorkspaceID: testWorkspace, UserID: "u-public-joiner", Role: RoleViewer},
+		},
+		Users: []FixtureUser{
+			{ID: testOwner, DisplayName: "Owner", PublicKey: "pk-owner"},
+			{ID: "u-public-joiner", DisplayName: "Joiner", PublicKey: "pk-joiner"},
+		},
+	})
+	if err := store.Registry().ReplaceMachineRoleGrid(context.Background(), testMachine, map[Role]Permission{
+		RoleOwner:  PermissionWrite,
+		RoleAdmin:  PermissionWrite,
+		RoleMember: PermissionWrite,
+		RoleViewer: PermissionWrite,
+	}); err != nil {
+		t.Fatalf("ReplaceMachineRoleGrid: %v", err)
+	}
+
+	shares, err := computeMachineShares(context.Background(), store, testMachine)
+	if err != nil {
+		t.Fatalf("computeMachineShares: %v", err)
+	}
+	joiner, ok := sharesByUser(t, shares)["u-public-joiner"]
+	if !ok {
+		t.Fatalf("public workspace viewer missing from derived shares: %v", shares)
+	}
+	if joiner.Role != string(ShareObserver) {
+		t.Fatalf("public workspace viewer derived as %q, want %q (composition guard)", joiner.Role, ShareObserver)
+	}
+
+	resolved, err := EffectiveRole(context.Background(), store, "u-public-joiner", RoleScope{MachineID: testMachine})
+	if err != nil {
+		t.Fatalf("EffectiveRole: %v", err)
+	}
+	if CanWrite(resolved) {
+		t.Fatalf("public workspace viewer resolved to %q (CanWrite=true), want read-only role", resolved)
+	}
+}

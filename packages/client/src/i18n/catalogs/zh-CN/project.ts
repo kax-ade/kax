@@ -118,6 +118,15 @@ export const project = {
     inviteAria: "邀请链接或邀请码",
     inviteHint: "粘贴有该工作区访问权限的人发给你的邀请链接或邀请码。机器授权密钥同样可以粘贴在这里，加入的同时会把这台电脑一并添加。",
     joinCta: "加入工作区",
+    pendingInvitationsHeading: "待处理的邀请",
+    invitationMeta: "{{role}} · 由 {{inviter}} 邀请",
+    acceptInvitation: "接受",
+    declineInvitation: "拒绝",
+    publicWorkspacesHeading: "公开工作区",
+    memberCount: "{{count}} 位成员",
+    memberCountOne: "1 位成员",
+    requestToJoin: "申请加入",
+    requested: "已申请",
   },
 
   workspaceRail: {

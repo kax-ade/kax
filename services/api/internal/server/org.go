@@ -95,6 +95,12 @@ type OrgRoutes struct {
 	// RequireEnrollProof refuses an enrolment that sends no proof. A proof that is sent is checked
 	// either way. Off by default: clients before #995 send none.
 	RequireEnrollProof bool
+	// AllowPublicWorkspaces enables public workspace discovery and join requests (#999 §1).
+	// Off by default so deployments must explicitly opt in.
+	AllowPublicWorkspaces bool
+	// JoinRequestCooldown is how long a denied requester must wait before re-requesting access to
+	// the same public workspace. Zero takes DefaultJoinRequestCooldown (24h).
+	JoinRequestCooldown time.Duration
 	// InviteTTL is `deps.inviteTtlMs`: how long a minted workspace invite lasts, and the fallback
 	// lifetime of an auth key whose request names none. **The fallback is clamped** to
 	// AuthKeyMaxTTL; see createAuthKey.
@@ -228,10 +234,16 @@ func registerOrg(mux *http.ServeMux, routes *OrgRoutes) {
 
 	guarded("GET /org", handlers.orgTree)
 	guarded("GET /workspaces", handlers.listWorkspaces)
+	// Literal `/workspaces/public` precedes wildcard `/workspaces/{id}` in Go 1.22+ ServeMux.
+	// Still behind RequireUser (#999 §1 decision 2): never anonymous.
+	guarded("GET /workspaces/public", handlers.listPublicWorkspaces)
 	guarded("GET /workspaces/{id}", handlers.getWorkspace)
 	guarded("GET /workspaces/{id}/members", handlers.listWorkspaceMembers)
 	guarded("GET /workspaces/{id}/projects", handlers.listWorkspaceProjects)
 	guarded("GET /workspaces/{id}/auth-keys", handlers.listAuthKeys)
+	guarded("GET /workspaces/{id}/invitations", handlers.listWorkspaceInvitations)
+	guarded("GET /workspaces/{id}/join-requests", handlers.listWorkspaceJoinRequests)
+	guarded("GET /invitations", handlers.listMyInvitations)
 	guarded("GET /projects/{id}", handlers.getProject)
 	guarded("GET /projects/{id}/members", handlers.listProjectMembers)
 	guarded("GET /users", handlers.listUsers)
@@ -272,18 +284,30 @@ type workspaceInfoResponse struct {
 	Name        string `json:"name"`
 	CreatedAt   string `json:"createdAt"`
 	// Role is **the caller's** effective role, not a property of the workspace.
-	Role      string `json:"role"`
-	TrustMode string `json:"trustMode"`
+	Role        string  `json:"role"`
+	TrustMode   string  `json:"trustMode"`
+	Visibility  string  `json:"visibility,omitempty"`
+	Description *string `json:"description,omitempty"`
 }
 
 func toWorkspaceInfo(workspace org.Workspace, role org.Role) workspaceInfoResponse {
-	return workspaceInfoResponse{
+	visibility := string(workspace.Visibility)
+	if visibility == "" {
+		visibility = string(org.VisibilityPrivate)
+	}
+	resp := workspaceInfoResponse{
 		WorkspaceID: workspace.ID,
 		Name:        workspace.Name,
 		CreatedAt:   isoTimestamp(workspace.CreatedAt),
 		Role:        string(role),
 		TrustMode:   string(workspace.TrustMode),
+		Visibility:  visibility,
 	}
+	if workspace.Description.Valid {
+		desc := workspace.Description.String
+		resp.Description = &desc
+	}
+	return resp
 }
 
 type memberInfoResponse struct {
@@ -411,6 +435,8 @@ type orgWorkspaceNode struct {
 	Role        string           `json:"role"`
 	CreatedAt   string           `json:"createdAt"`
 	TrustMode   string           `json:"trustMode"`
+	Visibility  string           `json:"visibility,omitempty"`
+	Description *string          `json:"description,omitempty"`
 	Projects    []orgProjectNode `json:"projects"`
 }
 
@@ -473,14 +499,24 @@ func (h *orgHandlers) orgTree(w http.ResponseWriter, r *http.Request) {
 			}
 			nodes = append(nodes, node)
 		}
-		tree.Workspaces = append(tree.Workspaces, orgWorkspaceNode{
+		visibility := string(membership.Workspace.Visibility)
+		if visibility == "" {
+			visibility = string(org.VisibilityPrivate)
+		}
+		node := orgWorkspaceNode{
 			WorkspaceID: membership.Workspace.ID,
 			Name:        membership.Workspace.Name,
 			Role:        string(membership.Role),
 			CreatedAt:   isoTimestamp(membership.Workspace.CreatedAt),
 			TrustMode:   string(membership.Workspace.TrustMode),
+			Visibility:  visibility,
 			Projects:    nodes,
-		})
+		}
+		if membership.Workspace.Description.Valid {
+			desc := membership.Workspace.Description.String
+			node.Description = &desc
+		}
+		tree.Workspaces = append(tree.Workspaces, node)
 	}
 	writeJSON(w, http.StatusOK, tree)
 }

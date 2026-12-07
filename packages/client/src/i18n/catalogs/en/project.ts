@@ -146,6 +146,15 @@ export const project = {
     inviteAria: "invite link or code",
     inviteHint: "Paste the invite link or code someone with access to the workspace sent you. A machine auth key works here too, and adds this computer as it joins you.",
     joinCta: "Join workspace",
+    pendingInvitationsHeading: "Pending invitations",
+    invitationMeta: "{{role}} · invited by {{inviter}}",
+    acceptInvitation: "Accept",
+    declineInvitation: "Decline",
+    publicWorkspacesHeading: "Public workspaces",
+    memberCount: "{{count}} members",
+    memberCountOne: "1 member",
+    requestToJoin: "Request to join",
+    requested: "Requested",
   },
 
   workspaceRail: {

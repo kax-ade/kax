@@ -65,6 +65,35 @@ func TestLoadAcceptsAMinimalEnvironmentAndDefaultsTheRest(t *testing.T) {
 	if len(cfg.SigningKeySeed) != 32 {
 		t.Errorf("seed is %d bytes, want 32", len(cfg.SigningKeySeed))
 	}
+	if cfg.AllowPublicWorkspaces {
+		t.Errorf("AllowPublicWorkspaces defaulted to true, want false")
+	}
+}
+
+func TestLoadAllowPublicWorkspacesFlag(t *testing.T) {
+	env := minimalEnv()
+	env[EnvAllowPublicWorkspaces] = "true"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load(true): %v", err)
+	}
+	if !cfg.AllowPublicWorkspaces {
+		t.Fatalf("AllowPublicWorkspaces = false, want true")
+	}
+
+	env[EnvAllowPublicWorkspaces] = "false"
+	cfg, err = Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load(false): %v", err)
+	}
+	if cfg.AllowPublicWorkspaces {
+		t.Fatalf("AllowPublicWorkspaces = true, want false")
+	}
+
+	env[EnvAllowPublicWorkspaces] = "yes"
+	if _, err := Load(envOf(env)); err == nil {
+		t.Fatalf("accepted invalid %s=yes", EnvAllowPublicWorkspaces)
+	}
 }
 
 // The headline behaviour, and the reason this file is not a series of `if os.Getenv` reads:

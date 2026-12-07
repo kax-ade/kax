@@ -62,6 +62,9 @@ type Machine struct {
 	// false, before it reads the grid, the share or the membership. False for a machine that has
 	// never been switched on, which after `00011_machine_sharing.sql` is every machine.
 	Shared bool
+	// WorkspacePublic is whether this machine's workspace currently has `visibility = 'public'`
+	// (#999 §1). Populated by FindMachine (via LEFT JOIN) for the role lattice's composition guard.
+	WorkspacePublic bool
 }
 
 // MachineForUser is a machine plus **the three inputs the role lattice needs**, joined.
@@ -98,6 +101,14 @@ type NewMachine struct {
 }
 
 const machineColumns = `"id", "publicKey", "name", "ownerUserId", "workspaceId", "createdAt", "lastSeenAt", "shared"`
+
+func scanMachineWithWorkspacePublic(row interface{ Scan(...any) error }) (Machine, error) {
+	var machine Machine
+	err := row.Scan(&machine.ID, &machine.PublicKey, &machine.Name, &machine.OwnerUserID,
+		&machine.WorkspaceID, &machine.CreatedAt, &machine.LastSeenAt, &machine.Shared,
+		&machine.WorkspacePublic)
+	return machine, err
+}
 
 func scanMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	var machine Machine
@@ -299,8 +310,11 @@ func (s *Session) TouchMachine(ctx context.Context, machineID string, at time.Ti
 // against a machine's workspace, and CreateCheckout's containment is only atomic if the row the
 // caller reasoned about is the row the write sees.
 func (s *Session) FindMachine(ctx context.Context, machineID string) (Machine, error) {
-	machine, err := scanMachine(s.tx.QueryRowContext(ctx,
-		`SELECT `+machineColumns+` FROM public."Machine" WHERE "id" = $1`, machineID))
+	machine, err := scanMachineWithWorkspacePublic(s.tx.QueryRowContext(ctx,
+		`SELECT `+prefixed("m", machineColumns)+`, COALESCE(w."visibility" = 'public', false)
+		   FROM public."Machine" m
+		   LEFT JOIN public."Workspace" w ON w."id" = m."workspaceId"
+		  WHERE m."id" = $1`, machineID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: no machine %q", ErrNotFound, machineID)
 	}

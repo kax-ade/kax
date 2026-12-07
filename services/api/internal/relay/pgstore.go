@@ -76,13 +76,15 @@ func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Mach
 	// gone) reads as *not* trusted -- the relay holds keys only where a workspace says it may.
 	err := s.reader.queryRow(ctx,
 		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt",
-		        m."shared", COALESCE(w."trustMode" = 'trusted', false), m."publicKey"
+		        m."shared", COALESCE(w."trustMode" = 'trusted', false), COALESCE(w."visibility" = 'public', false),
+		        m."publicKey"
 		   FROM public."Machine" m
 		   LEFT JOIN public."Workspace" w ON w."id" = m."workspaceId"
 		  WHERE m."id" = $1`,
 		machineID,
 	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &nameOverride,
-		&machine.LastSeenAt, &machine.Shared, &machine.WorkspaceTrusted, &machine.PublicKey)
+		&machine.LastSeenAt, &machine.Shared, &machine.WorkspaceTrusted, &machine.WorkspacePublic,
+		&machine.PublicKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}
@@ -440,8 +442,11 @@ func (s *PostgresStore) ListWorkspaceMembers(ctx context.Context, workspaceID st
 // still draws, which is the picture the switch exists to remove.
 func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error) {
 	rows, err := s.reader.query(ctx,
-		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt", m."shared"
+		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt", m."shared",
+		        COALESCE(ws."visibility" = 'public', false)
 		   FROM public."Machine" m
+		   LEFT JOIN public."Workspace" ws
+		     ON ws."id" = m."workspaceId"
 		   LEFT JOIN public."Share" s
 		     ON s."machineId" = m."id" AND s."userId" = $1
 		   LEFT JOIN public."WorkspaceMember" w
@@ -459,7 +464,8 @@ func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) 
 		var machine Machine
 		var workspaceID, nameOverride sql.NullString
 		if err := rows.Scan(&machine.ID, &machine.OwnerUserID, &workspaceID,
-			&machine.Name, &nameOverride, &machine.LastSeenAt, &machine.Shared); err != nil {
+			&machine.Name, &nameOverride, &machine.LastSeenAt, &machine.Shared,
+			&machine.WorkspacePublic); err != nil {
 			return nil, fmt.Errorf("relay: reading a machine of user %q: %w", userID, err)
 		}
 		machine.WorkspaceID = workspaceID.String
