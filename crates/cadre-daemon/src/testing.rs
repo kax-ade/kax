@@ -744,6 +744,17 @@ impl AgentSession for FakeSession {
         }
     }
 
+    async fn send_subagent_input(&self, agent_id: &str, text: &str) -> Result<(), AgentError> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .subagent_calls
+            .push(format!("input:{agent_id}:{text}"));
+        match state.subagent_error.clone() {
+            Some(message) => Err(AgentError::new(message)),
+            None => Ok(()),
+        }
+    }
+
     async fn interrupt(&self) -> Result<InterruptOutcome, AgentError> {
         let (error, gate, idle) = {
             let mut state = self.state.lock().unwrap();

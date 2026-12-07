@@ -1455,6 +1455,8 @@ pub enum ClientCommand {
     SessionSubagentStop(SessionSubagentStop),
     /// `type`: `session.subagent.background`
     SessionSubagentBackground(SessionSubagentBackground),
+    /// `type`: `session.subagent.input`
+    SessionSubagentInput(SessionSubagentInput),
     /// `type`: `session.mcp.refresh`
     SessionMcpRefresh(SessionMcpRefresh),
     /// `type`: `session.context`
@@ -1756,6 +1758,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.subagent.background") => serde_json::from_value(value)
                 .map(Self::SessionSubagentBackground)
+                .map_err(D::Error::custom),
+            Some("session.subagent.input") => serde_json::from_value(value)
+                .map(Self::SessionSubagentInput)
                 .map_err(D::Error::custom),
             Some("session.mcp.refresh") => serde_json::from_value(value)
                 .map(Self::SessionMcpRefresh)
@@ -13257,6 +13262,26 @@ impl SessionSubagentBackground {
     pub const TYPE: &'static str = "session.subagent.background";
 }
 
+/// `#/$defs/SessionSubagentInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSubagentInput {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "subagentId")]
+    pub subagent_id: String,
+    pub text: String,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionSubagentInput {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.subagent.input";
+}
+
 /// `#/$defs/SessionSubagentStop`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -14280,6 +14305,8 @@ pub struct SubagentData {
     pub background: Option<bool>,
     #[serde(rename = "canBackground", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub can_background: Option<bool>,
+    #[serde(rename = "canInput", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub can_input: Option<bool>,
     #[serde(rename = "canStop", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub can_stop: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

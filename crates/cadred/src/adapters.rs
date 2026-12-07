@@ -1114,6 +1114,13 @@ impl dm::AgentSession for BridgedSession {
             .map_err(|e| agent_error(&e))
     }
 
+    async fn send_subagent_input(&self, agent_id: &str, text: &str) -> Result<(), dm::AgentError> {
+        self.inner
+            .send_subagent_input(agent_id, text)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     fn tail_offset(&self) -> Option<u64> {
         self.inner.tail_offset()
     }

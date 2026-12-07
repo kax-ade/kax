@@ -343,6 +343,14 @@ impl AgentSession for MockSession {
         Ok(())
     }
 
+    async fn send_subagent_input(&self, agent_id: &str, text: &str) -> Result<(), AdapterError> {
+        self.emit(
+            EventKind::Status,
+            json!({ "subagentInput": { "agentId": agent_id, "text": text } }),
+        );
+        Ok(())
+    }
+
     async fn wait_for_exit(&self) -> Result<(), AdapterError> {
         if !self.exited.load(Ordering::Acquire) {
             self.exit_notify.notified().await;
@@ -402,6 +410,7 @@ async fn main() -> std::io::Result<()> {
             stop_subagent: Capability::supported(),
             stop_all_subagents: Capability::supported(),
             background_subagent: Capability::supported(),
+            send_subagent_input: Capability::supported(),
             wait_for_exit: Capability::supported(),
             interactive_approvals: Some(true),
             session_mode: Some("sdk".into()),

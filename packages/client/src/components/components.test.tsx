@@ -97,6 +97,7 @@ function noopController(): Controller {
     contextControl: vi.fn(),
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
+    sendSubagentInput: vi.fn(),
     restartAgent: vi.fn(),
     restartMachineCodexDaemon: vi.fn(async () => {}),
     planProviderCliUpdate: vi.fn(async () => { throw new Error("no CLI update in this test"); }),

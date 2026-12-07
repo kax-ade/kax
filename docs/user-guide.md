@@ -1533,18 +1533,23 @@ When the agent hands work to a **subagent** (Claude's `Agent` tool, Codex's `spa
 has an open icon at the right. Click it to open that subagent's own conversation in a tab beside the
 chat: the instructions it was given, the tools it used and its answer. The tab's header names the chat
 that started it, with a link back, and says whether it is running, completed, failed or was
-cancelled, and for how long. A subagent is read-only; steer it from the parent chat. While one runs,
-its header offers **Stop** and, when the agent supports it, **Send to background** (so the parent's
-turn carries on without waiting). Observers of the chat do not get either.
+cancelled, and for how long. While one runs, its header offers **Stop** and, when the agent supports
+it, **Send to background** (so the parent's turn carries on without waiting). Observers of the chat
+do not get either.
 
-Nothing outside the agent can send to a subagent directly, so its header offers **Ask the parent**
-instead: it opens the parent chat with a message already drafted in its composer, addressed to that
-subagent by name and id and naming the tool the agent uses to reach it (`SendMessage` for Claude,
-`send_input` for Codex). Write what you want the subagent to hear after it and press Send - nothing
-is sent until you do. The action is greyed out, with the reason on hover and for screen readers,
-when the parent chat has ended, when another program outside CADRE is running it, or when you are an
-observer there. Subagents never appear as
-chats of their own in the sidebar; their state lives in the **Summary** card, and in the row below.
+When an open subagent's provider accepts direct child input (advertised via `canInput: true`, such
+as Codex multi-agent v1 — including between turns while the child thread remains open),
+collaborators on the parent chat see a compact message bar at the bottom of the subagent's tab to
+send a message directly to that child. When the provider does not accept direct child input (such as
+Claude, or Codex multi-agent v2) — or once the child thread closes, the parent ends, or you are an
+observer — the tab stays read-only and its header offers **Ask the parent** instead: it
+opens the parent chat with a message already drafted in its composer, addressed to that subagent by
+name and id and naming the tool the agent uses to reach it (`SendMessage` for Claude, `send_input`
+for Codex). Write what you want the subagent to hear after it and press Send - nothing is sent until
+you do. The action is greyed out, with the reason on hover and for screen readers, when the parent
+chat has ended, when another program outside CADRE is running it, or when you are an observer there.
+Subagents never appear as chats of their own in the sidebar; their state lives in the **Summary**
+card, and in the row below.
 
 When the agent starts an agent **in the background** and carries on, a line appears under the last
 message: "Waiting for N background agents to finish". Open it to see each one — its status, how long
@@ -1822,8 +1827,9 @@ those belong to the subagent, and CADRE keeps them apart so they never read as t
 CADRE tracks each subagent's status, token count, tool calls and running time as it works.
 
 **Stop** stops the whole session, subagents included, background ones too. CADRE can also stop
-one subagent on its own, or move a foreground Claude subagent to the background, for anyone who
-may stop the session. Observers can do neither.
+one subagent on its own, move a foreground Claude subagent to the background, or send direct input
+to an open subagent whose provider supports it, for anyone who may write to the parent session.
+Observers cannot do any of these.
 
 **Subagent progress summaries** (machine settings, **Providers**, Claude) add a short live line
 about what each running Claude subagent is doing. They are **off by default**, because each
@@ -2472,20 +2478,31 @@ visible in the rail while Local remains the active workspace.
 
 ### Inviting somebody to your workspace
 
-1. Open the machine switcher at the top of the sidebar and choose **Invite people…** (or
-   **Workspace settings…**, then **Invite**).
-2. Choose a role — **admin**, **member** or **viewer** — and press **Create invite**.
-3. Send them the invite link. They install CADRE and paste the link into **Join a server**, which
-   takes them to your relay, where they sign in or create an account.
-4. Then they press **+** on the workspace rail (**Add a workspace**), open the **Join** tab, paste
-   the same link (or just its code) under **Invite link or code**, and press **Join workspace**.
+There are three ways to bring people into a workspace:
 
-The link (`cadre://join?code=…&relay=…`) is text to **paste**, not to click: clicking it in a chat
-app or a browser does not open CADRE. See [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
+1. **Reusable clickable invite links or single-use codes.** Open **Workspace settings… → Invite**
+   (or **Invite people…** from the machine switcher), choose a role — **admin**, **member** or
+   **viewer** — and create either a **reusable invite link** (with optional expiry and maximum use
+   count, revocable at any time) or a **single-use invite** (expires after 15 minutes by default).
+   - A reusable HTTPS link (`https://<relay>/join?code=…`) can be **clicked** in a browser: the
+     `/join` page asks the visitor to sign in or register first (revealing nothing about the
+     workspace beforehand), then offers to open the desktop app or redeem the link directly in the
+     browser. It can also be pasted into the desktop app's **Join** tab.
+   - A `cadre://join?code=…&relay=…` link is text to **paste** into **Join a server** or **Add a
+     workspace → Join** in the desktop app. See
+     [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
+2. **Direct invitations by email.** In **Workspace settings… → Invite**, invite a teammate by email
+   with a chosen role. They see pending invitations under **Invitations** and can accept or decline
+   without exchanging a code.
+3. **Public workspaces and join requests (opt-in).** When the relay enables public workspaces
+   (`CADRE_API_ALLOW_PUBLIC_WORKSPACES`), a workspace owner can mark a workspace **Public** under
+   **Workspace settings… → General** with an optional description. Signed-in users on that relay
+   can browse public workspaces and submit a join request for an owner or admin to approve.
+   Approved requesters always enter as **viewer**, and public workspaces never grant automatic write
+   access to shared machines — each machine's owner still controls machine permissions explicitly.
 
-Only the workspace owner and admins can invite people. A workspace has one owner, so an invite can
-never grant ownership. Invites are single-use and expire after 15 minutes by default, so create one
-per person, just before you send it.
+Only the workspace owner and admins can create invites, send invitations, or review join requests.
+A workspace has one owner, so an invite can never grant ownership.
 
 ### Seeing who is in a workspace
 

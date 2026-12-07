@@ -1145,6 +1145,10 @@ export const session = {
      */
     askParentDraft: "Please use {{tool}} to send your subagent {{name}} (id: {{id}}) this message:",
     askParentDraftNoTool: "Please send your subagent {{name}} (id: {{id}}) this message:",
+    /** Direct input to a subagent that advertises `canInput: true` (#999). */
+    inputPlaceholder: "Message this subagent…",
+    inputAria: "Message this subagent directly",
+    inputSend: "Send",
   },
 
   /**

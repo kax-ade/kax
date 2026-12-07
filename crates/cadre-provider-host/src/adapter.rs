@@ -1574,6 +1574,20 @@ impl AgentSession for SessionHandle {
         .await
     }
 
+    async fn send_subagent_input(&self, agent_id: &str, text: &str) -> Result<(), AdapterError> {
+        let s = &self.0;
+        s.refuse_unsupported(&s.caps().send_subagent_input, "sendSubagentInput")?;
+        s.unit(
+            method::SEND_SUBAGENT_INPUT,
+            &p::SendSubagentInputParams {
+                session_id: s.session_id.clone(),
+                agent_id: agent_id.to_owned(),
+                text: text.to_owned(),
+            },
+        )
+        .await
+    }
+
     fn vendor_session_id(&self) -> Option<String> {
         if let Some(id) = self
             .0

@@ -1132,6 +1132,10 @@ export const session = {
      */
     askParentDraft: "{{tool}} を使い、サブエージェント {{name}}（id: {{id}}）に次のメッセージを送信してください:",
     askParentDraftNoTool: "サブエージェント {{name}}（id: {{id}}）に次のメッセージを送信してください:",
+    /** Direct input to a subagent that advertises `canInput: true` (#999). */
+    inputPlaceholder: "このサブエージェントにメッセージを送信…",
+    inputAria: "このサブエージェントに直接メッセージを送る",
+    inputSend: "送信",
   },
 
   /**

@@ -363,6 +363,8 @@ export interface PluginSubagent {
   canStop?: boolean;
   /** Whether the vendor says this agent can be moved to the background now — `SubagentData.canBackground`. */
   canBackground?: boolean;
+  /** Whether the vendor says this agent accepts direct user input now — `SubagentData.canInput`. */
+  canInput?: boolean;
 }
 
 const subagentCache = new WeakMap<readonly SessionEventMsg[], Map<string, { sessions: PluginDataSource["sessions"]; value: PluginSubagent[] }>>();
@@ -428,6 +430,7 @@ function childProjection(child: SessionSummary, folded: SubagentData | undefined
     // "no snapshot said so" rather than "no". See {@link PluginSubagent.canStop}.
     ...(folded?.canStop === undefined ? {} : { canStop: folded.canStop }),
     ...(folded?.canBackground === undefined ? {} : { canBackground: folded.canBackground }),
+    ...(folded?.canInput === undefined ? {} : { canInput: folded.canInput }),
   };
 }
 

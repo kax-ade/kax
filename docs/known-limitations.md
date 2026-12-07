@@ -356,11 +356,18 @@ The desktop setup tutorial links to vendor installation instructions and reuses 
 configuration panels from Settings. Installing an agent and signing in still happen through the vendor's own tools.
 Local machine Quick setups are available only in the desktop app.
 
-## Subagents can be watched and stopped, not messaged
+## Subagents: direct input depends on the provider
 
-You cannot type to a subagent. Claude offers no way for a client to message one; only the main
-agent can, so ask it to. Codex could accept a message in a subagent's own thread, and CADRE does
-not offer that yet. A Codex subagent can only be stopped while it is working on a turn.
+Whether you can type directly to a subagent depends on what the provider supports for that child:
+
+- **Claude**: Claude offers no way for a client to message a subagent directly; only the main agent
+  can, so use **Ask the parent** to draft a message in the parent chat.
+- **Codex**: When an open Codex subagent advertises direct input (`canInput: true`, e.g.
+  multi-agent v1 — including between turns while the child thread stays open), CADRE shows a message
+  field at the bottom of its tab and routes messages through `session.subagent.input` under the
+  parent session's write role. Under multi-agent v2 (or once the child thread closes), the tab stays
+  read-only and offers **Ask the parent** instead. A Codex subagent can only be stopped while it is
+  working on a turn.
 
 ## File links in the chat
 
@@ -679,11 +686,15 @@ app**. There is no `cadre share` and no `cadre users` command. The CLI covers en
 (`cadre login`, `cadre machine add`, `cadre invite`) and running sessions (`cadre spawn`,
 `cadre attach`, `cadre ps`). See the [user guide](./user-guide.md#3-working-with-other-people).
 
-**Invite links are pasted, not clicked.** The app does not register its `cadre://` link type with
-the operating system, so clicking an invite link does not open CADRE, and the relay's sign-in pages in the
-browser do not accept one either: the person you invite pastes the link into the app's **Join**
-tab. An invite is also single-use and short-lived (15 minutes by default), so a link posted in a
-shared channel works for the first person only. Tracked in [#138](https://github.com/DASHUIBOJI/gear-cadre/issues/138).
+**Clickable HTTPS invite links work in the browser; `cadre://` links are pasted.** Reusable
+workspace invite links (`https://<relay>/join?code=…`) open the relay's browser `/join` page,
+where the person signs in or registers first and can then open CADRE or redeem the link directly in
+the browser. The desktop app still does not register its `cadre://` link type with the operating
+system, so a raw `cadre://join?code=…&relay=…` link is pasted into the app's **Join** tab (or
+copied from the browser `/join` page). Single-use invite codes expire after 15 minutes by default;
+reusable invite links can be created with optional expiry and use limits and revoked at any time.
+Public workspace discovery and join requests are disabled on a relay unless its operator enables
+`CADRE_API_ALLOW_PUBLIC_WORKSPACES`.
 
 ## Conversations started outside CADRE: when they show as running
 

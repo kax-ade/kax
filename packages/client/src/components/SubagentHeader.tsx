@@ -12,8 +12,8 @@
  * file). Refresh re-sends the attach, for a reader who suspects the tail has stalled.
  */
 
-import { MessageSquareShare, RefreshCw, Square, SquareArrowDown } from "lucide-react";
-import { useId } from "react";
+import { MessageSquareShare, RefreshCw, SendHorizontal, Square, SquareArrowDown } from "lucide-react";
+import { useId, useState } from "react";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { selectViewerUserId } from "../store/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
@@ -197,15 +197,118 @@ function LiveElapsed({ startedAt }: { startedAt: string }) {
 }
 
 /**
- * Which per-agent controls a header offers: only what the adapter's live report says is possible now
- * (`canStop`, `canBackground`), only while the agent runs, and never to an observer.
+ * The bottom dock of a subagent's pane: a direct composer when the adapter's live report says this
+ * running child accepts direct input (`canInput: true`, e.g. Codex multi-agent v1) and the reader
+ * may write to an alive parent, or the standing read-only note with a link back to the parent
+ * otherwise (#999).
+ */
+export function SubagentComposer({
+  sessionId,
+  parentSessionId,
+  parentTitle,
+  vendorName,
+  onOpenParent,
+}: {
+  sessionId: string;
+  parentSessionId: string;
+  parentTitle: string;
+  vendorName: string;
+  onOpenParent: () => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const run = useSessionSubagents(parentSessionId).find((candidate) => candidate.sessionId === sessionId);
+  const controller = useController();
+  const viewerId = useSessionState(selectViewerUserId);
+  const observer = useSessionState((s) =>
+    (s.presence.get(parentSessionId) ?? []).some((viewer) => viewer.userId === viewerId && viewer.role === "observer"),
+  );
+  const parentAlive = useSessionState((s) => s.sessions.get(parentSessionId)?.state === "alive");
+  const controls = subagentControls(run, observer || !parentAlive);
+
+  if (!controls.input) {
+    return (
+      <p
+        role="note"
+        data-testid="subagent-read-only"
+        aria-label={t("session.subagents.readOnlyAria")}
+        className="my-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+      >
+        {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
+        <button
+          type="button"
+          className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`}
+          onClick={onOpenParent}
+        >
+          {t("session.subagents.openParent", { title: parentTitle })}
+        </button>
+      </p>
+    );
+  }
+
+  const trimmed = draft.trim();
+  const send = () => {
+    if (trimmed === "" || run?.subagentId === undefined) return;
+    controller.sendSubagentInput(parentSessionId, run.subagentId, trimmed);
+    setDraft("");
+  };
+
+  return (
+    <form
+      data-testid="subagent-input-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+      className="my-2 flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+    >
+      <input
+        type="text"
+        data-testid="subagent-input"
+        aria-label={t("session.subagents.inputAria")}
+        placeholder={t("session.subagents.inputPlaceholder")}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        className="min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground focus:outline-none"
+      />
+      <button
+        type="submit"
+        data-testid="subagent-input-send"
+        disabled={trimmed === ""}
+        className={cn(
+          `inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 font-medium text-foreground ${FOCUS_RING}`,
+          trimmed === "" ? "cursor-default opacity-40" : "bg-accent hover:bg-accent/80",
+        )}
+      >
+        <SendHorizontal aria-hidden className="size-3.5" />
+        {t("session.subagents.inputSend")}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Which per-agent controls a subagent tab offers: only what the adapter's live report says is
+ * possible now (`canStop`, `canBackground`, `canInput`), and never to an observer.
+ *
+ * `stop` and `background` apply only while the agent is actively running a turn. `input` follows
+ * `canInput` directly because an open Codex child thread can still accept follow-up turns after
+ * completing its previous turn (the adapter flips `canInput` to `false` when the child closes or
+ * refuses direct input).
  */
 export function subagentControls(
-  run: { status: string; subagentId?: string; canStop?: boolean; canBackground?: boolean } | undefined,
+  run: { status: string; subagentId?: string; canStop?: boolean; canBackground?: boolean; canInput?: boolean } | undefined,
   observer: boolean,
-): { stop: boolean; background: boolean } {
-  if (run === undefined || observer || run.status !== "running") return { stop: false, background: false };
-  return { stop: run.canStop === true && run.subagentId !== undefined, background: run.canBackground === true };
+): { stop: boolean; background: boolean; input: boolean } {
+  if (run === undefined || observer) {
+    return { stop: false, background: false, input: false };
+  }
+  const running = run.status === "running";
+  return {
+    stop: running && run.canStop === true && run.subagentId !== undefined,
+    background: running && run.canBackground === true,
+    input: run.canInput === true && run.subagentId !== undefined,
+  };
 }
 
 /**
