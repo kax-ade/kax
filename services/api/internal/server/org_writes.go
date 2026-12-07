@@ -238,6 +238,8 @@ func registerOrgWrites(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("POST /projects/{id}/checkouts", handlers.createCheckout)
 	guarded("DELETE /checkouts/{id}", handlers.deleteCheckout)
 	guarded("POST /workspaces/{id}/invites", handlers.createInvite)
+	guarded("POST /workspaces/{id}/invite-links", handlers.createInviteLink)
+	guarded("DELETE /workspaces/{id}/invite-links/{linkId}", handlers.revokeInviteLink)
 	guarded("POST /invites/workspace/consume", handlers.consumeInvite)
 	guarded("POST /workspaces/{id}/invitations", handlers.createInvitation)
 	guarded("POST /invitations/{id}/accept", handlers.acceptInvitation)
@@ -269,6 +271,8 @@ var orgWritePatterns = []string{
 	"POST /projects/{id}/checkouts",
 	"DELETE /checkouts/{id}",
 	"POST /workspaces/{id}/invites",
+	"POST /workspaces/{id}/invite-links",
+	"DELETE /workspaces/{id}/invite-links/{linkId}",
 	"POST /invites/workspace/consume",
 	"POST /workspaces/{id}/invitations",
 	"POST /invitations/{id}/accept",
@@ -1729,14 +1733,26 @@ func (h *orgWriteHandlers) consumeInvite(w http.ResponseWriter, r *http.Request)
 		if parseErr != nil || !body.valid() {
 			return errOrgBadRequest
 		}
-		invite, member, inserted, err := session.ConsumeWorkspaceInviteWithMember(ctx, body.Code, principal.ID, h.now())
+		now := h.now()
+		var workspaceID string
+		var member org.WorkspaceMember
+		var inserted bool
+		invite, m, ins, err := session.ConsumeWorkspaceInviteWithMember(ctx, body.Code, principal.ID, now)
 		if errors.Is(err, org.ErrNotFound) {
-			return errOrgInvalidInvite
-		}
-		if err != nil {
+			link, lm, lins, linkErr := session.ConsumeWorkspaceInviteLinkWithMember(ctx, body.Code, principal.ID, now)
+			if errors.Is(linkErr, org.ErrNotFound) {
+				return errOrgInvalidInvite
+			}
+			if linkErr != nil {
+				return linkErr
+			}
+			workspaceID, member, inserted = link.WorkspaceID, lm, lins
+		} else if err != nil {
 			return err
+		} else {
+			workspaceID, member, inserted = invite.WorkspaceID, m, ins
 		}
-		workspace, err := session.FindWorkspace(ctx, invite.WorkspaceID)
+		workspace, err := session.FindWorkspace(ctx, workspaceID)
 		if errors.Is(err, org.ErrNotFound) {
 			return errOrgInvalidInvite
 		}
@@ -1748,31 +1764,8 @@ func (h *orgWriteHandlers) consumeInvite(w http.ResponseWriter, r *http.Request)
 		if !inserted {
 			return nil
 		}
-		machines, err := session.ListMachinesInWorkspace(ctx, invite.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		target, err := session.FindUserByID(ctx, principal.ID)
-		if err != nil {
-			return err
-		}
-		for _, machine := range machines {
-			if machine.OwnerUserID == principal.ID || len(target.Devices) == 0 {
-				continue
-			}
-			role, err := org.EffectiveRole(ctx, session, principal.ID, org.RoleScope{MachineID: machine.ID})
-			if err != nil {
-				return err
-			}
-			if org.CanRead(role) {
-				fanout.shares = append(fanout.shares, MachineShare{
-					MachineID: machine.ID, UserID: principal.ID,
-					Role: string(org.ToDaemonShareRole(role)), PublicKey: target.PublicKey(),
-					Devices: target.Devices, DisplayName: target.DisplayName,
-				})
-			}
-		}
-		return nil
+		fanout, err = computeNewMemberFanout(ctx, session, workspaceID, principal.ID)
+		return err
 	}, func() {
 		if membershipAdded {
 			h.emitMemberChange(r.Context(), response.WorkspaceID, principal.ID, fanout)

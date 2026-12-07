@@ -69,6 +69,8 @@ import type {
   Vendor,
   PublicWorkspaceSummary,
   WorkspaceInvitationInfo,
+  WorkspaceInviteLinkCreateRequest,
+  WorkspaceInviteLinkInfo,
   WorkspaceInviteResponse,
   WorkspaceJoinRequestInfo,
   WorkspaceUpdateRequest,
@@ -172,6 +174,7 @@ import {
   createOrgWorkspace as createRelayOrgWorkspace,
   createWorkspaceInvitation as createRelayWorkspaceInvitation,
   createWorkspaceInvite as createRelayWorkspaceInvite,
+  createWorkspaceInviteLink as createRelayWorkspaceInviteLink,
   createWorkspaceJoinRequest as createRelayWorkspaceJoinRequest,
   consumeWorkspaceInvite,
   decideWorkspaceJoinRequest as decideRelayWorkspaceJoinRequest,
@@ -182,6 +185,7 @@ import {
   listMyInvitations as listRelayMyInvitations,
   listPublicWorkspaces as listRelayPublicWorkspaces,
   listWorkspaceInvitations as listRelayWorkspaceInvitations,
+  listWorkspaceInviteLinks as listRelayWorkspaceInviteLinks,
   listWorkspaceJoinRequests as listRelayWorkspaceJoinRequests,
   listWorkspaceMembers as listRelayWorkspaceMembers,
   listProjectMembers as listRelayProjectMembers,
@@ -190,6 +194,7 @@ import {
   removeWorkspaceMember as removeRelayWorkspaceMember,
   renameOrgProject as renameRelayOrgProject,
   renameWorkspace as renameRelayWorkspace,
+  revokeWorkspaceInviteLink as revokeRelayWorkspaceInviteLink,
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
   updateWorkspace as updateRelayWorkspace,
 } from "../relay/org.js";
@@ -1407,6 +1412,12 @@ export interface Controller {
    * learn nothing - and the code is in the response, not in the tree.
    */
   createWorkspaceInvite(workspaceId: string, role: RedeemableRole): Promise<WorkspaceInviteResponse>;
+  createWorkspaceInviteLink?(
+    workspaceId: string,
+    body: Partial<WorkspaceInviteLinkCreateRequest>,
+  ): Promise<WorkspaceInviteLinkInfo>;
+  listWorkspaceInviteLinks?(workspaceId: string): Promise<WorkspaceInviteLinkInfo[]>;
+  revokeWorkspaceInviteLink?(workspaceId: string, linkId: string): Promise<void>;
   /** A read, so it refreshes nothing: a settings pane calling this on render must not loop. */
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberInfo[]>;
   listProjectMembers(projectId: string): Promise<WorkspaceMemberInfo[]>;
@@ -8780,6 +8791,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     async createWorkspaceInvite(workspaceId, role) {
       const server = requireActiveServer();
       return createRelayWorkspaceInvite(server, workspaceId, role, fetchImpl);
+    },
+    async createWorkspaceInviteLink(workspaceId, body) {
+      const server = requireActiveServer();
+      return createRelayWorkspaceInviteLink(server, workspaceId, body, fetchImpl);
+    },
+    async listWorkspaceInviteLinks(workspaceId) {
+      const server = requireActiveServer();
+      return listRelayWorkspaceInviteLinks(server, workspaceId, fetchImpl);
+    },
+    async revokeWorkspaceInviteLink(workspaceId, linkId) {
+      const server = requireActiveServer();
+      await revokeRelayWorkspaceInviteLink(server, workspaceId, linkId, fetchImpl);
     },
     async ensureDirectory() {
       const workspaceId = store.getState().active.workspaceId;

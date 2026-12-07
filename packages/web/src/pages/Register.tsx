@@ -4,7 +4,7 @@ import { describeFailure, isAltchaRefusal } from "../api-errors.js";
 import { useEmailVerification } from "../auth-config.js";
 import { EXPIRY_MARGIN_MS, solveForRegistration, type AltchaState } from "../altcha.js";
 import { useT } from "../i18n.js";
-import { nextPath } from "../next.js";
+import { nextPath, rememberPendingNext } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { reclaimPath } from "./Reclaim.js";
 import { BusyStatus } from "./BusyStatus.js";
@@ -140,6 +140,7 @@ export function Register({ navigate }: { navigate: (path: string) => void }): JS
         ...(altcha.status === "ready" ? { altcha: altcha.payload } : {}),
       });
       if (result.emailVerificationRequired) {
+        rememberPendingNext(nextPath());
         setDone({ kind: "check-email" });
         return;
       }

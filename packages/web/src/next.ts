@@ -43,3 +43,38 @@ export function safeNextPath(raw: string | null | undefined): string {
   if (/[\u0000-\u001f\u007f]/.test(raw)) return "/";
   return raw;
 }
+
+const PENDING_NEXT_KEY = "cadre.relay.pendingNext";
+
+/**
+ * Remember a safe in-app return path across multi-step browser flows such as
+ * `/join?code=...` -> `/register` -> email verification (`/verify?token=...`, whose mailed link
+ * carries no `next` parameter) -> `/login` -> `/join?code=...` (#999 §2).
+ */
+export function rememberPendingNext(path: string): void {
+  const safe = safeNextPath(path);
+  try {
+    if (safe === "/") localStorage.removeItem(PENDING_NEXT_KEY);
+    else localStorage.setItem(PENDING_NEXT_KEY, safe);
+  } catch {
+    // Storage unavailable (private mode / test environment without storage); ignore.
+  }
+}
+
+export function peekPendingNext(): string {
+  try {
+    return safeNextPath(localStorage.getItem(PENDING_NEXT_KEY));
+  } catch {
+    return "/";
+  }
+}
+
+export function consumePendingNext(): string {
+  const value = peekPendingNext();
+  try {
+    localStorage.removeItem(PENDING_NEXT_KEY);
+  } catch {
+    // Ignore storage removal errors.
+  }
+  return value;
+}

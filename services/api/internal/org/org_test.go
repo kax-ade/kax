@@ -193,6 +193,8 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"ListWorkspaceInvitations":      true,
 		"ListPublicWorkspaces":          true,
 		"ListWorkspaceJoinRequests":     true,
+		// Multi-use workspace invite links (#999 §2).
+		"ListWorkspaceInviteLinks": true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",
