@@ -11,7 +11,7 @@ const suspended: Record<SyncMethod, () => unknown> = {
   recheckSession: noop, attach: noop, detach: noop, sendInput: noop, removeQueued: noop, clearQueued: noop, flushQueued: noop, steerQueued: noop, deferQueued: noop,
   ptyAttach: () => noop, ptyResync: noop, sendPtyInput: noop, resizePty: noop, enterPtyMode: noop,
   interrupt: noop, refreshMcp: noop, stopSubagent: noop, backgroundSubagent: noop, sendSubagentInput: noop, grantSessionPeer: noop, revokeSessionPeer: noop, restartAgent: noop,
-  setModel: noop, setPermissionMode: noop, decide: noop, answerQuestion: noop, takeover: noop, grantRole: noop,
+  setModel: noop, rebindModel: noop, setPermissionMode: noop, decide: noop, answerQuestion: noop, takeover: noop, grantRole: noop,
   switchProvider: noop,
   acquireTurn: noop, releaseTurn: noop, addProject: noop, removeProject: noop, reconnectProject: noop,
   listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop, cacheTranscriptView: noop,

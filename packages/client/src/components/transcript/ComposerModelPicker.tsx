@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 // `Bot` is the provider's mark in the new-chat card too, deliberately: the same idea gets the same
 // glyph, so the pane and the card that made it read as one control set.
 import { ShieldQuestion } from "lucide-react";
@@ -15,6 +15,7 @@ import { PermissionModePicker } from "../PermissionModePicker.js";
 import { modelOptionsFor, shownModelOptions, useAvailableModels, withoutHiddenModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { ModelEffortPicker } from "../ModelEffortPicker.js";
+import { ModelRebindDialog } from "./ModelRebindDialog.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -211,9 +212,22 @@ export function ComposerModelPicker({
   const option = selected ?? (current === undefined ? undefined : models[0]);
   // Running at 1M: the session's id is its row's 1M variant (a 1M-only row's own id included).
   const atLongContext = current !== undefined && option?.longContextId === current;
-  /** Pick `row` with or without 1M, close the menu, and send it. */
+  const [pendingRebind, setPendingRebind] = useState<{ sessionId: string; id: string; label: string }>();
+  const requiresRestart = vendor !== undefined && !resting && !vendorCanSetModel(vendor);
+
+  /** Pick `row` with or without 1M, close the menu, and send it (or confirm T1 restart). */
   const pickRow = (row: ModelOption, on: boolean) => {
-    switchTo(on ? (row.longContextId ?? row.id) : row.id);
+    const next = on ? (row.longContextId ?? row.id) : row.id;
+    if (next === (sent.current ?? current)) return;
+    if (requiresRestart) {
+      setPendingRebind({
+        sessionId,
+        id: next,
+        label: on ? t("session.transcript.longContextPill", { model: row.label }) : row.label,
+      });
+      return;
+    }
+    switchTo(next);
   };
   // The chat's own pick, else what its vendor's new chats start at. See `effort.ts`.
   const chosenEffort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
@@ -248,13 +262,14 @@ export function ComposerModelPicker({
     reader had just left. A control that is simply absent for a reason nobody states is also how a
     reader never learns the feature exists at all.
   */
-  // An exited agent needs no in-place model change: the daemon saves this choice for resume.
-  const canChooseModel = vendor !== undefined && (resting || vendorCanSetModel(vendor));
+  // #998 §2: Codex and Gemini switch model via confirmed T1 `session.rebind { to: { model } }`,
+  // while Claude switches in place (T0) and any resting session saves its model for next resume.
+  const canChooseModel = vendor !== undefined;
   const why = !canChooseModel
     ? t("session.transcript.modelVendorWhy", { vendor: vendorName })
     : !writable
       ? t("session.transcript.modelUnavailableWhy")
-      : busy && !resting && !defers
+      : busy && !resting && (!defers || requiresRestart)
         ? t("session.transcript.modelBusyWhy")
         : undefined;
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
@@ -317,6 +332,29 @@ export function ComposerModelPicker({
         atLongContext={atLongContext} openRequest={openRequest} onModel={pickRow}
         onEffort={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }} />
       }</ProviderForkPicker>
+      {pendingRebind !== undefined && pendingRebind.sessionId === sessionId ? (
+        <ModelRebindDialog
+          open={true}
+          vendorName={vendorName}
+          modelLabel={pendingRebind.label}
+          onClose={() => setPendingRebind(undefined)}
+          onConfirm={() => {
+            const target = pendingRebind.id;
+            setPendingRebind(undefined);
+            // Re-validate at confirm time in case a turn started or the session became read-only
+            // while the confirmation dialog was open.
+            if (disabled || !writable) return;
+            if (!requiresRestart) {
+              switchTo(target);
+              return;
+            }
+            sent.current = target;
+            if (sentTimer.current !== undefined) clearTimeout(sentTimer.current);
+            sentTimer.current = setTimeout(forgetSent, SWITCH_PENDING_MS);
+            controller.rebindModel(sessionId, target);
+          }}
+        />
+      ) : null}
       {pendingModel !== undefined && mirrorEvents === undefined && pendingModel !== running ? (
         <span
           data-testid="composer-model-next-turn"

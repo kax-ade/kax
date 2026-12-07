@@ -85,6 +85,12 @@ export const session = {
     cancel: "キャンセル",
     dismiss: "閉じる",
   },
+  modelRebind: {
+    title: "モデルを切り替えてエージェントを再起動しますか？",
+    description: "{{vendor}} でモデルを変更すると、エージェントプロセスを再起動し、{{model}} でこの会話を再開します。",
+    confirm: "再起動して切り替え",
+    cancel: "キャンセル",
+  },
   contextControls: {
     title: "コンテキストとプロバイダーの使用上限",
     explanation: "圧縮はエージェントのコンテキストを要約します。会話ログは保持されます。",
@@ -726,6 +732,12 @@ export const session = {
       goal: "条件を満たすまで続行する",
       loop: "スケジュールに従ってプロンプトを繰り返す",
       model: "次のメッセージのモデルを変更する",
+      compact: "エージェントのコンテキストを圧縮する",
+      init: "このベンダーのプロジェクト指示ファイルを作成・更新する",
+      new: "同じフォルダーとベンダーで新しいチャットを開始する",
+      status: "コンテキストとプロバイダー使用上限を表示する",
+      "1m": "1M ロングコンテキストを切り替える",
+      share: "マシン共有設定を開く",
       diff: "変更内容を表示する",
       review: "レビューを開く",
       mcp: "MCP サーバーを表示する",
@@ -744,7 +756,13 @@ export const session = {
       // The interval is required (#752): a loop that paces itself is not in the alpha.
       loop: "<interval> <prompt> | clear | pause | resume",
       model: "[モデル ID]",
+      "1m": "on | off（有効 / 無効）",
+      init: "[任意の補足]",
     },
+    longContextUnavailable: "現在のモデルは 1M コンテキスト版に対応していません。",
+    initPrompt:
+      "このコードベースを分析し、リポジトリ構成、ビルド・テストコマンド、開発規約を簡潔かつ正確にまとめた {{file}} を作成または更新してください。",
+    initPromptFocus: "追加の観点",
     /**
      * Why a command CADRE implements cannot run here.
      *

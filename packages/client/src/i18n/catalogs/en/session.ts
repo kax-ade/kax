@@ -58,6 +58,12 @@ export const session = {
     newChat: "New chat",
     dismiss: "Dismiss",
   },
+  modelRebind: {
+    title: "Switch model and restart agent?",
+    description: "Changing the model on {{vendor}} restarts the agent process and resumes this conversation on {{model}}.",
+    confirm: "Restart and switch",
+    cancel: "Cancel",
+  },
   cleanupThreat: {
     titleToday: "Claude may delete this transcript today — keep a copy?",
     title_one: "Claude will delete this transcript in {{days}} day — keep a copy?",
@@ -733,6 +739,12 @@ export const session = {
       goal: "Keep going until a condition is met",
       loop: "Repeat a prompt on a schedule",
       model: "Change the model for the next message",
+      compact: "Compact the agent's context",
+      init: "Create or update this vendor's project instructions file",
+      new: "Start a new chat in this folder and vendor",
+      status: "Show context and provider quota status",
+      "1m": "Turn 1M long-context mode on or off",
+      share: "Open machine sharing settings",
       diff: "Show what has changed",
       review: "Open the review",
       mcp: "Show the MCP servers",
@@ -751,7 +763,13 @@ export const session = {
       // The interval is required (#752): a loop that paces itself is not in the alpha.
       loop: "<interval> <prompt> | clear | pause | resume",
       model: "[model id]",
+      "1m": "on | off",
+      init: "[optional focus]",
     },
+    longContextUnavailable: "The current model does not offer a 1M context variant.",
+    initPrompt:
+      "Analyze this codebase and create or update {{file}} with concise, accurate repository architecture, build/test commands, and development conventions.",
+    initPromptFocus: "Additional focus",
     /**
      * Why a command CADRE implements cannot run here.
      *

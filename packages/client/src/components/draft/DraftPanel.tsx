@@ -32,6 +32,7 @@ import { EnhancePromptButton } from "../EnhancePrompt.js";
 import { VENDOR_LABELS } from "../machine/sections.js";
 import { RecentFolders } from "./RecentFolders.js";
 import { useDraftAttachments, withAttachmentPaths, type AttachBlocker } from "./draftAttach.js";
+import { openWorkspacePage } from "../workspacePages/route.js";
 import { draftIntent, draftLocalRefusal, useDraftCommands } from "./draftCommands.js";
 import {
   draftBlocker,
@@ -432,7 +433,10 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       setFinished(false);
       setBusy(false);
       if (outcome.kind === "model") setDraft(machineId, { model: outcome.id, text: "" });
-      else setError(outcome.message);
+      else if (outcome.kind === "share") {
+        setDraft(machineId, { text: "" });
+        openWorkspacePage("settings", "machines");
+      } else setError(outcome.message);
       return;
     }
     /*
