@@ -453,6 +453,7 @@ impl SessionManager {
                 turns: Some(source.read.turns as i64),
                 vendor: source.read.vendor,
             },
+            peer_origin: None,
         };
         let spawn = cadre_protocol::generated::SessionSpawn {
             r#type: "session.spawn".into(),

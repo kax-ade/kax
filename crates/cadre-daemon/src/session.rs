@@ -260,6 +260,8 @@ pub(crate) struct QueuedMessage {
     pub steering: bool,
     pub reviewed: Option<crate::input_provenance::ReviewedInput>,
     pub input_delivery: Option<crate::input_provenance::InputDelivery>,
+    /// Peer-session write provenance (#2063), carried through the queue like `plugin_origin`.
+    pub peer_origin: Option<crate::peer::PeerWriteOrigin>,
 }
 
 /// What a message asked of the turn it starts, beside what it says: chosen per message, and held
@@ -271,6 +273,8 @@ pub(crate) struct TurnChoices {
     pub effort: Option<String>,
     /// See [`QueuedMessage::reply_language`].
     pub reply_language: Option<String>,
+    /// See [`QueuedMessage::peer_origin`].
+    pub peer_origin: Option<crate::peer::PeerWriteOrigin>,
 }
 
 /// How many messages one session will hold for a turn boundary.
@@ -691,6 +695,7 @@ impl Session {
             steering: false,
             reviewed: None,
             input_delivery: None,
+            peer_origin: choices.peer_origin,
         });
         Ok(id)
     }

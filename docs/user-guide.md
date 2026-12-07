@@ -1556,6 +1556,28 @@ message: "Waiting for N background agents to finish". Open it to see each one �
 it has run, and its token use — stop one, or open its own tab. Anyone who can read the chat can read
 its subagents.
 
+#### Session-to-session communication
+
+An owner-started session on this machine can reach another session on the same daemon through
+CADRE's built-in `cadre` MCP server (and clients can manage grants directly through
+`session.peer.grant`, `session.peer.revoke`, and `session.peer.send`):
+
+- **`cadre_session__list`** (read-only) lists other non-subagent sessions in the same binding, each
+  session's current peer access grant (`read`, `write`, or none), and the calling session's hop
+  depth.
+- **`cadre_session__fork`** (default, non-mutating **fork mode**) asks your approval in the calling
+  chat, then forks the target session with the requested follow-up prompt without mutating the
+  original session. The forked child starts with **zero** peer grants and inherits `hop + 1`.
+- **`cadre_session__message`** (**write mode**) injects a message directly into a live non-terminal
+  target session with daemon-stamped `session:<callerId>` attribution (`fromSessionId` and `hop`).
+  Write mode is unconditionally refused unless you explicitly granted `write` access for that
+  caller→target pair first, and still asks your approval in the calling chat before sending.
+
+Both modes are **fire-and-forget** (the caller receives the forked session id or acceptance rather
+than the target's reply) and enforce a hard loop-safety cap of **4 hops** across forks and writes.
+Typing a direct human message into a session resets its hop counter for subsequent human-initiated
+turns.
+
 #### Background tasks
 
 Work the agent started that goes on without it is listed under the last message, so you can see

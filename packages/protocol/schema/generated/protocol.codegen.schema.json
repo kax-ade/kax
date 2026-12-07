@@ -1899,6 +1899,15 @@
           "$ref": "#/$defs/SessionSubagentInput"
         },
         {
+          "$ref": "#/$defs/SessionPeerGrant"
+        },
+        {
+          "$ref": "#/$defs/SessionPeerRevoke"
+        },
+        {
+          "$ref": "#/$defs/SessionPeerSend"
+        },
+        {
           "$ref": "#/$defs/SessionMcpRefresh"
         },
         {
@@ -2652,6 +2661,9 @@
         },
         {
           "$ref": "#/$defs/SessionInputAccepted"
+        },
+        {
+          "$ref": "#/$defs/SessionPeerResult"
         },
         {
           "$ref": "#/$defs/SessionContextResult"
@@ -14116,6 +14128,161 @@
           "pid": false
         }
       }
+    },
+    "SessionPeerAccess": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "SessionPeerGrant": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.peer.grant"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "targetSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "access": {
+          "$ref": "#/$defs/SessionPeerAccess"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "targetSessionId",
+        "access"
+      ],
+      "additionalProperties": false
+    },
+    "SessionPeerMode": {
+      "type": "string",
+      "enum": [
+        "fork",
+        "write"
+      ]
+    },
+    "SessionPeerResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.peer.result"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "targetSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionPeerMode"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "forkedSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "hop": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "targetSessionId",
+        "mode",
+        "ok"
+      ],
+      "additionalProperties": false
+    },
+    "SessionPeerRevoke": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.peer.revoke"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "targetSessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "userId",
+        "targetSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionPeerSend": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.peer.send"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "targetSessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionPeerMode"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "requestId",
+        "sessionId",
+        "userId",
+        "targetSessionId",
+        "text"
+      ],
+      "additionalProperties": false
     },
     "SessionQueueClear": {
       "type": "object",

@@ -571,3 +571,217 @@ async fn sse_stream_pushes_tools_list_changed_and_closes_on_unregister() {
         .expect("sse close timeout")
         .expect("sse close read");
 }
+
+struct StubPeerBranchSource;
+
+#[async_trait::async_trait]
+impl cadre_daemon::branch::BranchSource for StubPeerBranchSource {
+    async fn read(
+        &self,
+        request: cadre_daemon::branch::BranchReadRequest,
+    ) -> Result<cadre_daemon::branch::BranchRead, String> {
+        Ok(cadre_daemon::branch::BranchRead {
+            recovered_inputs: None,
+            vendor: request.target_vendor,
+            native_id: Some(format!("native-{}", request.session_id)),
+            turns: 1,
+            at_end: false,
+            claude_entry: Some("entry-1".into()),
+            codex_turn: Some("turn-1".into()),
+            seed: cadre_daemon::branch::RenderedSeed {
+                text: "<cadre-branched-conversation>\nseed\n</cadre-branched-conversation>\n"
+                    .into(),
+                turns: 1,
+                omitted_turns: 0,
+                truncated: false,
+            },
+        })
+    }
+}
+
+#[tokio::test]
+async fn builtin_session_tools_list_fork_and_gate_write_on_explicit_grant() {
+    use cadre_daemon::testing::{seq_ids, FakeAdapter, FakeAdapterOptions};
+    use cadre_protocol::generated::{
+        ClientCommand, SessionPeerAccess, SessionPeerGrant, SessionSpawn, SpawnArgs, Vendor, Viewer,
+    };
+
+    let claude = FakeAdapter::new(FakeAdapterOptions {
+        id: "claude".into(),
+        vendor: Some(Vendor::Claude),
+        keep_open: true,
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::clone(&claude) as Arc<_>);
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.new_id = seq_ids(&["s-a", "s-b", "s-fork-1"]);
+    deps.now = Arc::new(|| "2026-12-07T00:00:00.000Z".into());
+    let manager = cadre_daemon::SessionManager::new(deps);
+    manager.set_branch_source(Arc::new(StubPeerBranchSource));
+
+    let local = cadre_daemon::ReplyContext {
+        connection_id: "local-1".into(),
+        local: true,
+        identity: Some(Viewer {
+            user_id: "u-owner".into(),
+            name: "Owner".into(),
+            avatar: None,
+        }),
+        binding_id: None,
+        reply: Arc::new(|_| {}),
+    };
+    for req in ["sp-a", "sp-b"] {
+        manager
+            .handle(
+                ClientCommand::SessionSpawn(SessionSpawn {
+                    r#type: SessionSpawn::TYPE.into(),
+                    request_id: Some(req.into()),
+                    machine_id: "m-1".into(),
+                    vendor: Vendor::Claude,
+                    cwd: Some("/repo".into()),
+                    conversation_id: None,
+                    args: SpawnArgs {
+                        profile_id: None,
+                        adapter_id: None,
+                        cols: None,
+                        endpoint: None,
+                        env: None,
+                        mcp_servers: None,
+                        mode: None,
+                        model: None,
+                        permission_mode: None,
+                        rows: None,
+                        extra: std::collections::BTreeMap::new(),
+                    },
+                    target: None,
+                }),
+                &local,
+            )
+            .await;
+    }
+
+    let tools = Arc::new(AgentTools::new("m-1"));
+    tools.set_manager(&manager);
+    tools.start().await.expect("bind");
+
+    // 1. `list_tools` exposes the 3 built-in session tools even with no plugins enabled.
+    let names: Vec<String> = tools
+        .list_tools()
+        .into_iter()
+        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .collect();
+    assert!(names.contains(&TOOL_SESSION_LIST.to_owned()), "{names:?}");
+    assert!(names.contains(&TOOL_SESSION_FORK.to_owned()), "{names:?}");
+    assert!(
+        names.contains(&TOOL_SESSION_MESSAGE.to_owned()),
+        "{names:?}"
+    );
+
+    let mut reg_a = tools.register("s-a", "/repo").expect("register s-a");
+    let mut injected = reg_a.injected.take().expect("injected");
+
+    // 2. `cadre_session__list` is read-only and lists s-b (excluding self s-a).
+    let list_res = tools
+        .call_tool(&reg_a.tools, TOOL_SESSION_LIST, json!({}))
+        .await;
+    assert_eq!(list_res["isError"], false, "{list_res}");
+    let listed = &list_res["structuredContent"];
+    assert_eq!(listed["callerSessionId"], "s-a");
+    assert_eq!(listed["hop"], 0);
+    assert_eq!(listed["maxHops"], 4);
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["sessions"][0]["sessionId"], "s-b");
+    assert!(listed["sessions"][0]["access"].is_null());
+
+    // 3. `cadre_session__message` without explicit write grant fails fast WITHOUT raising an
+    //    approval prompt.
+    let denied = tools
+        .call_tool(
+            &reg_a.tools,
+            TOOL_SESSION_MESSAGE,
+            json!({ "targetSessionId": "s-b", "message": "hello" }),
+        )
+        .await;
+    assert_eq!(denied["isError"], true);
+    assert!(
+        denied["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("does not have write grant"),
+        "{denied}"
+    );
+    assert!(
+        injected.try_recv().is_err(),
+        "must not prompt user when write grant is missing"
+    );
+
+    // 4. `cadre_session__fork` asks approval and creates a forked session with zero grants.
+    let tools_for_fork = Arc::clone(&tools);
+    let session_for_fork = Arc::clone(&reg_a.tools);
+    let fork_call = tokio::spawn(async move {
+        tools_for_fork
+            .call_tool(
+                &session_for_fork,
+                TOOL_SESSION_FORK,
+                json!({ "targetSessionId": "s-b", "message": "audit parser" }),
+            )
+            .await
+    });
+    let prompt = tokio::time::timeout(Duration::from_secs(2), injected.recv())
+        .await
+        .expect("prompt timeout")
+        .expect("prompt event");
+    assert_eq!(prompt.kind, EventKind::PermissionRequest);
+    assert_eq!(prompt.data["tool"], "mcp__cadre__cadre_session__fork");
+    let req_id = prompt.data["requestId"].as_str().unwrap().to_owned();
+    assert!(reg_a.tools.approvals.answer(&req_id, true));
+
+    let fork_res = fork_call.await.expect("join");
+    assert_eq!(fork_res["isError"], false, "{fork_res}");
+    assert_eq!(fork_res["structuredContent"]["mode"], "fork");
+    assert_eq!(fork_res["structuredContent"]["forkedSessionId"], "s-fork-1");
+    assert_eq!(fork_res["structuredContent"]["hop"], 1);
+    assert_eq!(manager.peer_hop_of("s-fork-1"), 1);
+
+    // 5. After explicit Write grant, `cadre_session__message` prompts and injects into s-b.
+    manager
+        .handle(
+            ClientCommand::SessionPeerGrant(SessionPeerGrant {
+                r#type: SessionPeerGrant::TYPE.into(),
+                session_id: "s-a".into(),
+                target_session_id: "s-b".into(),
+                user_id: "u-owner".into(),
+                access: SessionPeerAccess::Write,
+            }),
+            &local,
+        )
+        .await;
+
+    let tools_for_msg = Arc::clone(&tools);
+    let session_for_msg = Arc::clone(&reg_a.tools);
+    let msg_call = tokio::spawn(async move {
+        tools_for_msg
+            .call_tool(
+                &session_for_msg,
+                TOOL_SESSION_MESSAGE,
+                json!({ "targetSessionId": "s-b", "message": "run cargo check" }),
+            )
+            .await
+    });
+    let prompt = tokio::time::timeout(Duration::from_secs(2), injected.recv())
+        .await
+        .expect("prompt timeout")
+        .expect("prompt event");
+    assert_eq!(prompt.kind, EventKind::PermissionRequest);
+    assert_eq!(prompt.data["tool"], "mcp__cadre__cadre_session__message");
+    let req_id = prompt.data["requestId"].as_str().unwrap().to_owned();
+    assert!(reg_a.tools.approvals.answer(&req_id, true));
+
+    let msg_res = msg_call.await.expect("join");
+    assert_eq!(msg_res["isError"], false, "{msg_res}");
+    assert_eq!(msg_res["structuredContent"]["mode"], "write");
+    assert_eq!(msg_res["structuredContent"]["targetSessionId"], "s-b");
+    assert_eq!(msg_res["structuredContent"]["hop"], 1);
+    assert_eq!(claude.sessions()[1].sent(), vec!["run cargo check"]);
+}

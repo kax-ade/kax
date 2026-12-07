@@ -49,3 +49,22 @@ export type Role = z.infer<typeof Role>;
 
 export const ProjectId = z.string().min(1);
 export const WorktreeId = z.string().min(1);
+
+/**
+ * Maximum number of session-to-session hops allowed before loop safety refuses further forwarding (#2063).
+ */
+export const MAX_SESSION_PEER_HOPS = 4;
+
+/** Access level one session may be granted on another session (#2063). */
+export const SessionPeerAccess = z.enum(["read", "write"]);
+export type SessionPeerAccess = z.infer<typeof SessionPeerAccess>;
+
+/**
+ * How one session communicates with another (#2063):
+ * - `fork` (default): requires read access on the target; forks it into a new session with zero
+ *   inherited peer grants and delivers the prompt fire-and-forget.
+ * - `write`: unconditionally requires an explicit `write` peer grant on the target; queues an
+ *   attributed message into the target session fire-and-forget.
+ */
+export const SessionPeerMode = z.enum(["fork", "write"]);
+export type SessionPeerMode = z.infer<typeof SessionPeerMode>;

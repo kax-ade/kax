@@ -1457,6 +1457,12 @@ pub enum ClientCommand {
     SessionSubagentBackground(SessionSubagentBackground),
     /// `type`: `session.subagent.input`
     SessionSubagentInput(SessionSubagentInput),
+    /// `type`: `session.peer.grant`
+    SessionPeerGrant(SessionPeerGrant),
+    /// `type`: `session.peer.revoke`
+    SessionPeerRevoke(SessionPeerRevoke),
+    /// `type`: `session.peer.send`
+    SessionPeerSend(SessionPeerSend),
     /// `type`: `session.mcp.refresh`
     SessionMcpRefresh(SessionMcpRefresh),
     /// `type`: `session.context`
@@ -1761,6 +1767,15 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.subagent.input") => serde_json::from_value(value)
                 .map(Self::SessionSubagentInput)
+                .map_err(D::Error::custom),
+            Some("session.peer.grant") => serde_json::from_value(value)
+                .map(Self::SessionPeerGrant)
+                .map_err(D::Error::custom),
+            Some("session.peer.revoke") => serde_json::from_value(value)
+                .map(Self::SessionPeerRevoke)
+                .map_err(D::Error::custom),
+            Some("session.peer.send") => serde_json::from_value(value)
+                .map(Self::SessionPeerSend)
                 .map_err(D::Error::custom),
             Some("session.mcp.refresh") => serde_json::from_value(value)
                 .map(Self::SessionMcpRefresh)
@@ -2489,6 +2504,8 @@ pub enum DaemonEvent {
     SessionEvent(SessionEvent),
     /// `type`: `session.inputAccepted`
     SessionInputAccepted(SessionInputAccepted),
+    /// `type`: `session.peer.result`
+    SessionPeerResult(SessionPeerResult),
     /// `type`: `session.context.result`
     SessionContextResult(SessionContextResult),
     /// `type`: `machine.providerAccounts.result`
@@ -2666,6 +2683,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.inputAccepted") => serde_json::from_value(value)
                 .map(Self::SessionInputAccepted)
+                .map_err(D::Error::custom),
+            Some("session.peer.result") => serde_json::from_value(value)
+                .map(Self::SessionPeerResult)
                 .map_err(D::Error::custom),
             Some("session.context.result") => serde_json::from_value(value)
                 .map(Self::SessionContextResult)
@@ -12637,6 +12657,116 @@ pub enum SessionOccupantKind {
     Process,
     #[serde(rename = "unnamed")]
     Unnamed,
+}
+
+/// `#/$defs/SessionPeerAccess`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionPeerAccess {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// `#/$defs/SessionPeerGrant`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPeerGrant {
+    pub access: SessionPeerAccess,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "targetSessionId")]
+    pub target_session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionPeerGrant {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.peer.grant";
+}
+
+/// `#/$defs/SessionPeerMode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionPeerMode {
+    #[serde(rename = "fork")]
+    Fork,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// `#/$defs/SessionPeerResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPeerResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "forkedSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub forked_session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub hop: Option<i64>,
+    pub mode: SessionPeerMode,
+    pub ok: bool,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "targetSessionId")]
+    pub target_session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionPeerResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.peer.result";
+}
+
+/// `#/$defs/SessionPeerRevoke`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPeerRevoke {
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "targetSessionId")]
+    pub target_session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionPeerRevoke {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.peer.revoke";
+}
+
+/// `#/$defs/SessionPeerSend`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPeerSend {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub mode: Option<SessionPeerMode>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "targetSessionId")]
+    pub target_session_id: SessionId,
+    pub text: String,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionPeerSend {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.peer.send";
 }
 
 /// `#/$defs/SessionQueueClear`

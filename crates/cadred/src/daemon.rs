@@ -676,6 +676,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .apply_profile(options.profile.as_deref())
         .map_err(StartError::Profile)?;
     agent_tools.set_plugins(&plugins_shared);
+    agent_tools.set_manager(&manager);
     {
         let tools_ref = Arc::downgrade(&agent_tools);
         plugins_shared.set_on_tools_changed(Arc::new(move || {
