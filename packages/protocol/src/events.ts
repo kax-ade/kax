@@ -2,7 +2,7 @@ import { SessionContextResult } from "./context-controls.js";
 import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
 import { MachineProviderAccountsResult } from "./provider-accounts.js";
 import { z } from "./zod.js";
-import { SessionId, SessionPeerMode, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionId, SessionPeerMode, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId, WorkspaceTrustMode } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
@@ -2078,6 +2078,8 @@ export const DaemonBindingInfo = z.object({
   relayUrl: z.string().min(1),
   machineId: MachineId,
   workspaceId: z.string().min(1).optional(),
+  /** Pinned trust mode recorded at enrolment (issue #981). Absent on bindings written before it. */
+  trustMode: WorkspaceTrustMode.optional(),
   /**
    * Keys this binding's uplink refused to seal to, one sentence each (issue #924): a device the
    * relay lists that the account root did not certify, or an account whose root no longer matches

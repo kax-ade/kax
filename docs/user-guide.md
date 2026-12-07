@@ -2537,8 +2537,9 @@ There are three ways to bring people into a workspace:
    with a chosen role. They see pending invitations under **Invitations** and can accept or decline
    without exchanging a code.
 3. **Public workspaces and join requests (opt-in).** When the relay enables public workspaces
-   (`CADRE_API_ALLOW_PUBLIC_WORKSPACES`), a workspace owner can mark a workspace **Public** under
-   **Workspace settings… → General** with an optional description. Signed-in users on that relay
+   (`CADRE_API_ALLOW_PUBLIC_WORKSPACES`), a workspace owner can mark a **Trusted relay** workspace
+   **Public** under **Workspace settings… → General** with an optional description. **Private
+   (end-to-end encrypted)** workspaces cannot be made public. Signed-in users on that relay
    can browse public workspaces and submit a join request for an owner or admin to approve.
    Approved requesters always enter as **viewer**, and public workspaces never grant automatic write
    access to shared machines — each machine's owner still controls machine permissions explicitly.
@@ -2575,7 +2576,10 @@ archive from it, see its details, or change its keys. To them it looks as if the
 Only you, the machine's owner, can change these settings. Workspace owners and admins manage the
 workspace (members, invites, machine names), but they cannot change who may use your machine;
 for them the **Permissions** page says *"Only this machine's owner can see or change its
-permissions."*
+permissions."* In a **Private (end-to-end encrypted)** workspace, every sharing change is also
+signed with your account root key (an owner-signed share list); your machine verifies that
+signature and only seals keys to sharees listed in it, so a compromised relay cannot grant access
+to someone you did not sign.
 
 The app shows you what a person can do in plain words: *"You can run and type here"*, *"You can
 watch here, but not type"*, or *"no access"*.
@@ -2744,13 +2748,33 @@ is missing or out of date.
 This is the section to read before you use CADRE for anything you would not paste into a chat
 message that is stored on a server.
 
+### Workspace trust modes: Trusted relay vs. Private (end-to-end encrypted)
+
+Every remote workspace chooses a permanent trust mode at creation (in **Add a workspace → Create**
+or `cadre workspaces create <name> [--private]`):
+
+- **Trusted relay (default).** Traffic is encrypted in transit and end-to-end sealed, and the relay
+  operator is trusted to manage membership and (when `CADRE_RELAY_GRANT_KEY` is configured) hold
+  relay grant keys so new devices and browsers can open sessions and archives immediately. Because
+  enrolling a machine into a trusted workspace trusts the relay operator with its traffic, CADRE
+  asks for explicit confirmation before enrolling — a checkbox in the desktop app, an interactive
+  `[y/N]` prompt in a terminal, or `--trust-relay` in non-interactive CLI scripts.
+- **Private (end-to-end encrypted).** Zero-trust mode. The relay sees only ciphertext and holds no
+  session or archive keys. Private workspaces cannot be made public. Both your daemon binding and
+  desktop client pin the workspace as `private` locally so a relay cannot silently downgrade it to
+  `trusted`; switching a machine from a private workspace to a trusted one requires explicit
+  re-enrolment. Sharing a machine in a private workspace uses an **owner-signed share list** signed
+  by your account root key (`Permissions` signs and publishes updates automatically when this
+  device holds your root key).
+
 **What is encrypted.** Session content (everything the agent writes, everything you type, and
 everything the agent reads) is encrypted end to end between CADRE peers, in the client or the engine, with a
-per-session key that is shared with the people allowed to see that session. The relay forwards
-ciphertext. It cannot read a transcript, a prompt, a tool call, or a model reply. The same is true
-of the TURN server when a direct connection is not possible: both carriers move the same encrypted
-frames, so relaying costs you speed, never secrecy. The agent's own traffic to its vendor is
-outside CADRE entirely ([§1](#1-connectivity)).
+per-session key that is shared with the people allowed to see that session. In a **Private**
+workspace (and on any relay without `CADRE_RELAY_GRANT_KEY`), the relay forwards only ciphertext
+and holds no key that can open a transcript, a prompt, a tool call, or a model reply. The same is
+true of the TURN server when a direct connection is not possible: both carriers move the same
+encrypted frames, so relaying costs you speed, never secrecy. The agent's own traffic to its vendor
+is outside CADRE entirely ([§1](#1-connectivity)).
 
 **What the relay necessarily keeps in the clear.** Some things have to be readable for
 discovery and routing to work at all. None of these are transcripts, and none of them are

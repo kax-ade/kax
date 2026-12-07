@@ -16,6 +16,7 @@ import type {
   WorkspaceJoinRequestInfo,
   WorkspaceMemberInfo,
   WorkspaceRole,
+  WorkspaceTrustMode,
   WorkspaceUpdateRequest,
 } from "@cadre/protocol";
 import type { RelayUser } from "../store/store.js";
@@ -146,7 +147,7 @@ export async function deleteCheckout(
 
 export async function createOrgWorkspace(
   relayUser: RelayUser,
-  body: { name: string },
+  body: { name: string; trustMode?: WorkspaceTrustMode },
   fetchImpl: typeof fetch = fetch,
 ): Promise<OrgWorkspaceNode> {
   const workspace = await jsonRequest<Omit<OrgWorkspaceNode, "projects">>(

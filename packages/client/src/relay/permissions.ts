@@ -20,7 +20,9 @@ import type {
   MachinePermissionSetting,
   MachineRoleGrid,
   MachineUpdateRequest,
+  SignedShareManifest,
   WorkspaceRole,
+  WorkspaceTrustMode,
 } from "@cadre/protocol";
 import { relayFailure } from "./errors.js";
 import { NotOwnerError } from "./shares.js";
@@ -33,6 +35,8 @@ export interface MachineUserPermission {
   /** `null` means *inherit*: no per-user row, so the grid answers alone. */
   grant: MachinePermission | null;
   effective: MachinePermission;
+  /** Account root public key (`User.recoveryPublicKey`), when provisioned (#941, #981). */
+  upk?: string;
 }
 
 export interface MachinePermissions {
@@ -49,6 +53,10 @@ export interface MachinePermissions {
   shared: boolean;
   roles: MachineRoleGrid;
   users: MachineUserPermission[];
+  /** Trust mode of this machine's workspace (`trusted` | `private`, #981). */
+  trustMode?: WorkspaceTrustMode;
+  /** Current owner-signed share-list manifest stored on the relay, if any (#941, #981). */
+  shareManifest?: SignedShareManifest | null;
 }
 
 async function bearer(
@@ -222,4 +230,25 @@ export async function writeMachineUserPermission(
   );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("saving this person's permission", res);
+}
+
+/** Upload an owner-root-signed share-list manifest: `PUT /machines/{id}/share-manifest` (#941, #981). */
+export async function writeMachineShareManifest(
+  relayUrl: string,
+  identity: RelayIdentity,
+  machineId: string,
+  signed: SignedShareManifest,
+  fetchImpl: typeof fetch = fetch,
+  credentials?: RelayCredentials,
+): Promise<SignedShareManifest> {
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}/share-manifest`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(signed),
+    }),
+  );
+  if (res.status === 401) throw new NotOwnerError();
+  if (!res.ok) throw await relayFailure("signing and applying the share list", res);
+  return (await res.json()) as SignedShareManifest;
 }

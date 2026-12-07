@@ -3,7 +3,7 @@ import { z } from "./zod.js";
 import { MachineCapabilitiesField, MachineModelsField } from "./binding.js";
 import { PathStyleField } from "./paths.js";
 import { PresenceViewer, SessionState, stateFromLegacyClass } from "./events.js";
-import { MachineId, SessionId, Timestamp, UserId, Vendor } from "./primitives.js";
+import { MachineId, SessionId, Timestamp, UserId, Vendor, WorkspaceTrustMode } from "./primitives.js";
 
 // ---- auth (REST) ----
 export const PrincipalKind = z.enum(["user", "machine"]);
@@ -685,6 +685,47 @@ export const MachineShareRevoked = z.object({
 });
 export type MachineShareRevoked = z.infer<typeof MachineShareRevoked>;
 
+/**
+ * One sharee entry inside a {@link ShareManifestBody} (issues #941, #981).
+ *
+ * Carries the sharee's account root public key (`upk`) and role, vouched for by the machine
+ * owner's own root signature. In a `private` workspace, a daemon verifies each sharee's device
+ * certificates strictly against this signed `upk` and caps their role to this signed `role`,
+ * rather than taking either from the relay's say-so.
+ */
+export const ShareManifestEntry = z.object({
+  userId: UserId,
+  role: ShareRole,
+  upk: z.string().min(1),
+  expiresAt: Timestamp.optional(),
+});
+export type ShareManifestEntry = z.infer<typeof ShareManifestEntry>;
+
+/**
+ * Owner-signed share-list manifest for one machine (issues #941, #981).
+ *
+ * Carries the *complete* list of authorized sharees at a monotonic `version`; omitting a user from
+ * a newer version revokes them. Signed over the UTF-8 bytes of `"cadre-share-manifest:v1:"`
+ * concatenated with compact canonical JSON (fields in declaration order, `expiresAt` omitted when
+ * absent) using the machine owner's account root (`usk`), whose public half is `ownerUpk`.
+ */
+export const ShareManifestBody = z.object({
+  machineId: MachineId,
+  ownerUserId: UserId,
+  ownerUpk: z.string().min(1),
+  version: z.number().int().positive(),
+  issuedAt: Timestamp,
+  entries: z.array(ShareManifestEntry),
+});
+export type ShareManifestBody = z.infer<typeof ShareManifestBody>;
+
+/** `PUT /machines/:id/share-manifest` body and `GET /machines/:id/share-manifest` / `share.manifest` payload. */
+export const SignedShareManifest = z.object({
+  manifest: ShareManifestBody,
+  sig: z.string().min(1),
+});
+export type SignedShareManifest = z.infer<typeof SignedShareManifest>;
+
 // ---- accounts (U1) ----
 export const DeviceKind = z.enum(["cli", "desktop", "web", "mobile"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
@@ -772,27 +813,6 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>;
 // ---- workspaces / projects (U2) ----
 export const WorkspaceRole = z.enum(["owner", "admin", "member", "viewer"]);
 export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
-
-/**
- * Who a workspace trusts with its sessions.
- *
- * - `trusted` — the relay operator is trusted: TLS protects traffic in transit and the relay's
- *   authorization keeps members apart. **Every workspace is one**; migration 00021 moved every
- *   existing workspace to it.
- * - `private` — the zero-trust mode, where the relay sees only ciphertext. A **future feature**:
- *   the relay refuses to create one (`POST /workspaces` answers 400 "private workspaces are not
- *   available yet") and its database refuses the value outright. See DESIGN.md §10.
- *
- * Optional on the read shapes so a relay that predates the field still parses; read an absent
- * value as `trusted` ({@link workspaceTrustMode}).
- */
-export const WorkspaceTrustMode = z.enum(["trusted", "private"]);
-export type WorkspaceTrustMode = z.infer<typeof WorkspaceTrustMode>;
-
-/** A workspace's trust mode, reading a relay that predates the field as `trusted`. */
-export function workspaceTrustMode(workspace: { trustMode?: WorkspaceTrustMode }): WorkspaceTrustMode {
-  return workspace.trustMode ?? "trusted";
-}
 
 /**
  * Whether authenticated users can discover the workspace and request to join it (#999 §1).
@@ -884,6 +904,12 @@ export const MachineUserPermission = z.object({
   workspaceRole: WorkspaceRole.nullable(),
   grant: MachinePermission.nullable(),
   effective: MachinePermission,
+  /**
+   * The user's account root public key (`User.recoveryPublicKey`), when provisioned. Returned to
+   * the machine owner so they can include the user in an owner-signed {@link ShareManifestBody}
+   * for a `private` workspace (issues #941, #981).
+   */
+  upk: z.string().min(1).optional(),
 });
 export type MachineUserPermission = z.infer<typeof MachineUserPermission>;
 
@@ -1008,6 +1034,10 @@ export const MachinePermissionsResponse = z.object({
   shared: z.boolean().default(false),
   roles: MachineRoleGrid,
   users: z.array(MachineUserPermission),
+  /** Trust mode of this machine's workspace (issue #981). Absent on older relays or personal machines. */
+  trustMode: WorkspaceTrustMode.optional(),
+  /** Current owner-signed share-list manifest stored on the relay, if any (issues #941, #981). */
+  shareManifest: SignedShareManifest.nullable().optional(),
 });
 export type MachinePermissionsResponse = z.infer<typeof MachinePermissionsResponse>;
 
@@ -1031,7 +1061,7 @@ export const OrgProjectInfo = z.object({
 });
 export type OrgProjectInfo = z.infer<typeof OrgProjectInfo>;
 
-/** `trustMode` defaults to `trusted`; `private` is refused until private mode ships. */
+/** `trustMode` defaults to `trusted`; `private` creates a zero-trust, E2E-encrypted workspace (#981). */
 export const WorkspaceCreateRequest = z.object({
   name: z.string().min(1),
   trustMode: WorkspaceTrustMode.optional(),
@@ -1271,6 +1301,12 @@ export const EnrollMachineWithKeyRequest = z.object({
    * only where the relay sets `CADRE_API_REQUIRE_ENROLL_PROOF`.
    */
   proof: KeyProof.optional(),
+  /**
+   * When `true`, the relay refuses enrolment with `409` *before* spending `authKey` or creating a
+   * machine row if the target workspace is `trusted` (issue #981). Lets a client obtain explicit
+   * machine-owner consent for a trusted-relay workspace without wasting single-use keys.
+   */
+  requirePrivate: z.boolean().optional(),
 });
 export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyRequest>;
 
@@ -1294,6 +1330,8 @@ export const EnrollMachineWithKeyResponse = z.object({
   /** Who the machine is attributed to: the redeemer when authenticated, else the key's minter. */
   ownerUserId: UserId.optional(),
   membership: z.object({ userId: UserId, role: WorkspaceRole }).nullable().optional(),
+  /** Trust mode of the enrolled workspace so the daemon pins it locally at enrolment (issue #981). */
+  trustMode: WorkspaceTrustMode.optional(),
 });
 export type EnrollMachineWithKeyResponse = z.infer<typeof EnrollMachineWithKeyResponse>;
 

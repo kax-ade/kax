@@ -323,6 +323,9 @@ type Store interface {
 	// EffectiveRole. Nothing in this slice needs the collapsed value, because the answer to "may
 	// they see it" is "the row came back".
 	ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error)
+	// ReadShareManifest reads the owner-signed share-list manifest stored for one machine,
+	// returning `(nil, nil)` when none has been uploaded yet (issues #941, #981).
+	ReadShareManifest(ctx context.Context, machineID string) (*SignedShareManifest, error)
 }
 
 // RegistryStore is the **write** side, and it is a second interface rather than five more methods
@@ -558,4 +561,8 @@ type RegistryStore interface {
 	// the two to disagree about. The route is what refuses a blank *rename* -- `MachineUpdateRequest`
 	// distinguishes `""` from `null` and this layer does not have to.
 	SetMachineNameOverride(ctx context.Context, machineID, name string) (bool, error)
+	// UpsertShareManifest stores an owner-signed share-list manifest for one machine with
+	// monotonic version enforcement (issues #941, #981). Rejects a version lower than the stored
+	// row, or the same version with different canonical bytes, with ErrManifestVersionConflict.
+	UpsertShareManifest(ctx context.Context, machineID string, signed SignedShareManifest) error
 }

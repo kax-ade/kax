@@ -709,7 +709,10 @@ system, so a raw `cadre://join?code=…&relay=…` link is pasted into the app's
 copied from the browser `/join` page). Single-use invite codes expire after 15 minutes by default;
 reusable invite links can be created with optional expiry and use limits and revoked at any time.
 Public workspace discovery and join requests are disabled on a relay unless its operator enables
-`CADRE_API_ALLOW_PUBLIC_WORKSPACES`.
+`CADRE_API_ALLOW_PUBLIC_WORKSPACES`, and **Private (end-to-end encrypted)** workspaces can never
+be made public. In a private workspace, changing machine permissions requires a device holding the
+machine owner's account root key to sign the share list, and each sharee must have provisioned
+their account root key before the machine will seal keys to them.
 
 ## Conversations started outside CADRE: when they show as running
 

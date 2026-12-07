@@ -193,7 +193,7 @@ describe("WorkspaceDialog duplicate names", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
 
-    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Preview Team"));
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Preview Team", "trusted"));
   });
 
   /*
@@ -210,7 +210,7 @@ describe("WorkspaceDialog duplicate names", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
 
-    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Acme"));
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Acme", "trusted"));
   });
 });
 
@@ -418,14 +418,13 @@ describe("WorkspaceDialog join secrets", () => {
 });
 
 /**
- * Every workspace is a trusted-relay one, and private (end-to-end encrypted) is a future feature the
- * relay refuses to create. The dialog shows both, with private disabled, and never sends a
- * `trustMode` - so there is no path from here to the relay's "not available yet" 400.
+ * Both workspace trust modes are creatable (#981): `trusted` is the default, and `private`
+ * (zero-trust, end-to-end encrypted) passes `trustMode: "private"` through `createWorkspace`.
  */
 describe("WorkspaceDialog trust mode", () => {
   beforeEach(() => localStorage.clear());
 
-  it("offers trusted relay and shows private as not yet available", async () => {
+  it("defaults to trusted relay and lets the user select private (end-to-end encrypted)", async () => {
     const user = userEvent.setup();
     const { store, controller, createWorkspace } = seed([]);
     mount(store, controller);
@@ -433,15 +432,69 @@ describe("WorkspaceDialog trust mode", () => {
     const trusted = screen.getByRole("radio", { name: /Trusted relay/ }) as HTMLInputElement;
     const privateMode = screen.getByRole("radio", { name: /Private \(end-to-end encrypted\)/ }) as HTMLInputElement;
     expect(trusted.checked).toBe(true);
-    expect(privateMode.disabled).toBe(true);
+    expect(privateMode.disabled).toBe(false);
     expect(privateMode.checked).toBe(false);
-    expect(screen.getByText("Coming in a later release.")).not.toBeNull();
 
     await user.click(privateMode);
-    expect(privateMode.checked).toBe(false);
+    expect(privateMode.checked).toBe(true);
+
+    await user.type(screen.getByLabelText("new workspace name"), "Vault Team");
+    await user.click(createButton());
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Vault Team", "private"));
+  });
+
+  it("passes trusted when creating with the default selection", async () => {
+    const user = userEvent.setup();
+    const { store, controller, createWorkspace } = seed([]);
+    mount(store, controller);
 
     await user.type(screen.getByLabelText("new workspace name"), "Alpha Team");
     await user.click(createButton());
-    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Alpha Team"));
+    await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Alpha Team", "trusted"));
+  });
+
+  it("prompts for explicit trusted-relay consent when a key-based join requires --trust-relay", async () => {
+    const key = "k".repeat(43);
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    const addThisMachine = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("trusted workspace requires consent; re-run with --trust-relay"))
+      .mockResolvedValueOnce({
+        machineId: "m-new",
+        workspaceId: "ws-1",
+        bindingId: "b-1",
+        name: "laptop",
+        membership: { userId: "u-1", role: "member" },
+        bindingWritten: true,
+      });
+    const daemon = busyDaemon();
+    daemon.addThisMachine = addThisMachine;
+    const onClose = vi.fn();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <WorkspaceDialog onClose={onClose} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite link or code"), `cadre://join?key=${key}`);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    const consent = await screen.findByRole("checkbox");
+    expect((screen.getByRole("button", { name: "Join workspace" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(consent);
+    expect((screen.getByRole("button", { name: "Join workspace" }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(addThisMachine).toHaveBeenLastCalledWith({
+      relayUrl: SERVER.relayUrl,
+      authKey: key,
+      trustRelay: true,
+    });
   });
 });

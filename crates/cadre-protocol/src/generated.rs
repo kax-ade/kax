@@ -2437,6 +2437,8 @@ pub struct DaemonBindingInfo {
     pub relay_url: String,
     #[serde(rename = "trustAlerts", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub trust_alerts: Option<Vec<String>>,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
     #[serde(rename = "workspaceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub workspace_id: Option<String>,
 }
@@ -3312,6 +3314,8 @@ pub struct EnrollMachineWithKeyRequest {
     pub proof: Option<KeyProof>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+    #[serde(rename = "requirePrivate", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub require_private: Option<bool>,
 }
 
 /// `#/$defs/EnrollMachineWithKeyResponse`
@@ -3326,6 +3330,8 @@ pub struct EnrollMachineWithKeyResponse {
     #[serde(rename = "ownerUserId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub owner_user_id: Option<UserId>,
     pub role: WorkspaceRole,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
 }
@@ -5706,8 +5712,12 @@ pub struct MachinePermissionsResponse {
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     pub roles: MachineRoleGrid,
+    #[serde(rename = "shareManifest", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
+    pub share_manifest: Option<Option<SignedShareManifest>>,
     #[serde(default = "default_machine_permissions_response_shared")]
     pub shared: bool,
+    #[serde(rename = "trustMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trust_mode: Option<WorkspaceTrustMode>,
     pub users: Vec<MachineUserPermission>,
     #[serde(rename = "workspaceId", deserialize_with = "crate::serde_support::required_nullable")]
     pub workspace_id: Option<String>,
@@ -6517,6 +6527,8 @@ pub struct MachineUserPermission {
     pub effective: MachinePermission,
     #[serde(deserialize_with = "crate::serde_support::required_nullable")]
     pub grant: Option<MachinePermission>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub upk: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
     #[serde(rename = "workspaceRole", deserialize_with = "crate::serde_support::required_nullable")]
@@ -13720,6 +13732,36 @@ impl SessionTaskOutputResult {
     pub const TYPE: &'static str = "session.taskOutput.result";
 }
 
+/// `#/$defs/ShareManifestBody`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShareManifestBody {
+    pub entries: Vec<ShareManifestEntry>,
+    #[serde(rename = "issuedAt")]
+    pub issued_at: Timestamp,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "ownerUpk")]
+    pub owner_upk: String,
+    #[serde(rename = "ownerUserId")]
+    pub owner_user_id: UserId,
+    pub version: i64,
+}
+
+/// `#/$defs/ShareManifestEntry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShareManifestEntry {
+    #[serde(rename = "expiresAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expires_at: Option<Timestamp>,
+    pub role: ShareRole,
+    pub upk: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
 /// `#/$defs/ShareRole`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ShareRole {
@@ -14175,6 +14217,15 @@ pub struct SignalOffer {
 impl SignalOffer {
     /// The value the artifact pins `kind` to.
     pub const KIND: &'static str = "offer";
+}
+
+/// `#/$defs/SignedShareManifest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SignedShareManifest {
+    pub manifest: ShareManifestBody,
+    pub sig: String,
 }
 
 /// `#/$defs/SlashCommand`

@@ -374,6 +374,12 @@ impl Grantees {
         self.owner.as_ref().map(|(id, _)| id.as_str())
     }
 
+    /// Every sharee user id currently held (excluding the owner and the relay grantee).
+    #[must_use]
+    pub fn sharee_user_ids(&self) -> Vec<String> {
+        self.by_user.keys().cloned().collect()
+    }
+
     /// Admit a sharee. `true` when this is new information — a new user, a **rotated key** for an
     /// existing one, or a **changed device set** (a machine they have just signed in on, or one
     /// they have retired). All three must republish: the first two for the reason they always did,

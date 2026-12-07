@@ -308,6 +308,10 @@ func (s *FixtureStore) MentionsForMachine(_ context.Context, machineID string) (
 	return s.registry.mentionsForMachine(machineID), nil
 }
 
+func (s *FixtureStore) ReadShareManifest(_ context.Context, machineID string) (*SignedShareManifest, error) {
+	return s.registry.readShareManifest(machineID), nil
+}
+
 func (s *FixtureStore) ListWorkspaceMembers(_ context.Context, workspaceID string) ([]WorkspaceMember, error) {
 	members := []WorkspaceMember{}
 	for _, member := range s.fixture.WorkspaceMembers {

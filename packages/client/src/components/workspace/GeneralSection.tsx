@@ -5,8 +5,9 @@ import {
   type WorkspaceTrustMode,
   type WorkspaceVisibility,
 } from "@cadre/protocol";
-import { useController } from "../../react/context.js";
-import type { ActiveWorkspace } from "../../store/context.js";
+import { useController, useSessionState } from "../../react/context.js";
+import { localWorkspaceTrustPins } from "../../relay/workspaceTrustPins.js";
+import { selectActiveRelayUrl, type ActiveWorkspace } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
@@ -25,14 +26,11 @@ const TRUST_MODE_LABEL: Record<WorkspaceTrustMode, string> = {
   private: "Private (end-to-end encrypted)",
 };
 
-/**
- * Every workspace is `trusted` today; `private` is a future feature the relay refuses to create.
- * Its wording is here anyway so a relay that one day reports it is not rendered as a blank.
- */
 const TRUST_MODE_MEANING: Record<WorkspaceTrustMode, string> = {
   trusted:
-    "This server is trusted with the workspace's sessions: traffic is encrypted in transit, and the server decides who may reach what. Private, end-to-end encrypted workspaces are planned for a later release.",
-  private: "Only members' devices can read this workspace's sessions. The server sees ciphertext.",
+    "This server is trusted with the workspace's sessions: traffic is encrypted in transit, and the server decides who may reach what.",
+  private:
+    "Only members' devices can read this workspace's sessions. The server sees ciphertext, holds no keys, and sharees require your root signature.",
 };
 
 /** The workspace's name, what your role in it means, and who it trusts. */
@@ -44,6 +42,13 @@ export function GeneralSection({
   canManage: boolean;
 }) {
   const controller = useController();
+  const relayUrl = useSessionState(selectActiveRelayUrl);
+  const trustResolution =
+    !workspace.local && relayUrl && workspace.workspaceId
+      ? localWorkspaceTrustPins(relayUrl).resolve(workspace.workspaceId, workspace.trustMode)
+      : { mode: workspaceTrustMode(workspace), downgraded: false };
+  const effectiveTrustMode = trustResolution.mode;
+  const isPrivateWorkspace = !workspace.local && effectiveTrustMode === "private";
   const [name, setName] = useState(workspace.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -172,9 +177,14 @@ export function GeneralSection({
         <div className="grid gap-1">
           <span className="text-xs font-medium">Trust mode</span>
           <span aria-label="trust mode" className="text-sm">
-            {TRUST_MODE_LABEL[workspaceTrustMode(workspace)]}
+            {TRUST_MODE_LABEL[effectiveTrustMode]}
           </span>
-          <p className="text-xs text-muted-foreground">{TRUST_MODE_MEANING[workspaceTrustMode(workspace)]}</p>
+          <p className="text-xs text-muted-foreground">{TRUST_MODE_MEANING[effectiveTrustMode]}</p>
+          {trustResolution.downgraded ? (
+            <p role="alert" className="text-xs text-destructive">
+              Downgrade blocked: this workspace is pinned private on this device, even though the server now reports it as trusted. Relay-sealed keys remain refused; switching to trusted requires explicit re-enrolment.
+            </p>
+          ) : null}
         </div>
       )}
 
@@ -189,8 +199,8 @@ export function GeneralSection({
           <span className="text-xs font-medium">Visibility</span>
           <div className="flex flex-wrap items-center gap-2">
             <Select
-              value={visibility}
-              disabled={!canManage || discoveryBusy}
+              value={isPrivateWorkspace ? "private" : visibility}
+              disabled={!canManage || discoveryBusy || isPrivateWorkspace}
               onValueChange={(next) => setVisibility(next as WorkspaceVisibility)}
             >
               <SelectTrigger className="w-40" aria-label="workspace visibility">
@@ -198,14 +208,16 @@ export function GeneralSection({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="private">Private</SelectItem>
-                <SelectItem value="public">Public</SelectItem>
+                <SelectItem value="public" disabled={isPrivateWorkspace}>Public</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <p className="text-xs text-muted-foreground">
-            {visibility === "public"
-              ? "Signed-in users on this server can find this workspace and request to join. Approved requests always land as viewer."
-              : "Only invited members can see or join this workspace."}
+            {isPrivateWorkspace
+              ? "Private (end-to-end encrypted) workspaces cannot be made public."
+              : visibility === "public"
+                ? "Signed-in users on this server can find this workspace and request to join. Approved requests always land as viewer."
+                : "Only invited members can see or join this workspace."}
           </p>
           <label className="text-xs font-medium" htmlFor="workspace-general-description">
             Description

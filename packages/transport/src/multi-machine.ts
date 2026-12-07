@@ -35,6 +35,11 @@ export interface MultiMachineTransportOptions {
   /** Handed to every machine's client. See `RelayTransportClientOptions.machineKeyPins` (#876). */
   machineKeyPins?: RelayTransportClientOptions["machineKeyPins"];
   onMachineKeyChanged?: RelayTransportClientOptions["onMachineKeyChanged"];
+  /**
+   * Per-machine override for `RelayTransportClientOptions.allowRelayKey` (#981). Return `false` for
+   * machines in a `private` (or downgrade-pinned) workspace.
+   */
+  allowRelayKey?: boolean | ((machineId: string) => boolean);
   clientHello?: {
     userId: string;
     name: string;
@@ -728,6 +733,9 @@ export class MultiMachineTransport implements SessionTransport {
       onKeyAccessRestored: this.options.onKeyAccessRestored,
       machineKeyPins: this.options.machineKeyPins,
       onMachineKeyChanged: this.options.onMachineKeyChanged,
+      allowRelayKey: typeof this.options.allowRelayKey === "function"
+        ? this.options.allowRelayKey(machineId)
+        : this.options.allowRelayKey,
     });
   }
 

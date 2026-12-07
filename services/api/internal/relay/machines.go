@@ -109,6 +109,8 @@ type shareWriter interface {
 	// writers are `*PostgresRegistryStore`, and a second interface over one implementation would
 	// only be a second thing to wire.
 	SetMachineNameOverride(ctx context.Context, machineID, name string) (bool, error)
+	// UpsertShareManifest stores an owner-signed share-list manifest for one machine (#941, #981).
+	UpsertShareManifest(ctx context.Context, machineID string, signed SignedShareManifest) error
 }
 
 // machineLiveness is what a `MachineInfo` needs beyond the row: whether the machine is connected and
@@ -256,6 +258,8 @@ func (m *MachineRoutes) register(mux *http.ServeMux) {
 	mux.Handle("GET /machines/{id}/owner", bearer(m.readOwner))
 	mux.Handle("GET /machines/{id}/fence", bearer(m.readFence))
 	mux.Handle("GET /machines/{id}/shares", bearer(m.readShares))
+	mux.Handle("GET /machines/{id}/share-manifest", bearer(m.readShareManifest))
+	mux.Handle("PUT /machines/{id}/share-manifest", user(m.putShareManifest))
 	mux.Handle("GET /machines/{id}/permissions", user(m.readPermissions))
 	mux.Handle("PUT /machines/{id}/permissions/roles", user(m.writeRoleGrid))
 	mux.Handle("PUT /machines/{id}/permissions/users/{userId}", user(m.writeUserPermission))
@@ -1192,6 +1196,71 @@ func (m *MachineRoutes) readShares(w http.ResponseWriter, r *http.Request, princ
 	writeJSON(w, http.StatusOK, shares)
 }
 
+// ---- GET / PUT /machines/{id}/share-manifest ----
+
+// readShareManifest returns the owner-signed share-list manifest stored for one machine, or 404
+// when none has been uploaded yet (issues #941, #981). Admits the machine owner or the machine
+// itself, matching `GET /machines/{id}/shares`.
+func (m *MachineRoutes) readShareManifest(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	machine, ok := m.ownerOnly(w, r, principal)
+	if !ok {
+		return
+	}
+	manifest, err := m.deps.Store.ReadShareManifest(r.Context(), machine.ID)
+	if err != nil {
+		m.storeFailure(w, err, "a machine's share manifest")
+		return
+	}
+	if manifest == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no share manifest"})
+		return
+	}
+	writeJSON(w, http.StatusOK, manifest)
+}
+
+// putShareManifest stores a new owner-root-signed share-list manifest for one machine and pushes
+// it to the machine's live uplink (issues #941, #981). Machine-owner-only; refuses tampered or
+// mismatched signatures with 400 and stale/conflicting versions with 409.
+func (m *MachineRoutes) putShareManifest(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	machine, ok := m.ownerOnly(w, r, principal)
+	if !ok {
+		return
+	}
+	raw, ok := readMachineBody(w, r)
+	if !ok {
+		return
+	}
+	signed, err := DecodeSignedShareManifest(raw)
+	if err != nil {
+		refuseBody(w)
+		return
+	}
+	owner, err := m.deps.Store.FindUser(ctx, machine.OwnerUserID)
+	if errors.Is(err, ErrNotFound) {
+		conceal(w)
+		return
+	}
+	if err != nil {
+		m.storeFailure(w, err, "a machine owner's identity")
+		return
+	}
+	if err := VerifyShareManifest(signed, machine.ID, machine.OwnerUserID, owner.RootPublicKey); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := m.deps.Writes.UpsertShareManifest(ctx, machine.ID, signed); err != nil {
+		if errors.Is(err, ErrManifestVersionConflict) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "share manifest version conflict"})
+			return
+		}
+		m.storeFailure(w, err, "storing a machine's share manifest")
+		return
+	}
+	m.announce(machineShareManifestEvent, signed, machine.ID)
+	writeJSON(w, http.StatusOK, signed)
+}
+
 // ---- GET /ice-servers ----
 
 func (m *MachineRoutes) readIceServers(w http.ResponseWriter, _ *http.Request, principal auth.Principal) {
@@ -1205,8 +1274,9 @@ func (m *MachineRoutes) readIceServers(w http.ResponseWriter, _ *http.Request, p
 // revocation as a grant -- see MachineShareRevoked in the protocol package for the three shapes that
 // were considered.
 const (
-	machineShareEvent   = "share"
-	machineRevokedEvent = "share.revoked"
+	machineShareEvent         = "share"
+	machineRevokedEvent       = "share.revoked"
+	machineShareManifestEvent = "share.manifest"
 )
 
 func (m *MachineRoutes) announce(name string, payload any, machineID string) {

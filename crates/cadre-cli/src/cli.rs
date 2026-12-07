@@ -334,6 +334,9 @@ pub struct LoginArgs {
     /// the binding. Needed only when the machine holds several accounts on that relay.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Option<String>,
+    /// Confirm enrolment into a trusted-relay workspace without an interactive prompt (#981).
+    #[arg(long = "trust-relay")]
+    pub trust_relay: bool,
 }
 
 /// `cadre logout [relay-url]`.
@@ -504,11 +507,14 @@ pub struct MachineAddArgs {
     /// or the one account on the named relay.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Option<String>,
+    /// Confirm enrolment into a trusted-relay workspace without an interactive prompt (#981).
+    #[arg(long = "trust-relay")]
+    pub trust_relay: bool,
     #[arg(long)]
     pub json: bool,
 }
 
-/// `cadre workspaces [create <name>]`.
+/// `cadre workspaces [create <name> [--private]]`.
 #[derive(Debug, Args)]
 pub struct WorkspacesArgs {
     /// `[verb, name]`.
@@ -518,6 +524,9 @@ pub struct WorkspacesArgs {
     /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Vec<String>,
+    /// With `create`: create a private (zero-trust, end-to-end encrypted) workspace (#981).
+    #[arg(long)]
+    pub private: bool,
     #[arg(long)]
     pub json: bool,
 }

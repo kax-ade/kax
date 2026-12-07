@@ -136,6 +136,13 @@ export interface RelayTransportClientOptions {
    * refused either way; this is the seam that lets the app say so rather than fall silent.
    */
   onMachineKeyChanged?: (change: MachineKeyChange) => void;
+  /**
+   * Whether this client may consult `GET /machines/{id}/relay-key` or accept relay-sealed grants
+   * (issue #981). Defaults to `true` for trusted workspaces; set `false` for `private` (or
+   * downgrade-pinned) workspaces so the client never calls `/relay-key` and never accepts a grant
+   * sealed by the relay.
+   */
+  allowRelayKey?: boolean;
 }
 
 /** What `GET /machines/{id}/relay-key` answered. See `RelayTransportClient.relayKey`. */
@@ -1353,10 +1360,15 @@ export class RelayTransportClient implements SessionTransport {
     const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
     const shared = this.sharedKeyForSender(grant.senderPublicKey);
     const key = shared === null ? null : boxOpenAfter({ ciphertext: grant.boxedKey, nonce: grant.nonce }, shared);
-    // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the machine
-    // key, never reported as a key change. The relay is trusted with this workspace by policy, and
-    // `/relay-key` named this sender for this machine to an authenticated caller.
-    const relaySealed = relayKey.state === "held" && grant.senderPublicKey === relayKey.publicKey;
+    // A key the relay re-sealed (issue #980): accepted only when `allowRelayKey !== false`
+    // (trusted workspaces). In a private workspace (#981), relay-sealed grants are NEVER accepted
+    // — even on first use before a machine pin exists — and must never be TOFU-pinned.
+    const matchesRelayKey = relayKey.state === "held" && grant.senderPublicKey === relayKey.publicKey;
+    if (this.options.allowRelayKey === false && matchesRelayKey) {
+      if (pinned !== undefined && key !== null) this.reportPinMismatch(grant, pinned);
+      return false;
+    }
+    const relaySealed = this.options.allowRelayKey !== false && matchesRelayKey;
     if (pinned !== undefined && grant.senderPublicKey !== pinned && !relaySealed) {
       // A row that does not open was never addressed to this identity -- the fork dialog's own
       // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
@@ -1437,6 +1449,12 @@ export class RelayTransportClient implements SessionTransport {
    * say -- is `unknown`.
    */
   private async fetchRelayKey(): Promise<RelayKeyAnswer> {
+    // Once a machine key is pinned in a private workspace, never consult `/relay-key`: every
+    // grant must match the pin directly. When unpinned (first use), still probe `/relay-key` so
+    // an advertised relay key on a downgraded workspace is refused rather than TOFU-pinned (#981).
+    const hasPin = this.options.pinnedMachinePublicKey !== undefined
+      || this.options.machineKeyPins?.get(this.options.machineId) !== undefined;
+    if (this.options.allowRelayKey === false && hasPin) return { state: "absent" };
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       const res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(this.options.machineId)}/relay-key`, {

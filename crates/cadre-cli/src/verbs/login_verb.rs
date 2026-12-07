@@ -14,7 +14,10 @@
 
 use std::sync::Arc;
 
-use super::pair::{run_device_login, run_enroll_machine, DeviceLoginOptions, EnrollMachineOptions};
+use super::pair::{
+    confirm_trusted_relay_consent, run_device_login, run_enroll_machine, DeviceLoginOptions,
+    EnrollMachineOptions, TRUSTED_CONSENT_REQUIRED_ERROR,
+};
 use super::spawn_verb::{report_error, usage_refusal};
 use crate::cli::LoginArgs;
 
@@ -113,6 +116,8 @@ pub enum LoginCommand {
         machine_only: bool,
         /// `--account`: which account on `url` enrols. `None` is the one account there, if one.
         account: Option<String>,
+        /// `--trust-relay`: explicit consent for enrolling into a trusted-relay workspace (#981).
+        trust_relay: bool,
     },
     /// `cadre login <relay-url>`.
     Device { url: String, name: String },
@@ -156,6 +161,7 @@ pub fn parse_login_args(args: &LoginArgs, host_name: &str) -> Result<LoginComman
             name: name(),
             machine_only: args.machine_only,
             account: args.account.clone(),
+            trust_relay: args.trust_relay,
         });
     }
     if args.machine_only {
@@ -197,7 +203,18 @@ pub async fn run_login(args: &LoginArgs) -> u8 {
             name,
             machine_only,
             account,
-        } => run_login_key(&url, &auth_key, &name, machine_only, account.as_deref()).await,
+            trust_relay,
+        } => {
+            run_login_key(
+                &url,
+                &auth_key,
+                &name,
+                machine_only,
+                account.as_deref(),
+                trust_relay,
+            )
+            .await
+        }
         LoginCommand::Device { url, name } => run_login_device(&url, &name).await,
     }
 }
@@ -208,6 +225,7 @@ async fn run_login_key(
     name: &str,
     machine_only: bool,
     account: Option<&str>,
+    trust_relay: bool,
 ) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
     // A named account answers "who enrols" outright -- and is held to the relay being enrolled
@@ -222,7 +240,16 @@ async fn run_login_key(
                 return 1;
             }
         };
-        return enrol_with_key(url, auth_key, name, false, Some(user), config_dir).await;
+        return enrol_with_key(
+            url,
+            auth_key,
+            name,
+            false,
+            Some(user),
+            config_dir,
+            trust_relay,
+        )
+        .await;
     }
     // Any account on the relay being enrolled into, not "the one identity this machine had".
     // `read_user_config` could only ever answer about one relay, so enrolling into a second relay
@@ -268,7 +295,16 @@ async fn run_login_key(
         );
         return 1;
     }
-    enrol_with_key(url, auth_key, name, machine_only, user, config_dir).await
+    enrol_with_key(
+        url,
+        auth_key,
+        name,
+        machine_only,
+        user,
+        config_dir,
+        trust_relay,
+    )
+    .await
 }
 
 /// The enrolment half of `cadre login --key`, once the enrolling account (or none, for
@@ -280,6 +316,7 @@ async fn enrol_with_key(
     machine_only: bool,
     user: Option<cadred::paths::Account>,
     config_dir: std::path::PathBuf,
+    trust_relay: bool,
 ) -> u8 {
     let signed_in_here = user.is_some();
 
@@ -321,20 +358,47 @@ async fn enrol_with_key(
         None
     };
 
-    let enrolled = run_enroll_machine(&EnrollMachineOptions {
+    let first_attempt = run_enroll_machine(&EnrollMachineOptions {
         relay_url: url.to_string(),
         auth_key: auth_key.to_string(),
         name: name.to_string(),
-        config_dir,
-        user_token,
-        account_id,
+        config_dir: config_dir.clone(),
+        user_token: user_token.clone(),
+        account_id: account_id.clone(),
         // `cadre login --key` takes no `--workspace`: the key names one, and this verb never asks
         // the relay which. So the one-machine invariant is checked *after* the redemption here --
         // see `run_enroll_machine`, and `orphaned_machine_id` for what that costs.
         workspace_id: None,
-        http,
+        require_private: !trust_relay,
+        http: http.clone(),
     })
     .await;
+    let enrolled = match first_attempt {
+        Err(err) if err.starts_with(TRUSTED_CONSENT_REQUIRED_ERROR) => {
+            let label = err
+                .strip_prefix(TRUSTED_CONSENT_REQUIRED_ERROR)
+                .and_then(|s| s.strip_prefix(": "))
+                .unwrap_or("this workspace");
+            match confirm_trusted_relay_consent(label, trust_relay, true) {
+                Ok(()) => {
+                    run_enroll_machine(&EnrollMachineOptions {
+                        relay_url: url.to_string(),
+                        auth_key: auth_key.to_string(),
+                        name: name.to_string(),
+                        config_dir,
+                        user_token,
+                        account_id,
+                        workspace_id: None,
+                        require_private: false,
+                        http,
+                    })
+                    .await
+                }
+                Err(consent_err) => Err(consent_err),
+            }
+        }
+        other => other,
+    };
     match enrolled {
         Ok(enrolled) if !enrolled.binding_written => {
             // Already enrolled for this `(relay, workspace, account)`. A success, and the sentence
@@ -407,6 +471,7 @@ mod tests {
             key: None,
             machine_only: false,
             account: None,
+            trust_relay: false,
         }
     }
 
@@ -448,6 +513,7 @@ mod tests {
                 name: "dev-box".into(),
                 machine_only: false,
                 account: None,
+                trust_relay: false,
             }
         );
         let headless = LoginArgs {

@@ -111,6 +111,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     useSidebarTree(now, hideWithoutFolder ? "local" : "all");
   const view = useMachineSessionView(machine?.machineId ?? "");
   const store = useStoreApi();
+  const activeConsentScope = useSessionState((s) => `${s.active.contextId}:${s.active.workspaceId ?? ""}`);
   const controller = useController();
   const allSessions = useSessionState((s) => s.sessions);
   const [bulkDoneOpen, setBulkDoneOpen] = useState(false);
@@ -296,8 +297,10 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
           <AddThisMachineCallout
             busy={enrolment.busy}
             error={enrolment.error}
+            needsTrustedConsent={enrolment.needsTrustedConsent}
+            consentScope={activeConsentScope}
             onAdd={async () => {
-              const outcome = await enrolment.enrol();
+              const outcome = await enrolment.enrol({ trustRelay: enrolment.needsTrustedConsent });
               // The error is rendered below and `null` means no attempt was made.
               if (outcome === null || !("machineId" in outcome)) return;
               if (store.getState().drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
