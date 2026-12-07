@@ -17,8 +17,8 @@ use cadre_protocol::generated::{
     SessionActivityState, SessionInput, SessionInterrupt, SessionLifecycleChange,
     SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueDefer, SessionQueueFlush,
     SessionQueueRemove, SessionQueueSteer, SessionSetPermissionMode, SessionSpawn, SessionState,
-    SessionStatus, SessionSubagentBackground, SessionSubagentStop, SessionSummary, SessionTakeover,
-    SpawnArgs, Vendor, Viewer,
+    SessionStatus, SessionSubagentBackground, SessionSubagentInput, SessionSubagentStop,
+    SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -3167,7 +3167,12 @@ impl SessionManager {
     /// agent, or cannot stop one on its own — goes to the sender only, as `interrupt`'s do.
     pub(crate) async fn subagent_stop(&self, command: SessionSubagentStop, ctx: &ReplyContext) {
         let session_id = command.session_id.clone();
-        let Some(agent) = self.stoppable_agent(&session_id, &command.user_id, ctx) else {
+        let Some(agent) = self.stoppable_agent(
+            &session_id,
+            &command.user_id,
+            ctx,
+            "the session is not running, so it has no subagents to stop",
+        ) else {
             return;
         };
         if let Err(err) = agent.stop_subagent(&command.subagent_id).await {
@@ -3188,7 +3193,12 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         let session_id = command.session_id.clone();
-        let Some(agent) = self.stoppable_agent(&session_id, &command.user_id, ctx) else {
+        let Some(agent) = self.stoppable_agent(
+            &session_id,
+            &command.user_id,
+            ctx,
+            "the session is not running, so it has no subagents to stop",
+        ) else {
             return;
         };
         if let Err(err) = agent.background_subagent(&command.tool_call_id).await {
@@ -3201,6 +3211,41 @@ impl SessionManager {
         }
     }
 
+    /// `session.subagent.input` — send a direct user message to one subagent, addressed through
+    /// its parent session (#999). Gated as [`Self::subagent_stop`] is: unknown, then state, then
+    /// role, and an observer is refused. A refusal — empty text, unknown child, or a provider
+    /// that cannot accept direct child input — reaches the sender only.
+    pub(crate) async fn subagent_input(&self, command: SessionSubagentInput, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let Some(agent) = self.stoppable_agent(
+            &session_id,
+            &command.user_id,
+            ctx,
+            "the session is not running, so it has no subagents to message",
+        ) else {
+            return;
+        };
+        if command.subagent_id.trim().is_empty() {
+            self.reply_about_agent(&session_id, &agent, ctx, "subagent id cannot be empty");
+            return;
+        }
+        if command.text.trim().is_empty() {
+            self.reply_about_agent(&session_id, &agent, ctx, "subagent message cannot be empty");
+            return;
+        }
+        if let Err(err) = agent
+            .send_subagent_input(&command.subagent_id, &command.text)
+            .await
+        {
+            self.reply_about_agent(
+                &session_id,
+                &agent,
+                ctx,
+                &format!("could not message subagent {}: {err}", command.subagent_id),
+            );
+        }
+    }
+
     /// The live agent a stop-class command may act on, or `None` after replying to the sender with
     /// why not. [`Self::interrupt`]'s gate, in its order: unknown, then state, then role.
     fn stoppable_agent(
@@ -3208,6 +3253,7 @@ impl SessionManager {
         session_id: &str,
         user_id: &str,
         ctx: &ReplyContext,
+        dead_reason: &str,
     ) -> Option<Arc<dyn crate::adapter::AgentSession>> {
         self.inner.with_state(|state| {
             if !state.summaries.contains_key(session_id) {
@@ -3226,12 +3272,7 @@ impl SessionManager {
                     return None;
                 }
                 SessionState::Dead => {
-                    state.reply_error(
-                        ctx,
-                        session_id,
-                        "the session is not running, so it has no subagents to stop",
-                        None,
-                    );
+                    state.reply_error(ctx, session_id, dead_reason, None);
                     return None;
                 }
                 SessionState::Alive => {}

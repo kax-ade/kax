@@ -261,6 +261,15 @@ async fn full_worker_bridge_roundtrip() {
         "tc-1"
     );
 
+    session
+        .send_subagent_input("sub-1", "focus on the parser tests")
+        .await
+        .expect("send_subagent_input");
+    assert_eq!(
+        next_event(&mut rx).await.data["subagentInput"],
+        serde_json::json!({ "agentId": "sub-1", "text": "focus on the parser tests" })
+    );
+
     // 10. `wait_for_exit` via `session/vendorExited` notification without blocking control RPCs.
     let exit_fut = session.wait_for_exit();
     let trigger_fut = async {

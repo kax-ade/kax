@@ -1437,6 +1437,8 @@ export const SubagentData = z.object({
   canStop: z.boolean().optional(),
   /** Whether `session.subagent.background` can move it to the background now. */
   canBackground: z.boolean().optional(),
+  /** Whether `session.subagent.input` can send a direct message to it now. */
+  canInput: z.boolean().optional(),
 });
 export type SubagentData = z.infer<typeof SubagentData>;
 

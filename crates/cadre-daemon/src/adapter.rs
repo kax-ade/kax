@@ -446,6 +446,13 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// Send a direct user message to one subagent by its id.
+    async fn send_subagent_input(&self, _agent_id: &str, _text: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "this session cannot send direct input to a subagent",
+        ))
+    }
+
     /// Consumed byte offset of a file-tailing agent, so an evicted mirror resumes without
     /// re-emitting lines a client already saw.
     fn tail_offset(&self) -> Option<u64> {

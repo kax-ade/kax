@@ -715,6 +715,11 @@ export interface Controller {
   /** Move a foreground subagent to the background (`session.subagent.background`), by its spawn call. */
   backgroundSubagent(sessionId: string, toolCallId: string): void;
   /**
+   * Send a direct user message to one subagent (`session.subagent.input`), addressed through its
+   * parent session (#999). Only offered when the adapter's live report advertises `canInput: true`.
+   */
+  sendSubagentInput(sessionId: string, subagentId: string, text: string): void;
+  /**
    * Restart the agent process on the binding it already has, resuming the conversation — what the
    * MCP column offers where a re-query is impossible, because starting the CLI again is the only
    * thing that reconnects a failed MCP server.
@@ -7719,6 +7724,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       send(
         { type: "session.subagent.background", sessionId, userId, toolCallId },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
+      );
+    },
+    sendSubagentInput(sessionId, subagentId, text) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.subagent.input", sessionId, userId, subagentId, text },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
       );
     },
     contextControl(sessionId, action) { return askContext(sessionId, action); },

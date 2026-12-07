@@ -34,11 +34,11 @@ use crate::protocol::{
     code, method, AnswerQuestionParams, BackgroundSubagentParams, EventParams, InitializeParams,
     InitializeResult, InterruptResult, Peer, ProbeParams, ProbeResult, RefreshModelsResult,
     RespondPermissionParams, ResumeParams, ResumeResult, SendParams, SendPngsParams,
-    SessionCommandsParams, SessionEndedParams, SessionModelsParams, SessionParams,
-    SessionStateParams, SessionVendorExitedParams, SetApprovalsBypassedParams, SetEffortParams,
-    SetModelParams, SetPermissionModeParams, StartParams, StartResult, SteerParams, SteerResult,
-    StopAllSubagentsResult, StopSubagentParams, UnsteerParams, UnsteerResult, WireEvent,
-    WorkerCapabilities, PROTOCOL_VERSION,
+    SendSubagentInputParams, SessionCommandsParams, SessionEndedParams, SessionModelsParams,
+    SessionParams, SessionStateParams, SessionVendorExitedParams, SetApprovalsBypassedParams,
+    SetEffortParams, SetModelParams, SetPermissionModeParams, StartParams, StartResult,
+    SteerParams, SteerResult, StopAllSubagentsResult, StopSubagentParams, UnsteerParams,
+    UnsteerResult, WireEvent, WorkerCapabilities, PROTOCOL_VERSION,
 };
 use crate::rpc::{Message, RpcError};
 
@@ -348,6 +348,14 @@ pub trait Driver: Send + Sync + 'static {
         let _ = params;
         Err(RpcError::unsupported(
             "backgroundSubagent",
+            "not implemented",
+        ))
+    }
+
+    async fn send_subagent_input(&self, params: SendSubagentInputParams) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported(
+            "sendSubagentInput",
             "not implemented",
         ))
     }
@@ -729,6 +737,13 @@ async fn handle<D: Driver>(
             let params: BackgroundSubagentParams = decode(params)?;
             check_session(state, &params.session_id)?;
             driver.background_subagent(params).await?;
+            Ok(Value::Null)
+        }
+        method::SEND_SUBAGENT_INPUT => {
+            gate(&caps, "sendSubagentInput", |c| &c.send_subagent_input)?;
+            let params: SendSubagentInputParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.send_subagent_input(params).await?;
             Ok(Value::Null)
         }
         method::PROBE => {

@@ -22,10 +22,10 @@ use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome};
 use cadre_provider_ipc::protocol::{
     self as p, AnswerQuestionParams, BackgroundSubagentParams, ConfiguredExecutableParam, Peer,
     ProbeParams, ProbeResult, RefreshModelsResult, RespondPermissionParams, ResumeParams,
-    ResumeResult, SendParams, SendPngsParams, SessionStateParams, SetApprovalsBypassedParams,
-    SetEffortParams, SetModelParams, SetPermissionModeParams, StartParams, StartResult,
-    SteerParams, SteerResult, StopAllSubagentsResult, StopSubagentParams, TurnFate, TurnReport,
-    UnsteerParams, UnsteerResult, WorkerCapabilities,
+    ResumeResult, SendParams, SendPngsParams, SendSubagentInputParams, SessionStateParams,
+    SetApprovalsBypassedParams, SetEffortParams, SetModelParams, SetPermissionModeParams,
+    StartParams, StartResult, SteerParams, SteerResult, StopAllSubagentsResult, StopSubagentParams,
+    TurnFate, TurnReport, UnsteerParams, UnsteerResult, WorkerCapabilities,
 };
 use cadre_provider_ipc::rpc::RpcError;
 use cadre_provider_ipc::sdk::{serve, Driver, Emitter};
@@ -582,6 +582,14 @@ where
         let session = self.current_session()?;
         session
             .background_subagent(&params.tool_call_id)
+            .await
+            .map_err(rpc_err)
+    }
+
+    async fn send_subagent_input(&self, params: SendSubagentInputParams) -> Result<(), RpcError> {
+        let session = self.current_session()?;
+        session
+            .send_subagent_input(&params.agent_id, &params.text)
             .await
             .map_err(rpc_err)
     }

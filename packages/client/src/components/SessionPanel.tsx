@@ -39,7 +39,7 @@ import {
   useSummaryContent,
 } from "./summary/SummaryCard.js";
 import { useSummaryCard } from "./summary/useSummaryCard.js";
-import { SubagentHeader } from "./SubagentHeader.js";
+import { SubagentComposer, SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
 import { BackgroundTasks } from "./transcript/BackgroundTasks.js";
 import { ScreenControl } from "./transcript/ScreenControl.js";
@@ -2204,25 +2204,17 @@ export function SessionPanel({
         */}
         {readOnlyChild ? (
           /*
-            A subagent's pane ends in a sentence, not a field. `role="note"`, like the other standing
-            facts above: this is what the conversation *is*, not a change to announce. The parent's
-            name is a link to the chat that can actually talk to it.
+            A subagent's pane ends in a direct composer when the adapter's live report advertises
+            `canInput: true` for a running child on an alive parent (#999), or a standing note with
+            a link back to the parent otherwise.
           */
-          <p
-            role="note"
-            data-testid="subagent-read-only"
-            aria-label={t("session.subagents.readOnlyAria")}
-            className="my-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
-          >
-            {t("session.subagents.readOnly", { vendor: vendorName })}{" "}
-            <button
-              type="button"
-              className={`rounded-sm underline hover:text-foreground ${FOCUS_RING}`}
-              onClick={() => controller.openSession(parentSessionId)}
-            >
-              {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
-            </button>
-          </p>
+          <SubagentComposer
+            sessionId={sessionId}
+            parentSessionId={parentSessionId}
+            parentTitle={parentTitle ?? parentSessionId}
+            vendorName={vendorName}
+            onOpenParent={() => controller.openSession(parentSessionId)}
+          />
         ) : occupied && !providerOff && !(relayOffline && !reachableLocally) ? (
           <div data-occupied-composer className="relative isolate">
             <div

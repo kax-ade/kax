@@ -616,6 +616,9 @@ export const session = {
     askParentObserver: "你在父对话中是观察者，无法向其发送消息。所有者可以将你设为协作者。",
     askParentDraft: "请使用 {{tool}} 向你的子代理 {{name}}（id：{{id}}）发送以下消息：",
     askParentDraftNoTool: "请向你的子代理 {{name}}（id：{{id}}）发送以下消息：",
+    inputPlaceholder: "直接向此子代理发消息…",
+    inputAria: "直接向此子代理发送消息",
+    inputSend: "发送",
   },
 
   shells: {
