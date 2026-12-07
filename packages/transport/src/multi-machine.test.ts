@@ -194,7 +194,13 @@ describe("MultiMachineTransport", () => {
     expect(client.connectCalls).toBe(1);
     expect(transport.connectedMachines()).toEqual(["m-a"]);
     expect(client.sent).toEqual([
-      { type: "client.hello", userId: "u-1", name: "User One" },
+      expect.objectContaining({
+        type: "client.hello",
+        userId: "u-1",
+        name: "User One",
+        protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+        supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+      }),
       { type: "project.list" },
       { type: "session.list" },
     ]);
@@ -1462,7 +1468,13 @@ describe("project command ownership", () => {
 
     expect(asked).toEqual(["m-mine", "m-theirs"]);
     expect(transport.connectedMachines()).toEqual(["m-mine"]);
-    expect(mine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "User One" });
+    expect(mine.sent).toContainEqual(expect.objectContaining({
+      type: "client.hello",
+      userId: "u-1",
+      name: "User One",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    }));
     expect(transport.machineDialFailure("m-theirs")).toBeDefined();
     await transport.close();
   });

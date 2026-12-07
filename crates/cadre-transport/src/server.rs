@@ -846,6 +846,11 @@ async fn serve_upgraded_holding<S>(
                                 user_id: hello.user_id.clone(),
                                 name: hello.name.clone(),
                             });
+                            if hello.supported_contribution_kinds.is_some() || is_handshake {
+                                ctx.set_supported_contribution_kinds(
+                                    hello.supported_contribution_kinds.clone(),
+                                );
+                            }
                             // Handed on unless it is a pure handshake — the opening hello of a
                             // connection the host has never heard of. There is no cached identity
                             // to correct in that case, and every host treats it as a no-op.

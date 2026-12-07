@@ -1166,7 +1166,10 @@ async fn request_shutdown(url: &str, credentials: Option<&cadre_transport::Loopb
         client.connect().await.ok()?;
         let hello = ClientHello {
             name: "cadre-control".into(),
-            protocol_version: None,
+            protocol_version: Some(cadre_transport::PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                cadre_protocol::plugin_roster::all_contribution_kinds(),
+            ),
             token: None,
             r#type: ClientHello::TYPE.to_string(),
             user_id: "cadre-control".into(),

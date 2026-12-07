@@ -514,6 +514,17 @@ export const PluginContribution = z.discriminatedUnion("kind", [
 export type PluginContributionMsg = z.infer<typeof PluginContribution>;
 
 /**
+ * Every `kind` literal {@link PluginContribution} accepts, derived from the union itself so a new
+ * arm cannot drift from what clients advertise in `client.hello.supportedContributionKinds` (#1122)
+ * or what {@link decodeDaemonEventTolerant} classifies as `unknown-contribution`.
+ */
+export const PLUGIN_CONTRIBUTION_KINDS: readonly string[] = PluginContribution.options.flatMap((arm) =>
+  arm instanceof z.ZodObject && arm.shape.kind instanceof z.ZodLiteral
+    ? [String(arm.shape.kind.value)]
+    : [],
+);
+
+/**
  * The bundled, author-supplied description of a plugin. Registry-provided, never written by a
  * user — the daemon reads it from a plugin's own package, and `machine.plugins.setEnabled`
  * changes only whether it applies, never the manifest itself.
@@ -1366,22 +1377,20 @@ export const MachinePluginsResult = z.object({
    */
   broken: z.array(MachinePluginBroken).max(MACHINE_PLUGINS_BROKEN_MAX).optional(),
   /**
-   * Entries a **reader** could not read, when it read this roster per entry rather than refusing the
-   * list ({@link MachinePluginUnreadable}). Filled by the side that did the tolerant read: a client
-   * that met a contribution arm it does not know, or that found an entry which is not a
-   * `MachinePluginState` at all.
-   *
-   * It rides the result rather than a side channel because the reader that repairs an entry is the
-   * only party that knows the entry was there, and a Store that showed the rest of the roster while
-   * silently dropping the one it could not read would be the defect this field exists to fix. A
-   * daemon does not send it: the daemon builds the roster and refuses a package up front, reporting
-   * that through `broken`.
+   * Entries that could not be delivered to or read by this peer ({@link MachinePluginUnreadable}).
+   * Filled by either:
+   * - a **daemon** filtering a roster for a client whose `client.hello.supportedContributionKinds`
+   *   omits a contribution kind a package declares (#1122, #1067 §3.2 option 1), reporting that
+   *   package as present-but-unloadable (`reason: "unknown-contribution"`) so the client loses
+   *   that package alone rather than failing the whole roster parse; or
+   * - a **tolerant reader** repairing a roster per entry when it meets a contribution arm it does
+   *   not know or an entry that is not a `MachinePluginState` at all (#1101).
    *
    * **Bounded** ({@link MACHINE_PLUGINS_UNREADABLE_MAX}, #1118). Each row is built from whatever a
    * peer's roster held, and a `null` entry is two bytes: unbounded, a long list of them is a full
-   * row each, held per machine and rendered without a window. Both tolerant readers stop at the
-   * bound and fold the rest into the one `other` row with no id they already add for a dropped
-   * diagnosis (#1123), so a repaired roster always fits.
+   * row each, held per machine and rendered without a window. Both tolerant readers and the daemon
+   * filter stop at the bound and fold the rest into the one `other` row with no id (#1123), so a
+   * filtered or repaired roster always fits.
    */
   unreadable: z.array(MachinePluginUnreadable).max(MACHINE_PLUGINS_UNREADABLE_MAX).optional(),
   /** Ids with an install in flight (plan 2 fills this; empty until then). */

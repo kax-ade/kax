@@ -148,7 +148,13 @@ describe("controller", () => {
     expect(sawConnecting).toBe(true);
     expect(engine.connectWithCalls).toHaveLength(1);
     expect(store.getState().connection).toBe("connected");
-    expect(engine.sent).toContainEqual({ type: "client.hello", userId: "u-1", name: "Yihao" });
+    expect(engine.sent).toContainEqual(expect.objectContaining({
+      type: "client.hello",
+      userId: "u-1",
+      name: "Yihao",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    }));
     expect(engine.sent).toContainEqual({ type: "session.list" });
   });
 

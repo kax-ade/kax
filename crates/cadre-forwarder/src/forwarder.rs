@@ -545,6 +545,10 @@ struct Inner {
     /// Per-sender identities, keyed by relay-stamped `senderUserId`. Never evicted: bounded by the
     /// grantee set, and the relay does not tell a daemon when a client's socket goes away.
     identities: Mutex<HashMap<String, Viewer>>,
+    /// Per-sender plugin contribution kinds advertised in `client.hello` (#1122), keyed by
+    /// relay-stamped `senderUserId`. Absent means the peer did not declare a list (legacy /
+    /// unrestricted).
+    peer_contribution_kinds: Mutex<HashMap<String, Vec<String>>>,
     /// Whether this uplink has received a frame the relay did **not** stamp with a sender.
     ///
     /// There is deliberately no identity slot for such a caller any more (#1005). An unstamped
@@ -681,6 +685,7 @@ impl RelayForwarder {
                 live_share_changes: Mutex::new(Vec::new()),
                 next_share_watch: AtomicU64::new(0),
                 identities: Mutex::new(HashMap::new()),
+                peer_contribution_kinds: Mutex::new(HashMap::new()),
                 unstamped_seen: AtomicBool::new(false),
                 refused: Mutex::new(HashSet::new()),
                 reassemblers: Mutex::new(HashMap::new()),
@@ -1199,6 +1204,73 @@ impl RelayForwarder {
             }));
             // Falls through deliberately, unlike presence: the relay does not merge these, so the
             // sealed frame below is still what carries the count to a client already in the session.
+        }
+        if let DaemonEvent::MachinePluginsResult(roster) = event {
+            let peer_kinds = self
+                .inner
+                .peer_contribution_kinds
+                .lock()
+                .expect("peer contribution kinds mutex poisoned")
+                .clone();
+            let any_restricted = peer_kinds
+                .values()
+                .any(|kinds| cadre_protocol::plugin_roster::roster_needs_filtering(roster, kinds));
+            if any_restricted {
+                let mut recipients: BTreeSet<String> = self
+                    .inner
+                    .identities
+                    .lock()
+                    .expect("identities mutex poisoned")
+                    .keys()
+                    .cloned()
+                    .collect();
+                recipients.extend(peer_kinds.keys().cloned());
+                // Include every authorized machine grantee so an active viewer who has not sent
+                // `client.hello` yet still receives the roster broadcast (#1122 review triage).
+                recipients.extend(
+                    self.inner
+                        .grantees
+                        .lock()
+                        .expect("grantees mutex poisoned")
+                        .iter()
+                        .map(|(user_id, _)| user_id.to_owned()),
+                );
+                let refused = self
+                    .inner
+                    .refused
+                    .lock()
+                    .expect("refused mutex poisoned")
+                    .clone();
+                for user in recipients {
+                    if self.is_revoked(&user) || refused.contains(&user) {
+                        continue;
+                    }
+                    let per_user_value = match peer_kinds.get(&user) {
+                        Some(kinds)
+                            if cadre_protocol::plugin_roster::roster_needs_filtering(
+                                roster, kinds,
+                            ) =>
+                        {
+                            let mut filtered = roster.clone();
+                            cadre_protocol::plugin_roster::filter_roster_for_peer(
+                                &mut filtered,
+                                kinds,
+                            );
+                            let filtered_event = DaemonEvent::MachinePluginsResult(filtered);
+                            match serde_json::to_value(&filtered_event) {
+                                Ok(mut v) => {
+                                    self.restamp_summaries(&filtered_event, &mut v);
+                                    v
+                                }
+                                Err(_) => continue,
+                            }
+                        }
+                        _ => value.clone(),
+                    };
+                    self.send_event(&per_user_value, Some(&user));
+                }
+                return;
+            }
         }
         let mut needs_room = true;
         if let DaemonEvent::SessionEvent(event) = event {
@@ -3862,6 +3934,19 @@ impl RelayForwarder {
                     avatar: None,
                 },
             );
+        let mut peer_kinds = self
+            .inner
+            .peer_contribution_kinds
+            .lock()
+            .expect("peer contribution kinds mutex poisoned");
+        match &hello.supported_contribution_kinds {
+            Some(kinds) => {
+                peer_kinds.insert(sender.to_owned(), kinds.clone());
+            }
+            None => {
+                peer_kinds.remove(sender);
+            }
+        }
     }
 
     async fn dispatch_binary(
@@ -3974,10 +4059,37 @@ impl RelayForwarder {
             let Some(inner) = event_forwarder.upgrade() else {
                 return;
             };
+            let forwarder = RelayForwarder { inner };
+            let event = match (&event, event_target.as_deref()) {
+                (DaemonEvent::MachinePluginsResult(roster), Some(sender)) => {
+                    let kinds = forwarder
+                        .inner
+                        .peer_contribution_kinds
+                        .lock()
+                        .expect("peer contribution kinds mutex poisoned")
+                        .get(sender)
+                        .cloned();
+                    match kinds {
+                        Some(kinds)
+                            if cadre_protocol::plugin_roster::roster_needs_filtering(
+                                roster, &kinds,
+                            ) =>
+                        {
+                            let mut filtered = roster.clone();
+                            cadre_protocol::plugin_roster::filter_roster_for_peer(
+                                &mut filtered,
+                                &kinds,
+                            );
+                            DaemonEvent::MachinePluginsResult(filtered)
+                        }
+                        _ => event,
+                    }
+                }
+                _ => event,
+            };
             let Ok(mut value) = serde_json::to_value(&event) else {
                 return;
             };
-            let forwarder = RelayForwarder { inner };
             forwarder.restamp_summaries(&event, &mut value);
             let allow_text_chunks =
                 allow_round_text_chunks && matches!(event, DaemonEvent::SessionRoundsResult(_));
@@ -4068,7 +4180,8 @@ impl RelayForwarder {
             // different machine id on each: the settings written through one binding must reach
             // the other's viewers under *its* id, or they would file them against a machine they
             // have never heard of (#1001).
-            DaemonEvent::MachinePromptEnhancementResult(_) => stamp(value, id),
+            DaemonEvent::MachinePromptEnhancementResult(_)
+            | DaemonEvent::MachinePluginsResult(_) => stamp(value, id),
             _ => {}
         }
     }
@@ -4483,17 +4596,20 @@ fn event_session_id(value: &serde_json::Value) -> Option<String> {
 /// as `project.add timeout: <path>` from the spawn dialog. The daemon-side half of that fix is
 /// `cadred`'s `RelayProjectHost`, which is what puts these events on this subscription at all.
 fn is_machine_broadcast(event: &DaemonEvent) -> bool {
-    matches!(
-        event,
+    match event {
         DaemonEvent::SessionListResult(_)
-            | DaemonEvent::ProjectLifecycle(_)
-            | DaemonEvent::WorktreeLifecycle(_)
-            | DaemonEvent::WorktreeStatusEvent(_)
-            // Prompt enhancement's settings after a write (#1001), uncorrelated: whether a
-            // machine offers the composer's Enhance action is state every viewer renders, and the
-            // settings are any role's to read.
-            | DaemonEvent::MachinePromptEnhancementResult(_)
-    )
+        | DaemonEvent::ProjectLifecycle(_)
+        | DaemonEvent::WorktreeLifecycle(_)
+        | DaemonEvent::WorktreeStatusEvent(_)
+        // Prompt enhancement's settings after a write (#1001), uncorrelated: whether a
+        // machine offers the composer's Enhance action is state every viewer renders, and the
+        // settings are any role's to read.
+        | DaemonEvent::MachinePromptEnhancementResult(_) => true,
+        // Uncorrelated plugin roster broadcasts after a write/install (#1122): filtered per
+        // peer when any connected client declared a narrower `supportedContributionKinds` set.
+        DaemonEvent::MachinePluginsResult(roster) => roster.request_id.is_none(),
+        _ => false,
+    }
 }
 
 /// The socket floor, as [`crate::channel`]'s pump sees it.

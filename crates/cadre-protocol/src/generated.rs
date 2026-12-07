@@ -2090,6 +2090,8 @@ pub struct ClientHello {
     pub name: DisplayName,
     #[serde(rename = "protocolVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub protocol_version: Option<String>,
+    #[serde(rename = "supportedContributionKinds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub supported_contribution_kinds: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub token: Option<String>,
     pub r#type: String,

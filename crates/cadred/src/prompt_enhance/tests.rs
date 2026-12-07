@@ -1402,6 +1402,7 @@ async fn an_unstamped_relay_caller_claiming_the_owner_is_refused_and_the_stamped
         user_id: "u-owner".into(),
         name: "Owner".into(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
     };
     forwarder.observe_client_hello(&claim, None);

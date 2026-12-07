@@ -45,6 +45,7 @@ fn hello() -> ClientHello {
         name: "test".to_owned(),
         token: None,
         protocol_version: None,
+        supported_contribution_kinds: None,
     }
 }
 

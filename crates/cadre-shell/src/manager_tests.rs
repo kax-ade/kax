@@ -1359,6 +1359,7 @@ fn a_non_shell_command_is_left_alone() {
         name: "x".to_string(),
         user_id: "u1".to_string(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
     });
     assert!(!h.manager.handle(&other, &c.ctx));

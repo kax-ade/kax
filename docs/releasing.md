@@ -328,25 +328,33 @@ target registry predates what the archive declares. Older registries that do not
 `manifest is invalid at /contributions/0/kind: ...` (as happened with `cadre.git-panel@0.1.0` on
 2026-10-01).
 
-### A new contribution kind waits until no supported pair can differ
+### Daemon-side roster filtering and legacy release order
 
-The daemon does **not** filter its roster by what the requesting client understands: option 1 of
-#1122, a daemon-side "present but unloadable" report, is not implemented. So the rule is a
-scheduling one, as the plugin panel design's §3.2 states it (option 2; #1122):
+Option 1 of #1122 (#1067 §3.2) is implemented: clients advertise their `protocolVersion` and
+`supportedContributionKinds` in `client.hello` (protocol `0.1.2+`, patch-skew compatible with
+`0.1.0`/`0.1.1`), and the daemon filters every `machine.plugins.result` reply and broadcast per
+peer (per socket on the local WebSocket server; per relay-authenticated `senderUserId` over the
+relay forwarder, fanning out per authorized grantee user whenever any peer advertises a narrower
+set so un-helloed grantees still receive broadcasts while restricted peers never receive unfiltered
+room broadcasts). Any package declaring a contribution kind outside the requesting client's
+advertised list is omitted from `plugins` and reported as present-but-unloadable in `unreadable`
+with `reason: "unknown-contribution"`, so an older client loses that package alone rather than
+failing the whole roster parse. Note that because relay frames target users rather than individual
+devices, a user running two mixed-version clients simultaneously over the relay shares the latest
+`client.hello` capability set for that user.
 
-- A new contribution kind must not ship in a release while any supported client/daemon pair can
-  differ. It lands only once the relay fleet and the desktop release have no older peer in the
-  support window.
-- The pair that actually breaks is a newer daemon's roster reaching an older client. An older daemon
-  has no new kind to send, so a newer client reading it parses as before. The rule is stated over
-  both directions anyway, and this page keeps the spec's wording.
+For **legacy clients** built before `client.hello.supportedContributionKinds` (which omit the field
+and therefore cannot be filtered per peer), the scheduling rule from #1067 §3.2 option 2 still
+applies while those builds remain in the support window:
+
+- A new contribution kind must not ship in a release while any unsupported legacy client/daemon pair
+  without `supportedContributionKinds` or per-entry repair can differ.
 - The local daemon ships inside the desktop app, so a local pair always matches. The pairs that can
   differ are a client driving a **remote** machine over the relay, and a self-hosted relay's users
   on older builds.
-- What breaking the rule costs depends on the client. Desktop 0.2.19 and later (#1101) read a roster
-  per entry: an unknown kind drops that contribution, and an entry it cannot read is listed under
-  *Not loaded* in the Store. A client older than 0.2.19 fails to parse the whole roster, and its
-  Store goes empty with no message.
+- Desktop 0.2.19 and later (#1101) also read a roster per entry: an unknown kind drops that
+  contribution, and an entry it cannot read is listed under *Not loaded* in the Store. A client
+  older than 0.2.19 fails to parse the whole roster, and its Store goes empty with no message.
 
 ## Rollback
 
