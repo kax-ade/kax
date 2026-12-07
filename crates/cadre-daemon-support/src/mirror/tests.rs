@@ -523,6 +523,7 @@ fn claude_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource
     MirrorSource {
         vendor: Vendor::Claude,
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        index_watches: Vec::new(),
         locate: Arc::new(TestLocator {
             vendor: Vendor::Claude,
             title_calls: AtomicUsize::new(0),
@@ -536,6 +537,7 @@ fn codex_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource<
     MirrorSource {
         vendor: Vendor::Codex,
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        index_watches: Vec::new(),
         locate: Arc::new(TestLocator {
             vendor: Vendor::Codex,
             title_calls: AtomicUsize::new(0),
@@ -554,6 +556,7 @@ fn claude_source_with(
     MirrorSource {
         vendor: Vendor::Claude,
         roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        index_watches: Vec::new(),
         locate,
         adapter,
     }
@@ -2465,6 +2468,7 @@ async fn a_refused_path_is_not_relocated_until_its_mtime_moves() {
             vec![MirrorSource {
                 vendor: Vendor::Claude,
                 roots: vec![root_path],
+                index_watches: Vec::new(),
                 locate: counted as Arc<dyn MirrorLocator>,
                 adapter,
             }]
@@ -2505,6 +2509,7 @@ async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
             vec![MirrorSource {
                 vendor: Vendor::Claude,
                 roots: vec![root_path],
+                index_watches: Vec::new(),
                 locate: counted as Arc<dyn MirrorLocator>,
                 adapter,
             }]
@@ -2544,6 +2549,7 @@ async fn a_refused_path_that_grew_without_its_mtime_moving_is_reconsidered() {
             vec![MirrorSource {
                 vendor: Vendor::Claude,
                 roots: vec![root_path],
+                index_watches: Vec::new(),
                 locate: counted as Arc<dyn MirrorLocator>,
                 adapter,
             }]
@@ -3369,5 +3375,117 @@ async fn registers_a_freshly_written_transcript_as_running() {
         mirror.status,
         MirrorStatus::Running,
         "a transcript written a second ago was registered as ended"
+    );
+}
+
+/// #998 §4: an app-title index watched with `notify` updates the mirror title without waiting for
+/// the periodic `rescan` timer.
+#[tokio::test]
+async fn index_watcher_refreshes_titles_without_polling() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let index_dir = TempDir::new("cadre-idx");
+    let index_file = index_dir.path().join("session_index.jsonl");
+    let path = write_rollout(&root, "watched-idx-1", "/x");
+    set_mtime(&path, base - 1000);
+
+    struct FileIndexLocator {
+        index_file: PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl MirrorLocator for FileIndexLocator {
+        async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
+            TestLocator {
+                vendor: Vendor::Codex,
+                title_calls: AtomicUsize::new(0),
+                locate_calls: AtomicUsize::new(0),
+            }
+            .locate(path)
+            .await
+        }
+
+        async fn title(&self, _path: &Path) -> Option<String> {
+            Some("Derived fallback".to_string())
+        }
+
+        async fn indexed_titles(&self) -> Option<Arc<HashMap<String, String>>> {
+            let text = tokio::fs::read_to_string(&self.index_file).await.ok()?;
+            let map = crate::app_titles::parse_codex_session_index(&text)
+                .into_iter()
+                .map(|(id, rec)| (id, rec.title))
+                .collect();
+            Some(Arc::new(map))
+        }
+    }
+
+    let root_path = root.path().to_path_buf();
+    let idx_dir_path = index_dir.path().to_path_buf();
+    let idx_file_for_locator = index_file.clone();
+    let tuning = MirrorTuning {
+        rescan: Duration::from_secs(3600),
+        ..MirrorTuning::default()
+    };
+    let f = build(
+        move |adapter| {
+            vec![MirrorSource {
+                vendor: Vendor::Codex,
+                roots: vec![root_path],
+                index_watches: vec![IndexWatch {
+                    root: idx_dir_path,
+                    recursive: false,
+                    matches: Arc::new(crate::app_titles::is_codex_title_index_file),
+                }],
+                locate: Arc::new(FileIndexLocator {
+                    index_file: idx_file_for_locator,
+                }),
+                adapter,
+            }]
+        },
+        None,
+        tuning,
+        None,
+    );
+
+    f.discovery.start().await;
+    let mut initial_seen = false;
+    for _ in 0..40 {
+        if f.manager
+            .calls()
+            .contains(&"title:watched-idx-1:Derived fallback".to_string())
+        {
+            initial_seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        initial_seen,
+        "initial derived title did not arrive: {:?}",
+        f.manager.calls()
+    );
+
+    std::fs::write(
+        &index_file,
+        "{\"id\":\"watched-idx-1\",\"thread_name\":\"Live Desktop Rename\"}\n",
+    )
+    .unwrap();
+
+    let mut updated = false;
+    for _ in 0..60 {
+        if f.manager
+            .calls()
+            .contains(&"title:watched-idx-1:Live Desktop Rename".to_string())
+        {
+            updated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.discovery.stop();
+    assert!(
+        updated,
+        "notify index watcher did not refresh the title: {:?}",
+        f.manager.calls()
     );
 }

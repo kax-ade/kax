@@ -134,3 +134,36 @@ impl RootWatcher {
         Ok(Self { _inner: watcher })
     }
 }
+
+/// One filesystem watcher over a vendor app-title index directory (#998 §4).
+///
+/// Separate from [`RootWatcher`] so index updates trigger a lightweight title/availability pass
+/// rather than a transcript sweep, and missing index directories fail silently.
+pub(crate) struct IndexWatcher {
+    _inner: RecommendedWatcher,
+}
+
+impl IndexWatcher {
+    pub(crate) fn start(
+        root: PathBuf,
+        recursive: bool,
+        matches: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> notify::Result<Self> {
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            let Ok(event) = res else {
+                return;
+            };
+            if event.need_rescan() || event.paths.iter().any(|path| matches(path)) {
+                on_change();
+            }
+        })?;
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        watcher.watch(&root, mode)?;
+        Ok(Self { _inner: watcher })
+    }
+}

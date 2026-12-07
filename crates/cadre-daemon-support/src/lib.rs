@@ -43,6 +43,7 @@
 //! concurrency contract wearing the same method names.
 
 pub mod antigravity;
+pub mod app_titles;
 pub mod claude_commands;
 pub mod conversation;
 pub mod home;
