@@ -170,3 +170,78 @@ fn check_broker(close_early: bool) {
     assert_eq!(value["bytes"], serde_json::json!([0, 255, 10, 13, 128, 65]));
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn real_cli_broker_pty_mode_handles_interactive_input_resize_and_exit_status() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sandbox runtime/cli.cjs");
+    let temp = std::env::temp_dir().join(format!("cadre-broker-pty-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&temp).unwrap();
+    let settings = temp.join("settings.json");
+    std::fs::write(&settings, r#"{"cadre":{"forwardEnv":["TERM"]}}"#).unwrap();
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let ps = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
+    command.env_clear();
+    for key in ["SystemRoot", "PATH", "TEMP", "TMP", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command
+        .args([
+            "--cadre-sandbox-broker",
+            "node.exe",
+            "--input-type=module",
+            "--eval",
+        ])
+        .arg(concat!(
+            include_str!("../../cadre-process/src/windows-sandbox.mjs"),
+            "\nawait main(process.argv.slice(1));"
+        ))
+        .args(["--", "--pty", "80x24"])
+        .arg(fixture)
+        .arg(settings)
+        .arg(env!("CARGO_BIN_EXE_cadre"))
+        .args([
+            &ps,
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "$line = [Console]::ReadLine(); Write-Output ('broker-pty:' + $line + ':' + [Console]::WindowWidth + 'x' + [Console]::WindowHeight); exit 17",
+        ])
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&cadre_process::sandbox::encode_pty_resize(113, 37))
+        .unwrap();
+    let mut frame = Vec::new();
+    cadre_process::sandbox::encode_pty_data(b"hello-broker\r", &mut frame);
+    stdin.write_all(&frame).unwrap();
+    stdin
+        .write_all(&cadre_process::sandbox::encode_pty_eof())
+        .unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_dir_all(temp).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(17),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("broker-pty:hello-broker:113x37"),
+        "unexpected PTY output: {text:?}"
+    );
+}

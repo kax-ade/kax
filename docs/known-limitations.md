@@ -331,12 +331,12 @@ so a surviving vendor login cannot change credentials under a session. Codex tra
 has swept the original rollout file.
 Managed profiles require a CADRE-owned state directory. An unclaimed directory can continue
 running ambient sessions, but refuses account management and does not store account pins.
-Managed native launches and probes are currently unavailable when the process sandbox is enabled,
-including the desktop default. CADRE refuses before sealing or pinning the account because the
-runtime cannot yet grant its private home refresh access while preserving the state boundary.
-Use an ambient or endpoint account for sandboxed sessions. This prerequisite supports managed
-accounts in the standalone CLI engine without the process sandbox. Ambient home overrides cannot
-point into any reserved `provider-accounts` tree, including another state directory's store.
+With the process sandbox enabled (including the desktop default), managed native launches grant
+read and write access to only the selected account's validated private home directory
+(`<state_dir>/provider-accounts/{claude|codex}/<uuid>`) while keeping the rest of the state
+directory (`daemon.lock`, `config.json`, account index, pins, quota metadata, and sibling account
+homes) denied. Ambient home overrides cannot point into any reserved `provider-accounts` tree,
+including another state directory's store.
 
 **Claude needs the Claude host that ships with the app.** Installers 0.2.20 to 0.2.22 were built
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
@@ -844,14 +844,18 @@ On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) 
 shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
 Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
 
-The pinned Windows sandbox uses pipe-based stdio, so sandboxed PTY adapters refuse to launch;
-use SDK or ACP mode. Windows cancellation terminates the supervised process tree. Abrupt death
-cannot run the JavaScript cleanup callback; the runtime's next initialization performs its
-documented ACL crash recovery. This change does not add a provider login/profile-copy flow.
-SDK and ACP input uses a local named pipe because the native runner consumes its own stdin.
-The pipe limits access to its owner and sandbox account and requires a random capability before
-forwarding environment or protocol bytes. The inner executor generates that capability and returns
-it through the runtime's private output channel; it is absent from command lines and files.
+On Windows, PTY adapters and reply commands run inside the pinned sandbox using an in-sandbox
+ConPTY bridged over the broker's piped stdio, preserving interactive input, live resize, full
+output draining, exact exit codes, and parent-death / Job Object descendant cleanup. Readiness
+checks verify Windows Filtering Platform (WFP) network egress blocking behaviorally without
+elevation and fail closed if the filters are inactive. Windows cancellation terminates the
+supervised process tree. Abrupt death cannot run the JavaScript cleanup callback; the runtime's
+next initialization performs its documented ACL crash recovery. This change does not add a
+provider login/profile-copy flow. SDK, ACP, and PTY input uses a local named pipe because the
+native runner consumes its own stdin. The pipe limits access to its owner and sandbox account and
+requires a random capability before forwarding environment, control, or protocol bytes. The inner
+executor generates that capability and returns it through the runtime's private output channel; it
+is absent from command lines and files.
 
 The sandbox runtime and its Node dependency directories must be outside writable workspace and
 temporary-directory grants. A launch refuses an overlapping installation, including a development
