@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { SlashCommand } from "@cadre/protocol";
-import { CADRE_COMMANDS, OBJECTIVE_LIMIT, parseSlashInput } from "./slashCommands.js";
+import {
+  buildInitPrompt,
+  CADRE_COMMANDS,
+  initTargetFile,
+  OBJECTIVE_LIMIT,
+  parseSlashInput,
+} from "./slashCommands.js";
 
 /** Everything CADRE implements, as an unrefused advertisement — the ordinary claude session. */
 const ADVERTISED: SlashCommand[] = [
@@ -163,5 +169,40 @@ describe("a cadre command this build does not know", () => {
   it("is refused rather than forwarded", () => {
     expect(parse("/whatever", [{ name: "whatever", source: "cadre" }]))
       .toEqual({ kind: "unsupported", name: "whatever" });
+  });
+});
+
+describe("#998 §2 deferred slash commands", () => {
+  const allCadre = CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const }));
+
+  it("gates /compact on daemon refusal when advertised", () => {
+    expect(parseSlashInput("/compact", allCadre)).toEqual({ kind: "compact" });
+    expect(
+      parseSlashInput("/compact", [
+        { name: "compact", source: "cadre", refusal: "vendorLacksCapability" },
+      ]),
+    ).toEqual({ kind: "refused", name: "compact", refusal: "vendorLacksCapability" });
+  });
+
+  it("parses /init and targets each vendor's own instructions file", () => {
+    expect(parseSlashInput("/init", allCadre)).toEqual({ kind: "init", guidance: "" });
+    expect(parseSlashInput("/init focus on tests", allCadre)).toEqual({
+      kind: "init",
+      guidance: "focus on tests",
+    });
+    expect(initTargetFile("claude")).toBe("CLAUDE.md");
+    expect(initTargetFile("codex")).toBe("AGENTS.md");
+    expect(initTargetFile("gemini")).toBe("GEMINI.md");
+    expect(buildInitPrompt("gemini", "focus on tests")).toContain("GEMINI.md");
+    expect(buildInitPrompt("gemini", "focus on tests")).toContain("focus on tests");
+  });
+
+  it("parses /new, /1m on|off, /status, and /share", () => {
+    expect(parseSlashInput("/new", allCadre)).toEqual({ kind: "newChat" });
+    expect(parseSlashInput("/1m on", allCadre)).toEqual({ kind: "longContext", enabled: true });
+    expect(parseSlashInput("/1m off", allCadre)).toEqual({ kind: "longContext", enabled: false });
+    expect(parseSlashInput("/1m", allCadre)).toEqual({ kind: "needsArgument", name: "1m" });
+    expect(parseSlashInput("/status", allCadre)).toEqual({ kind: "surface", surface: "status" });
+    expect(parseSlashInput("/share", allCadre)).toEqual({ kind: "surface", surface: "share" });
   });
 });

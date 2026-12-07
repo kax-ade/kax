@@ -59,6 +59,7 @@ function noopController(): Controller {
     planProviderCliUpdate: vi.fn(async () => { throw new Error("no CLI update in this test"); }),
     updateProviderCli: vi.fn(async () => { throw new Error("no CLI update in this test"); }),
     setModel: vi.fn(),
+    rebindModel: vi.fn(),
     setPermissionMode: vi.fn(),
     ptyAttach: vi.fn(() => () => {}),
     ptyResync: vi.fn(),

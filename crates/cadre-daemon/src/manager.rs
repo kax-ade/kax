@@ -1300,8 +1300,10 @@ impl SessionManager {
                     .as_ref()
                     .map(|prompts| prompts.commands())
                     .unwrap_or_default();
+                // `commands.list` is sessionless (draft pricing); `Adapter` does not know live
+                // `can_compact()` before spawn, and drafts refuse `/compact` as session-only.
                 let commands =
-                    crate::commands_registry::offered(can_set_model, prompts, vendor_rows);
+                    crate::commands_registry::offered(can_set_model, true, prompts, vendor_rows);
                 self.inner.with_state(|state| {
                     state.reply(
                         ctx,

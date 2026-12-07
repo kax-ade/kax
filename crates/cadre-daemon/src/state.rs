@@ -3353,6 +3353,7 @@ impl State {
                 */
                 commands: crate::commands_registry::offered(
                     session.agent.can_set_model(),
+                    session.agent.can_compact(),
                     prompts,
                     vendor,
                 ),

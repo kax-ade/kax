@@ -18,7 +18,7 @@
  * which means "send it as text and let the vendor decide".
  */
 
-import type { LoopSchedule, SlashCommand, SlashCommandRefusal } from "@cadre/protocol";
+import type { LoopSchedule, SlashCommand, SlashCommandRefusal, Vendor } from "@cadre/protocol";
 
 /**
  * The longest objective the engine accepts, from the goal/loop design §5.
@@ -35,7 +35,20 @@ export const OBJECTIVE_LIMIT = 4_000;
  * a name in one list and not the other is the version-skew case {@link parseSlashInput} answers
  * with `unsupported`.
  */
-export const CADRE_COMMANDS = ["goal", "loop", "model", "diff", "review", "mcp"] as const;
+export const CADRE_COMMANDS = [
+  "goal",
+  "loop",
+  "model",
+  "compact",
+  "init",
+  "new",
+  "status",
+  "1m",
+  "share",
+  "diff",
+  "review",
+  "mcp",
+] as const;
 export type CadreCommand = (typeof CADRE_COMMANDS)[number];
 
 /**
@@ -44,9 +57,9 @@ export type CadreCommand = (typeof CADRE_COMMANDS)[number];
  * A separate list rather than an empty hint for the others: the i18n catalogue requires every
  * English leaf to be a non-empty string with a Chinese counterpart, and a blank entry is
  * indistinguishable from a translation somebody forgot. The menu consults this before asking for a
- * key, so `session.commands.hint.*` exists for exactly these three.
+ * key, so `session.commands.hint.*` exists for exactly these commands.
  */
-export const COMMANDS_WITH_ARGUMENTS = ["goal", "loop", "model"] as const;
+export const COMMANDS_WITH_ARGUMENTS = ["goal", "loop", "model", "1m", "init"] as const;
 export type CommandWithArguments = (typeof COMMANDS_WITH_ARGUMENTS)[number];
 
 /**
@@ -55,21 +68,53 @@ export type CommandWithArguments = (typeof COMMANDS_WITH_ARGUMENTS)[number];
  * Static and small on purpose. `goal` takes free text or a status word; `loop` takes a period or a
  * status word — the periods here are the ones a person reaches for, while the engine accepts any
  * `Ns|Nm|Nh` (see {@link parseSlashInput}); `model`'s candidates come from outside, the machine's
- * roster, so it has no entry. Free text still wins everywhere: a word that matches none of these
- * closes the menu rather than standing in the way of it.
+ * roster, so it has no entry; `1m` takes `on` or `off`; `init` takes optional free-text guidance.
+ * Free text still wins everywhere: a word that matches none of these closes the menu rather than
+ * standing in the way of it.
  */
 export const ARGUMENT_WORDS: Readonly<Record<CommandWithArguments, readonly string[]>> = {
   goal: ["pause", "resume", "clear"],
   loop: ["5m", "10m", "30m", "1h", "pause", "resume", "clear"],
   model: [],
+  "1m": ["on", "off"],
+  init: [],
 };
 
 /** A surface a command opens rather than a change it makes. */
-export type SlashSurface = "diff" | "review" | "mcp";
+export type SlashSurface = "diff" | "review" | "mcp" | "status" | "share";
+
+/** Per-vendor repository instruction file targeted by `/init` (#998 §2). */
+export function initTargetFile(vendor: Vendor): string {
+  switch (vendor) {
+    case "claude":
+      return "CLAUDE.md";
+    case "codex":
+      return "AGENTS.md";
+    case "gemini":
+      return "GEMINI.md";
+  }
+}
+
+/** Build the uniform `/init` instruction prompt targeting the vendor's own guidance file. */
+export function buildInitPrompt(
+  vendor: Vendor,
+  guidance: string,
+  copy?: { base: string; focusLabel: string },
+): string {
+  const target = initTargetFile(vendor);
+  const base = copy?.base
+    ?? `Analyze this codebase and create or update ${target} with concise, accurate repository architecture, build/test commands, and development conventions.`;
+  const focusLabel = copy?.focusLabel ?? "Additional focus";
+  const extra = guidance.trim();
+  return extra === "" ? base : `${base}\n\n${focusLabel}: ${extra}`;
+}
 
 /** What the composer should do about a line beginning with `/`. */
 export type SlashIntent =
   | { kind: "compact" }
+  | { kind: "init"; guidance: string }
+  | { kind: "newChat" }
+  | { kind: "longContext"; enabled: boolean }
   | { kind: "model"; id: string }
   | { kind: "openModelPicker" }
   | { kind: "goal"; objective: string }
@@ -138,10 +183,11 @@ export function parseSlashInput(
   const name = space === -1 ? body : body.slice(0, space);
   const argument = (space === -1 ? "" : body.slice(space)).trim();
 
-  // Reserved even when no vendor menu was advertised: Codex uses an RPC, not slash text.
-  if (name === "compact") return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
-
   const advertised = commands.find((command) => command.name === name);
+  // Fallback for older daemons that did not advertise `compact` as a CADRE command yet.
+  if (name === "compact" && advertised === undefined) {
+    return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
+  }
   // Not ours: an advertised vendor command, or one nobody advertised. Both are text.
   if (advertised === undefined || advertised.source !== "cadre") return undefined;
   // Available, but not here. The reason is the daemon's; the sentence is the client's.
@@ -150,6 +196,22 @@ export function parseSlashInput(
   }
 
   switch (name) {
+    case "compact":
+      return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
+
+    case "init":
+      return { kind: "init", guidance: argument };
+
+    case "new":
+      return { kind: "newChat" };
+
+    case "1m": {
+      const normalized = argument.toLowerCase();
+      if (normalized === "on") return { kind: "longContext", enabled: true };
+      if (normalized === "off") return { kind: "longContext", enabled: false };
+      return { kind: "needsArgument", name: "1m" };
+    }
+
     case "model":
       // Any id, verbatim. See the test: nothing in the stack validates one.
       return argument === "" ? { kind: "openModelPicker" } : { kind: "model", id: argument };
@@ -195,6 +257,8 @@ export function parseSlashInput(
     case "diff":
     case "review":
     case "mcp":
+    case "status":
+    case "share":
       // An argument to a command that takes none is ignored rather than refused: there is nothing
       // it could mean, and refusing would make a stray keystroke cost the reader their command.
       return { kind: "surface", surface: name };

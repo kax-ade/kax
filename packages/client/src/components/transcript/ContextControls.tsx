@@ -80,10 +80,28 @@ export function ContextControlsContent({ request, writable, busy }: { request: R
   </div>;
 }
 
-export function ContextControls({ sessionId, writable, busy }: { sessionId: string; writable: boolean; busy: boolean }) {
+export function ContextControls({
+  sessionId,
+  writable,
+  busy,
+  openRequest = 0,
+}: {
+  sessionId: string;
+  writable: boolean;
+  busy: boolean;
+  /** Bumped by `/status` to open the session status & quota popover (#998 §2). */
+  openRequest?: number;
+}) {
   const t = useT();
   const controller = useController();
   const [open, setOpen] = useState(false);
+  const lastRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest !== lastRequest.current) {
+      lastRequest.current = openRequest;
+      if (openRequest > 0) setOpen(true);
+    }
+  }, [openRequest]);
   const request = useCallback((action: SessionContextMsg["action"]) => controller.contextControl(sessionId, action), [controller, sessionId]);
   return <Popover open={open} onOpenChange={setOpen}>
     <Tooltip label={t("session.contextControls.title")}><PopoverAnchor asChild><PopoverTrigger aria-label={t("session.contextControls.title")} className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"><Gauge aria-hidden className="size-3.5" /></PopoverTrigger></PopoverAnchor></Tooltip>

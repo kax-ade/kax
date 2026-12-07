@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import type { Vendor } from "@cadre/protocol";
 import { useStoreApi } from "../react/context.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { closeWorkspacePage } from "./workspacePages/route.js";
@@ -31,10 +32,10 @@ import { closeWorkspacePage } from "./workspacePages/route.js";
  * unrelated draft changes, and it cannot act on a `drafts` map that went stale between render and
  * click -- which here would mean resetting a draft somebody had just started typing into.
  */
-export function useOpenNewChat(): (machineId: string, path?: string, projectKey?: string) => void {
+export function useOpenNewChat(): (machineId: string, path?: string, projectKey?: string, vendor?: Vendor) => void {
   const store = useStoreApi();
   return useCallback(
-    (machineId: string, path?: string, projectKey?: string) => {
+    (machineId: string, path?: string, projectKey?: string, vendor?: Vendor) => {
       const state = store.getState();
       // Only when there is none. `setDraft` with an empty patch would merge nothing but still
       // rewrite the settings document, and - more to the point - "create or focus" has to be
@@ -45,7 +46,7 @@ export function useOpenNewChat(): (machineId: string, path?: string, projectKey?
       // press would move a half-written message into another folder behind their back -- the same
       // reason this never resets the text.
       if (state.drafts[machineId] === undefined) {
-        state.setDraft(machineId, { path, projectKey });
+        state.setDraft(machineId, { path, projectKey, ...(vendor === undefined ? {} : { vendor }) });
       }
       closeWorkspacePage();
       void openDraftPane(machineId, { replace: true });

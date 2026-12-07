@@ -21,10 +21,11 @@ import { CADRE_COMMANDS } from "../transcript/slashCommands.js";
 import type { SlashIntent } from "../transcript/slashCommands.js";
 
 /**
- * CADRE's own six, offered while (or because) the daemon has not said.
+ * CADRE's built-in commands, offered while (or because) the daemon has not said.
  *
  * `/model` unrefused: the draft's model control is what `/model <id>` sets, and that works on every
- * vendor — the refusal a *session* carries is about changing a running agent's model in place.
+ * vendor — session-only commands (including `/compact`) are refused in drafts by
+ * {@link draftLocalRefusal}.
  */
 export const CADRE_FALLBACK: readonly SlashCommand[] = CADRE_COMMANDS.map((name) => ({ name, source: "cadre" }));
 
@@ -71,7 +72,14 @@ export function useDraftCommands(
  */
 export function draftLocalRefusal(t: TFunction): (name: string) => string | undefined {
   return (name) =>
-    name === "diff" || name === "review" || name === "mcp" || name === "compact"
+    name === "diff"
+      || name === "review"
+      || name === "mcp"
+      || name === "compact"
+      || name === "status"
+      || name === "new"
+      || name === "1m"
+      || name === "init"
       ? t("session.commands.refusedOnSend", { name })
       : undefined;
 }
@@ -80,6 +88,8 @@ export function draftLocalRefusal(t: TFunction): (name: string) => string | unde
 export type DraftOutcome =
   /** The draft changes itself; nothing is spawned. */
   | { kind: "model"; id: string }
+  /** Open the machine sharing settings surface (#998 §2). */
+  | { kind: "share" }
   /** Spawn with no first message; the intent runs when `created` lands. */
   | { kind: "spawn"; intent: FirstIntent }
   /** Nothing happens, and this is why — the composer's reason line, already localised. */
@@ -94,6 +104,12 @@ export function draftIntent(intent: SlashIntent, t: TFunction): DraftOutcome {
   switch (intent.kind) {
     case "compact":
       return refuse("compact");
+    case "init":
+      return refuse("init");
+    case "newChat":
+      return refuse("new");
+    case "longContext":
+      return refuse("1m");
     case "model":
       return { kind: "model", id: intent.id };
     case "openModelPicker":
@@ -109,7 +125,7 @@ export function draftIntent(intent: SlashIntent, t: TFunction): DraftOutcome {
     case "loopStatus":
       return { kind: "spawn", intent: { kind: "loopStatus", status: intent.status } };
     case "surface":
-      return refuse(intent.surface);
+      return intent.surface === "share" ? { kind: "share" } : refuse(intent.surface);
     case "refused":
       return refuse(intent.name);
     case "unsupported":

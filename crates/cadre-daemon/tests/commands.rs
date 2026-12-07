@@ -69,7 +69,10 @@ async fn attached(can_set_model: bool) -> Harness {
 /// CADRE's own rows, which head every advertisement. What follows them is the vendor's — the
 /// agent's list once it has spoken, the CLI's built-ins read from disk until then (the harness's
 /// fake agent never speaks, so every case in this file sees the latter).
-const CADRE_ROWS: [&str; 6] = ["goal", "loop", "model", "diff", "review", "mcp"];
+const CADRE_ROWS: [&str; 12] = [
+    "goal", "loop", "model", "compact", "init", "new", "status", "1m", "share", "diff", "review",
+    "mcp",
+];
 
 fn cadre_rows(names: &[String]) -> Vec<&str> {
     names
@@ -113,10 +116,10 @@ async fn the_same_commands_are_offered_whatever_the_adapter_can_do() {
     assert_eq!(names(&with), names(&without));
 }
 
-/// `/model` is **offered and refused** rather than withheld, so a reader on codex learns the
-/// command exists and why it is not available — "reported, not hidden".
+/// #998 §2: `/model` is unified across all vendors (T0 in place or confirmed T1 rebind), while
+/// `/compact` is offered and refused rather than withheld where the agent cannot compact context.
 #[tokio::test]
-async fn model_is_refused_rather_than_withheld_where_the_agent_cannot_switch() {
+async fn model_is_unified_and_compact_is_refused_where_the_agent_cannot_compact() {
     let h = attached(false).await;
     let refusals = latest(&h.out);
     assert_eq!(
@@ -124,9 +127,16 @@ async fn model_is_refused_rather_than_withheld_where_the_agent_cannot_switch() {
             .iter()
             .find(|(name, _)| name == "model")
             .map(|(_, refusal)| refusal.clone()),
+        Some(None),
+    );
+    assert_eq!(
+        refusals
+            .iter()
+            .find(|(name, _)| name == "compact")
+            .map(|(_, refusal)| refusal.clone()),
         Some(Some(SlashCommandRefusal::VendorLacksCapability)),
     );
-    for (name, refusal) in refusals.iter().filter(|(name, _)| name != "model") {
+    for (name, refusal) in refusals.iter().filter(|(name, _)| name != "compact") {
         assert_eq!(refusal, &None, "{name} was refused");
     }
 }
@@ -215,10 +225,9 @@ async fn a_list_learned_after_the_spawn_is_broadcast_when_the_agent_next_speaks(
     let h = advertising(&["compact", "rewind"]).await;
     tick(&h).await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(
-        names,
-        vec!["goal", "loop", "model", "diff", "review", "mcp", "compact", "rewind"]
-    );
+    let mut expected: Vec<&str> = CADRE_ROWS.to_vec();
+    expected.push("rewind");
+    assert_eq!(names, expected);
 }
 
 /// **CADRE's own commands shadow the vendor's**, which is what keeps one session from running two
@@ -379,10 +388,7 @@ async fn an_attach_before_the_agent_speaks_is_told_the_disk_list() {
         .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
         .await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(
-        &names[..6],
-        &["goal", "loop", "model", "diff", "review", "mcp"]
-    );
+    assert_eq!(cadre_rows(&names), CADRE_ROWS);
     assert!(
         names.contains(&"compact".to_string()),
         "the built-ins were not offered"
@@ -403,17 +409,16 @@ async fn an_attach_before_the_agent_speaks_is_told_the_disk_list() {
 async fn the_agents_own_list_replaces_the_disk_list() {
     let (h, _home, cwd) = seeded_harness(true);
     h.spawn_in(cwd.path(), &quiet_ctx("c-a", Some(ALICE))).await;
-    h.adapter.advertise_commands(&["compact"]);
+    h.adapter.advertise_commands(&["rewind"]);
     tick(&h).await;
     h.out.clear();
     h.manager
         .handle(attach(), &ctx("c-a", Some(ALICE), &h.out))
         .await;
     let names: Vec<String> = latest(&h.out).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(
-        names,
-        vec!["goal", "loop", "model", "diff", "review", "mcp", "compact"]
-    );
+    let mut expected: Vec<&str> = CADRE_ROWS.to_vec();
+    expected.push("rewind");
+    assert_eq!(names, expected);
 }
 
 // ------------------------------------------------------- a draft asks before it has a session
@@ -479,11 +484,10 @@ async fn a_draft_is_answered_with_the_merge_a_session_would_get() {
     );
 }
 
-/// `/model` is priced from the adapter that *would* run the session. The harness registers a
-/// claude adapter only, so a codex draft finds none — and is told the refusal a codex session is
-/// told, ahead of no vendor rows at all: codex's own commands are RPCs, so disk has nothing.
+/// #998 §2: `/model` is unified across all vendors (drafts choose the launch model and live
+/// sessions switch via T0 or confirmed T1 rebind), and codex has no disk vendor rows.
 #[tokio::test]
-async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
+async fn a_codex_draft_receives_unified_cadre_commands_with_no_vendor_rows() {
     let (h, _home, cwd) = seeded_harness(true);
     h.manager
         .handle(
@@ -499,7 +503,7 @@ async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
             .find(|c| c.name == "model")
             .expect("advertised")
             .refusal,
-        Some(SlashCommandRefusal::VendorLacksCapability),
+        None,
     );
     assert!(result
         .commands
@@ -507,10 +511,10 @@ async fn a_draft_with_no_adapter_that_can_switch_model_sees_the_refusal() {
         .all(|c| c.source == SlashCommandSource::Cadre));
 }
 
-/// And the pricing follows the adapter, not the vendor's name: a claude adapter registered as
-/// unable to switch refuses a claude draft's `/model` too.
+/// `/model` stays available in drafts even when the adapter switches via T1 rebind rather than
+/// in-place `set_model`.
 #[tokio::test]
-async fn a_drafts_model_pricing_follows_the_adapter() {
+async fn a_drafts_model_is_available_without_in_place_set_model() {
     let (h, _home, cwd) = seeded_harness(false);
     h.manager
         .handle(
@@ -526,6 +530,6 @@ async fn a_drafts_model_pricing_follows_the_adapter() {
             .find(|c| c.name == "model")
             .expect("advertised")
             .refusal,
-        Some(SlashCommandRefusal::VendorLacksCapability),
+        None,
     );
 }

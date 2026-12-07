@@ -779,6 +779,11 @@ export interface Controller {
    */
   setModel(sessionId: string, model: string): void;
   /**
+   * Switch model via a T1 `session.rebind { to: { model }, acceptTier: "T1" }` on vendors that
+   * must restart the agent process to change model (Codex, Gemini) (#998 §2).
+   */
+  rebindModel(sessionId: string, model: string): void;
+  /**
    * Change how much of the approval gate is off, on a live conversation.
    *
    * `session.setPermissionMode`, a sibling front door to `setModel` above and one line for the same
@@ -7990,6 +7995,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // A switch that never left is the one failure the transcript cannot report, and it is the
         // dangerous one: the picker would sit on the new model while every following prompt ran on
         // the old, which is the silent-wrong-model shape #149 C6 already cost us once.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.modelSwitch") }) },
+      );
+    },
+    rebindModel(sessionId, model) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          to: { model },
+          acceptTier: "T1",
+          interrupt: false,
+        },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.modelSwitch") }) },
       );
     },
