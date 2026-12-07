@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { verifyEmail } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
+import { nextPath, peekPendingNext } from "../next.js";
 
 export function Verify({ token, navigate }: { token: string; navigate: (path: string) => void }): JSX.Element {
   const t = useT();
@@ -38,7 +39,16 @@ export function Verify({ token, navigate }: { token: string; navigate: (path: st
             round trip, with focus nowhere near it. */}
         <p role="status" aria-live="polite">{status}</p>
         <div className="actions">
-          <button type="button" onClick={() => navigate("/login")}>{t("verify.logIn")}</button>
+          <button
+            type="button"
+            onClick={() => {
+              const queryNext = nextPath();
+              const target = queryNext !== "/" ? queryNext : peekPendingNext();
+              navigate(target !== "/" ? `/login?next=${encodeURIComponent(target)}` : "/login");
+            }}
+          >
+            {t("verify.logIn")}
+          </button>
         </div>
       </section>
     </main>

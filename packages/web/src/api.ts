@@ -136,6 +136,20 @@ export async function approveDevice(userCode: string): Promise<{ ok: true }> {
   );
 }
 
+/** Redeem a single-use or multi-use workspace invite code from the browser `/join` page (#999 §2). */
+export async function consumeWorkspaceInvite(code: string): Promise<{
+  workspaceId: string;
+  name: string;
+  role: string;
+}> {
+  return ok(
+    await apiFetch("/invites/workspace/consume", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  );
+}
+
 export async function confirmClerkDeletion(): Promise<{ url: string }> {
   return ok(await apiFetch("/auth/clerk/confirm-deletion", { method: "POST", redirect: "error" }));
 }

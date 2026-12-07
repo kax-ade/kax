@@ -241,6 +241,7 @@ func registerOrg(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("GET /workspaces/{id}/members", handlers.listWorkspaceMembers)
 	guarded("GET /workspaces/{id}/projects", handlers.listWorkspaceProjects)
 	guarded("GET /workspaces/{id}/auth-keys", handlers.listAuthKeys)
+	guarded("GET /workspaces/{id}/invite-links", handlers.listInviteLinks)
 	guarded("GET /workspaces/{id}/invitations", handlers.listWorkspaceInvitations)
 	guarded("GET /workspaces/{id}/join-requests", handlers.listWorkspaceJoinRequests)
 	guarded("GET /invitations", handlers.listMyInvitations)

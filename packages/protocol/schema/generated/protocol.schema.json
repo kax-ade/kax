@@ -17334,6 +17334,113 @@
       ],
       "additionalProperties": true
     },
+    "WorkspaceInviteLinkCreateRequest": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "default": "member",
+          "$ref": "#/$defs/AuthKeyRole"
+        },
+        "maxUses": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 2592000
+        }
+      },
+      "additionalProperties": true
+    },
+    "WorkspaceInviteLinkInfo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/WorkspaceRole"
+        },
+        "createdByUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "maxUses": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "useCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "revokedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "redemptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceInviteLinkRedemptionInfo"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "workspaceId",
+        "role",
+        "createdByUserId",
+        "maxUses",
+        "useCount",
+        "expiresAt",
+        "revokedAt",
+        "createdAt",
+        "redemptions"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceInviteLinkRedemptionInfo": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "redeemedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "redeemedAt"
+      ],
+      "additionalProperties": true
+    },
     "WorkspaceInviteRequest": {
       "type": "object",
       "properties": {

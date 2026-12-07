@@ -15472,6 +15472,57 @@ pub struct WorkspaceInviteConsumeRequest {
     pub code: String,
 }
 
+/// `#/$defs/WorkspaceInviteLinkCreateRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceInviteLinkCreateRequest {
+    #[serde(rename = "maxUses", default = "default_workspace_invite_link_create_request_max_uses")]
+    pub max_uses: i64,
+    #[serde(default = "default_workspace_invite_link_create_request_role")]
+    pub role: AuthKeyRole,
+    #[serde(rename = "ttlSeconds", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub ttl_seconds: Option<i64>,
+}
+
+/// `#/$defs/WorkspaceInviteLinkInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceInviteLinkInfo {
+    pub code: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    #[serde(rename = "createdByUserId")]
+    pub created_by_user_id: UserId,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Timestamp,
+    pub id: String,
+    #[serde(rename = "maxUses")]
+    pub max_uses: i64,
+    pub redemptions: Vec<WorkspaceInviteLinkRedemptionInfo>,
+    #[serde(rename = "revokedAt", deserialize_with = "crate::serde_support::required_nullable")]
+    pub revoked_at: Option<Timestamp>,
+    pub role: WorkspaceRole,
+    #[serde(rename = "useCount")]
+    pub use_count: i64,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+/// `#/$defs/WorkspaceInviteLinkRedemptionInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceInviteLinkRedemptionInfo {
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    #[serde(rename = "redeemedAt")]
+    pub redeemed_at: Timestamp,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
 /// `#/$defs/WorkspaceInviteRequest`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -16024,6 +16075,16 @@ fn default_workspace_invitation_create_request_role() -> AuthKeyRole {
     serde_json::from_str("\"member\"").expect("artifact default parses as its own field type")
 }
 
+/// `WorkspaceInviteLinkCreateRequest.maxUses`'s `default` in the artifact: `0`.
+fn default_workspace_invite_link_create_request_max_uses() -> i64 {
+    serde_json::from_str("0").expect("artifact default parses as its own field type")
+}
+
+/// `WorkspaceInviteLinkCreateRequest.role`'s `default` in the artifact: `"member"`.
+fn default_workspace_invite_link_create_request_role() -> AuthKeyRole {
+    serde_json::from_str("\"member\"").expect("artifact default parses as its own field type")
+}
+
 /// `WorkspaceInviteRequest.role`'s `default` in the artifact: `"member"`.
 fn default_workspace_invite_request_role() -> AuthKeyRole {
     serde_json::from_str("\"member\"").expect("artifact default parses as its own field type")
@@ -16073,6 +16134,8 @@ mod default_selfcheck {
         let _ = super::default_shell_snapshot_truncated();
         let _ = super::default_uplink_hello_capabilities();
         let _ = super::default_workspace_invitation_create_request_role();
+        let _ = super::default_workspace_invite_link_create_request_max_uses();
+        let _ = super::default_workspace_invite_link_create_request_role();
         let _ = super::default_workspace_invite_request_role();
     }
 }

@@ -2,6 +2,7 @@ import { Suspense, lazy, useSyncExternalStore } from "react";
 import { useT } from "./i18n.js";
 import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
+import { Join } from "./pages/Join.js";
 import { LegalLinks } from "./pages/LegalLinks.js";
 import { Login } from "./pages/Login.js";
 import { Reclaim } from "./pages/Reclaim.js";
@@ -117,6 +118,11 @@ export function App(): JSX.Element {
     case "/device": {
       const userCode = searchParams.get("user_code") ?? "";
       page = <Device key={userCode} userCode={userCode} navigate={navigate} />;
+      break;
+    }
+    case "/join": {
+      const code = searchParams.get("code") ?? "";
+      page = <Join key={code} code={code} navigate={navigate} />;
       break;
     }
     case "/account":

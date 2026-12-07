@@ -437,6 +437,8 @@ func (s *Session) DeleteWorkspace(ctx context.Context, workspaceID string) error
 			  WHERE "projectId" IN (` + projectsOfWorkspace + `)`},
 		{"deleting the workspace's invites",
 			`DELETE FROM public."WorkspaceInvite" WHERE "workspaceId" = $1`},
+		{"deleting the workspace's multi-use invite links",
+			`DELETE FROM public."WorkspaceInviteLink" WHERE "workspaceId" = $1`},
 		{"deleting the workspace's addressed invitations",
 			`DELETE FROM public."WorkspaceInvitation" WHERE "workspaceId" = $1`},
 		{"deleting the workspace's join requests",
