@@ -98,7 +98,8 @@ export type WorkspaceSecretShape = "invite" | "authKey" | "unknown";
 
 export function classifyWorkspaceSecret(raw: string): WorkspaceSecretShape {
   const trimmed = raw.trim();
-  if (/^[A-Z2-7]{10}$/.test(trimmed)) return "invite";
+  // Single-use invite codes are 10 chars of Crockford-ish base32; multi-use invite link codes are 16.
+  if (/^[A-Z2-7]{10}$/.test(trimmed) || /^[A-Z2-7]{16}$/.test(trimmed)) return "invite";
   if (/^[A-Za-z0-9_-]{43}$/.test(trimmed)) return "authKey";
   return "unknown";
 }
@@ -118,6 +119,10 @@ export function classifyWorkspaceSecret(raw: string): WorkspaceSecretShape {
 export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
   const trimmed = raw.trim();
   if (trimmed === "") return { problem: "Paste an invite code or link." };
+
+  if (isWebJoinLinkAttempt(trimmed)) {
+    return parseWebJoinLink(trimmed);
+  }
 
   if (!isJoinLinkAttempt(trimmed)) return { code: trimmed };
 
@@ -155,6 +160,36 @@ export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
  */
 function isJoinLinkAttempt(trimmed: string): boolean {
   return /^cadre:/i.test(trimmed);
+}
+
+function isWebJoinLinkAttempt(trimmed: string): boolean {
+  return /^https?:\/\//i.test(trimmed);
+}
+
+function parseWebJoinLink(trimmed: string): WorkspaceInvite {
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return { problem: "That invite link is not readable." };
+  }
+  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    return { problem: "An invite link must use https://." };
+  }
+  const pathname = url.pathname.replace(/\/+$/, "");
+  if (pathname !== "/join") {
+    return { problem: "That is not an invite link." };
+  }
+  if (url.username !== "" || url.password !== "") {
+    return { problem: "Remove the username and password from the address." };
+  }
+  const invite = url.searchParams.get("code")?.trim() ?? "";
+  const key = url.searchParams.get("key")?.trim() ?? "";
+  const code = invite !== "" ? invite : key;
+  const kind: Exclude<WorkspaceSecretShape, "unknown"> = invite !== "" ? "invite" : "authKey";
+  if (code === "") return { problem: "That link does not carry an invite code." };
+  return { code, relayUrl: `${url.protocol}//${url.host}`, kind };
 }
 
 /**
@@ -198,6 +233,17 @@ function readJoinLink(
 export function workspaceInviteLink(relayUrl: string, code: string): string {
   const params = new URLSearchParams({ code, relay: relayUrl });
   return `cadre://join?${params.toString()}`;
+}
+
+/**
+ * Clickable HTTPS landing link served by `packages/web` at `/join?code=...` (#999 §2).
+ * Works in any browser (including when CADRE is not installed yet) and can also be pasted
+ * directly into the desktop app's `+ -> Join` box.
+ */
+export function workspaceWebInviteLink(relayUrl: string, code: string): string {
+  const base = relayUrl.replace(/\/+$/, "");
+  const params = new URLSearchParams({ code });
+  return `${base}/join?${params.toString()}`;
 }
 
 /**

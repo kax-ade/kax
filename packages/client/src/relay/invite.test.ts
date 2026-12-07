@@ -5,6 +5,7 @@ import {
   parseWorkspaceInvite,
   workspaceInviteLink,
   workspaceKeyLink,
+  workspaceWebInviteLink,
 } from "./invite.js";
 
 /**
@@ -203,6 +204,30 @@ describe("workspaceInviteLink", () => {
       kind: "invite",
     });
   });
+
+  it("round-trips clickable HTTPS /join links through parseWorkspaceInvite", () => {
+    const link = workspaceWebInviteLink("https://relay.example.com:8443/", "ABCD2345EFGH6789");
+    expect(link).toBe("https://relay.example.com:8443/join?code=ABCD2345EFGH6789");
+    expect(parseWorkspaceInvite(link)).toEqual({
+      code: "ABCD2345EFGH6789",
+      relayUrl: "https://relay.example.com:8443",
+      kind: "invite",
+    });
+    expect(parseWorkspaceInvite("https://relay.example.com/other?code=ABCD2345EFGH6789")).toEqual({
+      problem: "That is not an invite link.",
+    });
+    expect(parseWorkspaceInvite("https://relay.example.com/join")).toEqual({
+      problem: "That link does not carry an invite code.",
+    });
+    expect(parseWorkspaceInvite("http://relay.example.com/join?code=ABCD2345EFGH6789")).toEqual({
+      problem: "An invite link must use https://.",
+    });
+    expect(parseWorkspaceInvite("http://localhost:3000/join?code=ABCD2345EFGH6789")).toEqual({
+      code: "ABCD2345EFGH6789",
+      relayUrl: "http://localhost:3000",
+      kind: "invite",
+    });
+  });
 });
 
 /*
@@ -216,6 +241,7 @@ describe("classifyWorkspaceSecret", () => {
   it("recognises an invite code", () => {
     expect(classifyWorkspaceSecret("7Q2K4MTXA3")).toBe("invite");
     expect(classifyWorkspaceSecret("  7Q2K4MTXA3  ")).toBe("invite");
+    expect(classifyWorkspaceSecret("7Q2K4MTXA3BCD234")).toBe("invite");
   });
 
   // 32 random bytes base64url, per `newBearerToken` in `services/api/internal/server/accounts_writes.go`.

@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import type {
   RedeemableRole,
   WorkspaceInvitationInfo,
+  WorkspaceInviteLinkInfo,
   WorkspaceInviteResponse,
   WorkspaceJoinRequestInfo,
 } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
-import { workspaceInviteLink } from "../../relay/invite.js";
+import { workspaceInviteLink, workspaceWebInviteLink } from "../../relay/invite.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 // Only for the outage tooltip: the rest of this surface is not translated yet, and that shared
@@ -66,6 +67,12 @@ export function InviteSection({
   const [joinRequests, setJoinRequests] = useState<WorkspaceJoinRequestInfo[]>([]);
   const [requestBusyId, setRequestBusyId] = useState<string>();
   const [requestError, setRequestError] = useState<string>();
+  const [inviteLinks, setInviteLinks] = useState<WorkspaceInviteLinkInfo[]>([]);
+  const [linkRole, setLinkRole] = useState<RedeemableRole>("member");
+  const [linkMaxUses, setLinkMaxUses] = useState("10");
+  const [linkDays, setLinkDays] = useState("7");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<string>();
   const generation = useRef(0);
 
   useEffect(() => {
@@ -79,6 +86,8 @@ export function InviteSection({
     setPendingInvitations([]);
     setJoinRequests([]);
     setRequestError(undefined);
+    setInviteLinks([]);
+    setLinkError(undefined);
     if (!workspace.workspaceId || !canManage) return;
     let cancelled = false;
     const wsId = workspace.workspaceId;
@@ -94,6 +103,12 @@ export function InviteSection({
         if (!cancelled && reqs) setJoinRequests(reqs);
       } catch {
         // Ignore if join-requests endpoint is unavailable.
+      }
+      try {
+        const links = await controller.listWorkspaceInviteLinks?.(wsId);
+        if (!cancelled && links) setInviteLinks(links);
+      } catch {
+        // Older relays may not expose multi-use /invite-links.
       }
     })();
     return () => {
@@ -121,6 +136,39 @@ export function InviteSection({
       setEmailError(describeWorkspaceWriteError(err));
     } finally {
       setEmailBusy(false);
+    }
+  }
+
+  async function createMultiUseLink(): Promise<void> {
+    if (!workspace.workspaceId) return;
+    const maxUses = Math.max(0, Number.parseInt(linkMaxUses || "0", 10) || 0);
+    const days = Math.min(30, Math.max(1, Number.parseInt(linkDays || "7", 10) || 7));
+    setLinkBusy(true);
+    setLinkError(undefined);
+    try {
+      const created = await controller.createWorkspaceInviteLink?.(workspace.workspaceId, {
+        role: linkRole,
+        maxUses,
+        ttlSeconds: days * 24 * 60 * 60,
+      });
+      if (created) setInviteLinks((prev) => [created, ...prev]);
+    } catch (err) {
+      setLinkError(describeWorkspaceWriteError(err));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function revokeMultiUseLink(linkId: string): Promise<void> {
+    if (!workspace.workspaceId) return;
+    setLinkError(undefined);
+    try {
+      await controller.revokeWorkspaceInviteLink?.(workspace.workspaceId, linkId);
+      setInviteLinks((prev) =>
+        prev.map((item) => (item.id === linkId ? { ...item, revokedAt: new Date().toISOString() } : item)),
+      );
+    } catch (err) {
+      setLinkError(describeWorkspaceWriteError(err));
     }
   }
 
@@ -243,9 +291,117 @@ export function InviteSection({
             recipient is already on, so the code is shown and the link is simply absent.
           */}
           {relayUrl ? <CopyField label="invite link" value={workspaceInviteLink(relayUrl, invite.code)} /> : null}
+          {relayUrl ? <CopyField label="web invite link" value={workspaceWebInviteLink(relayUrl, invite.code)} /> : null}
           <p className="text-xs text-muted-foreground" title={invite.expiresAt}>
             {invite.role} &middot; single use &middot; {expiresInWords(invite.expiresAt, Date.now())}
           </p>
+        </div>
+      ) : null}
+
+      {canManage ? (
+        <div className="grid gap-3 border-t border-divider pt-4" aria-label="reusable invite links">
+          <div className="grid gap-1">
+            <h4 className="text-sm font-medium">Reusable invite links</h4>
+            <p className="text-xs text-muted-foreground">
+              Shareable HTTPS links with a use cap, expiry (up to 30 days), and revocation.
+            </p>
+          </div>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createMultiUseLink();
+            }}
+          >
+            <div className="grid gap-1">
+              <label className="text-xs font-medium" htmlFor="multi-invite-role">Role</label>
+              <Select
+                value={linkRole}
+                disabled={linkBusy || relayOffline}
+                onValueChange={(next) => setLinkRole(next as RedeemableRole)}
+              >
+                <SelectTrigger id="multi-invite-role" className="w-28" aria-label="reusable link role">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ROLES.map((candidate) => (
+                    <SelectItem key={candidate} value={candidate}>
+                      {candidate}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1">
+              <label className="text-xs font-medium" htmlFor="multi-invite-uses">Max uses (0 = unlimited)</label>
+              <Input
+                id="multi-invite-uses"
+                type="number"
+                min={0}
+                className="w-24"
+                value={linkMaxUses}
+                disabled={linkBusy || relayOffline}
+                onChange={(event) => setLinkMaxUses(event.target.value)}
+              />
+            </div>
+            <div className="grid gap-1">
+              <label className="text-xs font-medium" htmlFor="multi-invite-days">Expires (days)</label>
+              <Input
+                id="multi-invite-days"
+                type="number"
+                min={1}
+                max={30}
+                className="w-20"
+                value={linkDays}
+                disabled={linkBusy || relayOffline}
+                onChange={(event) => setLinkDays(event.target.value)}
+              />
+            </div>
+            <Button type="submit" variant="outline" disabled={linkBusy || relayOffline}>
+              Create link
+            </Button>
+          </form>
+          {linkError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {linkError}
+            </p>
+          ) : null}
+          {inviteLinks.length > 0 ? (
+            <ul className="grid gap-2">
+              {inviteLinks.map((link) => {
+                const revoked = link.revokedAt !== null;
+                const url = relayUrl ? workspaceWebInviteLink(relayUrl, link.code) : link.code;
+                return (
+                  <li key={link.id} className="grid gap-2 rounded-md border border-divider p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">
+                        {link.role} &middot;{" "}
+                        {link.maxUses === 0 ? `${link.useCount} uses` : `${link.useCount}/${link.maxUses} uses`}
+                        {revoked ? " · revoked" : ` · ${expiresInWords(link.expiresAt, Date.now())}`}
+                      </span>
+                      {!revoked ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={relayOffline}
+                          onClick={() => void revokeMultiUseLink(link.id)}
+                        >
+                          Revoke
+                        </Button>
+                      ) : null}
+                    </div>
+                    {!revoked ? <CopyField label="reusable invite link" value={url} /> : null}
+                    {link.redemptions.length > 0 ? (
+                      <p className="text-muted-foreground">
+                        Redeemed by: {link.redemptions.map((r) => r.displayName || r.userId).join(", ")}
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 

@@ -1089,6 +1089,39 @@ export type WorkspaceInviteResponse = z.infer<typeof WorkspaceInviteResponse>;
 export const WorkspaceInviteConsumeRequest = z.object({ code: z.string().min(1) });
 export type WorkspaceInviteConsumeRequest = z.infer<typeof WorkspaceInviteConsumeRequest>;
 
+// ---- multi-use workspace invite links (#999 §2) ----
+
+export const INVITE_LINK_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+export const WorkspaceInviteLinkCreateRequest = z.object({
+  role: RedeemableRole.default("member"),
+  maxUses: z.number().int().nonnegative().max(2147483647).default(0),
+  ttlSeconds: z.number().int().positive().max(INVITE_LINK_MAX_TTL_SECONDS).optional(),
+});
+export type WorkspaceInviteLinkCreateRequest = z.infer<typeof WorkspaceInviteLinkCreateRequest>;
+
+export const WorkspaceInviteLinkRedemptionInfo = z.object({
+  userId: UserId,
+  displayName: z.string(),
+  redeemedAt: Timestamp,
+});
+export type WorkspaceInviteLinkRedemptionInfo = z.infer<typeof WorkspaceInviteLinkRedemptionInfo>;
+
+export const WorkspaceInviteLinkInfo = z.object({
+  id: z.string(),
+  code: z.string(),
+  workspaceId: z.string(),
+  role: WorkspaceRole,
+  createdByUserId: UserId,
+  maxUses: z.number().int().nonnegative(),
+  useCount: z.number().int().nonnegative(),
+  expiresAt: Timestamp,
+  revokedAt: Timestamp.nullable(),
+  createdAt: Timestamp,
+  redemptions: z.array(WorkspaceInviteLinkRedemptionInfo),
+});
+export type WorkspaceInviteLinkInfo = z.infer<typeof WorkspaceInviteLinkInfo>;
+
 // ---- addressed workspace invitations & public workspaces (#999 §1) ----
 
 export const WorkspaceInvitationStatus = z.enum(["pending", "accepted", "declined", "revoked"]);

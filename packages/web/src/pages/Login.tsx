@@ -3,7 +3,7 @@ import { loginEmail, setToken } from "../api.js";
 import { useEmailVerification } from "../auth-config.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
-import { nextPath } from "../next.js";
+import { consumePendingNext, nextPath } from "../next.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { reclaimPath } from "./Reclaim.js";
 import { BusyStatus } from "./BusyStatus.js";
@@ -42,7 +42,9 @@ export function Login({ navigate }: { navigate: (path: string) => void }): JSX.E
     // off-origin URL -- and it used to throw here, after the token was stored, into the `catch`
     // above, so a user who had just signed in was shown "login failed" (#751). `nextPath` falls
     // back to `/` for anything that is not this app's own path.
-    navigate(nextPath());
+    const queryNext = nextPath();
+    const pendingNext = consumePendingNext();
+    navigate(queryNext !== "/" ? queryNext : pendingNext);
   }
 
   return (

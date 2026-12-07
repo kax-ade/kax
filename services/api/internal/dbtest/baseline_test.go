@@ -122,6 +122,10 @@ var addedAfterBaseline = map[string]string{
 	// decided requests including post-denial cooldown timestamps.
 	"WorkspaceInvitation":  "migration 00028; addressed workspace invitations (#999 §1)",
 	"WorkspaceJoinRequest": "migration 00028; public workspace join requests and denial cooldown history (#999 §1)",
+	// Migration 00029 (#999 §2). Multi-use, longer-lived, revocable workspace invite links and
+	// per-redemption audit rows, separate from single-use short-TTL `WorkspaceInvite`.
+	"WorkspaceInviteLink":           "migration 00029; multi-use workspace invite links (#999 §2)",
+	"WorkspaceInviteLinkRedemption": "migration 00029; per-user redemption log for multi-use invite links (#999 §2)",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the

@@ -10,6 +10,8 @@ import type {
   RedeemableRole,
   WorkspaceInfo,
   WorkspaceInvitationInfo,
+  WorkspaceInviteLinkCreateRequest,
+  WorkspaceInviteLinkInfo,
   WorkspaceInviteResponse,
   WorkspaceJoinRequestInfo,
   WorkspaceMemberInfo,
@@ -260,6 +262,53 @@ export async function createWorkspaceInvite(
     `/workspaces/${encodeURIComponent(workspaceId)}/invites`,
     { method: "POST", body: JSON.stringify({ role }) },
     "create workspace invite",
+    fetchImpl,
+  );
+}
+
+/** Mint a multi-use workspace invite link: `POST /workspaces/{id}/invite-links` (#999 §2). */
+export async function createWorkspaceInviteLink(
+  relayUser: RelayUser,
+  workspaceId: string,
+  body: Partial<WorkspaceInviteLinkCreateRequest>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInviteLinkInfo> {
+  return jsonRequest<WorkspaceInviteLinkInfo>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/invite-links`,
+    { method: "POST", body: JSON.stringify(body) },
+    "create workspace invite link",
+    fetchImpl,
+  );
+}
+
+/** List a workspace's multi-use invite links and redemptions: `GET /workspaces/{id}/invite-links`. */
+export async function listWorkspaceInviteLinks(
+  relayUser: RelayUser,
+  workspaceId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInviteLinkInfo[]> {
+  return jsonRequest<WorkspaceInviteLinkInfo[]>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/invite-links`,
+    {},
+    "list workspace invite links",
+    fetchImpl,
+  );
+}
+
+/** Revoke a multi-use invite link: `DELETE /workspaces/{id}/invite-links/{linkId}`. */
+export async function revokeWorkspaceInviteLink(
+  relayUser: RelayUser,
+  workspaceId: string,
+  linkId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await jsonRequest<unknown>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/invite-links/${encodeURIComponent(linkId)}`,
+    { method: "DELETE" },
+    "revoke workspace invite link",
     fetchImpl,
   );
 }
