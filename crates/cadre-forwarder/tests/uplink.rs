@@ -2483,3 +2483,206 @@ async fn events_for_a_session_this_uplink_does_not_own_do_not_build_the_roster()
         "fifty events for a session this uplink does not own built the whole roster"
     );
 }
+
+/// #1122 / #1067 §3.2 option 1 over the relay: a remote client declaring a narrower
+/// `supportedContributionKinds` list in `client.hello` loses only packages with unknown
+/// contribution kinds (reported in `unreadable` with `unknown-contribution`) on both direct
+/// replies and unsolicited roster broadcasts, while a newer remote client receives every package
+/// and no unfiltered room broadcast leaks to the older peer.
+#[tokio::test]
+async fn relay_filters_plugin_roster_per_sender_for_replies_and_broadcasts() {
+    let h = harness("m-plugins-compat", vec![summary("s-1")], |_| {}).await;
+    let recorded = h
+        .relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // Two remote clients say hello: `u-old` does not know `panelView`; `u-new` knows every kind.
+    deliver(
+        &h,
+        "m-plugins-compat",
+        &key,
+        serde_json::json!({
+            "type": "client.hello",
+            "userId": "u-old",
+            "name": "Old",
+            "protocolVersion": cadre_transport::PROTOCOL_VERSION,
+            "supportedContributionKinds": ["editor", "widget", "theme", "service"]
+        }),
+        Some("u-old"),
+    );
+    deliver(
+        &h,
+        "m-plugins-compat",
+        &key,
+        serde_json::json!({
+            "type": "client.hello",
+            "userId": "u-new",
+            "name": "New",
+            "protocolVersion": cadre_transport::PROTOCOL_VERSION,
+            "supportedContributionKinds": cadre_protocol::plugin_roster::all_contribution_kinds()
+        }),
+        Some("u-new"),
+    );
+    // Let both hellos land by sending a benign command from each and waiting for dispatch.
+    deliver(&h, "m-plugins-compat", &key, session_list(), Some("u-old"));
+    deliver(&h, "m-plugins-compat", &key, session_list(), Some("u-new"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.host.commands().len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for both peers' hellos and commands"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let scope = serde_json::json!({ "min": "project", "max": "session" });
+    let roster: DaemonEvent = serde_json::from_value(serde_json::json!({
+        "type": "machine.plugins.result",
+        "machineId": "m-plugins-compat",
+        "revision": 3,
+        "plugins": [
+            {
+                "manifest": {
+                    "id": "cadre.editor-only",
+                    "name": "Editor Only",
+                    "version": "1.0.0",
+                    "engines": { "cadre": ">=0.2.0" },
+                    "permissions": [],
+                    "contributions": [{
+                        "kind": "editor",
+                        "id": "ed",
+                        "title": "Editor",
+                        "scope": scope,
+                        "entry": "frame/ed.html"
+                    }]
+                },
+                "enabled": true,
+                "source": "bundled"
+            },
+            {
+                "manifest": {
+                    "id": "cadre.git-panel",
+                    "name": "Git Panel",
+                    "version": "1.0.0",
+                    "engines": { "cadre": ">=0.2.0" },
+                    "permissions": ["panel"],
+                    "contributions": [{
+                        "kind": "panelView",
+                        "id": "commit",
+                        "title": "Commit",
+                        "scope": scope,
+                        "entry": "frame/commit.html"
+                    }]
+                },
+                "enabled": true,
+                "source": "bundled"
+            }
+        ]
+    }))
+    .expect("valid MachinePluginsResult");
+
+    // 1. Direct reply path (`caller_for_relay_sender`).
+    let old_caller = h.forwarder.caller_for_relay_sender(Some("u-old"));
+    let new_caller = h.forwarder.caller_for_relay_sender(Some("u-new"));
+    old_caller.reply(roster.clone());
+    new_caller.reply(roster.clone());
+
+    let recorded = h
+        .relay
+        .wait_for("both direct roster replies", |r| {
+            r.frames()
+                .iter()
+                .filter(|f| {
+                    open_frame(f, &key)["type"] == "machine.plugins.result"
+                        && f.target_user_id.is_some()
+                })
+                .count()
+                >= 2
+        })
+        .await;
+
+    let reply_frames: Vec<_> = recorded
+        .frames()
+        .into_iter()
+        .filter(|f| open_frame(f, &key)["type"] == "machine.plugins.result")
+        .collect();
+    let old_frame = reply_frames
+        .iter()
+        .find(|f| f.target_user_id.as_deref() == Some("u-old"))
+        .expect("targeted reply to u-old");
+    let old_opened = open_frame(old_frame, &key);
+    assert_eq!(old_opened["plugins"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        old_opened["plugins"][0]["manifest"]["id"],
+        "cadre.editor-only"
+    );
+    assert_eq!(old_opened["unreadable"].as_array().unwrap().len(), 1);
+    assert_eq!(old_opened["unreadable"][0]["pluginId"], "cadre.git-panel");
+    assert_eq!(
+        old_opened["unreadable"][0]["reason"],
+        "unknown-contribution"
+    );
+
+    let new_frame = reply_frames
+        .iter()
+        .find(|f| f.target_user_id.as_deref() == Some("u-new"))
+        .expect("targeted reply to u-new");
+    let new_opened = open_frame(new_frame, &key);
+    assert_eq!(new_opened["plugins"].as_array().unwrap().len(), 2);
+    assert!(new_opened.get("unreadable").is_none());
+
+    // 2. Unsolicited broadcast path (`on_daemon_event`): must fan out per-user targeted frames
+    //    instead of leaking an unfiltered room broadcast (`target_user_id: None`) to `u-old`, while
+    //    still delivering to `u-owner` (an authorized grantee that has not sent `client.hello`).
+    let count_before = reply_frames.len();
+    h.forwarder.on_daemon_event(&roster);
+    let recorded = h
+        .relay
+        .wait_for("all per-user broadcast rosters", |r| {
+            r.frames()
+                .iter()
+                .filter(|f| open_frame(f, &key)["type"] == "machine.plugins.result")
+                .count()
+                >= count_before + 3
+        })
+        .await;
+    let bcast_frames: Vec<_> = recorded
+        .frames()
+        .into_iter()
+        .filter(|f| open_frame(f, &key)["type"] == "machine.plugins.result")
+        .skip(count_before)
+        .collect();
+    assert!(
+        bcast_frames.iter().all(|f| f.target_user_id.is_some()),
+        "must not send an unfiltered room broadcast when a restricted peer is connected"
+    );
+    let old_bcast = open_frame(
+        bcast_frames
+            .iter()
+            .find(|f| f.target_user_id.as_deref() == Some("u-old"))
+            .expect("targeted broadcast to u-old"),
+        &key,
+    );
+    assert_eq!(old_bcast["plugins"].as_array().unwrap().len(), 1);
+    assert_eq!(old_bcast["unreadable"][0]["pluginId"], "cadre.git-panel");
+    let new_bcast = open_frame(
+        bcast_frames
+            .iter()
+            .find(|f| f.target_user_id.as_deref() == Some("u-new"))
+            .expect("targeted broadcast to u-new"),
+        &key,
+    );
+    assert_eq!(new_bcast["plugins"].as_array().unwrap().len(), 2);
+    assert!(new_bcast.get("unreadable").is_none());
+    let owner_bcast = open_frame(
+        bcast_frames
+            .iter()
+            .find(|f| f.target_user_id.as_deref() == Some("u-owner"))
+            .expect("targeted broadcast to un-helloed authorized grantee u-owner"),
+        &key,
+    );
+    assert_eq!(owner_bcast["plugins"].as_array().unwrap().len(), 2);
+    assert!(owner_bcast.get("unreadable").is_none());
+}

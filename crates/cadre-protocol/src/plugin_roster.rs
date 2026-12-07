@@ -8,10 +8,11 @@
 //! `packages/protocol/src/envelope.ts::decodeDaemonEventTolerant`.
 
 use crate::generated::{
-    PluginContribution, PluginContributionAgentProvider, PluginContributionEditor,
-    PluginContributionExtension, PluginContributionExtensionPoint, PluginContributionPanelSection,
-    PluginContributionPanelView, PluginContributionService, PluginContributionTheme,
-    PluginContributionWidget, PluginPermission,
+    MachinePluginState, MachinePluginUnreadable, MachinePluginsResult, PluginContribution,
+    PluginContributionAgentProvider, PluginContributionEditor, PluginContributionExtension,
+    PluginContributionExtensionPoint, PluginContributionPanelSection, PluginContributionPanelView,
+    PluginContributionService, PluginContributionTheme, PluginContributionWidget, PluginPermission,
+    PluginUnreadableReason,
 };
 
 /// The `kind` of every arm [`PluginContribution`] declares, read off the generated `KIND` consts.
@@ -144,6 +145,87 @@ pub fn is_plugin_id(id: &str) -> bool {
     }
 }
 
+/// Bound on `MachinePluginsResult.unreadable` (#1118), matching TypeScript's
+/// `MACHINE_PLUGINS_UNREADABLE_MAX` and the committed JSON Schema's `maxItems`.
+pub const MACHINE_PLUGINS_UNREADABLE_MAX: usize = 256;
+
+/// Every contribution `kind` this build's parser understands, ready for
+/// `ClientHello.supported_contribution_kinds` (#1122).
+#[must_use]
+pub fn all_contribution_kinds() -> Vec<String> {
+    PLUGIN_CONTRIBUTION_KINDS
+        .iter()
+        .map(|&kind| kind.to_owned())
+        .collect()
+}
+
+/// Whether `plugin` declares any contribution whose `kind` is not in `supported_kinds`.
+#[must_use]
+fn package_has_unsupported_kind(plugin: &MachinePluginState, supported_kinds: &[String]) -> bool {
+    plugin.manifest.contributions.iter().any(|contribution| {
+        let kind = contribution_kind(contribution);
+        !supported_kinds.iter().any(|allowed| allowed == kind)
+    })
+}
+
+/// Whether `result` contains at least one package that [`filter_roster_for_peer`] would remove for
+/// a peer advertising `supported_kinds`.
+#[must_use]
+pub fn roster_needs_filtering(result: &MachinePluginsResult, supported_kinds: &[String]) -> bool {
+    result
+        .plugins
+        .iter()
+        .any(|plugin| package_has_unsupported_kind(plugin, supported_kinds))
+}
+
+/// Filter `result` for a peer that declared `supported_kinds` in `client.hello` (#1122, #1067 §3.2
+/// option 1).
+///
+/// Any package whose manifest declares at least one contribution whose `kind` is not in
+/// `supported_kinds` is removed from `result.plugins` and reported in `result.unreadable` as
+/// present-but-unloadable (`reason: UnknownContribution`). Every other package in the roster is
+/// kept untouched, and `result.unreadable` stays within [`MACHINE_PLUGINS_UNREADABLE_MAX`] (folding
+/// overflow into one trailing `{ plugin_id: None, name: None, reason: Other }` sentinel, matching
+/// the tolerant readers).
+///
+/// Returns `true` if at least one package was filtered out; returns `false` without mutating
+/// `result` when every package is compatible.
+pub fn filter_roster_for_peer(
+    result: &mut MachinePluginsResult,
+    supported_kinds: &[String],
+) -> bool {
+    if !roster_needs_filtering(result, supported_kinds) {
+        return false;
+    }
+    let mut kept = Vec::with_capacity(result.plugins.len());
+    let mut added: Vec<MachinePluginUnreadable> = Vec::new();
+    for plugin in result.plugins.drain(..) {
+        if package_has_unsupported_kind(&plugin, supported_kinds) {
+            added.push(MachinePluginUnreadable {
+                plugin_id: Some(plugin.manifest.id),
+                name: Some(plugin.manifest.name),
+                reason: PluginUnreadableReason::UnknownContribution,
+            });
+        } else {
+            kept.push(plugin);
+        }
+    }
+    result.plugins = kept;
+
+    let mut unreadable = result.unreadable.take().unwrap_or_default();
+    unreadable.extend(added);
+    if unreadable.len() > MACHINE_PLUGINS_UNREADABLE_MAX {
+        unreadable.truncate(MACHINE_PLUGINS_UNREADABLE_MAX - 1);
+        unreadable.push(MachinePluginUnreadable {
+            plugin_id: None,
+            name: None,
+            reason: PluginUnreadableReason::Other,
+        });
+    }
+    result.unreadable = Some(unreadable);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +335,154 @@ mod tests {
         from_artifact.sort();
         named.sort();
         assert_eq!(named, from_artifact);
+    }
+
+    #[test]
+    fn unreadable_max_matches_the_committed_artifact() {
+        let path = crate::artifact_path(crate::PERMISSIVE_ARTIFACT);
+        let artifact: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("the artifact")).unwrap();
+        let max_items = artifact["$defs"]["MachinePluginsResult"]["properties"]["unreadable"]
+            ["maxItems"]
+            .as_u64()
+            .expect("MachinePluginsResult.unreadable.maxItems is an integer");
+        assert_eq!(MACHINE_PLUGINS_UNREADABLE_MAX as u64, max_items);
+    }
+
+    fn sample_plugin(id: &str, name: &str, contributions: serde_json::Value) -> MachinePluginState {
+        serde_json::from_value(serde_json::json!({
+            "manifest": {
+                "id": id,
+                "name": name,
+                "version": "1.0.0",
+                "engines": { "cadre": ">=0.2.0" },
+                "permissions": ["panel"],
+                "contributions": contributions,
+            },
+            "enabled": true,
+            "source": "bundled",
+        }))
+        .expect("valid sample MachinePluginState")
+    }
+
+    fn sample_roster(plugins: Vec<MachinePluginState>) -> MachinePluginsResult {
+        MachinePluginsResult {
+            broken: None,
+            installed: None,
+            installing: Some(Vec::new()),
+            machine_id: Some("m-1".to_owned()),
+            plugins,
+            request_id: Some("req-1".to_owned()),
+            revision: Some(1),
+            supported_levels: None,
+            supports_project_context: Some(true),
+            r#type: MachinePluginsResult::TYPE.to_owned(),
+            unreadable: None,
+        }
+    }
+
+    #[test]
+    fn filter_roster_drops_only_packages_with_unsupported_contribution_kinds() {
+        let scope = serde_json::json!({ "min": "project", "max": "session" });
+        let editor_only = sample_plugin(
+            "cadre.editor-only",
+            "Editor Only",
+            serde_json::json!([{
+                "kind": "editor",
+                "id": "ed",
+                "title": "Ed",
+                "scope": scope,
+                "entry": "frame/ed.html",
+            }]),
+        );
+        let with_panel_view = sample_plugin(
+            "cadre.git-panel",
+            "Git Panel",
+            serde_json::json!([
+                { "kind": "service", "id": "svc", "name": "Git Service", "scope": scope, "entry": "service/index.js" },
+                {
+                    "kind": "panelView",
+                    "id": "commit",
+                    "title": "Commit",
+                    "scope": scope,
+                    "entry": "frame/commit.html",
+                }
+            ]),
+        );
+
+        let mut roster = sample_roster(vec![editor_only.clone(), with_panel_view]);
+        let old_client_kinds: Vec<String> = ["editor", "widget", "theme", "service"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        assert!(roster_needs_filtering(&roster, &old_client_kinds));
+        assert!(filter_roster_for_peer(&mut roster, &old_client_kinds));
+
+        // The compatible package stays untouched; only the package using `panelView` is moved to
+        // `unreadable` with `unknown-contribution`.
+        assert_eq!(roster.plugins, vec![editor_only]);
+        assert_eq!(
+            roster.unreadable,
+            Some(vec![MachinePluginUnreadable {
+                plugin_id: Some("cadre.git-panel".to_owned()),
+                name: Some("Git Panel".to_owned()),
+                reason: PluginUnreadableReason::UnknownContribution,
+            }])
+        );
+
+        // When all kinds are supported, nothing is filtered and `unreadable` stays `None`.
+        let mut full = sample_roster(vec![sample_plugin(
+            "cadre.git-panel",
+            "Git Panel",
+            serde_json::json!([{
+                "kind": "panelView",
+                "id": "commit",
+                "title": "Commit",
+                "scope": scope,
+                "entry": "frame/commit.html",
+            }]),
+        )]);
+        assert!(!roster_needs_filtering(&full, &all_contribution_kinds()));
+        assert!(!filter_roster_for_peer(
+            &mut full,
+            &all_contribution_kinds()
+        ));
+        assert_eq!(full.plugins.len(), 1);
+        assert_eq!(full.unreadable, None);
+    }
+
+    #[test]
+    fn filter_roster_caps_unreadable_at_wire_bound_with_other_sentinel() {
+        let scope = serde_json::json!({ "min": "project", "max": "session" });
+        let plugins: Vec<MachinePluginState> = (0..(MACHINE_PLUGINS_UNREADABLE_MAX + 5))
+            .map(|i| {
+                sample_plugin(
+                    &format!("cadre.p-{i}"),
+                    &format!("Plugin {i}"),
+                    serde_json::json!([{
+                        "kind": "panelView",
+                        "id": "v",
+                        "title": "V",
+                        "scope": scope,
+                        "entry": "frame/v.html",
+                    }]),
+                )
+            })
+            .collect();
+        let mut roster = sample_roster(plugins);
+        let old_kinds = vec!["editor".to_owned()];
+        assert!(filter_roster_for_peer(&mut roster, &old_kinds));
+        assert!(roster.plugins.is_empty());
+        let unreadable = roster.unreadable.expect("unreadable populated");
+        assert_eq!(unreadable.len(), MACHINE_PLUGINS_UNREADABLE_MAX);
+        assert_eq!(
+            unreadable.last(),
+            Some(&MachinePluginUnreadable {
+                plugin_id: None,
+                name: None,
+                reason: PluginUnreadableReason::Other,
+            })
+        );
     }
 }

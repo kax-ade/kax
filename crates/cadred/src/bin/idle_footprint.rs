@@ -291,7 +291,10 @@ fn count_sessions(url: &str, state_dir: &std::path::Path) -> Option<usize> {
             r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
             user_id: "footprint".to_string(),
             name: "footprint".to_string(),
-            protocol_version: None,
+            protocol_version: Some(cadre_transport::PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                cadre_protocol::plugin_roster::all_contribution_kinds(),
+            ),
             token: None,
         };
         let credentials = cadred::lock::read_lock_record(state_dir)

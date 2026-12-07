@@ -7,6 +7,7 @@ import {
   MachinePluginBroken,
   MachinePluginState,
   MachinePluginUnreadable,
+  PLUGIN_CONTRIBUTION_KINDS,
   PluginContribution,
   PluginFrameKind,
   PluginHookKind,
@@ -42,13 +43,7 @@ export const decodeDaemonEvent = (raw: unknown) =>
  * instead of as one from a newer build, which is the one distinction `unknown-contribution` exists
  * to draw.
  */
-const CONTRIBUTION_KINDS: ReadonlySet<string> = new Set(
-  PluginContribution.options.flatMap((arm) =>
-    arm instanceof z.ZodObject && arm.shape.kind instanceof z.ZodLiteral
-      ? [String(arm.shape.kind.value)]
-      : [],
-  ),
-);
+const CONTRIBUTION_KINDS: ReadonlySet<string> = new Set(PLUGIN_CONTRIBUTION_KINDS);
 
 /**
  * Read a daemon event, repairing a plugin roster **per entry** instead of refusing the list.

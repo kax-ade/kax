@@ -1893,6 +1893,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: "cli".to_owned(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
         r#type: ClientHello::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
@@ -2114,6 +2115,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: "cli".to_owned(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
         r#type: ClientHello::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
@@ -2382,6 +2384,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: "cli".to_owned(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
         r#type: ClientHello::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
@@ -2746,6 +2749,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         client_hello: Some(ClientHello {
             name: "two-machine-e2e".to_owned(),
             protocol_version: None,
+            supported_contribution_kinds: None,
             token: None,
             r#type: ClientHello::TYPE.to_owned(),
             user_id: OWNER.to_owned(),
@@ -3266,6 +3270,7 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: "cli".to_owned(),
         protocol_version: None,
+        supported_contribution_kinds: None,
         token: None,
         r#type: ClientHello::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
@@ -3541,6 +3546,7 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         ClientCommand::ClientHello(ClientHello {
             name: user_id.to_owned(),
             protocol_version: None,
+            supported_contribution_kinds: None,
             token: None,
             r#type: ClientHello::TYPE.to_owned(),
             user_id: user_id.to_owned(),

@@ -167,6 +167,7 @@ pub fn hello(name: &str, token: Option<&str>, version: Option<&str>) -> ClientCo
         name: name.to_owned(),
         token: token.map(str::to_owned),
         protocol_version: version.map(str::to_owned),
+        supported_contribution_kinds: None,
     })
 }
 

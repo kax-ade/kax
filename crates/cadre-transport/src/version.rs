@@ -15,7 +15,7 @@
 //! policy, this moves there and the test moves with it.
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: &str = "0.1.1";
+pub const PROTOCOL_VERSION: &str = "0.1.2";
 
 /// WebSocket close code used when a daemon refuses a connection for protocol-version skew.
 ///

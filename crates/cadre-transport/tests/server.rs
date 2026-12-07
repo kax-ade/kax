@@ -1047,3 +1047,169 @@ async fn stop_is_not_held_hostage_by_a_peer_that_never_completes_the_upgrade() {
     );
     drop(squatter);
 }
+
+/// #1122 / #1067 §3.2 option 1: a client that advertises a narrower `supportedContributionKinds`
+/// list in `client.hello` loses only packages using unknown kinds (reported as `unreadable` with
+/// `unknown-contribution`) on both direct replies and broadcasts, while a newer client on the same
+/// daemon still receives the complete roster.
+#[tokio::test]
+async fn filters_plugin_roster_per_peer_capabilities_for_replies_and_broadcasts() {
+    let scope = serde_json::json!({ "min": "project", "max": "session" });
+    let roster: DaemonEvent = serde_json::from_value(serde_json::json!({
+        "type": "machine.plugins.result",
+        "machineId": "m-local",
+        "revision": 2,
+        "requestId": "req-1",
+        "plugins": [
+            {
+                "manifest": {
+                    "id": "cadre.editor-only",
+                    "name": "Editor Only",
+                    "version": "1.0.0",
+                    "engines": { "cadre": ">=0.2.0" },
+                    "permissions": [],
+                    "contributions": [{
+                        "kind": "editor",
+                        "id": "ed",
+                        "title": "Editor",
+                        "scope": scope,
+                        "entry": "frame/ed.html"
+                    }]
+                },
+                "enabled": true,
+                "source": "bundled"
+            },
+            {
+                "manifest": {
+                    "id": "cadre.git-panel",
+                    "name": "Git Panel",
+                    "version": "1.0.0",
+                    "engines": { "cadre": ">=0.2.0" },
+                    "permissions": ["panel"],
+                    "contributions": [{
+                        "kind": "panelView",
+                        "id": "commit",
+                        "title": "Commit",
+                        "scope": scope,
+                        "entry": "frame/commit.html"
+                    }]
+                },
+                "enabled": true,
+                "source": "bundled"
+            }
+        ]
+    }))
+    .expect("valid MachinePluginsResult");
+
+    let host = FakeSessionHost::text_only();
+    let (server, port) = started(Arc::clone(&host), TransportServerOptions::default()).await;
+
+    let mut old_socket = open(port).await;
+    let mut new_socket = open(port).await;
+
+    send(
+        &mut old_socket,
+        &ClientCommand::ClientHello(cadre_protocol::generated::ClientHello {
+            r#type: cadre_protocol::generated::ClientHello::TYPE.to_owned(),
+            user_id: "u-old".to_owned(),
+            name: "Old".to_owned(),
+            token: None,
+            protocol_version: Some(PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                ["editor", "widget", "theme", "service"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+        }),
+    )
+    .await;
+    send(
+        &mut new_socket,
+        &ClientCommand::ClientHello(cadre_protocol::generated::ClientHello {
+            r#type: cadre_protocol::generated::ClientHello::TYPE.to_owned(),
+            user_id: "u-new".to_owned(),
+            name: "New".to_owned(),
+            token: None,
+            protocol_version: Some(PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                cadre_protocol::plugin_roster::all_contribution_kinds(),
+            ),
+        }),
+    )
+    .await;
+
+    // Trigger a command from each socket so the host captures both `ReplyContext`s.
+    send(&mut old_socket, &input()).await;
+    send(&mut new_socket, &input()).await;
+    wait_for(
+        || host.contexts.lock().unwrap().len() == 2,
+        3000,
+        "both contexts",
+    )
+    .await;
+
+    let contexts = host.contexts.lock().unwrap().clone();
+    let old_ctx = contexts
+        .iter()
+        .find(|c| c.identity().as_ref().map(|i| i.user_id.as_str()) == Some("u-old"))
+        .expect("old context");
+    let new_ctx = contexts
+        .iter()
+        .find(|c| c.identity().as_ref().map(|i| i.user_id.as_str()) == Some("u-new"))
+        .expect("new context");
+
+    // 1. Direct reply path (`ctx.reply`).
+    old_ctx.reply(&roster);
+    new_ctx.reply(&roster);
+
+    let Some(DaemonEvent::MachinePluginsResult(old_reply)) =
+        next_event(&mut old_socket, 3000).await
+    else {
+        panic!("expected MachinePluginsResult for old client");
+    };
+    assert_eq!(old_reply.plugins.len(), 1);
+    assert_eq!(old_reply.plugins[0].manifest.id, "cadre.editor-only");
+    let unreadable = old_reply.unreadable.expect("unreadable populated");
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!(unreadable[0].plugin_id.as_deref(), Some("cadre.git-panel"));
+    assert_eq!(unreadable[0].name.as_deref(), Some("Git Panel"));
+    assert_eq!(
+        unreadable[0].reason,
+        cadre_protocol::generated::PluginUnreadableReason::UnknownContribution
+    );
+
+    let Some(DaemonEvent::MachinePluginsResult(new_reply)) =
+        next_event(&mut new_socket, 3000).await
+    else {
+        panic!("expected MachinePluginsResult for new client");
+    };
+    assert_eq!(new_reply.plugins.len(), 2);
+    assert_eq!(new_reply.unreadable, None);
+
+    // 2. Unsolicited broadcast path (`host.emit` -> `subscribe`).
+    host.emit(&roster);
+
+    let Some(DaemonEvent::MachinePluginsResult(old_bcast)) =
+        next_event(&mut old_socket, 3000).await
+    else {
+        panic!("expected broadcast MachinePluginsResult for old client");
+    };
+    assert_eq!(old_bcast.plugins.len(), 1);
+    assert_eq!(old_bcast.plugins[0].manifest.id, "cadre.editor-only");
+    assert_eq!(
+        old_bcast.unreadable.as_ref().map(Vec::len),
+        Some(1),
+        "broadcast must also report filtered package as unreadable"
+    );
+
+    let Some(DaemonEvent::MachinePluginsResult(new_bcast)) =
+        next_event(&mut new_socket, 3000).await
+    else {
+        panic!("expected broadcast MachinePluginsResult for new client");
+    };
+    assert_eq!(new_bcast.plugins.len(), 2);
+    assert_eq!(new_bcast.unreadable, None);
+
+    server.stop().await;
+}

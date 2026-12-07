@@ -15,7 +15,7 @@
  * nonce is what lets a daemon that predates that check still be recognised, by the nonce its
  * pre-auth `daemon.info` reports.
  */
-import type { ClientCommandMsg } from "@cadre/protocol";
+import { PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, type ClientCommandMsg } from "@cadre/protocol";
 import type { LoopbackCredentials } from "@cadre/transport/client";
 import type { LocalDaemon } from "../platform/localDaemon.js";
 
@@ -61,7 +61,8 @@ export async function resolveLoopbackToken(source: LoopbackTokenSource | undefin
 }
 
 /**
- * The `client.hello` for a direct dial of the local daemon, carrying the token when there is one.
+ * The `client.hello` for a direct dial of the local daemon, carrying the token when there is one
+ * plus this client's protocol version and supported plugin contribution kinds (#1122).
  * The transport holds a token-carrying hello back until the listener has proved itself (#995 §1).
  */
 export function localHello(identity: { userId: string; name: string }, credentials: LoopbackCredentials | string | undefined): ClientCommandMsg {
@@ -70,6 +71,8 @@ export function localHello(identity: { userId: string; name: string }, credentia
     type: "client.hello",
     userId: identity.userId,
     name: identity.name,
+    protocolVersion: PROTOCOL_VERSION,
+    supportedContributionKinds: [...PLUGIN_CONTRIBUTION_KINDS],
     ...(token === undefined ? {} : { token }),
   };
 }

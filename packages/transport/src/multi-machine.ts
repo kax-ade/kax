@@ -1,4 +1,10 @@
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import {
+  PLUGIN_CONTRIBUTION_KINDS,
+  PROTOCOL_VERSION,
+  type BinaryFrameHeaderMsg,
+  type ClientCommandMsg,
+  type DaemonEventMsg,
+} from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import {
   RelayCredentialRefusedError,
@@ -29,7 +35,12 @@ export interface MultiMachineTransportOptions {
   /** Handed to every machine's client. See `RelayTransportClientOptions.machineKeyPins` (#876). */
   machineKeyPins?: RelayTransportClientOptions["machineKeyPins"];
   onMachineKeyChanged?: RelayTransportClientOptions["onMachineKeyChanged"];
-  clientHello?: { userId: string; name: string };
+  clientHello?: {
+    userId: string;
+    name: string;
+    protocolVersion?: string;
+    supportedContributionKinds?: readonly string[];
+  };
   /**
    * Build the client for one machine, or return `undefined` to take the relay default.
    *
@@ -237,7 +248,15 @@ export class MultiMachineTransport implements SessionTransport {
         userId: this.options.identity.userId,
         name: this.options.identity.userId,
       };
-      client.send({ type: "client.hello", ...hello });
+      client.send({
+        type: "client.hello",
+        userId: hello.userId,
+        name: hello.name,
+        protocolVersion: hello.protocolVersion ?? PROTOCOL_VERSION,
+        supportedContributionKinds: hello.supportedContributionKinds
+          ? [...hello.supportedContributionKinds]
+          : [...PLUGIN_CONTRIBUTION_KINDS],
+      });
       // `project.list` is pure in-memory (<1 ms on the daemon) whereas `session.list` refreshes
       // liveness; sending `project.list` first lets projects render immediately even on older
       // forwarders that serialize inbound frames.

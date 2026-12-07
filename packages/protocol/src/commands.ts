@@ -596,6 +596,21 @@ export const ClientHello = z.object({
    * default and is the migration lever for the release that stops grandfathering.
    */
   protocolVersion: z.string().min(1).optional(),
+  /**
+   * The plugin contribution `kind` values this client's parser understands (typically
+   * {@link PLUGIN_CONTRIBUTION_KINDS}).
+   *
+   * **Open strings, optional.** Kept as plain strings (not a closed enum) so a newer client naming
+   * a future contribution kind is never refused by an older daemon's `client.hello` validator, and
+   * optional so pre-capability clients omit it and stay accepted.
+   *
+   * When present, the daemon filters `machine.plugins.result` replies and broadcasts for this peer:
+   * any package declaring a contribution `kind` outside this set is excluded from `plugins` and
+   * reported as present-but-unloadable in `unreadable` with `reason: "unknown-contribution"`
+   * (#1122, #1067 §3.2 option 1), so an older client loses that package alone rather than failing
+   * the whole roster parse.
+   */
+  supportedContributionKinds: z.array(z.string().min(1).max(64)).max(64).optional(),
 });
 export type ClientHelloMsg = z.infer<typeof ClientHello>;
 
