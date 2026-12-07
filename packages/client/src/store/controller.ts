@@ -90,7 +90,7 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { isBuiltinProviderPlugin, SessionErrorData } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, SessionErrorData } from "@cadre/protocol";
 
 /** Whether any built-in provider plugin (`cadre.claude`, …) is on in one roster and off in the other. */
 function providerSwitchesChanged(
@@ -6860,7 +6860,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().awaitSessionList(machineId);
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
-      engine.send({ type: "client.hello", userId: server.userId, name: server.displayName });
+      engine.send({
+        type: "client.hello",
+        userId: server.userId,
+        name: server.displayName,
+        protocolVersion: PROTOCOL_VERSION,
+        supportedContributionKinds: [...PLUGIN_CONTRIBUTION_KINDS],
+      });
       sessionsApi.list();
       engine.send({ type: "project.list" });
     } catch (err) {
@@ -6903,7 +6909,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         relayUrl: server.relayUrl,
         identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
         credentials: relayCredentialsFor(server),
-        clientHello: { userId: server.userId, name: server.displayName },
+        clientHello: {
+          userId: server.userId,
+          name: server.displayName,
+          protocolVersion: PROTOCOL_VERSION,
+          supportedContributionKinds: [...PLUGIN_CONTRIBUTION_KINDS],
+        },
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,

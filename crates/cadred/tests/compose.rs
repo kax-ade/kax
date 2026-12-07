@@ -314,6 +314,7 @@ async fn ask_as<T: Send + 'static>(
             user_id: user_id.to_string(),
             name: "compose test".to_string(),
             protocol_version: None,
+            supported_contribution_kinds: None,
             token: None,
         },
     ));

@@ -65,7 +65,13 @@ describe("the loopback token on a direct dial of the local daemon", () => {
     store.getState().setName("While connecting");
     complete();
     await connecting;
-    expect(sent).toContainEqual({ type: "client.hello", userId: "u-local", name: "While connecting" });
+    expect(sent).toContainEqual(expect.objectContaining({
+      type: "client.hello",
+      userId: "u-local",
+      name: "While connecting",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    }));
     controller.dispose?.();
   });
 
@@ -78,7 +84,14 @@ describe("the loopback token on a direct dial of the local daemon", () => {
     await controller.connect();
     sent.length = 0;
     store.getState().setName("Ada");
-    const hello = { type: "client.hello", userId: "u-local", name: "Ada", token: "tok-a" };
+    const hello = expect.objectContaining({
+      type: "client.hello",
+      userId: "u-local",
+      name: "Ada",
+      token: "tok-a",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    });
     expect(sent).toEqual([hello]);
     expect(handshakes[0]?.()).toEqual(hello);
     controller.dispose?.();
@@ -120,7 +133,18 @@ describe("the loopback token on a direct dial of the local daemon", () => {
 
     expect(loopbackToken).toHaveBeenCalledWith("ws://127.0.0.1:7999");
     expect(dials).toEqual([
-      { url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local", token: "tok-a" }, bootNonce: undefined },
+      {
+        url: "ws://127.0.0.1:7999",
+        hello: expect.objectContaining({
+          type: "client.hello",
+          userId: "u-local",
+          name: "Local",
+          token: "tok-a",
+          protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+          supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+        }),
+        bootNonce: undefined,
+      },
     ]);
     controller.dispose?.();
   });
@@ -134,7 +158,18 @@ describe("the loopback token on a direct dial of the local daemon", () => {
     await controller.connect();
 
     expect(dials).toEqual([
-      { url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local", token: "tok-a" }, bootNonce: "boot-a" },
+      {
+        url: "ws://127.0.0.1:7999",
+        hello: expect.objectContaining({
+          type: "client.hello",
+          userId: "u-local",
+          name: "Local",
+          token: "tok-a",
+          protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+          supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+        }),
+        bootNonce: "boot-a",
+      },
     ]);
     controller.dispose?.();
   });
@@ -160,7 +195,20 @@ describe("the loopback token on a direct dial of the local daemon", () => {
 
     await controller.connect();
 
-    expect(dials).toEqual([{ url: "ws://127.0.0.1:7999", hello: { type: "client.hello", userId: "u-local", name: "Local" }, bootNonce: undefined }]);
+    expect(dials).toEqual([
+      {
+        url: "ws://127.0.0.1:7999",
+        hello: expect.objectContaining({
+          type: "client.hello",
+          userId: "u-local",
+          name: "Local",
+          protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+          supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+        }),
+        bootNonce: undefined,
+      },
+    ]);
+    expect(dials[0]!.hello).not.toHaveProperty("token");
     controller.dispose?.();
   });
 
@@ -212,7 +260,14 @@ describe("the loopback token on the fan-out pool's direct leg", () => {
     const pool = connectWithCalls[0] as unknown as { options: { clientFactory: (id: string) => SessionTransport | undefined } };
     const direct = pool.options.clientFactory("m-here") as unknown as { handshake: () => ClientCommandMsg; bootNonce: () => string | undefined };
     expect(direct).toBeDefined();
-    expect(direct.handshake()).toEqual({ type: "client.hello", userId: "u-1", name: "Relay Me", token: "tok-pool" });
+    expect(direct.handshake()).toEqual(expect.objectContaining({
+      type: "client.hello",
+      userId: "u-1",
+      name: "Relay Me",
+      token: "tok-pool",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    }));
     // The direct leg carries the boot nonce too, for an older daemon's identity check (#995 §1).
     expect(direct.bootNonce()).toBe("boot-pool");
     // A machine that is not this one is the relay's to reach, and gets no loopback client at all.
@@ -236,9 +291,18 @@ describe("resolveLoopbackToken and localHello", () => {
     expect(await resolveLoopbackToken(async () => ({ token: "t", bootNonce: "" }), "ws://x")).toEqual({ token: "t" });
   });
 
-  it("omits the field rather than sending an empty token", () => {
-    expect(localHello({ userId: "u", name: "n" }, undefined)).toEqual({ type: "client.hello", userId: "u", name: "n" });
-    expect(localHello({ userId: "u", name: "n" }, "t")).toEqual({ type: "client.hello", userId: "u", name: "n", token: "t" });
-    expect(localHello({ userId: "u", name: "n" }, { token: "t", bootNonce: "b" })).toEqual({ type: "client.hello", userId: "u", name: "n", token: "t" });
+  it("omits the field rather than sending an empty token and advertises protocol capabilities (#1122)", () => {
+    const base = {
+      type: "client.hello",
+      userId: "u",
+      name: "n",
+      protocolVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      supportedContributionKinds: expect.arrayContaining(["editor", "panelSection", "panelView"]),
+    };
+    const withoutToken = localHello({ userId: "u", name: "n" }, undefined);
+    expect(withoutToken).toEqual(base);
+    expect("token" in withoutToken).toBe(false);
+    expect(localHello({ userId: "u", name: "n" }, "t")).toEqual({ ...base, token: "t" });
+    expect(localHello({ userId: "u", name: "n" }, { token: "t", bootNonce: "b" })).toEqual({ ...base, token: "t" });
   });
 });

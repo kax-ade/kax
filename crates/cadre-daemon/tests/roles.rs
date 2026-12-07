@@ -618,6 +618,7 @@ async fn re_announces_an_attached_connection_under_its_new_name_on_a_repeat_hell
                 user_id: "u-1".to_string(),
                 name: "Alice Cooper".to_string(),
                 protocol_version: None,
+                supported_contribution_kinds: None,
                 token: None,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Alice Cooper"))),
@@ -642,6 +643,7 @@ async fn says_nothing_for_a_hello_that_changes_nothing_or_for_an_unattached_conn
             user_id: user.0.to_string(),
             name: user.1.to_string(),
             protocol_version: None,
+            supported_contribution_kinds: None,
             token: None,
         })
     };

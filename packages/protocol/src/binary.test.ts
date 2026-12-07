@@ -105,4 +105,18 @@ describe("client.hello.protocolVersion", () => {
       expect(result.data.protocolVersion).toBe("0.1.0");
     }
   });
+
+  it("round-trips supportedContributionKinds including future open string kinds (#1122)", () => {
+    const result = decodeClientCommand({
+      type: "client.hello",
+      userId: "u-1",
+      name: "u",
+      protocolVersion: "0.1.2",
+      supportedContributionKinds: ["editor", "panelView", "futureKind"],
+    });
+    expect(result.success).toBe(true);
+    if (result.success && result.data.type === "client.hello") {
+      expect(result.data.supportedContributionKinds).toEqual(["editor", "panelView", "futureKind"]);
+    }
+  });
 });

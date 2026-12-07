@@ -105,6 +105,7 @@ pub struct ReplyContext {
     connection_id: String,
     local: bool,
     identity: Mutex<Option<CallerIdentity>>,
+    supported_contribution_kinds: Mutex<Option<Vec<String>>>,
     channel: Arc<dyn ReplyChannel>,
 }
 
@@ -128,6 +129,7 @@ impl ReplyContext {
             connection_id,
             local,
             identity: Mutex::new(None),
+            supported_contribution_kinds: Mutex::new(None),
             channel,
         }
     }
@@ -170,8 +172,39 @@ impl ReplyContext {
             .expect("ReplyContext identity mutex poisoned") = Some(identity);
     }
 
-    /// Send an event to this one caller.
+    /// Plugin contribution `kind` values advertised by this connection's `client.hello`, if any
+    /// (#1122). `None` means the peer did not declare a list (legacy / unrestricted).
+    #[must_use]
+    pub fn supported_contribution_kinds(&self) -> Option<Vec<String>> {
+        self.supported_contribution_kinds
+            .lock()
+            .expect("ReplyContext contribution kinds mutex poisoned")
+            .clone()
+    }
+
+    /// Record the plugin contribution `kind` values this connection advertised in `client.hello`
+    /// (#1122).
+    pub fn set_supported_contribution_kinds(&self, kinds: Option<Vec<String>>) {
+        *self
+            .supported_contribution_kinds
+            .lock()
+            .expect("ReplyContext contribution kinds mutex poisoned") = kinds;
+    }
+
+    /// Send an event to this one caller, filtering `machine.plugins.result` for peers that
+    /// advertised a narrower `supportedContributionKinds` set in `client.hello` (#1122).
     pub fn reply(&self, event: &DaemonEvent) {
+        if let DaemonEvent::MachinePluginsResult(roster) = event {
+            if let Some(kinds) = self.supported_contribution_kinds() {
+                if cadre_protocol::plugin_roster::roster_needs_filtering(roster, &kinds) {
+                    let mut filtered = roster.clone();
+                    cadre_protocol::plugin_roster::filter_roster_for_peer(&mut filtered, &kinds);
+                    self.channel
+                        .reply(&DaemonEvent::MachinePluginsResult(filtered));
+                    return;
+                }
+            }
+        }
         self.channel.reply(event);
     }
 

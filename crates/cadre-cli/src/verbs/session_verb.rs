@@ -158,7 +158,10 @@ impl Connection {
                 r#type: ClientHello::TYPE.to_owned(),
                 user_id: self.user_id.clone(),
                 name: self.name.clone(),
-                protocol_version: None,
+                protocol_version: Some(cadre_transport::PROTOCOL_VERSION.to_owned()),
+                supported_contribution_kinds: Some(
+                    cadre_protocol::plugin_roster::all_contribution_kinds(),
+                ),
                 token: None,
             };
             if let Some(dial) = &self.loopback {
