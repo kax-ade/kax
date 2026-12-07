@@ -1,5 +1,5 @@
-import type { OrgWorkspaceNode } from "@cadre/protocol";
-import { useState } from "react";
+import type { OrgWorkspaceNode, PublicWorkspaceSummary, WorkspaceInvitationInfo } from "@cadre/protocol";
+import { useEffect, useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type JoinedServer } from "../store/context.js";
@@ -126,6 +126,37 @@ function CreateJoinTabs({
   const [inviteCode, setInviteCode] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
+  const [invitations, setInvitations] = useState<WorkspaceInvitationInfo[]>([]);
+  const [publicWorkspaces, setPublicWorkspaces] = useState<PublicWorkspaceSummary[]>([]);
+  const [requestedIds, setRequestedIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setInvitations([]);
+    setPublicWorkspaces([]);
+    setRequestedIds(new Set());
+    if (tab !== "join") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await controller.listMyInvitations?.(server.serverId);
+        if (!cancelled && list) setInvitations(list);
+      } catch {
+        // Older relays or disconnected contexts may not serve /invitations; keep code join usable.
+      }
+      try {
+        const pub = await controller.listPublicWorkspaces?.(server.serverId);
+        if (!cancelled && pub) setPublicWorkspaces(pub);
+      } catch {
+        // Public workspaces are opt-in and may be unavailable; ignore cleanly.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, server.serverId, controller]);
+
+  const memberWorkspaceIds = new Set((roster ?? []).map((w) => w.workspaceId));
+  const joinablePublicWorkspaces = publicWorkspaces.filter((w) => !memberWorkspaceIds.has(w.workspaceId));
 
   /**
    * Runs one create/join/enrol and closes the dialog after it.
@@ -238,6 +269,7 @@ function CreateJoinTabs({
           </Button>
         </form>
       ) : (
+        <div className="grid gap-4">
         <form
           className="grid gap-3"
           onSubmit={(event) => {
@@ -336,6 +368,120 @@ function CreateJoinTabs({
             {t("project.workspaceDialog.joinCta")}
           </Button>
         </form>
+
+        {invitations.length > 0 ? (
+          <div className="grid gap-2 border-t border-divider pt-3" aria-label={t("project.workspaceDialog.pendingInvitationsHeading")}>
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {t("project.workspaceDialog.pendingInvitationsHeading")}
+            </h3>
+            <ul className="grid gap-2">
+              {invitations.map((inv) => (
+                <li key={inv.id} className="flex items-center justify-between gap-2 rounded-md border border-divider p-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">{inv.workspaceName}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {t("project.workspaceDialog.invitationMeta", {
+                        role: inv.role,
+                        inviter: inv.invitedByDisplayName || inv.invitedByUserId,
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        void run(async () => {
+                          await controller.acceptWorkspaceInvitation?.(inv.id);
+                        });
+                      }}
+                    >
+                      {t("project.workspaceDialog.acceptInvitation")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        setProblem("");
+                        void (async () => {
+                          try {
+                            await controller.switchContext({ contextId: server.serverId });
+                            await controller.declineWorkspaceInvitation?.(inv.id);
+                            setInvitations((prev) => prev.filter((item) => item.id !== inv.id));
+                          } catch (err) {
+                            setProblem(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {t("project.workspaceDialog.declineInvitation")}
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {joinablePublicWorkspaces.length > 0 ? (
+          <div className="grid gap-2 border-t border-divider pt-3" aria-label={t("project.workspaceDialog.publicWorkspacesHeading")}>
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {t("project.workspaceDialog.publicWorkspacesHeading")}
+            </h3>
+            <ul className="grid gap-2">
+              {joinablePublicWorkspaces.map((ws) => {
+                const alreadyRequested = requestedIds.has(ws.workspaceId);
+                return (
+                  <li key={ws.workspaceId} className="flex items-center justify-between gap-2 rounded-md border border-divider p-2.5">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">{ws.name}</div>
+                      {ws.description ? (
+                        <div className="truncate text-xs text-muted-foreground">{ws.description}</div>
+                      ) : null}
+                      <div className="text-xs text-muted-foreground">
+                        {ws.memberCount === 1
+                          ? t("project.workspaceDialog.memberCountOne")
+                          : t("project.workspaceDialog.memberCount", { count: ws.memberCount })}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || alreadyRequested}
+                      onClick={() => {
+                        setBusy(true);
+                        setProblem("");
+                        void (async () => {
+                          try {
+                            await controller.switchContext({ contextId: server.serverId });
+                            await controller.createWorkspaceJoinRequest?.(ws.workspaceId);
+                            setRequestedIds((prev) => new Set(prev).add(ws.workspaceId));
+                          } catch (err) {
+                            setProblem(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {alreadyRequested
+                        ? t("project.workspaceDialog.requested")
+                        : t("project.workspaceDialog.requestToJoin")}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+        </div>
       )}
     </div>
   );

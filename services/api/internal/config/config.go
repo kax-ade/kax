@@ -107,6 +107,9 @@ const (
 	// EnvRequireEnrollProof turns on #995 §2's mandatory proof of possession for machine keys at
 	// enrolment. A sibling of EnvRequireKeyProof, not the same switch. See the field.
 	EnvRequireEnrollProof = "CADRE_API_REQUIRE_ENROLL_PROOF"
+	// EnvAllowPublicWorkspaces opts this deployment into public workspaces and join requests
+	// (#999 §1). Off by default so deployments do not expose a workspace directory unexpectedly.
+	EnvAllowPublicWorkspaces = "CADRE_API_ALLOW_PUBLIC_WORKSPACES"
 
 	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
 	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
@@ -274,6 +277,8 @@ type Config struct {
 	// machine key (#995 §2). Separate from RequireKeyProof on purpose: that switch is safe for
 	// every client at or above 0.2.18, and those clients send no enrolment proof.
 	RequireEnrollProof bool
+	// AllowPublicWorkspaces enables public workspaces and join requests (#999 §1). Off by default.
+	AllowPublicWorkspaces bool
 	// Deployment selects private, public or official policy. Official requires Clerk-only login.
 	Deployment string
 	// AltchaHMACKey signs the proof-of-work challenges that `GET /auth/altcha/challenge`
@@ -550,6 +555,20 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	allowPublicWorkspaces := false
+	if raw := read(EnvAllowPublicWorkspaces); raw != "" {
+		switch strings.ToLower(raw) {
+		case "true":
+			allowPublicWorkspaces = true
+		case "false":
+			allowPublicWorkspaces = false
+		default:
+			fail(`%s=%q must be "true" or "false". True allows workspace managers to mark `+
+				`workspaces public and accept join requests`,
+				EnvAllowPublicWorkspaces, raw)
+		}
+	}
+
 	// --- proof of work ---------------------------------------------------------------------
 	//
 	// Optional, and length-checked when present. An unset key is a deployment that has not
@@ -805,6 +824,7 @@ func Load(env Env) (*Config, error) {
 		RequireEmailVerification: requireEmailVerification,
 		RequireKeyProof:          requireKeyProof,
 		RequireEnrollProof:       requireEnrollProof,
+		AllowPublicWorkspaces:    allowPublicWorkspaces,
 		Deployment:               deployment,
 		MaxMachinesPerAccount:    maxMachinesPerAccount,
 		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),

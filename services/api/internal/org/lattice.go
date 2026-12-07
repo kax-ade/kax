@@ -111,13 +111,13 @@ func (l latticeReader) Share(ctx context.Context, machineID, userID string) (str
 	return string(share), true, nil
 }
 
-func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, error) {
+func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, bool, error) {
 	machine, err := l.reader.FindMachine(ctx, machineID)
 	if errors.Is(err, ErrNotFound) {
-		return "", "", false, false, nil
+		return "", "", false, false, false, nil
 	}
 	if err != nil {
-		return "", "", false, false, err
+		return "", "", false, false, false, err
 	}
 	// NULL and "" are both "no workspace" to the lattice; the column distinguishes them and the
 	// resolver must not, or a personal machine would be resolved against a workspace named "".
@@ -125,7 +125,7 @@ func (l latticeReader) Machine(ctx context.Context, machineID string) (string, s
 	if machine.WorkspaceID.Valid {
 		workspaceID = machine.WorkspaceID.String
 	}
-	return machine.OwnerUserID, workspaceID, machine.Shared, true, nil
+	return machine.OwnerUserID, workspaceID, machine.Shared, machine.WorkspacePublic, true, nil
 }
 
 // MachineRoleGrid has no absent-row arm: a grid is a set of rows, so "no grid" is an empty map and
@@ -299,8 +299,11 @@ func scanShare(row interface{ Scan(...any) error }) (ShareRole, error) {
 
 // FindMachine reads one machine through the read pool. The Session twin lives in machines.go.
 func (r *Repository) FindMachine(ctx context.Context, machineID string) (Machine, error) {
-	machine, err := scanMachine(r.reader.QueryRowContext(ctx,
-		`SELECT `+machineColumns+` FROM public."Machine" WHERE "id" = $1`, machineID))
+	machine, err := scanMachineWithWorkspacePublic(r.reader.QueryRowContext(ctx,
+		`SELECT `+prefixed("m", machineColumns)+`, COALESCE(w."visibility" = 'public', false)
+		   FROM public."Machine" m
+		   LEFT JOIN public."Workspace" w ON w."id" = m."workspaceId"
+		  WHERE m."id" = $1`, machineID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: no machine %q", ErrNotFound, machineID)
 	}

@@ -6,11 +6,15 @@ import type {
   OrgProjectNode,
   OrgTree,
   OrgWorkspaceNode,
+  PublicWorkspaceSummary,
   RedeemableRole,
   WorkspaceInfo,
+  WorkspaceInvitationInfo,
   WorkspaceInviteResponse,
+  WorkspaceJoinRequestInfo,
   WorkspaceMemberInfo,
   WorkspaceRole,
+  WorkspaceUpdateRequest,
 } from "@cadre/protocol";
 import type { RelayUser } from "../store/store.js";
 import { reachable } from "./errors.js";
@@ -356,11 +360,158 @@ export async function renameWorkspace(
   name: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<WorkspaceInfo> {
+  return updateWorkspace(relayUser, workspaceId, { name }, fetchImpl);
+}
+
+/** Update workspace name, visibility, and/or description: `PATCH /workspaces/{id}`. */
+export async function updateWorkspace(
+  relayUser: RelayUser,
+  workspaceId: string,
+  patch: WorkspaceUpdateRequest,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInfo> {
   return jsonRequest<WorkspaceInfo>(
     relayUser,
     `/workspaces/${encodeURIComponent(workspaceId)}`,
-    { method: "PATCH", body: JSON.stringify({ name }) },
-    "rename workspace",
+    { method: "PATCH", body: JSON.stringify(patch) },
+    "update workspace",
+    fetchImpl,
+  );
+}
+
+/** Create an addressed invitation for a user by email or userId: `POST /workspaces/{id}/invitations`. */
+export async function createWorkspaceInvitation(
+  relayUser: RelayUser,
+  workspaceId: string,
+  body: { email?: string; userId?: string; role: RedeemableRole },
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInvitationInfo> {
+  return jsonRequest<WorkspaceInvitationInfo>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+    { method: "POST", body: JSON.stringify(body) },
+    "create workspace invitation",
+    fetchImpl,
+  );
+}
+
+/** List pending addressed invitations for a workspace (manager-only): `GET /workspaces/{id}/invitations`. */
+export async function listWorkspaceInvitations(
+  relayUser: RelayUser,
+  workspaceId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInvitationInfo[]> {
+  return jsonRequest<WorkspaceInvitationInfo[]>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+    {},
+    "list workspace invitations",
+    fetchImpl,
+  );
+}
+
+/** List pending addressed invitations addressed to the current user: `GET /invitations`. */
+export async function listMyInvitations(
+  relayUser: RelayUser,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInvitationInfo[]> {
+  return jsonRequest<WorkspaceInvitationInfo[]>(
+    relayUser,
+    "/invitations",
+    {},
+    "list invitations",
+    fetchImpl,
+  );
+}
+
+/** Accept an addressed invitation: `POST /invitations/{id}/accept`. */
+export async function acceptWorkspaceInvitation(
+  relayUser: RelayUser,
+  invitationId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceInfo> {
+  return jsonRequest<WorkspaceInfo>(
+    relayUser,
+    `/invitations/${encodeURIComponent(invitationId)}/accept`,
+    { method: "POST" },
+    "accept workspace invitation",
+    fetchImpl,
+  );
+}
+
+/** Decline an addressed invitation: `POST /invitations/{id}/decline`. */
+export async function declineWorkspaceInvitation(
+  relayUser: RelayUser,
+  invitationId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await jsonRequest<unknown>(
+    relayUser,
+    `/invitations/${encodeURIComponent(invitationId)}/decline`,
+    { method: "POST" },
+    "decline workspace invitation",
+    fetchImpl,
+  );
+}
+
+/** List discoverable public workspaces (authenticated user required): `GET /workspaces/public`. */
+export async function listPublicWorkspaces(
+  relayUser: RelayUser,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PublicWorkspaceSummary[]> {
+  return jsonRequest<PublicWorkspaceSummary[]>(
+    relayUser,
+    "/workspaces/public",
+    {},
+    "list public workspaces",
+    fetchImpl,
+  );
+}
+
+/** Submit a join request to a public workspace: `POST /workspaces/{id}/join-requests`. */
+export async function createWorkspaceJoinRequest(
+  relayUser: RelayUser,
+  workspaceId: string,
+  message?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceJoinRequestInfo> {
+  return jsonRequest<WorkspaceJoinRequestInfo>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/join-requests`,
+    { method: "POST", body: JSON.stringify(message ? { message } : {}) },
+    "request to join workspace",
+    fetchImpl,
+  );
+}
+
+/** List pending join requests for a workspace (manager-only): `GET /workspaces/{id}/join-requests`. */
+export async function listWorkspaceJoinRequests(
+  relayUser: RelayUser,
+  workspaceId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceJoinRequestInfo[]> {
+  return jsonRequest<WorkspaceJoinRequestInfo[]>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/join-requests`,
+    {},
+    "list workspace join requests",
+    fetchImpl,
+  );
+}
+
+/** Approve (as viewer) or deny a pending join request: `PATCH /workspaces/{id}/join-requests/{userId}`. */
+export async function decideWorkspaceJoinRequest(
+  relayUser: RelayUser,
+  workspaceId: string,
+  userId: string,
+  decision: "approve" | "deny",
+  fetchImpl: typeof fetch = fetch,
+): Promise<WorkspaceJoinRequestInfo> {
+  return jsonRequest<WorkspaceJoinRequestInfo>(
+    relayUser,
+    `/workspaces/${encodeURIComponent(workspaceId)}/join-requests/${encodeURIComponent(userId)}`,
+    { method: "PATCH", body: JSON.stringify({ decision }) },
+    "decide workspace join request",
     fetchImpl,
   );
 }

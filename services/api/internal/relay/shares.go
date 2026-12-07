@@ -177,7 +177,7 @@ func machinePermissions(ctx context.Context, store Store, machine Machine) ([]us
 			// The grid, not toDaemonShareRole. That function's `everything else -> collaborator`
 			// default is what gave a plain workspace member write access on every machine in the
 			// workspace; the grid is that mapping made per-machine and owner-controlled.
-			out = append(out, userPermission{member.UserID, union(member.UserID, GridPermissionFor(grid, member.Role))})
+			out = append(out, userPermission{member.UserID, union(member.UserID, EffectiveGridPermissionFor(grid, member.Role, machine.WorkspacePublic))})
 		}
 	}
 	for _, share := range explicit {

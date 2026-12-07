@@ -7911,6 +7911,12 @@
         "trustMode": {
           "$ref": "#/$defs/WorkspaceTrustMode"
         },
+        "visibility": {
+          "$ref": "#/$defs/WorkspaceVisibility"
+        },
+        "description": {
+          "type": "string"
+        },
         "projects": {
           "type": "array",
           "items": {
@@ -11499,6 +11505,31 @@
           "$ref": "#/$defs/ShellPtyTarget"
         }
       ]
+    },
+    "PublicWorkspaceSummary": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "memberCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "workspaceId",
+        "name",
+        "memberCount"
+      ],
+      "additionalProperties": true
     },
     "QuestionAnswer": {
       "type": "object",
@@ -17189,6 +17220,12 @@
         },
         "trustMode": {
           "$ref": "#/$defs/WorkspaceTrustMode"
+        },
+        "visibility": {
+          "$ref": "#/$defs/WorkspaceVisibility"
+        },
+        "description": {
+          "type": "string"
         }
       },
       "required": [
@@ -17198,6 +17235,91 @@
         "role"
       ],
       "additionalProperties": true
+    },
+    "WorkspaceInvitationCreateRequest": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "default": "member",
+          "$ref": "#/$defs/AuthKeyRole"
+        }
+      },
+      "additionalProperties": true
+    },
+    "WorkspaceInvitationInfo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "workspaceName": {
+          "type": "string"
+        },
+        "invitedUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "invitedUserDisplayName": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/WorkspaceRole"
+        },
+        "invitedByUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "invitedByDisplayName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/WorkspaceInvitationStatus"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "decidedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "workspaceName",
+        "invitedUserId",
+        "invitedUserDisplayName",
+        "role",
+        "invitedByUserId",
+        "invitedByDisplayName",
+        "status",
+        "createdAt",
+        "decidedAt"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceInvitationStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "accepted",
+        "declined",
+        "revoked"
+      ]
     },
     "WorkspaceInviteConsumeRequest": {
       "type": "object",
@@ -17245,6 +17367,81 @@
         "expiresAt"
       ],
       "additionalProperties": true
+    },
+    "WorkspaceJoinRequestCreateRequest": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "additionalProperties": true
+    },
+    "WorkspaceJoinRequestDecisionRequest": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "deny"
+          ]
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceJoinRequestInfo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/WorkspaceJoinRequestStatus"
+        },
+        "message": {
+          "type": "string"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "decidedByUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "decidedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "userId",
+        "displayName",
+        "status",
+        "createdAt"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceJoinRequestStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "denied"
+      ]
     },
     "WorkspaceMemberInfo": {
       "type": "object",
@@ -17308,12 +17505,30 @@
         "name": {
           "type": "string",
           "minLength": 1
+        },
+        "visibility": {
+          "$ref": "#/$defs/WorkspaceVisibility"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": [
-        "name"
-      ],
       "additionalProperties": true
+    },
+    "WorkspaceVisibility": {
+      "type": "string",
+      "enum": [
+        "private",
+        "public"
+      ]
     },
     "WorktreeCreateCmd": {
       "type": "object",

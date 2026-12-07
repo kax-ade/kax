@@ -67,7 +67,11 @@ import type {
   VcsStatusResult,
   VcsSummaryResultMsg,
   Vendor,
+  PublicWorkspaceSummary,
+  WorkspaceInvitationInfo,
   WorkspaceInviteResponse,
+  WorkspaceJoinRequestInfo,
+  WorkspaceUpdateRequest,
   WorktreeInfo,
   WorkspaceMemberInfo,
   WorkspaceRole,
@@ -161,15 +165,24 @@ import {
   type ComputerUseSnapshot,
 } from "./context.js";
 import {
+  acceptWorkspaceInvitation as acceptRelayWorkspaceInvitation,
   addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
   createOrgWorkspace as createRelayOrgWorkspace,
+  createWorkspaceInvitation as createRelayWorkspaceInvitation,
   createWorkspaceInvite as createRelayWorkspaceInvite,
+  createWorkspaceJoinRequest as createRelayWorkspaceJoinRequest,
   consumeWorkspaceInvite,
+  decideWorkspaceJoinRequest as decideRelayWorkspaceJoinRequest,
+  declineWorkspaceInvitation as declineRelayWorkspaceInvitation,
   deleteCheckout as deleteRelayCheckout,
   deleteOrgProject as deleteRelayOrgProject,
   fetchOrgTree,
+  listMyInvitations as listRelayMyInvitations,
+  listPublicWorkspaces as listRelayPublicWorkspaces,
+  listWorkspaceInvitations as listRelayWorkspaceInvitations,
+  listWorkspaceJoinRequests as listRelayWorkspaceJoinRequests,
   listWorkspaceMembers as listRelayWorkspaceMembers,
   listProjectMembers as listRelayProjectMembers,
   setProjectMemberRole as setRelayProjectMemberRole,
@@ -178,6 +191,7 @@ import {
   renameOrgProject as renameRelayOrgProject,
   renameWorkspace as renameRelayWorkspace,
   setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
+  updateWorkspace as updateRelayWorkspace,
 } from "../relay/org.js";
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
@@ -1357,6 +1371,23 @@ export interface Controller {
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
+  updateWorkspace?(workspaceId: string, patch: WorkspaceUpdateRequest): Promise<void>;
+  createWorkspaceInvitation?(
+    workspaceId: string,
+    body: { email?: string; userId?: string; role: RedeemableRole },
+  ): Promise<WorkspaceInvitationInfo>;
+  listWorkspaceInvitations?(workspaceId: string): Promise<WorkspaceInvitationInfo[]>;
+  listMyInvitations?(serverId?: string): Promise<WorkspaceInvitationInfo[]>;
+  acceptWorkspaceInvitation?(invitationId: string): Promise<void>;
+  declineWorkspaceInvitation?(invitationId: string): Promise<void>;
+  listPublicWorkspaces?(serverId?: string): Promise<PublicWorkspaceSummary[]>;
+  createWorkspaceJoinRequest?(workspaceId: string, message?: string): Promise<WorkspaceJoinRequestInfo>;
+  listWorkspaceJoinRequests?(workspaceId: string): Promise<WorkspaceJoinRequestInfo[]>;
+  decideWorkspaceJoinRequest?(
+    workspaceId: string,
+    userId: string,
+    decision: "approve" | "deny",
+  ): Promise<WorkspaceJoinRequestInfo>;
   /**
    * Name a machine within the active workspace, or pass `null` to drop the name so it follows its
    * daemon's own default again.
@@ -8687,6 +8718,56 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const server = requireActiveServer();
       await renameRelayWorkspace(server, workspaceId, name, fetchImpl);
       await refreshOrgTree();
+    },
+    async updateWorkspace(workspaceId, patch) {
+      const server = requireActiveServer();
+      await updateRelayWorkspace(server, workspaceId, patch, fetchImpl);
+      await refreshOrgTree();
+    },
+    async createWorkspaceInvitation(workspaceId, body) {
+      const server = requireActiveServer();
+      return createRelayWorkspaceInvitation(server, workspaceId, body, fetchImpl);
+    },
+    async listWorkspaceInvitations(workspaceId) {
+      const server = requireActiveServer();
+      return listRelayWorkspaceInvitations(server, workspaceId, fetchImpl);
+    },
+    async listMyInvitations(serverId) {
+      const server = serverId
+        ? store.getState().servers.find((candidate) => candidate.serverId === serverId)
+        : requireActiveServer();
+      if (!server) throw new Error(`Server ${serverId} is not joined.`);
+      return listRelayMyInvitations(server, fetchImpl);
+    },
+    async acceptWorkspaceInvitation(invitationId) {
+      const server = requireActiveServer();
+      await acceptRelayWorkspaceInvitation(server, invitationId, fetchImpl);
+      await refreshOrgTree();
+    },
+    async declineWorkspaceInvitation(invitationId) {
+      const server = requireActiveServer();
+      await declineRelayWorkspaceInvitation(server, invitationId, fetchImpl);
+    },
+    async listPublicWorkspaces(serverId) {
+      const server = serverId
+        ? store.getState().servers.find((candidate) => candidate.serverId === serverId)
+        : requireActiveServer();
+      if (!server) throw new Error(`Server ${serverId} is not joined.`);
+      return listRelayPublicWorkspaces(server, fetchImpl);
+    },
+    async createWorkspaceJoinRequest(workspaceId, message) {
+      const server = requireActiveServer();
+      return createRelayWorkspaceJoinRequest(server, workspaceId, message, fetchImpl);
+    },
+    async listWorkspaceJoinRequests(workspaceId) {
+      const server = requireActiveServer();
+      return listRelayWorkspaceJoinRequests(server, workspaceId, fetchImpl);
+    },
+    async decideWorkspaceJoinRequest(workspaceId, userId, decision) {
+      const server = requireActiveServer();
+      const result = await decideRelayWorkspaceJoinRequest(server, workspaceId, userId, decision, fetchImpl);
+      if (decision === "approve") await refreshOrgTree();
+      return result;
     },
     async renameMachine(machineId, name) {
       const server = requireActiveServer();

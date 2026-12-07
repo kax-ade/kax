@@ -117,6 +117,11 @@ var addedAfterBaseline = map[string]string{
 	// reassembled by concatenation -- a projection among them would corrupt every reader that
 	// predates it. Prisma had no equivalent because the format did not exist.
 	"ArchiveProjection": "migration 00022; one sealed revision of an archive's portable CADRE transcript",
+	// Migration 00028 (#999 §1). Addressed workspace invitations live in their own table (never a
+	// `status` column on `WorkspaceMember`), and public workspace join requests track pending and
+	// decided requests including post-denial cooldown timestamps.
+	"WorkspaceInvitation":  "migration 00028; addressed workspace invitations (#999 §1)",
+	"WorkspaceJoinRequest": "migration 00028; public workspace join requests and denial cooldown history (#999 §1)",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
@@ -167,6 +172,10 @@ var columnsAddedAfterBaseline = map[string]string{
 	// Migration 00026 (#95). The rotation family a refresh token belongs to, so a detected replay
 	// can revoke every live descendant from the same login without touching other sessions.
 	"RefreshToken.familyId": "migration 00026; rotation family id for refresh-token replay revocation (#95)",
+	// Migration 00028 (#999 §1). Workspace discoverability (`private` | `public`, default `private`)
+	// and an optional description shown in settings and public workspace discovery.
+	"Workspace.visibility":  "migration 00028; private or public discoverability for a workspace (#999 §1)",
+	"Workspace.description": "migration 00028; optional human-readable workspace description (#999 §1)",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -200,6 +209,8 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// Migration 00026 (#95). Refuses an empty familyId, which would otherwise collapse unrelated
 	// tokens into one shared family.
 	"RefreshToken.RefreshToken_familyId_nonempty": "migration 00026; every refresh token carries a non-empty family id (#95)",
+	// Migration 00028 (#999 §1). Constrains Workspace.visibility to `private` or `public`.
+	"Workspace.Workspace_visibility_check": "migration 00028; visibility is always private or public (#999 §1)",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
