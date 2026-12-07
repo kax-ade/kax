@@ -95,9 +95,9 @@ func newCachedLatticeReader(store Store, machines []Machine) *cachedLatticeReade
 	}
 }
 
-func (c *cachedLatticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, error) {
+func (c *cachedLatticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, bool, error) {
 	if m, ok := c.machines[machineID]; ok {
-		return m.OwnerUserID, m.WorkspaceID, m.Shared, true, nil
+		return m.OwnerUserID, m.WorkspaceID, m.Shared, m.WorkspacePublic, true, nil
 	}
 	return c.latticeReader.Machine(ctx, machineID)
 }
@@ -135,17 +135,17 @@ func (l latticeReader) Share(ctx context.Context, machineID, userID string) (str
 	return string(share), true, nil
 }
 
-func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, error) {
+func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, bool, error) {
 	machine, err := l.store.FindMachine(ctx, machineID)
 	if errors.Is(err, ErrNotFound) {
-		return "", "", false, false, nil
+		return "", "", false, false, false, nil
 	}
 	if err != nil {
-		return "", "", false, false, err
+		return "", "", false, false, false, err
 	}
 	// Machine.WorkspaceID is already "" for a machine in no workspace: PostgresStore scans the
 	// nullable column through a sql.NullString so a NULL never becomes a workspace id.
-	return machine.OwnerUserID, machine.WorkspaceID, machine.Shared, true, nil
+	return machine.OwnerUserID, machine.WorkspaceID, machine.Shared, machine.WorkspacePublic, true, nil
 }
 
 // MachineRoleGrid has no ErrNotFound arm, and that is not an omission: "this machine has no stored

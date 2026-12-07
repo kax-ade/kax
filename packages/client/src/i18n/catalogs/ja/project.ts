@@ -115,7 +115,16 @@ export const project = {
     inviteLabel: "招待リンクまたはコード",
     inviteAria: "招待リンクまたはコード",
     inviteHint: "ワークスペースにアクセスできる人から届いた招待リンクまたはコードを貼り付けてください。マシン認証キーも使用でき、参加と同時にこのコンピューターを追加します。",
-    joinCta: "ワークスペースに参加"
+    joinCta: "ワークスペースに参加",
+    pendingInvitationsHeading: "保留中の招待",
+    invitationMeta: "{{role}} · {{inviter}} からの招待",
+    acceptInvitation: "承諾",
+    declineInvitation: "辞退",
+    publicWorkspacesHeading: "公開ワークスペース",
+    memberCount: "{{count}} 人のメンバー",
+    memberCountOne: "1 人のメンバー",
+    requestToJoin: "参加をリクエスト",
+    requested: "リクエスト済み"
   },
   workspaceRail: {
     navAria: "ワークスペース",

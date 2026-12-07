@@ -18,6 +18,7 @@ import type {
   Viewer,
   WorkspaceRole,
   WorkspaceTrustMode,
+  WorkspaceVisibility,
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
@@ -898,6 +899,8 @@ export interface ActiveWorkspace {
    * `workspaceTrustMode`, which says `trusted`.
    */
   trustMode?: WorkspaceTrustMode;
+  visibility?: WorkspaceVisibility;
+  description?: string;
 }
 
 /**
@@ -939,6 +942,8 @@ export function selectActiveWorkspace(state: {
       createdAt: node.createdAt,
       local: false,
       trustMode: node.trustMode,
+      visibility: node.visibility,
+      description: node.description,
     };
   }
 

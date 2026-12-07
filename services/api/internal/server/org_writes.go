@@ -167,6 +167,13 @@ var (
 	// branches on one vocabulary.
 	errOrgKeyProofRequired = errors.New("key proof required")
 	errOrgKeyProofInvalid  = errors.New("key proof invalid")
+	// Addressed invitations and public workspaces (#999 §1).
+	errOrgPublicWorkspacesDisabled = errors.New("public workspaces are not enabled on this server")
+	errOrgAlreadyMember            = errors.New("user is already a member of this workspace")
+	errOrgDuplicateInvitation      = errors.New("invitation already pending")
+	errOrgDuplicateJoinRequest     = errors.New("join request already pending")
+	errOrgJoinRequestCooldown      = errors.New("join request cooldown active")
+	errOrgWorkspaceNotPublic       = errors.New("workspace is not public")
 )
 
 // AuthKeyMaxTTL is `AUTH_KEY_MAX_TTL_SECONDS` (`packages/protocol/src/relay.ts:564`): 30 days.
@@ -232,6 +239,11 @@ func registerOrgWrites(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("DELETE /checkouts/{id}", handlers.deleteCheckout)
 	guarded("POST /workspaces/{id}/invites", handlers.createInvite)
 	guarded("POST /invites/workspace/consume", handlers.consumeInvite)
+	guarded("POST /workspaces/{id}/invitations", handlers.createInvitation)
+	guarded("POST /invitations/{id}/accept", handlers.acceptInvitation)
+	guarded("POST /invitations/{id}/decline", handlers.declineInvitation)
+	guarded("POST /workspaces/{id}/join-requests", handlers.createJoinRequest)
+	guarded("PATCH /workspaces/{id}/join-requests/{userId}", handlers.decideJoinRequest)
 	guarded("POST /workspaces/{id}/auth-keys", handlers.createAuthKey)
 	guarded("DELETE /workspaces/{id}/auth-keys/{keyId}", handlers.revokeAuthKey)
 	mux.HandleFunc("POST /enroll/machine", handlers.enrollMachine)
@@ -258,6 +270,11 @@ var orgWritePatterns = []string{
 	"DELETE /checkouts/{id}",
 	"POST /workspaces/{id}/invites",
 	"POST /invites/workspace/consume",
+	"POST /workspaces/{id}/invitations",
+	"POST /invitations/{id}/accept",
+	"POST /invitations/{id}/decline",
+	"POST /workspaces/{id}/join-requests",
+	"PATCH /workspaces/{id}/join-requests/{userId}",
 	"POST /workspaces/{id}/auth-keys",
 	"DELETE /workspaces/{id}/auth-keys/{keyId}",
 }
@@ -301,6 +318,13 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeNotFound(w)
 	case errors.Is(err, errOrgKeyProofRequired), errors.Is(err, errOrgKeyProofInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, errOrgPublicWorkspacesDisabled):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, errOrgAlreadyMember), errors.Is(err, errOrgDuplicateInvitation),
+		errors.Is(err, errOrgDuplicateJoinRequest), errors.Is(err, errOrgWorkspaceNotPublic):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, errOrgJoinRequestCooldown):
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 	case errors.As(err, new(*machineQuotaError)):
 		var quota *machineQuotaError
 		_ = errors.As(err, &quota)
@@ -704,18 +728,30 @@ func (h *orgWriteHandlers) createWorkspace(w http.ResponseWriter, r *http.Reques
 func (h *orgWriteHandlers) renameWorkspace(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	workspaceID := r.PathValue("id")
-	body, parseErr := decodeBody(r, decodeNameRequest)
+	body, parseErr := decodeBody(r, decodeWorkspaceUpdateRequest)
 
 	var response workspaceInfoResponse
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errOrgBadRequest
 		}
+		if body.wantsPublic() && !h.routes.AllowPublicWorkspaces {
+			return errOrgPublicWorkspacesDisabled
+		}
 		role, err := requireManage(ctx, session, principal.ID, org.RoleScope{WorkspaceID: workspaceID})
 		if err != nil {
 			return err
 		}
-		workspace, err := session.RenameWorkspace(ctx, workspaceID, body.Name)
+		update := org.WorkspaceUpdate{
+			Name:             body.Name,
+			Description:      body.Description,
+			ClearDescription: body.ClearDescription,
+		}
+		if body.Visibility != nil {
+			vis := org.Visibility(*body.Visibility)
+			update.Visibility = &vis
+		}
+		workspace, err := session.UpdateWorkspace(ctx, workspaceID, update)
 		if errors.Is(err, org.ErrNotFound) {
 			return errOrgConceal
 		}

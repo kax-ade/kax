@@ -142,3 +142,9 @@ func permissionRank(p Permission) int {
 func GridPermissionFor(grid map[string]string, workspaceRole Role) Permission {
 	return Permission(rolelattice.GridPermission(grid, string(workspaceRole)))
 }
+
+// EffectiveGridPermissionFor applies the public-workspace composition guard (#999 §1) on top of
+// GridPermissionFor so a viewer in a public workspace never derives PermissionWrite from a grid.
+func EffectiveGridPermissionFor(grid map[string]string, workspaceRole Role, workspacePublic bool) Permission {
+	return Permission(rolelattice.EffectiveGridPermission(grid, string(workspaceRole), workspacePublic))
+}

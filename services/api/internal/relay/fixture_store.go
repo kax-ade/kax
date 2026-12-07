@@ -56,6 +56,9 @@ type FixtureMachine struct {
 	// WorkspacePrivate marks the machine's workspace as not trusted, which no real database can
 	// hold yet (#981) -- it exists so the relay's refusal to hold keys there can be tested.
 	WorkspacePrivate bool `json:"workspacePrivate,omitempty"`
+	// WorkspacePublic marks the machine's workspace as visibility=public (#999 §1) so the
+	// public-workspace composition guard can be tested without Postgres.
+	WorkspacePublic bool `json:"workspacePublic,omitempty"`
 	// PublicKey is the machine's enrolled ed25519 key, for the relay-held key tests (issue #980).
 	PublicKey string `json:"publicKey,omitempty"`
 	// Name and LastSeenAt are what `MachineInfo` carries. Both optional: a fixture written before
@@ -205,6 +208,7 @@ func (s *FixtureStore) FindMachine(_ context.Context, machineID string) (Machine
 				// Every workspace is trusted (`Workspace_trustMode_trusted_only`), so a fixture
 				// machine in one is in a trusted one; a fixture can say otherwise to test the refusal.
 				WorkspaceTrusted: machine.WorkspaceID != "" && !machine.WorkspacePrivate,
+				WorkspacePublic:  machine.WorkspaceID != "" && machine.WorkspacePublic,
 				PublicKey:        machine.PublicKey,
 			}, nil
 		}

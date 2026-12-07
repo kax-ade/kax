@@ -794,12 +794,27 @@ export function workspaceTrustMode(workspace: { trustMode?: WorkspaceTrustMode }
   return workspace.trustMode ?? "trusted";
 }
 
+/**
+ * Whether authenticated users can discover the workspace and request to join it (#999 §1).
+ *
+ * Defaults to `private`. Public workspaces require a per-deployment opt-in on `cadre-api`.
+ */
+export const WorkspaceVisibility = z.enum(["private", "public"]);
+export type WorkspaceVisibility = z.infer<typeof WorkspaceVisibility>;
+
+/** A workspace's visibility, reading a relay that predates the field as `private`. */
+export function workspaceVisibility(workspace: { visibility?: WorkspaceVisibility }): WorkspaceVisibility {
+  return workspace.visibility ?? "private";
+}
+
 export const WorkspaceInfo = z.object({
   workspaceId: z.string(),
   name: z.string(),
   createdAt: Timestamp,
   role: WorkspaceRole, // the caller's effective role in this workspace
   trustMode: WorkspaceTrustMode.optional(),
+  visibility: WorkspaceVisibility.optional(),
+  description: z.string().optional(),
 });
 export type WorkspaceInfo = z.infer<typeof WorkspaceInfo>;
 
@@ -1023,7 +1038,11 @@ export const WorkspaceCreateRequest = z.object({
 });
 export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequest>;
 
-export const WorkspaceUpdateRequest = z.object({ name: z.string().min(1) });
+export const WorkspaceUpdateRequest = z.object({
+  name: z.string().min(1).optional(),
+  visibility: WorkspaceVisibility.optional(),
+  description: z.string().max(500).nullable().optional(),
+});
 export type WorkspaceUpdateRequest = z.infer<typeof WorkspaceUpdateRequest>;
 
 /**
@@ -1069,6 +1088,71 @@ export type WorkspaceInviteResponse = z.infer<typeof WorkspaceInviteResponse>;
 
 export const WorkspaceInviteConsumeRequest = z.object({ code: z.string().min(1) });
 export type WorkspaceInviteConsumeRequest = z.infer<typeof WorkspaceInviteConsumeRequest>;
+
+// ---- addressed workspace invitations & public workspaces (#999 §1) ----
+
+export const WorkspaceInvitationStatus = z.enum(["pending", "accepted", "declined", "revoked"]);
+export type WorkspaceInvitationStatus = z.infer<typeof WorkspaceInvitationStatus>;
+
+export const WorkspaceInvitationCreateRequest = z.object({
+  userId: UserId.optional(),
+  email: z.string().min(1).optional(),
+  role: RedeemableRole.default("member"),
+});
+export type WorkspaceInvitationCreateRequest = z.infer<typeof WorkspaceInvitationCreateRequest>;
+
+export const WorkspaceInvitationInfo = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  workspaceName: z.string(),
+  invitedUserId: UserId,
+  invitedUserDisplayName: z.string(),
+  role: WorkspaceRole,
+  invitedByUserId: UserId,
+  invitedByDisplayName: z.string(),
+  status: WorkspaceInvitationStatus,
+  createdAt: Timestamp,
+  decidedAt: Timestamp.nullable(),
+});
+export type WorkspaceInvitationInfo = z.infer<typeof WorkspaceInvitationInfo>;
+
+/**
+ * Summary returned by `GET /workspaces/public` (requires user authentication).
+ * Exposes existence, name, optional description, and member count only — never projects.
+ */
+export const PublicWorkspaceSummary = z.object({
+  workspaceId: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  memberCount: z.number().int().nonnegative(),
+});
+export type PublicWorkspaceSummary = z.infer<typeof PublicWorkspaceSummary>;
+
+export const WorkspaceJoinRequestStatus = z.enum(["pending", "approved", "denied"]);
+export type WorkspaceJoinRequestStatus = z.infer<typeof WorkspaceJoinRequestStatus>;
+
+export const WorkspaceJoinRequestCreateRequest = z.object({
+  message: z.string().max(500).optional(),
+});
+export type WorkspaceJoinRequestCreateRequest = z.infer<typeof WorkspaceJoinRequestCreateRequest>;
+
+export const WorkspaceJoinRequestInfo = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  userId: UserId,
+  displayName: z.string(),
+  status: WorkspaceJoinRequestStatus,
+  message: z.string().optional(),
+  createdAt: Timestamp,
+  decidedByUserId: UserId.optional(),
+  decidedAt: Timestamp.optional(),
+});
+export type WorkspaceJoinRequestInfo = z.infer<typeof WorkspaceJoinRequestInfo>;
+
+export const WorkspaceJoinRequestDecisionRequest = z.object({
+  decision: z.enum(["approve", "deny"]),
+});
+export type WorkspaceJoinRequestDecisionRequest = z.infer<typeof WorkspaceJoinRequestDecisionRequest>;
 
 export const OrgProjectCreateRequest = z.object({ name: z.string().min(1) });
 export type OrgProjectCreateRequest = z.infer<typeof OrgProjectCreateRequest>;
@@ -1733,6 +1817,8 @@ export const OrgWorkspaceNode = z.object({
   role: WorkspaceRole,
   createdAt: Timestamp,
   trustMode: WorkspaceTrustMode.optional(),
+  visibility: WorkspaceVisibility.optional(),
+  description: z.string().optional(),
   projects: z.array(OrgProjectNode),
 });
 export type OrgWorkspaceNode = z.infer<typeof OrgWorkspaceNode>;

@@ -127,6 +127,10 @@ type orgHarnessOptions struct {
 	inviteTTL time.Duration
 	// maxMachines is the enrolment quota; zero takes the default.
 	maxMachines int
+	// allowPublicWorkspaces opts the harness into public workspaces and join requests (#999 §1).
+	allowPublicWorkspaces bool
+	// joinRequestCooldown overrides DefaultJoinRequestCooldown when positive.
+	joinRequestCooldown time.Duration
 }
 
 // recordingEvents captures the fan-out **in order**, which is the only way to assert the one
@@ -243,6 +247,8 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 			Presence:              options.presence,
 			Challenges:            routeChallenges,
 			RequireEnrollProof:    options.requireEnrollProof,
+			AllowPublicWorkspaces: options.allowPublicWorkspaces,
+			JoinRequestCooldown:   options.joinRequestCooldown,
 		},
 	})
 	// The account routes are mounted too, because `POST /auth/device/start` and

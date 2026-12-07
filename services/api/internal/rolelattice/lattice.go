@@ -157,6 +157,21 @@ func GridPermission(grid map[string]string, workspaceRole string) string {
 	return PermissionNone
 }
 
+// EffectiveGridPermission returns the grid permission for a workspace role with the
+// public-workspace composition guard applied (#999 §1): in a public workspace, a viewer's
+// grid-derived permission is capped at PermissionRead so joining a public workspace (which
+// always lands at viewer) can never produce a write / collaborator grant on any daemon,
+// even when a machine owner configured `viewer: write` in their role grid.
+//
+// An explicit per-user Share row or an explicit admin promotion out of `viewer` is unaffected.
+func EffectiveGridPermission(grid map[string]string, workspaceRole string, workspacePublic bool) string {
+	permission := GridPermission(grid, workspaceRole)
+	if workspacePublic && workspaceRole == Viewer && permission == PermissionWrite {
+		return PermissionRead
+	}
+	return permission
+}
+
 // GridRole applies a grid permission to the role a user actually holds in the workspace.
 //
 // # Why `write` returns the role verbatim instead of a fixed one
@@ -256,7 +271,10 @@ type Reader interface {
 	// it qualifies this same row and must not be readable without it: a caller that could ask for
 	// the owner and forget the switch is a caller that resolves against a machine's grid while the
 	// machine is not on offer. See the note on Resolve's machine layer for what it gates.
-	Machine(ctx context.Context, machineID string) (ownerUserID, workspaceID string, shared bool, found bool, err error)
+	// `workspacePublic` is whether the machine's workspace currently has `visibility = 'public'`
+	// (#999 §1). Used by the composition guard (`EffectiveGridPermission`) so a viewer in a public
+	// workspace can never derive write access through a machine role grid.
+	Machine(ctx context.Context, machineID string) (ownerUserID, workspaceID string, shared bool, workspacePublic bool, found bool, err error)
 	// MachineRoleGrid reads one machine's stored role grid, keyed by workspace role. A machine
 	// whose owner has never set one is an **empty map and a nil error**, not a failure: an absent
 	// row means DefaultGrid, and GridPermission is what applies that.
@@ -292,7 +310,7 @@ func ResolveArchive(ctx context.Context, reader Reader, userID, workspaceID, mac
 
 func resolve(ctx context.Context, reader Reader, userID string, scope Scope, archive bool) (string, error) {
 	if scope.MachineID != "" {
-		ownerUserID, machineWorkspaceID, shared, found, err := reader.Machine(ctx, scope.MachineID)
+		ownerUserID, machineWorkspaceID, shared, workspacePublic, found, err := reader.Machine(ctx, scope.MachineID)
 		if err != nil {
 			return None, err
 		}
@@ -360,7 +378,7 @@ func resolve(ctx context.Context, reader Reader, userID string, scope Scope, arc
 						return None, err
 					}
 					granted = MaxRole(granted,
-						GridRole(GridPermission(grid, workspaceRole), workspaceRole))
+						GridRole(EffectiveGridPermission(grid, workspaceRole, workspacePublic), workspaceRole))
 				}
 			}
 			// **Terminal**, where this layer used to fall through, and that is corner 1's

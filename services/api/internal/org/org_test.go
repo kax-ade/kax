@@ -188,6 +188,11 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		// tenancy boundary was protecting, which is the opposite call from `ListUsers` above and is
 		// made for a different reason -- this cannot enumerate.
 		"UserAvatar": true,
+		// Addressed invitations, public workspace discovery, and join requests (#999 §1).
+		"ListPendingInvitationsForUser": true,
+		"ListWorkspaceInvitations":      true,
+		"ListPublicWorkspaces":          true,
+		"ListWorkspaceJoinRequests":     true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

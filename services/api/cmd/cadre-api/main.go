@@ -482,10 +482,11 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			MaxMachinesPerAccount: cfg.MaxMachinesPerAccount,
 			// The enrolment proof (#995 §2) redeems a challenge from `POST /auth/challenge`,
 			// so it is the account routes' store, not a second one.
-			Challenges:         challenges,
-			RequireEnrollProof: cfg.RequireEnrollProof,
-			Presence:           presence,
-			ArchiveConfigured:  cfg.ArchiveConfigured,
+			Challenges:            challenges,
+			RequireEnrollProof:    cfg.RequireEnrollProof,
+			AllowPublicWorkspaces: cfg.AllowPublicWorkspaces,
+			Presence:              presence,
+			ArchiveConfigured:     cfg.ArchiveConfigured,
 		},
 		// The per-client bound, in front of everything and before authentication. It is not
 		// optional and has no "off": see internal/ratelimit. `Trust` decides whether
