@@ -175,31 +175,29 @@ async fn an_impostor_on_the_port_never_receives_the_token() {
     }
 }
 
-/// The compatibility window: a daemon that cannot answer the challenge but reports the lock's
-/// boot nonce still gets the token, so `cadre daemon stop` keeps working against it.
+/// After the 0.3.0 floor raise (#995 §1), an older daemon that drops the challenge is refused
+/// even if its pre-auth info reports the lock's boot nonce, and never receives the token.
 #[tokio::test]
-async fn an_older_daemon_reporting_the_locks_nonce_gets_the_token() {
+async fn an_older_daemon_ignoring_the_challenge_is_refused() {
     let (port, seen) = impostor(Impostor::LegacyDaemon).await;
     let (client, verdict) = dial(port, 2_000).await;
-    assert_eq!(verdict, Ok(IdentityVerdict::LegacyNonceMatched));
-    wait_for(
-        || {
-            seen.lock()
-                .unwrap()
-                .iter()
-                .any(|f| f.contains("client.hello"))
-        },
-        2_000,
-        "the hello",
-    )
-    .await;
-    assert!(seen.lock().unwrap().iter().any(|f| f.contains(TOKEN)));
+    assert!(
+        matches!(verdict, Err(IdentityError::NotTheDaemon { .. })),
+        "{verdict:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.lock().unwrap().iter().all(|f| !f.contains(TOKEN)));
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|f| !f.contains("client.hello")));
     client.close().await;
 }
 
-/// …but not when the caller has no boot nonce to compare with.
+/// …and likewise when the caller has no boot nonce.
 #[tokio::test]
-async fn the_legacy_path_needs_the_locks_nonce() {
+async fn an_older_daemon_without_boot_nonce_is_refused() {
     let (port, seen) = impostor(Impostor::LegacyDaemon).await;
     let url = format!("ws://127.0.0.1:{port}");
     let client = TransportClient::new(

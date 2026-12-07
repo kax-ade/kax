@@ -284,24 +284,17 @@ older builds at sign-in.
 Raises that are decided but wait for a release. The release agent does them in after-step 5 of
 the checklist.
 
-- **0.3.0: key-binding proofs and the daemon identity challenge (#995 §1, §2).** 0.3.0 is the first
-  build that signs key-binding proofs over the `cadre-key-binding:v1:` transcript and challenges
-  the local daemon before sending its loopback token. Once 0.3.0 is published and both feeds serve
-  it, raise `MinClientVersion` in `services/api/internal/server/version.go` to `0.3.0`. That one
-  edit also makes `LegacyKeyProofRefused()` true, so the relay refuses the bare-nonce binding proof
-  (`KeyBindingProofSince`). In the same change, remove the client-side fallbacks that end with
-  that window: the bare-nonce retry in `withKeyBindingProof`
-  (`packages/transport/src/relay-client.ts`) and in `run_device_login`
-  (`crates/cadre-cli/src/verbs/pair.rs`), and the identity check's legacy boot-nonce path
-  (`judgeIdentity` in `packages/transport/src/identity.ts`, `verify_daemon_identity` in
-  `crates/cadre-transport/src/identity.rs`). Before you raise the floor, grep the relay's logs for
-  `legacy key proof accepted`: whatever still sends that line is what the raise will lock out.
+*None currently pending.*
 
-The last raise, 0.2.18 for device-key proof (#871, #903), moved in-tree after the
-0.2.18 release, and the hosted relay is redeployed from that tree with
-`CADRE_API_REQUIRE_KEY_PROOF=true` in the same deploy (recorded on #748). The switch and the floor move together,
-never the switch alone. Otherwise older desktop builds get a failed sign-in instead of an
-"update" message.
+The last raise, 0.3.0 for domain-separated key-binding proofs and the daemon identity challenge
+(#995 §1, §2), moved `MinClientVersion` to `0.3.0` (`LegacyKeyProofRefused()` is now true) and
+removed the pre-0.3.0 client fallbacks (bare-nonce retry in `withKeyBindingProof` /
+`run_device_login`, and legacy boot-nonce matching in `judgeIdentity` / `verify_daemon_identity`).
+Before that, 0.2.18 for device-key proof (#871, #903) moved in-tree after the 0.2.18 release, and
+the hosted relay was redeployed from that tree with `CADRE_API_REQUIRE_KEY_PROOF=true` in the same
+deploy (recorded on #748). Operators can now also enable `CADRE_API_REQUIRE_ENROLL_PROOF=true`
+once their deployed fleet is on 0.3.0+. The switch and the floor move together, never the switch
+alone. Otherwise older desktop builds get a failed sign-in instead of an "update" message.
 
 ## Release order for plugin schema changes
 

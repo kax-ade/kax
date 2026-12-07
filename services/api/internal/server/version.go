@@ -66,8 +66,12 @@ const (
 	//   - 0.2.18 (2026-09-26): the first build that sends device-key proof (#871, #903), so a
 	//     relay may set CADRE_API_REQUIRE_KEY_PROOF=true without failing older builds' sign-in
 	//     rather than telling them to update.
+	//   - 0.3.0 (2026-12-08): the first build that signs key-binding proofs over the
+	//     `cadre-key-binding:v1:` transcript and challenges the local daemon before sending its
+	//     loopback token (#995 §1, §2). Ends the bare-nonce binding compatibility window
+	//     (LegacyKeyProofRefused is now true).
 	APIVersion       = "0.1.0"
-	MinClientVersion = "0.2.18"
+	MinClientVersion = "0.3.0"
 
 	// KeyBindingProofSince is the first client build that signs key-binding proofs over the
 	// `cadre-key-binding:v1:` transcript (#995 §2). While MinClientVersion is below it, the

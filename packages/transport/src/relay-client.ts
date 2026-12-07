@@ -197,17 +197,13 @@ export function keyBindingTranscript(purpose: KeyBindingPurpose, publicKey: stri
 }
 
 /**
- * Prove possession of a keypair to the relay (#871): a challenge issued for the key, signed with its
- * secret half. Sent as `proof` when a device key is bound to an account, so no account can register
- * a key it does not hold. The relay consumes the challenge, so a proof is single-use.
- *
- * With a `purpose` the signature is over {@link keyBindingTranscript} (#995 §2), so it can never
- * serve as a sign-in signature. Without one it is over the bare nonce -- the form a relay that
- * predates #995 verifies, and the one {@link withKeyBindingProof} falls back to for it.
+ * Prove possession of a keypair to the relay (#871, #995 §2): a challenge issued for the key,
+ * signed over {@link keyBindingTranscript} for `purpose` so the signature can never serve as a
+ * sign-in signature. The relay consumes the challenge, so a proof is single-use.
  */
 export async function relayKeyProof(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
-  purpose?: KeyBindingPurpose,
+  purpose: KeyBindingPurpose,
 ): Promise<{ challengeId: string; signature: string }> {
   const challengeRes = await fetchImpl(`${relayUrl}/auth/challenge`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -216,31 +212,19 @@ export async function relayKeyProof(
   if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
   const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
   relayChallengeNonce(nonce);
-  const message = purpose === undefined
-    ? nonce
-    : base64Encode(new TextEncoder().encode(keyBindingTranscript(purpose, publicKey, nonce)));
+  const message = base64Encode(new TextEncoder().encode(keyBindingTranscript(purpose, publicKey, nonce)));
   return { challengeId, signature: signDetached(message, secretKey) };
 }
 
 /**
- * Send a request that binds `publicKey`, carrying a key-binding proof for `purpose` (#995 §2).
- *
- * A relay that predates #995 verifies only the bare-nonce form, so it refuses the transcript with
- * `key proof invalid`. On exactly that answer this retries **once**, with a fresh challenge and the
- * bare form. That weakens nothing here: signing a bare nonce for this relay is what sign-in already
- * does, and the separation is the relay's to enforce. Dropped at the floor raise in
- * `docs/releasing.md`.
+ * Send a request that binds `publicKey`, carrying a domain-separated key-binding proof for
+ * `purpose` (#995 §2). The pre-0.3.0 bare-nonce retry was removed with the 0.3.0 floor raise.
  */
 export async function withKeyBindingProof(
   relayUrl: string, keys: { publicKey: string; secretKey: string }, purpose: KeyBindingPurpose,
   fetchImpl: typeof fetch, send: (proof: { challengeId: string; signature: string }) => Promise<Response>,
 ): Promise<Response> {
-  const first = await send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl, purpose));
-  if (first.status !== 400) return first;
-  const body: unknown = await first.clone().json().catch(() => undefined);
-  const error = body !== null && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
-  if (error !== "key proof invalid") return first;
-  return send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl));
+  return send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl, purpose));
 }
 
 export { RelayCredentialRefusedError, type RelayCredentialRefusal };
