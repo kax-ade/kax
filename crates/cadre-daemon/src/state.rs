@@ -914,6 +914,12 @@ pub(crate) struct State {
     /// project folder do not repeatedly walk parent directories for `.git` under the state mutex.
     pub repo_root_cache: HashMap<String, (std::time::Instant, Option<String>)>,
 
+    /// Explicit session-to-session grants (`caller_session_id -> target_session_id -> access`)
+    /// (#2063). Managed by `session.peer.grant` / `session.peer.revoke`.
+    pub peer_grants: HashMap<String, HashMap<String, cadre_protocol::generated::SessionPeerAccess>>,
+    /// Loop-safety hop counter per session (#2063). Absent means hop 0.
+    pub peer_hops: HashMap<String, u8>,
+
     pub out: Vec<Outgoing>,
 }
 
@@ -994,8 +1000,20 @@ impl State {
             next_epoch: 0,
             next_generation: 0,
             repo_root_cache: HashMap::new(),
+            peer_grants: HashMap::new(),
+            peer_hops: HashMap::new(),
             out: Vec::new(),
         }
+    }
+
+    /// Remove all session-to-session grants (as caller or target) and hop state for `session_id`.
+    pub(crate) fn clear_peer_state(&mut self, session_id: &str) {
+        self.peer_hops.remove(session_id);
+        self.peer_grants.remove(session_id);
+        self.peer_grants.retain(|_, targets| {
+            targets.remove(session_id);
+            !targets.is_empty()
+        });
     }
 
     pub fn now(&self) -> String {
@@ -2876,6 +2894,10 @@ impl State {
                 message.client_msg_id.as_deref(),
                 message.reply_command_run_id.as_deref(),
             );
+            if let Some(peer) = &message.peer_origin {
+                data["fromSessionId"] = json!(peer.from_session_id);
+                data["hop"] = json!(peer.hop);
+            }
             if let Some(chars) = part.injected_chars() {
                 let reminded = index == last && reminder.is_some();
                 let reminder_chars = reminder

@@ -145,6 +145,7 @@ mod tests {
             steering: false,
             reviewed: None,
             input_delivery: None,
+            peer_origin: None,
             id: id.to_string(),
             user_id: user_id.to_string(),
             name: name.to_string(),

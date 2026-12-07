@@ -182,9 +182,15 @@ pub fn catalog(
     tools
 }
 
+/// Built-in MCP tool names for session-to-session communication (#2063).
+pub const TOOL_SESSION_LIST: &str = "cadre_session__list";
+pub const TOOL_SESSION_FORK: &str = "cadre_session__fork";
+pub const TOOL_SESSION_MESSAGE: &str = "cadre_session__message";
+
 /// The daemon's agent-tool service: the endpoint, the sessions it serves, and the way to the plugins.
 pub struct AgentTools {
     plugins: OnceLock<Weak<PluginsShared>>,
+    manager: OnceLock<cadre_daemon::WeakSessionManager>,
     machine_id: Mutex<String>,
     port: OnceLock<u16>,
     sessions: Mutex<HashMap<String, Arc<SessionTools>>>,
@@ -206,6 +212,7 @@ impl AgentTools {
         let (tools_changed, _) = tokio::sync::broadcast::channel(16);
         Self {
             plugins: OnceLock::new(),
+            manager: OnceLock::new(),
             machine_id: Mutex::new(machine_id.into()),
             port: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
@@ -229,6 +236,18 @@ impl AgentTools {
     /// because the plugins' services can reach the adapter registry, which holds this.
     pub fn set_plugins(&self, shared: &Arc<PluginsShared>) {
         let _ = self.plugins.set(Arc::downgrade(shared));
+    }
+
+    /// Reach the daemon's [`cadre_daemon::SessionManager`] for built-in session-to-session tools
+    /// (#2063). Held weakly because the manager owns the adapter registry, which retains this.
+    pub fn set_manager(&self, manager: &cadre_daemon::SessionManager) {
+        let _ = self.manager.set(manager.downgrade());
+    }
+
+    fn manager(&self) -> Option<cadre_daemon::SessionManager> {
+        self.manager
+            .get()
+            .and_then(cadre_daemon::WeakSessionManager::upgrade)
     }
 
     /// The daemon's shared microkernel [`cadre_plugin_host::ServiceBus`], once plugins are wired.
@@ -351,8 +370,27 @@ impl AgentTools {
         crate::agent_skills::materialize(shared.state_dir(), &skills)
     }
 
+    /// Full MCP `tools/list` payload: enabled plugin tools plus built-in session-to-session tools
+    /// when the daemon's session manager is attached (#2063).
+    #[must_use]
+    pub fn list_tools(&self) -> Vec<Value> {
+        let mut entries: Vec<Value> = self.tools_now().iter().map(CatalogTool::listing).collect();
+        if self.manager().is_some() {
+            entries.extend(builtin_session_tool_listings());
+        }
+        entries
+    }
+
     /// Run the tool `name` for `session` with `arguments`, as an MCP `tools/call` result.
     pub async fn call_tool(&self, session: &SessionTools, name: &str, arguments: Value) -> Value {
+        if matches!(
+            name,
+            TOOL_SESSION_LIST | TOOL_SESSION_FORK | TOOL_SESSION_MESSAGE
+        ) {
+            if let Some(manager) = self.manager() {
+                return call_builtin_session_tool(&manager, session, name, arguments).await;
+            }
+        }
         let Some(tool) = self
             .tools_now()
             .into_iter()
@@ -453,6 +491,17 @@ impl ToolApprovals {
 
     /// Raise an approval for `tool` with `arguments` into the session and wait for the answer.
     async fn ask(&self, tool: &CatalogTool, arguments: &Value) -> Result<(), String> {
+        let label = tool.tool.title.as_deref().unwrap_or(&tool.full_name);
+        self.ask_named(&tool.full_name, label, arguments).await
+    }
+
+    /// Raise an approval for a named MCP tool (`mcp__cadre__<tool_name>`) into the session stream.
+    async fn ask_named(
+        &self,
+        tool_name: &str,
+        label: &str,
+        arguments: &Value,
+    ) -> Result<(), String> {
         let request_id = format!(
             "{APPROVAL_PREFIX}{}-{}",
             self.run,
@@ -465,7 +514,7 @@ impl ToolApprovals {
             data: json!({
                 "requestId": request_id,
                 // The name the vendors give an MCP tool, so a client renders it as one.
-                "tool": format!("mcp__{SERVER_NAME}__{}", tool.full_name),
+                "tool": format!("mcp__{SERVER_NAME}__{tool_name}"),
                 "input": arguments,
             }),
             occurred_at: None,
@@ -477,8 +526,7 @@ impl ToolApprovals {
         match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
             Ok(Ok(true)) => Ok(()),
             Ok(Ok(false)) => Err(format!(
-                "The person using CADRE declined {}. Do not retry it unless they ask.",
-                tool.tool.title.as_deref().unwrap_or(&tool.full_name)
+                "The person using CADRE declined {label}. Do not retry it unless they ask.",
             )),
             // Withdrawn: the session ended or was rebound while the question stood.
             Ok(Err(_)) => Err("The approval was withdrawn, so the call was not made.".into()),
@@ -526,6 +574,187 @@ impl ToolApprovals {
 #[must_use]
 pub fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+fn tool_ok(value: Value) -> Value {
+    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+    let mut out = json!({ "content": [{ "type": "text", "text": text }], "isError": false });
+    if value.is_object() {
+        out["structuredContent"] = value;
+    }
+    out
+}
+
+fn builtin_session_tool_listings() -> Vec<Value> {
+    vec![
+        json!({
+            "name": TOOL_SESSION_LIST,
+            "title": "List Peer Sessions",
+            "description": "CADRE: List other sessions on this machine that this session may fork or message, along with explicit peer access grants and the current hop depth.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": "List Peer Sessions",
+                "readOnlyHint": true
+            }
+        }),
+        json!({
+            "name": TOOL_SESSION_FORK,
+            "title": "Fork Peer Session",
+            "description": "CADRE: Fork another session on this machine with a prompt (default, non-mutating mode). The forked session starts with zero peer grants and inherits hop + 1. Fire-and-forget: returns the new session id without waiting for a reply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetSessionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The session id to fork."
+                    },
+                    "message": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The follow-up prompt sent to the forked session."
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional working directory override for the forked session."
+                    }
+                },
+                "required": ["targetSessionId", "message"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": "Fork Peer Session",
+                "readOnlyHint": false
+            }
+        }),
+        json!({
+            "name": TOOL_SESSION_MESSAGE,
+            "title": "Message Peer Session",
+            "description": "CADRE: Inject a message directly into another live session (write mode). Requires an explicit write peer grant from the user and increments the loop-safety hop counter. Fire-and-forget: does not return the target session's reply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targetSessionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The live session id to write into."
+                    },
+                    "message": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The message to inject into the target session."
+                    }
+                },
+                "required": ["targetSessionId", "message"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": "Message Peer Session",
+                "readOnlyHint": false
+            }
+        }),
+    ]
+}
+
+async fn call_builtin_session_tool(
+    manager: &cadre_daemon::SessionManager,
+    session: &SessionTools,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    if !arguments.is_object() {
+        return tool_error("The arguments must be a JSON object.");
+    }
+    match name {
+        TOOL_SESSION_LIST => {
+            let (hop, targets) = manager.list_peer_targets(&session.session_id);
+            let sessions: Vec<Value> = targets
+                .into_iter()
+                .map(|target| {
+                    json!({
+                        "sessionId": target.session_id,
+                        "name": target.name,
+                        "vendor": target.vendor,
+                        "state": target.state,
+                        "cwd": target.cwd,
+                        "access": target.access,
+                    })
+                })
+                .collect();
+            tool_ok(json!({
+                "callerSessionId": session.session_id,
+                "hop": hop,
+                "maxHops": cadre_daemon::MAX_SESSION_PEER_HOPS,
+                "sessions": sessions,
+            }))
+        }
+        TOOL_SESSION_FORK | TOOL_SESSION_MESSAGE => {
+            let Some(target_id) = arguments
+                .get("targetSessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return tool_error("targetSessionId must be a non-empty string.");
+            };
+            let Some(message) = arguments
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return tool_error("message must be a non-empty string.");
+            };
+            let cwd = match arguments.get("cwd") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+                Some(_) => return tool_error("cwd must be a non-empty string when provided."),
+            };
+            let (mode, label) = if name == TOOL_SESSION_FORK {
+                (
+                    cadre_protocol::generated::SessionPeerMode::Fork,
+                    "Fork Peer Session",
+                )
+            } else {
+                (
+                    cadre_protocol::generated::SessionPeerMode::Write,
+                    "Message Peer Session",
+                )
+            };
+            // Refuse missing write grants, self-calls, unknown sessions, or hop-limit violations
+            // before bothering the user with an approval prompt.
+            if let Err(reason) =
+                manager.preflight_agent_peer_send(&session.session_id, target_id, mode, message)
+            {
+                return tool_error(&reason);
+            }
+            if let Err(reason) = session.approvals.ask_named(name, label, &arguments).await {
+                return tool_error(&reason);
+            }
+            match manager
+                .peer_send_from_agent(&session.session_id, target_id, mode, message, cwd)
+                .await
+            {
+                Ok(outcome) => {
+                    let mut payload = json!({
+                        "mode": outcome.mode,
+                        "targetSessionId": outcome.target_session_id,
+                        "hop": outcome.hop,
+                    });
+                    if let Some(forked_id) = outcome.forked_session_id {
+                        payload["forkedSessionId"] = json!(forked_id);
+                    }
+                    tool_ok(payload)
+                }
+                Err(reason) => tool_error(&reason),
+            }
+        }
+        _ => tool_error(&format!("Unknown built-in tool: {name}")),
+    }
 }
 
 /// Run one tool as a `plugin.call` for `session`, through the checks a frame's call gets.

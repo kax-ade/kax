@@ -2,7 +2,7 @@ import { SessionContextResult } from "./context-controls.js";
 import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
 import { MachineProviderAccountsResult } from "./provider-accounts.js";
 import { z } from "./zod.js";
-import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionId, SessionPeerMode, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
@@ -2534,6 +2534,24 @@ export const SessionInputAccepted = z.object({
 });
 export type SessionInputAcceptedMsg = z.infer<typeof SessionInputAccepted>;
 
+/**
+ * Daemon answer to `session.peer.send` (#2063). Fire-and-forget: carries only whether the fork or
+ * queued write was accepted (plus `forkedSessionId` for fork mode and the resulting `hop`), never
+ * the target session's reply.
+ */
+export const SessionPeerResult = z.object({
+  type: z.literal("session.peer.result"),
+  requestId: z.string().min(1),
+  sessionId: SessionId,
+  targetSessionId: SessionId,
+  mode: SessionPeerMode,
+  ok: z.boolean(),
+  forkedSessionId: SessionId.optional(),
+  hop: z.number().int().nonnegative().optional(),
+  error: z.string().optional(),
+});
+export type SessionPeerResultMsg = z.infer<typeof SessionPeerResult>;
+
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
@@ -2551,6 +2569,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachineProviderModelsDiscovered,
   SessionEvent,
   SessionInputAccepted,
+  SessionPeerResult,
   SessionContextResult,
   MachineProviderAccountsResult,
   SessionListResult,
