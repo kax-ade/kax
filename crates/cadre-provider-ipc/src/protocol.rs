@@ -70,6 +70,7 @@ pub mod method {
     pub const STOP_SUBAGENT: &str = "session/stopSubagent";
     pub const STOP_ALL_SUBAGENTS: &str = "session/stopAllSubagents";
     pub const BACKGROUND_SUBAGENT: &str = "session/backgroundSubagent";
+    pub const SEND_SUBAGENT_INPUT: &str = "session/sendSubagentInput";
     pub const STOP: &str = "session/stop";
     /// Out-of-session provider operations (callable after `initialize` without starting a session).
     pub const PROBE: &str = "provider/probe";
@@ -207,6 +208,8 @@ pub struct WorkerCapabilities {
     #[serde(default = "not_advertised")]
     pub background_subagent: Capability,
     #[serde(default = "not_advertised")]
+    pub send_subagent_input: Capability,
+    #[serde(default = "not_advertised")]
     pub wait_for_exit: Capability,
     /// Whether the adapter advertises interactive approvals at the adapter level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +241,7 @@ impl WorkerCapabilities {
             stop_subagent: Capability::unsupported(reason),
             stop_all_subagents: Capability::unsupported(reason),
             background_subagent: Capability::unsupported(reason),
+            send_subagent_input: Capability::unsupported(reason),
             wait_for_exit: Capability::unsupported(reason),
             interactive_approvals: None,
             session_mode: None,
@@ -246,7 +250,7 @@ impl WorkerCapabilities {
 
     /// `(wire name, capability)` for each optional operation.
     #[must_use]
-    pub fn entries(&self) -> [(&'static str, &Capability); 17] {
+    pub fn entries(&self) -> [(&'static str, &Capability); 18] {
         [
             ("interrupt", &self.interrupt),
             ("respondPermission", &self.respond_permission),
@@ -264,6 +268,7 @@ impl WorkerCapabilities {
             ("stopSubagent", &self.stop_subagent),
             ("stopAllSubagents", &self.stop_all_subagents),
             ("backgroundSubagent", &self.background_subagent),
+            ("sendSubagentInput", &self.send_subagent_input),
             ("waitForExit", &self.wait_for_exit),
         ]
     }
@@ -621,6 +626,14 @@ pub struct StopAllSubagentsResult {
 pub struct BackgroundSubagentParams {
     pub session_id: String,
     pub tool_call_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendSubagentInputParams {
+    pub session_id: String,
+    pub agent_id: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

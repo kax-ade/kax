@@ -698,6 +698,13 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Send a direct user message to one subagent by its id (e.g. a Codex child thread id).
+    async fn send_subagent_input(&self, _agent_id: &str, _text: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this session cannot send direct input to a subagent".into(),
+        ))
+    }
+
     /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims
     /// these for discovery dedup.
     fn vendor_session_id(&self) -> Option<String> {

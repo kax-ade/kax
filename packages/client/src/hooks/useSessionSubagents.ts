@@ -52,9 +52,10 @@ export interface SessionSubagent extends SubagentRun {
   reported?: boolean;
   /** The adapter's id for this agent (`subagent.subagentId`): what a Stop addresses. */
   subagentId?: string;
-  /** The live report says it can be stopped / sent to the background right now. */
+  /** The live report says it can be stopped, sent to the background, or messaged directly right now. */
   canStop?: boolean;
   canBackground?: boolean;
+  canInput?: boolean;
 }
 
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
@@ -131,6 +132,7 @@ function joinRuns(
       ...(reportedActivity === undefined ? {} : { reported: true }),
       ...(report?.canStop === undefined ? {} : { canStop: report.canStop }),
       ...(report?.canBackground === undefined ? {} : { canBackground: report.canBackground }),
+      ...(report?.canInput === undefined ? {} : { canInput: report.canInput }),
     };
   });
 }

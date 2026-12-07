@@ -129,6 +129,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::SessionInterrupt(_)
         | ClientCommand::SessionSubagentStop(_)
         | ClientCommand::SessionSubagentBackground(_)
+        | ClientCommand::SessionSubagentInput(_)
         | ClientCommand::SessionMcpRefresh(_)
         | ClientCommand::SessionQueueRemove(_)
         | ClientCommand::SessionQueueClear(_)
@@ -172,6 +173,7 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
         ClientCommand::SessionInterrupt(c) => &c.session_id,
         ClientCommand::SessionSubagentStop(c) => &c.session_id,
         ClientCommand::SessionSubagentBackground(c) => &c.session_id,
+        ClientCommand::SessionSubagentInput(c) => &c.session_id,
         ClientCommand::SessionContext(c) => &c.session_id,
         ClientCommand::SessionMcpRefresh(c) => &c.session_id,
         ClientCommand::SessionQueueRemove(c) => &c.session_id,
@@ -1195,6 +1197,7 @@ impl SessionManager {
             ClientCommand::SessionSubagentBackground(cmd) => {
                 self.subagent_background(cmd, ctx).await;
             }
+            ClientCommand::SessionSubagentInput(cmd) => self.subagent_input(cmd, ctx).await,
             ClientCommand::SessionContext(cmd) => self.context_control(cmd, ctx).await,
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,

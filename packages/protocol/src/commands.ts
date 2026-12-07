@@ -247,6 +247,24 @@ export const SessionSubagentBackground = z.object({
 export type SessionSubagentBackgroundMsg = z.infer<typeof SessionSubagentBackground>;
 
 /**
+ * Send a direct user message to one subagent, addressed through its parent session (#999).
+ *
+ * The same right as {@link SessionSubagentStop}: anyone who may write to the parent session may
+ * message one of its subagents, and an observer may do neither. `subagentId` is the `subagentId`
+ * of a `subagent` event. A refusal comes back to the sender only; a session that cannot accept
+ * direct input for a child (such as Claude, or Codex multi-agent v2) refuses, and its `subagent`
+ * events say so beforehand by leaving `canInput` false or absent.
+ */
+export const SessionSubagentInput = z.object({
+  type: z.literal("session.subagent.input"),
+  sessionId: SessionId,
+  userId: UserId,
+  subagentId: z.string().min(1),
+  text: z.string().min(1),
+});
+export type SessionSubagentInputMsg = z.infer<typeof SessionSubagentInput>;
+
+/**
  * Ask the vendor for this session's MCP roster again.
  *
  * A **re-query, not a reconnect**, and the distinction is the whole reason this message is small.
@@ -1351,6 +1369,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionInterrupt,
   SessionSubagentStop,
   SessionSubagentBackground,
+  SessionSubagentInput,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.
