@@ -210,19 +210,31 @@ pub async fn claude_title(path: &std::path::Path) -> Option<String> {
 /// the window would pay for that case on every candidate, which is the trade #435 spent a whole
 /// commit undoing. (Raised by an independent review.)
 async fn claude_vendor_title(path: &std::path::Path) -> Option<String> {
-    let mut latest: Option<String> = None;
+    let mut latest_custom: Option<String> = None;
+    let mut latest_ai: Option<String> = None;
     for line in crate::mirror::title::tail_lines(path, crate::mirror::title::TAIL_BUDGET).await {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        if record.get("type") != Some(&serde_json::json!("ai-title")) {
-            continue;
-        }
-        if let Some(title) = record.get("aiTitle").and_then(serde_json::Value::as_str) {
-            latest = Some(title.to_owned());
+        match record.get("type").and_then(serde_json::Value::as_str) {
+            Some("custom-title") => {
+                if let Some(title) = record
+                    .get("customTitle")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    latest_custom = Some(title.to_owned());
+                }
+            }
+            Some("ai-title") => {
+                if let Some(title) = record.get("aiTitle").and_then(serde_json::Value::as_str) {
+                    latest_ai = Some(title.to_owned());
+                }
+            }
+            _ => {}
         }
     }
-    crate::mirror::title::normalize_title(&latest?)
+    let chosen = latest_custom.or(latest_ai)?;
+    crate::mirror::title::normalize_title(&chosen)
 }
 
 /// The first human turn on the thread the conversation actually took.
@@ -1150,5 +1162,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(locate_claude(&path).await.unwrap().session_id, "abc-123");
+    }
+
+    #[tokio::test]
+    async fn custom_title_beats_ai_title_in_claude_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-123.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":\"/repo\",\"message\":{\"role\":\"user\",\"content\":\"first prompt\"}}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"Auto AI Title\"}\n",
+                "{\"type\":\"custom-title\",\"customTitle\":\"User Custom Title\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"Later AI Title\"}\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_title(&path).await.as_deref(),
+            Some("User Custom Title")
+        );
     }
 }

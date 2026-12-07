@@ -1397,10 +1397,68 @@ impl State {
             });
         }
         // No probe configured is no signal, so `dead` — see `LivenessProbe`.
-        self.deps
+        if let Some(occ) = self
+            .deps
             .liveness
             .as_ref()
             .and_then(|probe| probe.occupant_of(summary.vendor, &native_id))
+        {
+            return Some(occ);
+        }
+        // A mirrored subagent runs inside its parent's process, which registers only the parent's
+        // session id (#998 §4). Walk parent links (cycle-safe, bounded) so a quiet subagent stays
+        // `occupied` / `running` while its external parent process is live.
+        let mut cursor = summary.parent_session_id.clone();
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(session_id.to_string());
+        for _ in 0..16 {
+            let Some(parent_native) = cursor else {
+                break;
+            };
+            let resolved_parent = self.resolve_native_parent(summary.vendor, &parent_native);
+            if !seen.insert(resolved_parent.clone()) {
+                break;
+            }
+            if self.executes(&resolved_parent) {
+                break;
+            }
+            if let Some(foreign) = self.foreign_pty_running(&parent_native) {
+                return Some(SessionOccupant {
+                    kind: SessionOccupantKind::Process,
+                    pid: Some(foreign.pid),
+                    cwd: Some(foreign.cwd.clone()),
+                    detail: Some(
+                        "a terminal orphaned by an earlier cadred is still running it".to_string(),
+                    ),
+                    proc_start: None,
+                    process_name: None,
+                });
+            }
+            if let Some(occ) = self
+                .deps
+                .liveness
+                .as_ref()
+                .and_then(|probe| probe.occupant_of(summary.vendor, &parent_native))
+            {
+                return Some(occ);
+            }
+            let parent_resume = self.native_id_of(&resolved_parent);
+            if parent_resume != parent_native {
+                if let Some(occ) = self
+                    .deps
+                    .liveness
+                    .as_ref()
+                    .and_then(|probe| probe.occupant_of(summary.vendor, &parent_resume))
+                {
+                    return Some(occ);
+                }
+            }
+            cursor = self
+                .summaries
+                .get(&resolved_parent)
+                .and_then(|parent| parent.parent_session_id.clone());
+        }
+        None
     }
 
     /// A surviving foreign PTY for this native id, re-probed now.
@@ -4746,5 +4804,121 @@ mod identity_of_tests {
     #[test]
     fn a_local_caller_without_a_hello_is_still_named_by_its_command() {
         assert_eq!(identity_of(&ctx("c-1"), Some("u-owner")).user_id, "u-owner");
+    }
+}
+
+#[cfg(test)]
+mod subagent_liveness_tests {
+    use super::*;
+    use crate::liveness::LivenessProbe;
+
+    struct MapProbe(std::collections::HashMap<(Vendor, String), SessionOccupant>);
+
+    #[async_trait::async_trait]
+    impl LivenessProbe for MapProbe {
+        async fn refresh(&self) -> bool {
+            false
+        }
+        fn occupant_of(&self, vendor: Vendor, native_id: &str) -> Option<SessionOccupant> {
+            self.0.get(&(vendor, native_id.to_string())).cloned()
+        }
+        async fn stop(
+            &self,
+            _vendor: Vendor,
+            _native_id: &str,
+            _occupant: SessionOccupant,
+            _kill: bool,
+        ) -> Option<crate::liveness::StopRefusal> {
+            None
+        }
+    }
+
+    fn process_occupant(pid: u32) -> SessionOccupant {
+        SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(i64::from(pid)),
+            cwd: Some("/work".to_string()),
+            detail: None,
+            proc_start: None,
+            process_name: Some("claude".to_string()),
+        }
+    }
+
+    /// #998 §4: a mirrored subagent runs inside its parent's process (which registers only the
+    /// parent id), so it inherits its parent's occupant and reads `occupied` instead of `dead`.
+    #[test]
+    fn mirrored_subagent_inherits_live_parent_occupant() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            (Vendor::Claude, "parent-1".to_string()),
+            process_occupant(4242),
+        );
+        let mut deps = Deps::new(std::sync::Arc::new(crate::AdapterRegistry::new()));
+        deps.liveness = Some(std::sync::Arc::new(MapProbe(map)));
+        let mut state = State::new(std::sync::Arc::new(deps), std::sync::Weak::new());
+
+        let parent = discovered_summary(
+            "parent-1",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Running,
+        );
+        let mut child = discovered_summary(
+            "agent-child-1",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Running,
+        );
+        child.parent_session_id = Some("parent-1".to_string());
+        state.summaries.insert(parent.session_id.clone(), parent);
+        state.summaries.insert(child.session_id.clone(), child);
+
+        assert_eq!(state.state_of("agent-child-1"), SessionState::Occupied);
+        assert_eq!(
+            state.occupant_of("agent-child-1").and_then(|o| o.pid),
+            Some(4242)
+        );
+    }
+
+    #[test]
+    fn mirrored_subagent_with_dead_parent_or_cycle_reads_dead() {
+        let deps = Deps::new(std::sync::Arc::new(crate::AdapterRegistry::new()));
+        let mut state = State::new(std::sync::Arc::new(deps), std::sync::Weak::new());
+
+        let mut a = discovered_summary(
+            "agent-a",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        a.parent_session_id = Some("agent-b".to_string());
+        let mut b = discovered_summary(
+            "agent-b",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        b.parent_session_id = Some("agent-a".to_string());
+        state.summaries.insert(a.session_id.clone(), a);
+        state.summaries.insert(b.session_id.clone(), b);
+
+        assert_eq!(state.state_of("agent-a"), SessionState::Dead);
+        assert!(state.occupant_of("agent-a").is_none());
     }
 }

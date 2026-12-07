@@ -207,7 +207,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cadre_protocol::generated::Vendor;
 
-use watch::{RootWatcher, Wakeup};
+use watch::{IndexWatcher, RootWatcher, Wakeup};
 
 /// Flip a mirror to `ended` after this much idle time.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(60 * 5);
@@ -330,6 +330,24 @@ pub trait MirrorLocator: Send + Sync {
     async fn indexed_titles(&self) -> Option<Arc<HashMap<String, String>>> {
         None
     }
+
+    /// Native session IDs that the vendor's app index marks as deleted / unavailable
+    /// (e.g. Claude Desktop `transcriptUnavailable: true`), so discovery does not surface them as
+    /// live (#998 §4).
+    async fn unavailable_sessions(&self) -> Option<Arc<HashSet<String>>> {
+        None
+    }
+
+    /// Hint from an [`IndexWatcher`] that an external index changed, so stamp-based caches re-read
+    /// even if a rewrite kept the same `(mtime, len)` within one filesystem timestamp tick.
+    async fn invalidate_index_cache(&self) {}
+}
+
+/// One filesystem watch target for an external app-title index (#998 §4).
+pub struct IndexWatch {
+    pub root: PathBuf,
+    pub recursive: bool,
+    pub matches: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
 }
 
 /// Builds the tailer for one transcript. **Never called by discovery** — it is handed to the
@@ -355,6 +373,7 @@ pub trait MirrorAdapter<Tail>: Send + Sync {
 pub struct MirrorSource<Tail> {
     pub vendor: Vendor,
     pub roots: Vec<PathBuf>,
+    pub index_watches: Vec<IndexWatch>,
     pub locate: Arc<dyn MirrorLocator>,
     pub adapter: Arc<dyn MirrorAdapter<Tail>>,
 }
@@ -795,6 +814,8 @@ struct State {
     /// same millisecond the mtime does not move. Before the memo the next sweep retried and
     /// adopted it; keyed on mtime alone it would stay invisible while the file sat still.
     rejected: HashMap<PathBuf, (i64, u64)>,
+    /// Native session ids currently flagged `transcriptUnavailable: true` by an app index (#998 §4).
+    unavailable: HashSet<String>,
 }
 
 /// Discovers transcripts under each vendor source's roots and registers each into the manager.
@@ -814,6 +835,7 @@ pub struct MirrorDiscovery<Tail> {
     /// could not name (which needs a full sweep instead).
     pending: Mutex<HashSet<PathBuf>>,
     pending_sweep: AtomicBool,
+    pending_titles: AtomicBool,
     /// Signalled by the watcher callback; awaited by the flush task. `Notify` stores one permit,
     /// so an event that arrives while the task is mid-flush is not lost.
     wakeup: tokio::sync::Notify,
@@ -823,6 +845,7 @@ pub struct MirrorDiscovery<Tail> {
 
 struct Running {
     _watchers: Vec<RootWatcher>,
+    _index_watchers: Vec<IndexWatcher>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -837,6 +860,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             scanning: AtomicBool::new(false),
             pending: Mutex::new(HashSet::new()),
             pending_sweep: AtomicBool::new(false),
+            pending_titles: AtomicBool::new(false),
             wakeup: tokio::sync::Notify::new(),
             running: Mutex::new(None),
         }
@@ -904,27 +928,52 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             return;
         };
         let mut indexes = Vec::new();
+        let mut unavailable_all = HashSet::new();
         for source in &self.opts.sources {
             if self.opts.manager.vendor_enabled(source.vendor) {
                 if let Some(index) = source.locate.indexed_titles().await {
                     indexes.push((source.vendor, index));
                 }
+                if let Some(unavailable) = source.locate.unavailable_sessions().await {
+                    unavailable_all.extend(unavailable.iter().cloned());
+                }
             }
         }
+        // Any session the desktop app marked `transcriptUnavailable: true` must not stay surfaced
+        // as live unless a live process actually holds it (#998 §4).
+        let occupied_unavailable: HashSet<String> = unavailable_all
+            .iter()
+            .filter(|id| self.opts.manager.is_occupied(id))
+            .cloned()
+            .collect();
+        let mut end_unavailable = Vec::new();
         let mut want: Vec<_> = {
             let mut state = self.state.lock().expect("mirror state");
+            state.unavailable = unavailable_all;
+            let State {
+                tracked,
+                unavailable,
+                ..
+            } = &mut *state;
             // **Inherit the memo before consulting it.** `titled_size` is in-memory and a restart
             // rebuilds `tracked` from a filesystem walk, so without this every boot re-derives every
             // transcript — the exact work `crate::mirror_title` was added to stop paying twice.
             // Backfilled here rather than where the entry is created because this is the only reader
             // of the field, so one lookup per entry per boot covers it and nothing else has to know.
-            for entry in state.tracked.values_mut() {
+            for entry in tracked.values_mut() {
                 if entry.titled_size.is_none() {
                     entry.titled_size = self.opts.manager.derived_size(&entry.session_id);
                 }
+                if entry.listed
+                    && entry.status == MirrorStatus::Running
+                    && unavailable.contains(&entry.session_id)
+                    && !occupied_unavailable.contains(&entry.session_id)
+                {
+                    entry.status = MirrorStatus::Ended;
+                    end_unavailable.push((entry.seq, entry.session_id.clone()));
+                }
             }
-            state
-                .tracked
+            tracked
                 .iter_mut()
                 .filter_map(|(path, entry)| {
                     if !entry.listed {
@@ -955,6 +1004,12 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 })
                 .collect()
         };
+        end_unavailable.sort_unstable_by_key(|(seq, _)| *seq);
+        for (_, session_id) in end_unavailable {
+            self.opts
+                .manager
+                .mark_status(&session_id, MirrorStatus::Ended);
+        }
         // Path as the tiebreak, as in `sweep`: two transcripts written in the same millisecond must
         // not reorder between passes.
         want.sort_by(|left, right| right.3.cmp(&left.3).then_with(|| left.0.cmp(&right.0)));
@@ -1347,7 +1402,12 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let mut flips = Vec::new();
         {
             let mut state = self.state.lock().expect("mirror state");
-            for (path, entry) in &mut state.tracked {
+            let State {
+                tracked,
+                unavailable,
+                ..
+            } = &mut *state;
+            for (path, entry) in tracked.iter_mut() {
                 if disabled_roots.iter().any(|root| path.starts_with(root)) {
                     continue;
                 }
@@ -1359,6 +1419,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     continue;
                 }
                 if entry.status != MirrorStatus::Running {
+                    continue;
+                }
+                if unavailable.contains(&entry.session_id) {
+                    entry.status = MirrorStatus::Ended;
+                    flips.push((entry.seq, entry.session_id.clone(), MirrorStatus::Ended));
                     continue;
                 }
                 // Two ways to be idle, and the second is the one a restart needs.
@@ -1704,6 +1769,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             }
             let seq = state.next_seq;
             state.next_seq += 1;
+            let initial_status = if state.unavailable.contains(&loc.session_id) {
+                MirrorStatus::Ended
+            } else {
+                self.initial_status(now, modified_ms)
+            };
             state.tracked.insert(
                 path.to_path_buf(),
                 Tracked {
@@ -1728,7 +1798,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     // moment there is no previous answer to keep. `seen_growth` is false by
                     // construction here (nothing has been observed yet), so this is that arm with
                     // its first conjunct already discharged.
-                    status: self.initial_status(now, modified_ms),
+                    status: initial_status,
                     listed: false,
                     titled_size: None,
                     indexed_title: None,
@@ -1934,6 +2004,26 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             }
         }
 
+        let mut index_watchers = Vec::new();
+        for source in &self.opts.sources {
+            for watch in &source.index_watches {
+                let discovery = Arc::clone(self);
+                let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    discovery.pending_titles.store(true, Ordering::SeqCst);
+                    discovery.wakeup.notify_one();
+                });
+                // Absence of a desktop app's index directory must be silent (#998 §4).
+                if let Ok(watcher) = IndexWatcher::start(
+                    watch.root.clone(),
+                    watch.recursive,
+                    Arc::clone(&watch.matches),
+                    on_change,
+                ) {
+                    index_watchers.push(watcher);
+                }
+            }
+        }
+
         let interval = {
             let discovery = Arc::clone(self);
             tokio::spawn(async move {
@@ -1970,6 +2060,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
 
         *self.running.lock().expect("mirror running") = Some(Running {
             _watchers: watchers,
+            _index_watchers: index_watchers,
             tasks: vec![interval, flusher],
         });
 
@@ -2024,6 +2115,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
         if self.pending_sweep.swap(false, Ordering::SeqCst) {
             self.pending.lock().expect("mirror pending").clear();
+            self.pending_titles.store(false, Ordering::SeqCst);
             self.scan_once().await;
             return true;
         }
@@ -2033,7 +2125,18 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             .expect("mirror pending")
             .drain()
             .collect();
-        self.scan_paths(paths).await;
+        let refresh_titles = self.pending_titles.swap(false, Ordering::SeqCst);
+        if !paths.is_empty() {
+            self.scan_paths(paths).await;
+        }
+        if refresh_titles {
+            for source in &self.opts.sources {
+                if self.opts.manager.vendor_enabled(source.vendor) {
+                    source.locate.invalidate_index_cache().await;
+                }
+            }
+            self.derive_titles().await;
+        }
         true
     }
 

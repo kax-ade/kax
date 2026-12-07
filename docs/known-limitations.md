@@ -718,14 +718,16 @@ CADRE picks up conversations you start elsewhere and shows them in the list:
 One of these shows as **running** (green dot) for as long as a live Claude or Codex process holds
 it, however long it has been quiet. It shows as **ended** only when nothing holds it and it has not
 been written for **five minutes**. If a process picks up an ended conversation again, the dot turns
-green again within a few seconds, before anything is written.
+green again within a few seconds, before anything is written. Mirrored subagent conversations
+inherit their parent process's liveness so quiet subagents stay **running** while their parent is
+live.
 
-Two cases still fall back to the five-minute rule, because CADRE cannot see a process holding them:
+One case still falls back to the five-minute rule when CADRE cannot see a process holding it:
 
-- **Subagent conversations.** A subagent runs inside its parent's process, and only the parent
-  registers, so a quiet subagent conversation reads as ended after five minutes.
 - **Claude Desktop, if its conversations do not register.** The CLI mode the app uses does register
-  as running, but the app itself has not been measured yet. Tracked in
+  as running, and CADRE reads Claude Desktop's session title index (`claude-code-sessions`) as well
+  as Codex Desktop's `session_index.jsonl` and `state_5.sqlite` `threads.name` (filtering deleted
+  `transcriptUnavailable: true` entries from surfacing as live). Tracked in
   [#571](https://github.com/DASHUIBOJI/gear-cadre/issues/571).
 
 Before this rule, a conversation left open and quiet read as ended for about a fifth of the time it
