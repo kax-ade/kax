@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
@@ -248,6 +249,7 @@ func registerOrgWrites(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("PATCH /workspaces/{id}/join-requests/{userId}", handlers.decideJoinRequest)
 	guarded("POST /workspaces/{id}/auth-keys", handlers.createAuthKey)
 	guarded("DELETE /workspaces/{id}/auth-keys/{keyId}", handlers.revokeAuthKey)
+	guarded("PUT /users/me/selection-memory", handlers.putSelectionMemory)
 	mux.HandleFunc("POST /enroll/machine", handlers.enrollMachine)
 }
 
@@ -281,6 +283,7 @@ var orgWritePatterns = []string{
 	"PATCH /workspaces/{id}/join-requests/{userId}",
 	"POST /workspaces/{id}/auth-keys",
 	"DELETE /workspaces/{id}/auth-keys/{keyId}",
+	"PUT /users/me/selection-memory",
 }
 
 // write runs one gated write transaction and maps its outcome onto a response.
@@ -333,6 +336,27 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		var quota *machineQuotaError
 		_ = errors.As(err, &quota)
 		writeMachineQuotaExceeded(w, quota.limit)
+	case errors.Is(err, errSelectionMemoryTooLarge):
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
+	case errors.Is(err, org.ErrSelectionMemoryConflict):
+		var conflict *org.SelectionMemoryConflictError
+		_ = errors.As(err, &conflict)
+		if conflict != nil && conflict.Current != nil {
+			ts := formatSelectionMemoryTimestamp(conflict.Current.UpdatedAt)
+			writeJSON(w, http.StatusConflict, selectionMemoryConflictResponse{
+				Error:     org.ErrSelectionMemoryConflict.Error(),
+				Version:   conflict.Current.Version,
+				State:     conflict.Current.State,
+				UpdatedAt: &ts,
+			})
+		} else {
+			writeJSON(w, http.StatusConflict, selectionMemoryConflictResponse{
+				Error:     org.ErrSelectionMemoryConflict.Error(),
+				Version:   selectionMemorySchemaVersion,
+				State:     json.RawMessage(`{"projects":{},"machines":{},"sessions":{}}`),
+				UpdatedAt: nil,
+			})
+		}
 	case errors.Is(err, org.ErrCheckoutFolderHeld):
 		// The one outcome that travels as a store error rather than as a route sentinel, because
 		// the body carries fields only the store can fill. `errors.As` may leave `held` nil -- the

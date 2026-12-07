@@ -2232,6 +2232,15 @@
         "protocolVersion": {
           "type": "string",
           "minLength": 1
+        },
+        "supportedContributionKinds": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         }
       },
       "required": [
@@ -13021,6 +13030,137 @@
       "required": [
         "start",
         "len"
+      ],
+      "additionalProperties": true
+    },
+    "SelectionMemoryConflictResponse": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "$ref": "#/$defs/SelectionMemoryState"
+        },
+        "updatedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "error",
+        "version",
+        "state",
+        "updatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "SelectionMemoryGetResponse": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "$ref": "#/$defs/SelectionMemoryState"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "version",
+        "state",
+        "updatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "SelectionMemoryPutRequest": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "$ref": "#/$defs/SelectionMemoryState"
+        },
+        "baseUpdatedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "state",
+        "baseUpdatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "SelectionMemoryPutResponse": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "version",
+        "updatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "SelectionMemoryState": {
+      "type": "object",
+      "properties": {
+        "projects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "machines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "sessions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "projects",
+        "machines",
+        "sessions"
       ],
       "additionalProperties": true
     },

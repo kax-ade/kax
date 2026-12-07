@@ -66,6 +66,7 @@ import {
   emptySelectionMemory,
   forgetContext,
   loadSelectionMemory,
+  mergeRelaySelectionMemory,
   recallMachine,
   recallProject,
   recallSession,
@@ -76,6 +77,7 @@ import {
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
+import type { SelectionMemoryState } from "@cadre/protocol";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
 import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
@@ -1154,6 +1156,18 @@ export interface SessionState {
    * behaviour the chosen key used to provide.
    */
   setDerivedProjectKey(key: string | undefined): void;
+  /**
+   * Apply an authoritative roamed selection memory snapshot for one relay server (#2064).
+   *
+   * Replaces only `serverId`'s entries while leaving `"local"` and other servers untouched.
+   * When this server is currently active, fills unset project/machine selections (or replaces them
+   * on a 409 lineage conflict when `forceActive` is true).
+   */
+  hydrateRelaySelectionMemory(
+    serverId: ContextId,
+    remote: SelectionMemoryState,
+    options?: { forceActive?: boolean },
+  ): void;
   /** Record (or, with no `failure`, clear) this session's undelivered command. */
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
@@ -3642,6 +3656,35 @@ export function createSessionStore(options: {
         return;
       }
       set({ activeProjectKey: key, selectionMemory: rememberProject(s.selectionMemory, s.active, key) });
+      saveSettings(currentSettings(get));
+    },
+    hydrateRelaySelectionMemory: (serverId, remote, options) => {
+      const s = get();
+      const nextMemory = mergeRelaySelectionMemory(s.selectionMemory, serverId, remote);
+      const onThisServer = s.active.contextId === serverId && s.active.workspaceId !== undefined;
+      const recalledProject = onThisServer ? recallProject(nextMemory, s.active) : undefined;
+      const recalledMachine = onThisServer ? recallMachine(nextMemory, s.active) : undefined;
+      const force = options?.forceActive === true;
+      const nextProject =
+        onThisServer && (force || s.activeProjectKey === undefined)
+          ? recalledProject
+          : s.activeProjectKey;
+      const nextMachine =
+        onThisServer && (force || s.activeMachineId === undefined)
+          ? recalledMachine
+          : s.activeMachineId;
+      if (
+        nextMemory === s.selectionMemory
+        && nextProject === s.activeProjectKey
+        && nextMachine === s.activeMachineId
+      ) {
+        return;
+      }
+      set({
+        selectionMemory: nextMemory,
+        activeProjectKey: nextProject,
+        activeMachineId: nextMachine,
+      });
       saveSettings(currentSettings(get));
     },
     setActiveSession: (sessionId) => {

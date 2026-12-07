@@ -1,3 +1,4 @@
+import type { SelectionMemoryState } from "@cadre/protocol";
 import type { ActiveScope, ContextId } from "./context.js";
 
 /**
@@ -228,4 +229,144 @@ function stringRecord(value: unknown, cap: number): Record<string, string> {
     if (typeof entry === "string") entries[key] = entry;
   }
   return trim(entries, cap);
+}
+
+/**
+ * Extract the relay-relative slice of {@link SelectionMemory} for one relay `serverId` (#2064).
+ *
+ * Strips `${serverId}\n` from every matching key so roaming works across devices even if a relay
+ * URL alias differs. Local scopes (`contextId === "local"`), other servers, and the pre-org-tree
+ * empty workspace slot (`"${serverId}\n"`) are never included.
+ */
+export function extractRelaySelectionMemory(
+  memory: SelectionMemory,
+  serverId: ContextId,
+): SelectionMemoryState {
+  if (serverId === "local" || serverId === "") {
+    return { projects: {}, machines: {}, sessions: {} };
+  }
+  const prefix = `${serverId}${SEPARATOR}`;
+  const projects: Record<string, string> = {};
+  for (const [key, value] of Object.entries(memory.projects)) {
+    if (!key.startsWith(prefix)) continue;
+    const workspaceId = key.slice(prefix.length);
+    if (workspaceId === "" || workspaceId === "local" || workspaceId.includes(SEPARATOR)) continue;
+    projects[workspaceId] = value;
+  }
+  const machines: Record<string, string> = {};
+  for (const [key, value] of Object.entries(memory.machines)) {
+    if (!key.startsWith(prefix)) continue;
+    const workspaceId = key.slice(prefix.length);
+    if (workspaceId === "" || workspaceId === "local" || workspaceId.includes(SEPARATOR)) continue;
+    machines[workspaceId] = value;
+  }
+  const sessions: Record<string, string> = {};
+  for (const [key, value] of Object.entries(memory.sessions)) {
+    if (!key.startsWith(prefix)) continue;
+    const rest = key.slice(prefix.length);
+    const sep = rest.indexOf(SEPARATOR);
+    if (sep <= 0) continue; // skip empty workspaceId or malformed slot
+    const workspaceId = rest.slice(0, sep);
+    if (workspaceId === "local" || rest.indexOf(SEPARATOR, sep + 1) !== -1) continue;
+    sessions[rest] = value;
+  }
+  return {
+    projects: trim(projects, MAX_REMEMBERED_PROJECTS),
+    machines: trim(machines, MAX_REMEMBERED_MACHINES),
+    sessions: trim(sessions, MAX_REMEMBERED_SESSIONS),
+  };
+}
+
+/**
+ * Replace one relay server's non-empty-workspace entries with an authoritative roamed snapshot,
+ * leaving `"local\n"` and every other server untouched (#2064).
+ *
+ * Returns `local` by identity when nothing changed, avoiding unnecessary store notifications.
+ */
+export function mergeRelaySelectionMemory(
+  local: SelectionMemory,
+  serverId: ContextId,
+  remote: SelectionMemoryState,
+): SelectionMemory {
+  if (serverId === "local" || serverId === "") return local;
+  const prefix = `${serverId}${SEPARATOR}`;
+  const keepNonRoamed = (entries: Record<string, string>, isSession: boolean): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(entries)) {
+      if (!key.startsWith(prefix)) {
+        out[key] = value;
+        continue;
+      }
+      const rest = key.slice(prefix.length);
+      // Preserve the pre-org-tree placeholder slot (`${serverId}\n` or `${serverId}\n\n...`),
+      // which never roams.
+      const workspaceId = isSession ? rest.slice(0, Math.max(0, rest.indexOf(SEPARATOR))) : rest;
+      if (workspaceId === "") out[key] = value;
+    }
+    return out;
+  };
+
+  const projects = keepNonRoamed(local.projects, false);
+  for (const [workspaceId, value] of Object.entries(remote.projects)) {
+    if (workspaceId === "" || workspaceId === "local" || workspaceId.includes(SEPARATOR) || value === "") continue;
+    projects[`${prefix}${workspaceId}`] = value;
+  }
+  const machines = keepNonRoamed(local.machines, false);
+  for (const [workspaceId, value] of Object.entries(remote.machines)) {
+    if (workspaceId === "" || workspaceId === "local" || workspaceId.includes(SEPARATOR) || value === "") continue;
+    machines[`${prefix}${workspaceId}`] = value;
+  }
+  const sessions = keepNonRoamed(local.sessions, true);
+  for (const [slot, value] of Object.entries(remote.sessions)) {
+    const sep = slot.indexOf(SEPARATOR);
+    if (sep <= 0 || slot.slice(0, sep) === "local" || slot.indexOf(SEPARATOR, sep + 1) !== -1 || value === "") continue;
+    sessions[`${prefix}${slot}`] = value;
+  }
+
+  const next: SelectionMemory = {
+    projects: trim(projects, MAX_REMEMBERED_PROJECTS),
+    machines: trim(machines, MAX_REMEMBERED_MACHINES),
+    sessions: trim(sessions, MAX_REMEMBERED_SESSIONS),
+  };
+  if (
+    recordsEqual(local.projects, next.projects)
+    && recordsEqual(local.machines, next.machines)
+    && recordsEqual(local.sessions, next.sessions)
+  ) {
+    return local;
+  }
+  return next;
+}
+
+function recordsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+/** Deterministic JSON string for comparing two roamed snapshots regardless of key order. */
+export function canonicalSelectionMemoryState(state: SelectionMemoryState): string {
+  const sort = (record: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const key of Object.keys(record).sort()) out[key] = record[key]!;
+    return out;
+  };
+  return JSON.stringify({
+    projects: sort(state.projects),
+    machines: sort(state.machines),
+    sessions: sort(state.sessions),
+  });
+}
+
+/** Whether a relay-relative snapshot carries at least one remembered entry. */
+export function hasRoamedSelectionEntries(state: SelectionMemoryState): boolean {
+  return (
+    Object.keys(state.projects).length > 0
+    || Object.keys(state.machines).length > 0
+    || Object.keys(state.sessions).length > 0
+  );
 }
