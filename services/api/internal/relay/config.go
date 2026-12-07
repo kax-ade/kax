@@ -142,13 +142,21 @@ const (
 	// of them is refused rather than ignored -- see LoadConfig -- because the previous behaviour of
 	// the TypeScript relay was to skip archive storage silently, and a one-line typo then turned
 	// transcript archival off with no message anywhere.
-	EnvS3Endpoint  = "S3_ENDPOINT"
-	EnvS3Region    = "S3_REGION"
-	EnvS3AccessKey = "S3_ACCESS_KEY_ID"
-	EnvS3Secret    = "S3_SECRET_ACCESS_KEY"
-	EnvS3Bucket    = "S3_BUCKET"
+	EnvS3Endpoint       = "S3_ENDPOINT"
+	EnvS3PublicEndpoint = "S3_PUBLIC_ENDPOINT"
+	EnvS3Region         = "S3_REGION"
+	EnvS3AccessKey      = "S3_ACCESS_KEY_ID"
+	EnvS3Secret         = "S3_SECRET_ACCESS_KEY"
+	EnvS3Bucket         = "S3_BUCKET"
+	// EnvS3SSE enables server-side encryption headers on presigned PUTs (`AES256` or `aws:kms`,
+	// #169 §D Q2). Empty leaves SSE headers off (suitable for local Garage compose stacks).
+	EnvS3SSE         = "S3_SSE"
+	EnvS3SSEKMSKeyID = "S3_SSE_KMS_KEY_ID"
 	// EnvArchiveURLTTL is how many seconds a presigned URL lives.
 	EnvArchiveURLTTL = "ARCHIVE_URL_TTL"
+	// EnvArchiveRawURLTTL is the presigned GET TTL for `raw` (plaintext) archive chunks (#169
+	// decision 2), capped at 300s.
+	EnvArchiveRawURLTTL = "CADRE_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS"
 
 	// EnvArchiveGC turns on §6's garbage collector: the unconfirmed-chunk sweep and the
 	// `archiveRetentionDays` sweep. **Defaults to off, and the default is the feature.**
@@ -661,9 +669,12 @@ func parseBool(raw string) (bool, error) {
 // and bucket are set, or none of them are.
 func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *ArchiveS3Config {
 	endpoint := read(EnvS3Endpoint)
+	publicEndpoint := read(EnvS3PublicEndpoint)
 	accessKey := read(EnvS3AccessKey)
 	secret := read(EnvS3Secret)
 	bucket := read(EnvS3Bucket)
+	sse := read(EnvS3SSE)
+	sseKMSKeyID := read(EnvS3SSEKMSKeyID)
 
 	present := 0
 	missing := []string{}
@@ -697,6 +708,20 @@ func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *Arc
 			return nil
 		}
 	}
+	if publicEndpoint != "" {
+		if _, err := publicOrigin(publicEndpoint); err != nil {
+			fail("%s: %v", EnvS3PublicEndpoint, err)
+			return nil
+		}
+	}
+	if sse != "" && sse != "AES256" && sse != "aws:kms" {
+		fail("%s=%q must be AES256 or aws:kms", EnvS3SSE, sse)
+		return nil
+	}
+	if sseKMSKeyID != "" && sse != "aws:kms" {
+		fail("%s requires %s=aws:kms", EnvS3SSEKMSKeyID, EnvS3SSE)
+		return nil
+	}
 
 	region := read(EnvS3Region)
 	if region == "" {
@@ -718,9 +743,27 @@ func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *Arc
 			ttl = parsed
 		}
 	}
+	rawTTL := DefaultArchiveRawURLTTL
+	if ttl < rawTTL {
+		rawTTL = ttl
+	}
+	if raw := read(EnvArchiveRawURLTTL); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		switch {
+		case err != nil:
+			fail("%s=%q is not a number of seconds", EnvArchiveRawURLTTL, raw)
+			return nil
+		case parsed <= 0 || parsed > maxRawPresignTTLSeconds:
+			fail("%s=%d must be between 1 and %d seconds", EnvArchiveRawURLTTL, parsed, maxRawPresignTTLSeconds)
+			return nil
+		default:
+			rawTTL = parsed
+		}
+	}
 	return &ArchiveS3Config{
-		Endpoint: endpoint, Region: region, AccessKeyID: accessKey,
-		SecretAccessKey: secret, Bucket: bucket, URLTTLSeconds: ttl,
+		Endpoint: endpoint, PublicEndpoint: publicEndpoint, Region: region, AccessKeyID: accessKey,
+		SecretAccessKey: secret, Bucket: bucket, URLTTLSeconds: ttl, RawURLTTLSeconds: rawTTL,
+		SSEAlgorithm: sse, SSEKMSKeyID: sseKMSKeyID,
 	}
 }
 

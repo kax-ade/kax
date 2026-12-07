@@ -186,6 +186,13 @@
       ],
       "additionalProperties": true
     },
+    "ArchiveChunkEncodingSchema": {
+      "type": "string",
+      "enum": [
+        "raw",
+        "sealed"
+      ]
+    },
     "ArchiveChunkEntry": {
       "type": "object",
       "properties": {
@@ -200,6 +207,12 @@
         },
         "size": {
           "type": "number"
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
+        "sha256": {
+          "type": "string"
         },
         "getUrl": {
           "type": "string",
@@ -281,6 +294,28 @@
       ],
       "additionalProperties": true
     },
+    "ArchiveDeleteResponse": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "deletedObjects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "deleted",
+        "sessionId",
+        "deletedObjects"
+      ],
+      "additionalProperties": true
+    },
     "ArchiveForkRequest": {
       "type": "object",
       "properties": {
@@ -342,6 +377,9 @@
         },
         "status": {
           "$ref": "#/$defs/ArchiveStatusSchema"
+        },
+        "archiveMode": {
+          "$ref": "#/$defs/ArchiveModeSchema"
         },
         "currentKeyId": {
           "default": 0,
@@ -447,6 +485,13 @@
         "relay"
       ]
     },
+    "ArchiveModeSchema": {
+      "type": "string",
+      "enum": [
+        "raw",
+        "encrypted"
+      ]
+    },
     "ArchiveProjectionEntry": {
       "type": "object",
       "properties": {
@@ -463,6 +508,12 @@
         },
         "size": {
           "type": "number"
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
+        "sha256": {
+          "type": "string"
         },
         "coversBytes": {
           "type": "integer",
@@ -482,6 +533,14 @@
         "getUrl"
       ],
       "additionalProperties": true
+    },
+    "ArchiveRecoveryModeSchema": {
+      "type": "string",
+      "enum": [
+        "none",
+        "guardians",
+        "org-key"
+      ]
     },
     "ArchiveRotateKeyRequest": {
       "type": "object",
@@ -546,6 +605,7 @@
       "enum": [
         "active",
         "complete",
+        "partial",
         "failed"
       ]
     },
@@ -1699,8 +1759,7 @@
       "type": "object",
       "properties": {
         "nonce": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "size": {
           "type": "integer",
@@ -1711,6 +1770,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "fenceEpoch": {
           "type": "integer",
@@ -1746,6 +1812,12 @@
         },
         "confirmed": {
           "type": "boolean"
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
+        "sha256": {
+          "type": "string"
         }
       },
       "required": [
@@ -1798,9 +1870,18 @@
         "keyId": {
           "type": "number"
         },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
         "putUrl": {
           "type": "string",
           "format": "uri"
+        },
+        "putHeaders": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "ttlSeconds": {
           "type": "number"
@@ -5070,6 +5151,30 @@
         "type",
         "machineId",
         "enabled"
+      ],
+      "additionalProperties": true
+    },
+    "MachineDecommissionResponse": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        },
+        "sealedArchives": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "fenceEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "machineId",
+        "sealedArchives",
+        "fenceEpoch"
       ],
       "additionalProperties": true
     },
@@ -10526,8 +10631,7 @@
       "type": "object",
       "properties": {
         "nonce": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "size": {
           "type": "integer",
@@ -10538,6 +10642,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "fenceEpoch": {
           "type": "integer",
@@ -10602,9 +10713,18 @@
         "keyId": {
           "type": "number"
         },
+        "encoding": {
+          "$ref": "#/$defs/ArchiveChunkEncodingSchema"
+        },
         "putUrl": {
           "type": "string",
           "format": "uri"
+        },
+        "putHeaders": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "ttlSeconds": {
           "type": "number"
@@ -17482,18 +17602,21 @@
         "archiveEnabled": {
           "type": "boolean"
         },
+        "archiveMode": {
+          "$ref": "#/$defs/ArchiveModeSchema"
+        },
         "archiveRetentionDays": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "archiveQuotaBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "recoveryMode": {
-          "type": "string",
-          "enum": [
-            "none",
-            "guardians",
-            "org-key"
-          ]
+          "$ref": "#/$defs/ArchiveRecoveryModeSchema"
         },
         "orgRecoveryPublicKey": {
           "anyOf": [
@@ -17530,6 +17653,149 @@
           }
         }
       }
+    },
+    "WorkspaceArchiveSettingsResponse": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "archiveEnabled": {
+          "type": "boolean"
+        },
+        "archiveMode": {
+          "$ref": "#/$defs/ArchiveModeSchema"
+        },
+        "archiveRetentionDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "archiveQuotaBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "recoveryMode": {
+          "$ref": "#/$defs/ArchiveRecoveryModeSchema"
+        },
+        "orgRecoveryPublicKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "storageConfigured": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "archiveEnabled",
+        "archiveMode",
+        "archiveRetentionDays",
+        "archiveQuotaBytes",
+        "recoveryMode",
+        "orgRecoveryPublicKey"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceArchiveSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "ownerUserId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "vendor": {
+          "$ref": "#/$defs/ArchiveVendorSchema"
+        },
+        "status": {
+          "$ref": "#/$defs/ArchiveStatusSchema"
+        },
+        "chunkCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hasRawChunks": {
+          "type": "boolean"
+        },
+        "hasSealedChunks": {
+          "type": "boolean"
+        },
+        "parentSessionId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "workspaceId",
+        "ownerUserId",
+        "vendor",
+        "status",
+        "chunkCount",
+        "totalBytes",
+        "hasRawChunks",
+        "hasSealedChunks",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": true
+    },
+    "WorkspaceArchivesResponse": {
+      "type": "object",
+      "properties": {
+        "archives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceArchiveSummary"
+          }
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "quotaBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "archives",
+        "totalBytes",
+        "quotaBytes"
+      ],
+      "additionalProperties": true
     },
     "WorkspaceCreateRequest": {
       "type": "object",

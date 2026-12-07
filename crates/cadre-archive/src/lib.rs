@@ -92,7 +92,7 @@ pub mod paths;
 
 pub use archiver::{
     ArchiveClientLike, ArchiverDeps, ArchiverInit, ArchiverState, ArchiverStatus, BuiltProjection,
-    ContentsQuery, FsTranscriptSource, KeyRotationSink, NowFn, ProjectionSource,
+    ContentsQuery, FsTranscriptSource, KeyRotationSink, NowFn, OrgKeyTofuFn, ProjectionSource,
     RelayArchiveGrantee, RelayGranteeSource, SessionArchiver, TranscriptSource,
     TrustedRecoveryKeys, FLUSH_PERIOD_MS, FLUSH_SIZE_THRESHOLD, MAX_CONSECUTIVE_FAILURES,
 };

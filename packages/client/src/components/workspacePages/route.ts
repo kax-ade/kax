@@ -59,7 +59,7 @@ export type WorkspaceDialogId = "settings" | "search" | "plugins";
  * this workspace" are one place with two rows rather than two places. The machine switcher's
  * **Workspace settings…** opens the page, and the roster is a rail click from there.
  */
-export type WorkspaceSettingsSection = "view" | "general" | "invite" | "connection" | "machines" | "members";
+export type WorkspaceSettingsSection = "view" | "general" | "invite" | "connection" | "machines" | "archives" | "members";
 
 /**
  * Which page of machine settings is open. Defined beside the section list it indexes, and

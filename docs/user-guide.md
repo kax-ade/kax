@@ -2753,8 +2753,35 @@ even though it cannot tell what was said. **Any promise that "nothing leaves you
 false once you enrol a machine on a relay.** The only setup that keeps everything local is a
 machine that has never been enrolled.
 
-What the relay does *not* keep: the plaintext of any conversation, and any key that can decrypt
-one. The architecture behind this is DESIGN.md §10.
+What the relay does *not* keep in distributed mode — or in encrypted archive mode without a
+relay grant key — is the plaintext of any conversation or a key that can decrypt one. In
+**trusted workspaces** where an operator enables relay-held keys (`CADRE_RELAY_GRANT_KEY`), or
+when a workspace owner explicitly enables **Relay · Raw** archiving, the relay can read archived
+transcripts. The architecture behind this is in `DESIGN.md` §10.
+
+### Session storage and archives
+
+Workspace owners and admins configure session durability under **Workspace settings › Archives**:
+
+- **Distributed (local only, default)** — transcripts stay on each daemon's disk and are never
+  uploaded to the relay. Live session metadata (titles, machine presence, workspace membership)
+  still reaches the relay, and losing the daemon's disk means losing those sessions. Switching a
+  workspace from relay archiving back to distributed stops new uploads and leaves existing
+  archives readable (frozen) until deleted by their owner or expired by retention.
+- **Relay · Raw (plaintext)** — transcripts are uploaded unencrypted to relay object storage
+  (TLS in transit, optional server-side encryption at rest) with per-chunk SHA-256 verification.
+  No recovery keys are needed, and the server operator and workspace owner can read transcripts.
+  Enabling raw mode requires explicit confirmation, and every raw or mixed archive displays a
+  banner when opened.
+- **Relay · Encrypted (end-to-end)** — transcripts are encrypted on the daemon before upload so
+  object storage holds ciphertext only, with per-user / guardian / org-key recovery. Switching
+  from `raw` to `encrypted` is non-retroactive (earlier raw chunks remain plaintext; new turns
+  are encrypted). Once a workspace uses encrypted archives, switching back to `raw` is disabled.
+
+Owners can permanently delete any of their own archived sessions (including frozen archives) from
+**Workspace settings › Archives** or the archive viewer, and can set per-workspace retention
+(`archiveRetentionDays`) and byte quotas (`archiveQuotaBytes`). Decommissioning a machine seals
+its active archives as `partial` so surviving chunks remain readable and forkable.
 
 For the hosted relay, the complete list of what is stored, how long it is kept and who else
 handles it is in the [privacy notice](./legal/privacy-notice.md) (served at `/privacy` on the

@@ -44,14 +44,14 @@ use std::sync::{Arc, Mutex, Weak};
 use async_trait::async_trait;
 use cadre_crypto::{
     b64_decode, b64_encode, box_seal, convert_public_key, convert_secret_key,
-    generate_signing_key_pair, generate_symmetric_key, secretbox_seal,
+    generate_signing_key_pair, generate_symmetric_key, secretbox_seal, sha256_hex,
 };
 use cadre_protocol::generated::{
-    ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo, ArchiveKeyWrapPostRequest,
-    ArchiveKeyWrapRecipientSchema, ArchiveRotateKeyResponse, ArchiveStatusPatch,
-    ArchiveStatusSchema, ArchiveVendorSchema, ChunkConfirmRequest, ChunkRegisterRequest,
-    ChunkRegisterResponse, ProjectionConfirmRequest, ProjectionRegisterRequest,
-    ProjectionRegisterResponse, WriterLease,
+    ArchiveChunkEncodingSchema, ArchiveContentsResponse, ArchiveCreateRequest, ArchiveInfo,
+    ArchiveKeyWrapPostRequest, ArchiveKeyWrapRecipientSchema, ArchiveModeSchema,
+    ArchiveRotateKeyResponse, ArchiveStatusPatch, ArchiveStatusSchema, ArchiveVendorSchema,
+    ChunkConfirmRequest, ChunkRegisterRequest, ChunkRegisterResponse, ProjectionConfirmRequest,
+    ProjectionRegisterRequest, ProjectionRegisterResponse, WriterLease,
 };
 use tokio::sync::watch;
 
@@ -118,8 +118,31 @@ pub trait ArchiveClientLike: Send + Sync {
         operation_id: Option<&str>,
         lease: Option<&WriterLease>,
     ) -> Result<ArchiveRotateKeyResponse>;
+    /// `POST /archives/:sessionId/rotate-key` with an explicit reason (`resume`, `revocation`,
+    /// `relay-key`, etc.). Defaults to [`Self::rotate_key_epoch`] so existing test doubles keep
+    /// compiling unchanged.
+    async fn rotate_key_epoch_with_reason(
+        &self,
+        session_id: &str,
+        reason: &str,
+        operation_id: Option<&str>,
+        lease: Option<&WriterLease>,
+    ) -> Result<ArchiveRotateKeyResponse> {
+        let _ = reason;
+        self.rotate_key_epoch(session_id, operation_id, lease).await
+    }
     /// `PUT <presigned>`.
     async fn put_object(&self, put_url: &str, ciphertext: &[u8]) -> Result<()>;
+    /// `PUT <presigned>` with optional extra headers (e.g. SSE headers from registration, #169 §D Q2).
+    async fn put_object_with_headers(
+        &self,
+        put_url: &str,
+        payload: &[u8],
+        extra_headers: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<()> {
+        let _ = extra_headers;
+        self.put_object(put_url, payload).await
+    }
 
     /// `POST /archives/:sessionId/projections` — claim a portable-transcript revision's slot.
     ///
@@ -238,6 +261,10 @@ pub trait KeyRotationSink: Send + Sync {
 
 /// `() => number` — injected so tests can pin the resume `operationId`.
 pub type NowFn = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Pin-on-first-use verifier for a workspace's org recovery public key (#881 / #169 §A):
+/// `(workspace_id, advertised_org_public_key) -> trusted`.
+pub type OrgKeyTofuFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// The recovery keys this machine trusts **independently of the relay** (#881).
 ///
@@ -376,8 +403,11 @@ pub struct ArchiverState {
     /// Index the next chunk will register under.
     pub next_index: i64,
     /// The key epoch this archiver is sealing for — *and* the epoch whose wraps it has
-    /// published. The two are only ever equal; see [`SessionArchiver::start`].
+    /// published when in encrypted mode.
     pub key_id: i64,
+    /// The latest epoch for which recovery key wraps have actually been posted (`None` while
+    /// operating in `raw` mode, #169 §0 / §4.3).
+    pub wrapped_key_id: Option<i64>,
     /// Consecutive flush failures.
     pub consecutive_failures: u32,
     /// Lifecycle.
@@ -405,6 +435,8 @@ pub struct SessionArchiver {
     /// changes cannot claim two epochs at once and leave the earlier one without wraps; and while
     /// it is `Some`, nothing is sealed, because the current key is one the retired relay key holds.
     relay_rotation: tokio::sync::Mutex<Option<String>>,
+    /// Optional TOFU pin verifier for workspace org recovery keys (#881 / #169 §A).
+    org_key_tofu: std::sync::OnceLock<OrgKeyTofuFn>,
 }
 
 impl SessionArchiver {
@@ -421,7 +453,14 @@ impl SessionArchiver {
             reported_unestablished_lease: AtomicBool::new(false),
             timer: Mutex::new(None),
             relay_rotation: tokio::sync::Mutex::new(None),
+            org_key_tofu: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Install a pin-on-first-use verifier for workspace org recovery keys (#881 / #169 §A).
+    /// Call before [`Self::start`]; subsequent calls are ignored.
+    pub fn set_org_key_tofu(&self, tofu: OrgKeyTofuFn) {
+        let _ = self.org_key_tofu.set(tofu);
     }
 
     /// Current state, cloned. Mostly for tests and status reporting.
@@ -487,6 +526,7 @@ impl SessionArchiver {
             last_offset: f64_to_u64(archive.total_bytes),
             next_index: f64_to_i64(archive.chunk_count),
             key_id: f64_to_i64(archive.current_key_id),
+            wrapped_key_id: None,
             archive: Some(archive.clone()),
             consecutive_failures: 0,
             status: ArchiverStatus::Active,
@@ -533,20 +573,26 @@ impl SessionArchiver {
             }
         }
 
-        let session_key = self.session_key();
-        if let Err(err) = self
-            .post_key_wraps(archive, &session_key, wrap_key_id)
-            .await
-        {
-            // The epoch is claimed but has no usable wraps. Fail before releasing the lock so a
-            // flush queued behind us cannot seal into it.
-            self.set_status(ArchiverStatus::Failed);
-            return Err(err);
+        let is_raw = archive.archive_mode == Some(ArchiveModeSchema::Raw);
+        if !is_raw {
+            let session_key = self.session_key();
+            if let Err(err) = self
+                .post_key_wraps(archive, &session_key, wrap_key_id)
+                .await
+            {
+                // The epoch is claimed but has no usable wraps. Fail before releasing the lock so a
+                // flush queued behind us cannot seal into it.
+                self.set_status(ArchiverStatus::Failed);
+                return Err(err);
+            }
         }
 
-        // Advertised only once its wraps exist. Anything that reads `state.key_id` — the
-        // register call's `expectedKeyId`, the grant stamp — is now safe to trust.
-        self.with_state(|state| state.key_id = wrap_key_id);
+        // Advertised only once its wraps exist (or immediately in raw mode). Anything that reads
+        // `state.key_id` — the register call's `expectedKeyId`, the grant stamp — is now safe to trust.
+        self.with_state(|state| {
+            state.key_id = wrap_key_id;
+            state.wrapped_key_id = (!is_raw).then_some(wrap_key_id);
+        });
         if let Some(store) = &self.deps.session_key_store {
             store.set_key_id(&self.init.session_id, wrap_key_id);
         }
@@ -687,6 +733,30 @@ impl SessionArchiver {
         self.install_key_epoch(new_key_id, Some(archive_id)).await
     }
 
+    /// Claim a fresh archive epoch and rotate `K_s` after a sharee revocation (#870 / #169 §A).
+    ///
+    /// Unlike [`Self::rotate_key`], this claims the new epoch on the relay first (with
+    /// `reason: "revocation"`) so a revoked grantee's prior epoch key cannot open any subsequent
+    /// archived chunks. Returns `Ok(true)` when a new epoch was claimed and installed, or
+    /// `Ok(false)` when the archiver is not active (so the caller falls back to rotating the live
+    /// session key directly).
+    ///
+    /// # Errors
+    /// If claiming the epoch fails or posting wraps for the new epoch fails.
+    pub async fn rotate_for_revocation(&self) -> Result<bool> {
+        let Some(state) = self.state() else {
+            return Ok(false);
+        };
+        if state.status != ArchiverStatus::Active {
+            return Ok(false);
+        }
+        let op_id = format!("revocation-{}-{}", self.init.session_id, (self.deps.now)());
+        let response = self.claim_epoch_with_reason(&op_id, "revocation").await?;
+        let new_key_id = f64_to_i64(response.new_key_id);
+        self.install_key_epoch(new_key_id, None).await?;
+        Ok(true)
+    }
+
     async fn install_key_epoch(
         &self,
         new_key_id: i64,
@@ -709,19 +779,25 @@ impl SessionArchiver {
                 .archive
                 .ok_or_else(|| ArchiveError::message("rotate on an archiver with no archive"))?;
             let new_session_key = generate_symmetric_key();
-            if let Err(err) = self
-                .post_key_wraps(&archive, &new_session_key, new_key_id)
-                .await
-            {
-                // Stop rather than upload ciphertext that no recovery key can open.
-                self.stop();
-                self.set_status(ArchiverStatus::Failed);
-                return Err(err);
+            let is_raw = archive.archive_mode == Some(ArchiveModeSchema::Raw);
+            if !is_raw {
+                if let Err(err) = self
+                    .post_key_wraps(&archive, &new_session_key, new_key_id)
+                    .await
+                {
+                    // Stop rather than upload ciphertext that no recovery key can open.
+                    self.stop();
+                    self.set_status(ArchiverStatus::Failed);
+                    return Err(err);
+                }
             }
             if let Some(store) = &self.deps.session_key_store {
                 store.rotate(&self.init.session_id, &new_session_key, Some(new_key_id));
             }
-            self.with_state(|state| state.key_id = new_key_id);
+            self.with_state(|state| {
+                state.key_id = new_key_id;
+                state.wrapped_key_id = (!is_raw).then_some(new_key_id);
+            });
             *self
                 .session_key
                 .lock()
@@ -934,8 +1010,6 @@ impl SessionArchiver {
                 "the archiver stopped before its projection was sealed",
             ));
         }
-        let sealed = secretbox_seal(&b64_encode(document), &self.session_key())?;
-        let cipher_bytes = b64_decode(&sealed.ciphertext)?;
         let lease = self.current_lease();
         let registered = self
             .deps
@@ -953,9 +1027,28 @@ impl SessionArchiver {
                 },
             )
             .await?;
+        let encoding = registered
+            .encoding
+            .unwrap_or(ArchiveChunkEncodingSchema::Sealed);
+        Self::refuse_raw_downgrade(&state, encoding)?;
+        let registered_key_id = f64_to_i64(registered.key_id);
+        let (payload_bytes, nonce, digest) = if encoding == ArchiveChunkEncodingSchema::Raw {
+            (document.to_vec(), String::new(), sha256_hex(document))
+        } else {
+            self.ensure_wraps_for_epoch(&state, registered_key_id)
+                .await?;
+            let sealed = secretbox_seal(&b64_encode(document), &self.session_key())?;
+            let cipher_bytes = b64_decode(&sealed.ciphertext)?;
+            let digest = sha256_hex(&cipher_bytes);
+            (cipher_bytes, sealed.nonce, digest)
+        };
         self.deps
             .client
-            .put_object(&registered.put_url, &cipher_bytes)
+            .put_object_with_headers(
+                &registered.put_url,
+                &payload_bytes,
+                registered.put_headers.as_ref(),
+            )
             .await?;
         self.deps
             .client
@@ -963,9 +1056,11 @@ impl SessionArchiver {
                 &self.init.session_id,
                 revision,
                 ProjectionConfirmRequest {
-                    nonce: sealed.nonce,
+                    nonce,
                     size: i64::try_from(document.len()).unwrap_or(i64::MAX),
-                    expected_key_id: Some(f64_to_i64(registered.key_id)),
+                    expected_key_id: Some(registered_key_id),
+                    encoding: Some(encoding),
+                    sha256: Some(digest),
                     fence_epoch: lease.as_ref().map(|l| l.fence_epoch),
                     writer_id: lease.map(|l| l.writer_id),
                 },
@@ -1039,19 +1134,82 @@ impl SessionArchiver {
     /// A 4xx is a decision, not a blip, and is never retried — the relay refusing twice would
     /// burn nothing but would delay the disable path that follows.
     async fn claim_epoch(&self, operation_id: &str) -> Result<ArchiveRotateKeyResponse> {
-        match self.rotate(operation_id).await {
+        self.claim_epoch_with_reason(operation_id, "resume").await
+    }
+
+    async fn claim_epoch_with_reason(
+        &self,
+        operation_id: &str,
+        reason: &str,
+    ) -> Result<ArchiveRotateKeyResponse> {
+        match self.rotate_with_reason(operation_id, reason).await {
             Ok(response) => Ok(response),
             Err(err) if matches!(err.http_status(), Some(status) if status < 500) => Err(err),
-            Err(_) => self.rotate(operation_id).await,
+            Err(_) => self.rotate_with_reason(operation_id, reason).await,
         }
     }
 
-    async fn rotate(&self, operation_id: &str) -> Result<ArchiveRotateKeyResponse> {
+    async fn rotate_with_reason(
+        &self,
+        operation_id: &str,
+        reason: &str,
+    ) -> Result<ArchiveRotateKeyResponse> {
         let lease = self.current_lease();
         self.deps
             .client
-            .rotate_key_epoch(&self.init.session_id, Some(operation_id), lease.as_ref())
+            .rotate_key_epoch_with_reason(
+                &self.init.session_id,
+                reason,
+                Some(operation_id),
+                lease.as_ref(),
+            )
             .await
+    }
+
+    /// Enforce the one-way encryption invariant locally (#169 §4.2): once an archive is known to
+    /// be encrypted (or has already posted sealed wraps), refuse any registration response that
+    /// asks the daemon to upload plaintext (`raw`).
+    fn refuse_raw_downgrade(
+        state: &ArchiverState,
+        encoding: ArchiveChunkEncodingSchema,
+    ) -> Result<()> {
+        if encoding != ArchiveChunkEncodingSchema::Raw {
+            return Ok(());
+        }
+        let already_encrypted = state.wrapped_key_id.is_some()
+            || state
+                .archive
+                .as_ref()
+                .is_some_and(|a| a.archive_mode != Some(ArchiveModeSchema::Raw));
+        if already_encrypted {
+            return Err(ArchiveError::message(
+                "refusing raw plaintext upload for an encrypted archive",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Ensure recovery wraps exist for `key_id` before sealing a chunk or projection. Needed when
+    /// a workspace flips `raw -> encrypted` mid-session (#169 §4.3) so sealed chunks are never
+    /// uploaded without wraps.
+    async fn ensure_wraps_for_epoch(&self, state: &ArchiverState, key_id: i64) -> Result<()> {
+        if state.wrapped_key_id == Some(key_id) {
+            return Ok(());
+        }
+        let archive = match self.deps.client.find_archive(&self.init.session_id).await? {
+            Some(latest) => latest,
+            None => state
+                .archive
+                .clone()
+                .ok_or_else(|| ArchiveError::message("missing archive info for key wrap"))?,
+        };
+        self.post_key_wraps(&archive, &self.session_key(), key_id)
+            .await?;
+        self.with_state(|s| {
+            s.archive = Some(archive);
+            s.wrapped_key_id = Some(key_id);
+        });
+        Ok(())
     }
 
     /// Archiving is off for this session, so no epoch will ever be claimed. Pin epoch 0 and
@@ -1225,6 +1383,15 @@ impl SessionArchiver {
     ) -> bool {
         if self.deps.trusted_recovery_keys.admits(recipient, key) {
             return true;
+        }
+        if recipient == ArchiveKeyWrapRecipientSchema::Org
+            && self.deps.trusted_recovery_keys.org.is_none()
+        {
+            if let Some(tofu) = self.org_key_tofu.get() {
+                if tofu(&archive.workspace_id, key) {
+                    return true;
+                }
+            }
         }
         let who = match recipient {
             ArchiveKeyWrapRecipientSchema::Owner => "owner",
@@ -1403,12 +1570,6 @@ impl SessionArchiver {
             return Ok(());
         }
 
-        // `secretbox(b64(delta))`, not `secretbox(delta)`. The plaintext inside the box is the
-        // base64 *text* of the delta, because that is what the TypeScript seals and what every
-        // archive already in object storage contains. See `fork::download_and_decrypt` for the
-        // matching decode.
-        let sealed = secretbox_seal(&b64_encode(&delta), &self.session_key())?;
-        let cipher_bytes = b64_decode(&sealed.ciphertext)?;
         let index = state.next_index;
         let lease = self.current_lease();
 
@@ -1436,18 +1597,16 @@ impl SessionArchiver {
                         }
                         Some("lease_not_established") => {
                             // Our uplink has not claimed the lease yet (just started, or
-                            // partitioned). Drop this ciphertext, leave the offset alone and
-                            // re-seal next tick — the same shape as a rotation landing
+                            // partitioned). Drop this delta, leave the offset alone and
+                            // retry next tick — the same shape as a rotation landing
                             // mid-flush, and explicitly not a failure.
                             self.report_unestablished_lease();
                             return Ok(());
                         }
                         Some("key_epoch_changed") => {
-                            // The archive rotated between sealing and registering. Drop this
-                            // ciphertext and leave `last_offset` alone: the next tick re-seals
-                            // the same delta under the new key. Expected during rotation, so
-                            // not a failure — and the alternative, uploading it anyway, is
-                            // exactly the invariant violation this crate exists to prevent.
+                            // The archive rotated between sealing and registering. Leave
+                            // `last_offset` alone: the next tick re-seals the same delta under the
+                            // new key. Expected during rotation, so not a failure.
                             return Ok(());
                         }
                         Some("chunk_already_confirmed") => {
@@ -1465,9 +1624,35 @@ impl SessionArchiver {
             }
         };
 
+        let encoding = registered
+            .encoding
+            .unwrap_or(ArchiveChunkEncodingSchema::Sealed);
+        Self::refuse_raw_downgrade(&state, encoding)?;
+        let registered_key_id = f64_to_i64(registered.key_id);
+        let (payload_bytes, nonce, digest) = if encoding == ArchiveChunkEncodingSchema::Raw {
+            (delta.clone(), String::new(), sha256_hex(&delta))
+        } else {
+            // If the workspace flipped `raw -> encrypted` mid-session (#169 §4.3), ensure key
+            // wraps exist for this epoch before uploading sealed ciphertext.
+            self.ensure_wraps_for_epoch(&state, registered_key_id)
+                .await?;
+            // `secretbox(b64(delta))`, not `secretbox(delta)`. The plaintext inside the box is the
+            // base64 *text* of the delta, because that is what the TypeScript seals and what every
+            // archive already in object storage contains. See `fork::download_and_decrypt` for the
+            // matching decode.
+            let sealed = secretbox_seal(&b64_encode(&delta), &self.session_key())?;
+            let cipher_bytes = b64_decode(&sealed.ciphertext)?;
+            let digest = sha256_hex(&cipher_bytes);
+            (cipher_bytes, sealed.nonce, digest)
+        };
+
         self.deps
             .client
-            .put_object(&registered.put_url, &cipher_bytes)
+            .put_object_with_headers(
+                &registered.put_url,
+                &payload_bytes,
+                registered.put_headers.as_ref(),
+            )
             .await?;
         self.deps
             .client
@@ -1475,12 +1660,14 @@ impl SessionArchiver {
                 &self.init.session_id,
                 index,
                 ChunkConfirmRequest {
-                    nonce: sealed.nonce,
+                    nonce,
                     size: i64::try_from(delta.len()).unwrap_or(i64::MAX),
                     // The epoch the *relay* stamped, not the one we expected. They agree — the
                     // register would have 409'd otherwise — but sending the relay's own value
                     // back is what makes the confirm check meaningful rather than circular.
-                    expected_key_id: Some(f64_to_i64(registered.key_id)),
+                    expected_key_id: Some(registered_key_id),
+                    encoding: Some(encoding),
+                    sha256: Some(digest),
                     fence_epoch: lease.as_ref().map(|l| l.fence_epoch),
                     writer_id: lease.map(|l| l.writer_id),
                 },
@@ -1584,6 +1771,7 @@ impl SessionArchiver {
             last_offset: 0,
             next_index: 0,
             key_id: 0,
+            wrapped_key_id: None,
             consecutive_failures: 0,
             status: ArchiverStatus::Disabled,
         }

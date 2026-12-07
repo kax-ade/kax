@@ -234,11 +234,22 @@ pub enum ApprovalResolvedDataScope {
     Session,
 }
 
+/// `#/$defs/ArchiveChunkEncodingSchema`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ArchiveChunkEncodingSchema {
+    #[serde(rename = "raw")]
+    Raw,
+    #[serde(rename = "sealed")]
+    Sealed,
+}
+
 /// `#/$defs/ArchiveChunkEntry`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveChunkEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     /// `format: uri` in the artifact — asserted by nobody.
     #[serde(rename = "getUrl")]
     pub get_url: String,
@@ -246,6 +257,8 @@ pub struct ArchiveChunkEntry {
     #[serde(rename = "keyId")]
     pub key_id: f64,
     pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sha256: Option<String>,
     pub size: f64,
 }
 
@@ -281,6 +294,18 @@ pub struct ArchiveCreateRequest {
     pub workspace_id: String,
 }
 
+/// `#/$defs/ArchiveDeleteResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveDeleteResponse {
+    pub deleted: bool,
+    #[serde(rename = "deletedObjects")]
+    pub deleted_objects: i64,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+}
+
 /// `#/$defs/ArchiveForkRequest`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -310,6 +335,8 @@ pub struct ArchiveForkResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveInfo {
+    #[serde(rename = "archiveMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub archive_mode: Option<ArchiveModeSchema>,
     #[serde(rename = "chunkCount")]
     pub chunk_count: f64,
     #[serde(rename = "createdAt")]
@@ -370,6 +397,15 @@ pub enum ArchiveKeyWrapRecipientSchema {
     Relay,
 }
 
+/// `#/$defs/ArchiveModeSchema`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ArchiveModeSchema {
+    #[serde(rename = "raw")]
+    Raw,
+    #[serde(rename = "encrypted")]
+    Encrypted,
+}
+
 /// `#/$defs/ArchiveProjectionEntry`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -377,6 +413,8 @@ pub enum ArchiveKeyWrapRecipientSchema {
 pub struct ArchiveProjectionEntry {
     #[serde(rename = "coversBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub covers_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     /// `format: uri` in the artifact — asserted by nobody.
     #[serde(rename = "getUrl")]
     pub get_url: String,
@@ -384,7 +422,20 @@ pub struct ArchiveProjectionEntry {
     pub key_id: f64,
     pub nonce: String,
     pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sha256: Option<String>,
     pub size: f64,
+}
+
+/// `#/$defs/ArchiveRecoveryModeSchema`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ArchiveRecoveryModeSchema {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "guardians")]
+    Guardians,
+    #[serde(rename = "org-key")]
+    OrgKey,
 }
 
 /// `#/$defs/ArchiveRotateKeyRequest`
@@ -430,6 +481,8 @@ pub enum ArchiveStatusSchema {
     Active,
     #[serde(rename = "complete")]
     Complete,
+    #[serde(rename = "partial")]
+    Partial,
     #[serde(rename = "failed")]
     Failed,
 }
@@ -1340,11 +1393,15 @@ pub struct CheckoutCreateRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChunkConfirmRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<i64>,
     pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sha256: Option<String>,
     pub size: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<String>,
@@ -1356,10 +1413,14 @@ pub struct ChunkConfirmRequest {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChunkInfo {
     pub confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     pub index: f64,
     #[serde(rename = "keyId")]
     pub key_id: f64,
     pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sha256: Option<String>,
     pub size: f64,
 }
 
@@ -1382,11 +1443,15 @@ pub struct ChunkRegisterRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChunkRegisterResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     pub index: f64,
     #[serde(rename = "keyId")]
     pub key_id: f64,
     #[serde(rename = "objectKey")]
     pub object_key: String,
+    #[serde(rename = "putHeaders", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub put_headers: Option<std::collections::BTreeMap<String, String>>,
     /// `format: uri` in the artifact — asserted by nobody.
     #[serde(rename = "putUrl")]
     pub put_url: String,
@@ -5150,6 +5215,19 @@ pub struct MachineComputerUseWriteCmd {
 impl MachineComputerUseWriteCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.computerUse.write";
+}
+
+/// `#/$defs/MachineDecommissionResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineDecommissionResponse {
+    #[serde(rename = "fenceEpoch")]
+    pub fence_epoch: i64,
+    #[serde(rename = "machineId")]
+    pub machine_id: String,
+    #[serde(rename = "sealedArchives")]
+    pub sealed_archives: i64,
 }
 
 /// `#/$defs/MachineEnvironmentCheckCmd`
@@ -9430,11 +9508,15 @@ impl ProjectVetFoldersResult {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionConfirmRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<i64>,
     pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sha256: Option<String>,
     pub size: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub writer_id: Option<String>,
@@ -9461,10 +9543,14 @@ pub struct ProjectionRegisterRequest {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionRegisterResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub encoding: Option<ArchiveChunkEncodingSchema>,
     #[serde(rename = "keyId")]
     pub key_id: f64,
     #[serde(rename = "objectKey")]
     pub object_key: String,
+    #[serde(rename = "putHeaders", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub put_headers: Option<std::collections::BTreeMap<String, String>>,
     /// `format: uri` in the artifact — asserted by nobody.
     #[serde(rename = "putUrl")]
     pub put_url: String,
@@ -15577,23 +15663,83 @@ pub struct Viewer {
 pub struct WorkspaceArchiveSettingsRequest {
     #[serde(rename = "archiveEnabled", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub archive_enabled: Option<bool>,
+    #[serde(rename = "archiveMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub archive_mode: Option<ArchiveModeSchema>,
+    #[serde(rename = "archiveQuotaBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub archive_quota_bytes: Option<i64>,
     #[serde(rename = "archiveRetentionDays", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub archive_retention_days: Option<i64>,
     #[serde(rename = "orgRecoveryPublicKey", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::nullable_optional")]
     pub org_recovery_public_key: Option<Option<String>>,
     #[serde(rename = "recoveryMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub recovery_mode: Option<WorkspaceArchiveSettingsRequestRecoveryMode>,
+    pub recovery_mode: Option<ArchiveRecoveryModeSchema>,
 }
 
-/// `WorkspaceArchiveSettingsRequest.recoveryMode`
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum WorkspaceArchiveSettingsRequestRecoveryMode {
-    #[serde(rename = "none")]
-    None,
-    #[serde(rename = "guardians")]
-    Guardians,
-    #[serde(rename = "org-key")]
-    OrgKey,
+/// `#/$defs/WorkspaceArchiveSettingsResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceArchiveSettingsResponse {
+    #[serde(rename = "archiveEnabled")]
+    pub archive_enabled: bool,
+    #[serde(rename = "archiveMode")]
+    pub archive_mode: ArchiveModeSchema,
+    #[serde(rename = "archiveQuotaBytes")]
+    pub archive_quota_bytes: i64,
+    #[serde(rename = "archiveRetentionDays")]
+    pub archive_retention_days: i64,
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "orgRecoveryPublicKey", deserialize_with = "crate::serde_support::required_nullable")]
+    pub org_recovery_public_key: Option<String>,
+    #[serde(rename = "recoveryMode")]
+    pub recovery_mode: ArchiveRecoveryModeSchema,
+    #[serde(rename = "storageConfigured", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub storage_configured: Option<bool>,
+}
+
+/// `#/$defs/WorkspaceArchiveSummary`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceArchiveSummary {
+    #[serde(rename = "chunkCount")]
+    pub chunk_count: i64,
+    #[serde(rename = "createdAt")]
+    pub created_at: f64,
+    #[serde(rename = "hasRawChunks")]
+    pub has_raw_chunks: bool,
+    #[serde(rename = "hasSealedChunks")]
+    pub has_sealed_chunks: bool,
+    pub id: String,
+    #[serde(rename = "machineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub machine_id: Option<String>,
+    #[serde(rename = "ownerUserId")]
+    pub owner_user_id: String,
+    #[serde(rename = "parentSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub parent_session_id: Option<String>,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub status: ArchiveStatusSchema,
+    #[serde(rename = "totalBytes")]
+    pub total_bytes: i64,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: f64,
+    pub vendor: ArchiveVendorSchema,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+/// `#/$defs/WorkspaceArchivesResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceArchivesResponse {
+    pub archives: Vec<WorkspaceArchiveSummary>,
+    #[serde(rename = "quotaBytes")]
+    pub quota_bytes: i64,
+    #[serde(rename = "totalBytes")]
+    pub total_bytes: i64,
 }
 
 /// `#/$defs/WorkspaceCreateRequest`

@@ -139,6 +139,15 @@ impl SessionKeyStore {
         }
     }
 
+    /// Mint a fresh symmetric key for `session_id`, install it without moving the epoch, and
+    /// return the new key. Used on revocation for sessions that have no active archiver (#870).
+    #[must_use]
+    pub fn rotate_fresh(&self, session_id: &str) -> String {
+        let fresh = generate_symmetric_key();
+        self.rotate(session_id, &fresh, None);
+        fresh
+    }
+
     /// Forget a session entirely.
     pub fn drop_session(&self, session_id: &str) {
         self.keys

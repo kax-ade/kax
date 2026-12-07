@@ -7,10 +7,14 @@ import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import type { JoinedServer } from "../store/context.js";
 import { ARCHIVE_SEQ_END, ArchivedSessionView, toSessionEventMsgs } from "./ArchivedSessionView.js";
-import { getArchiveContents } from "../relay/archive.js";
+import { deleteArchive, getArchiveContents } from "../relay/archive.js";
 import { ArchiveReadError, readArchive, type ArchiveReadResult } from "../crypto/archive-reader.js";
 
-vi.mock("../relay/archive.js", () => ({ getArchiveContents: vi.fn() }));
+vi.mock("../relay/archive.js", () => ({
+  getArchiveContents: vi.fn(),
+  deleteArchive: vi.fn(),
+  getMachineRelayKey: vi.fn(async () => undefined),
+}));
 vi.mock("../crypto/archive-reader.js", async () => {
   const actual = await vi.importActual<typeof import("../crypto/archive-reader.js")>("../crypto/archive-reader.js");
   return { ...actual, readArchive: vi.fn() };
@@ -84,6 +88,7 @@ function activateRelayServer(server: JoinedServer, accessToken = "tok-1") {
 describe("ArchivedSessionView", () => {
   beforeEach(() => {
     vi.mocked(getArchiveContents).mockReset();
+    vi.mocked(deleteArchive).mockReset();
     vi.mocked(readArchive).mockReset();
   });
 
@@ -114,7 +119,47 @@ describe("ArchivedSessionView", () => {
       uskB64: "USK",
       deviceSecretKeyB64: "device-secret",
       fetchImpl: expect.any(Function),
+      machineKeyPins: expect.objectContaining({
+        get: expect.any(Function),
+        trust: expect.any(Function),
+      }),
     });
+  });
+
+  it("renders raw plaintext honesty banner, partial status warning, and owner delete confirmation", async () => {
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "device-secret",
+      displayName: "User",
+    };
+    const store = activateRelayServer(server);
+    const rawPartial: ArchiveContentsResponse = {
+      ...contents,
+      archive: { ...contents.archive, archiveMode: "raw", status: "partial" },
+      chunks: [{ index: 0, keyId: 0, nonce: "", encoding: "raw", size: 10, getUrl: "https://obj/0" }],
+    };
+    vi.mocked(getArchiveContents).mockResolvedValue(rawPartial);
+    vi.mocked(readArchive).mockResolvedValue(wholeArchive([{ kind: "assistant_text", data: { text: "raw hello" } }]));
+    vi.mocked(deleteArchive).mockResolvedValue({ deleted: true, sessionId: "s-1", deletedObjects: 1 });
+    const onDeleted = vi.fn();
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId="s-1" onDeleted={onDeleted} fetchImpl={vi.fn() as unknown as typeof fetch} />
+      </AppProvider>,
+    );
+
+    expect(await screen.findByText("raw hello")).toBeDefined();
+    expect(document.querySelector("[data-archive-mode='raw']")).not.toBeNull();
+    expect(document.querySelector("[data-archive-status='partial']")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /delete archive/i }));
+    fireEvent.click(screen.getByRole("button", { name: /delete permanently/i }));
+    await waitFor(() => expect(deleteArchive).toHaveBeenCalledWith("http://relay.test", "tok-1", "s-1", expect.any(Function)));
+    await waitFor(() => expect(onDeleted).toHaveBeenCalled());
   });
 
   /**

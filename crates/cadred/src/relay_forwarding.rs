@@ -205,6 +205,10 @@ impl ForwarderHost for Recorder {
         self.hit("refresh_archive_relay_wraps");
     }
 
+    fn rotate_archive_session_key(&self, _session_id: &str) {
+        self.hit("rotate_archive_session_key");
+    }
+
     fn handle_signal(&self, _signal: SignalMessage) {
         self.hit("handle_signal");
     }
@@ -319,6 +323,8 @@ async fn drive(host: &dyn ForwarderHost) -> BTreeSet<String> {
     did("handle_session_rotate_key");
     host.refresh_archive_relay_wraps(true);
     did("refresh_archive_relay_wraps");
+    host.rotate_archive_session_key("s-1");
+    did("rotate_archive_session_key");
     host.handle_signal(
         serde_json::from_value(serde_json::json!({
             "type": SignalMessage::TYPE,

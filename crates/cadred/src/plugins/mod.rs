@@ -2902,6 +2902,10 @@ impl cadre_forwarder::ForwarderHost for RelayPluginsHost {
         self.inner.refresh_archive_relay_wraps(rotate);
     }
 
+    fn rotate_archive_session_key(&self, session_id: &str) {
+        self.inner.rotate_archive_session_key(session_id);
+    }
+
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
         self.inner.handle_signal(signal);
     }

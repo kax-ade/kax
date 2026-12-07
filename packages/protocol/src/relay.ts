@@ -1532,8 +1532,27 @@ export type OrgRecoveryShareInfo = z.infer<typeof OrgRecoveryShareInfo>;
 export const ArchiveVendorSchema = z.enum(["claude", "codex", "gemini"]);
 export type ArchiveVendor = z.infer<typeof ArchiveVendorSchema>;
 
-export const ArchiveStatusSchema = z.enum(["active", "complete", "failed"]);
+export const ArchiveStatusSchema = z.enum(["active", "complete", "partial", "failed"]);
 export type ArchiveStatus = z.infer<typeof ArchiveStatusSchema>;
+
+/**
+ * Storage mode inside `relay` mode (#169 §0):
+ * - `raw`: plaintext stored in object storage; server operator and workspace owner can read it;
+ *   every chunk carries a SHA-256 digest checked on read.
+ * - `encrypted`: `secretbox(K_s)` sealed per chunk with key wraps per recipient.
+ */
+export const ArchiveModeSchema = z.enum(["raw", "encrypted"]);
+export type ArchiveMode = z.infer<typeof ArchiveModeSchema>;
+
+/**
+ * Per-chunk / per-projection encoding marker (#169 §4.1), bound to the slot at registration time
+ * and verified on confirm so a mode flip mid-session cannot mislabel an in-flight upload.
+ */
+export const ArchiveChunkEncodingSchema = z.enum(["raw", "sealed"]);
+export type ArchiveChunkEncoding = z.infer<typeof ArchiveChunkEncodingSchema>;
+
+export const ArchiveRecoveryModeSchema = z.enum(["none", "guardians", "org-key"]);
+export type ArchiveRecoveryMode = z.infer<typeof ArchiveRecoveryModeSchema>;
 
 export const ArchiveCreateRequest = z.object({
   sessionId: z.string().min(1),
@@ -1553,6 +1572,12 @@ export const ArchiveInfo = z.object({
   machineId: z.string().optional(),
   vendor: ArchiveVendorSchema,
   status: ArchiveStatusSchema,
+  /**
+   * The workspace's active archive storage mode (`raw` | `encrypted`) when reported by the relay.
+   * Readers MUST use each chunk/projection's own `encoding` marker as the authority on how to
+   * decode, since a workspace may flip `raw -> encrypted` mid-life (#169 §4.1, §4.3).
+   */
+  archiveMode: ArchiveModeSchema.optional(),
   currentKeyId: z.number().default(0),
   chunkCount: z.number(),
   totalBytes: z.number(),
@@ -1612,13 +1637,21 @@ export const ChunkRegisterResponse = z.object({
   objectKey: z.string(),
   /** The epoch actually stamped on the chunk. */
   keyId: z.number(),
+  /**
+   * The encoding (`raw` | `sealed`) bound to this chunk registration (#169 §4.1). Confirm MUST
+   * echo the same encoding; absent from older relays (which only support `sealed`).
+   */
+  encoding: ArchiveChunkEncodingSchema.optional(),
   putUrl: z.string().url(),
+  /** Additional HTTP headers required on the presigned PUT (e.g., SSE headers, #169 §D Q2). */
+  putHeaders: z.record(z.string(), z.string()).optional(),
   ttlSeconds: z.number(),
 });
 export type ChunkRegisterResponse = z.infer<typeof ChunkRegisterResponse>;
 
 export const ChunkConfirmRequest = z.object({
-  nonce: z.string().min(1),
+  /** Empty string for `raw` chunks; non-empty base64 secretbox nonce for `sealed` chunks. */
+  nonce: z.string(),
   size: z.number().int().positive(),
   /**
    * The epoch the caller registered this chunk under. Rejected when the slot has
@@ -1626,6 +1659,10 @@ export const ChunkConfirmRequest = z.object({
    * was superseded cannot attach its nonce to someone else's ciphertext.
    */
   expectedKeyId: z.number().int().nonnegative().optional(),
+  /** Daemon-asserted encoding marker; refused with 409 if it disagrees with registration (#169 §4.1). */
+  encoding: ArchiveChunkEncodingSchema.optional(),
+  /** Lowercase hex SHA-256 of the uploaded chunk bytes; required for `raw` chunks (#169 §4.6). */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).merge(WriterLeaseFields);
 export type ChunkConfirmRequest = z.infer<typeof ChunkConfirmRequest>;
 
@@ -1657,16 +1694,20 @@ export const ProjectionRegisterResponse = z.object({
   objectKey: z.string(),
   /** The epoch actually stamped on the revision. */
   keyId: z.number(),
+  encoding: ArchiveChunkEncodingSchema.optional(),
   putUrl: z.string().url(),
+  putHeaders: z.record(z.string(), z.string()).optional(),
   ttlSeconds: z.number(),
 });
 export type ProjectionRegisterResponse = z.infer<typeof ProjectionRegisterResponse>;
 
 /** `PUT /archives/:sessionId/projections/:revision`. */
 export const ProjectionConfirmRequest = z.object({
-  nonce: z.string().min(1),
+  nonce: z.string(),
   size: z.number().int().positive(),
   expectedKeyId: z.number().int().nonnegative().optional(),
+  encoding: ArchiveChunkEncodingSchema.optional(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).merge(WriterLeaseFields);
 export type ProjectionConfirmRequest = z.infer<typeof ProjectionConfirmRequest>;
 
@@ -1676,6 +1717,8 @@ export const ChunkInfo = z.object({
   nonce: z.string(),
   size: z.number(),
   confirmed: z.boolean(),
+  encoding: ArchiveChunkEncodingSchema.optional(),
+  sha256: z.string().optional(),
 });
 export type ChunkInfo = z.infer<typeof ChunkInfo>;
 
@@ -1685,6 +1728,8 @@ export const ArchiveChunkEntry = z.object({
   keyId: z.number(),
   nonce: z.string(),
   size: z.number(),
+  encoding: ArchiveChunkEncodingSchema.optional(),
+  sha256: z.string().optional(),
   getUrl: z.string().url(),
 });
 export type ArchiveChunkEntry = z.infer<typeof ArchiveChunkEntry>;
@@ -1705,9 +1750,10 @@ export const ArchiveUnwrapMaterial = z.discriminatedUnion("kind", [
 export type ArchiveUnwrapMaterial = z.infer<typeof ArchiveUnwrapMaterial>;
 
 /**
- * One sealed portable-transcript revision, addressed like a chunk: a presigned GET for its
- * ciphertext, the nonce, and the key epoch whose wraps open it. `size` is the plaintext length the
- * daemon confirmed, which is what lets a reader decline an oversized projection before fetching it.
+ * One sealed or raw portable-transcript revision, addressed like a chunk: a presigned GET for its
+ * payload, the nonce (empty when `encoding === "raw"`), optional SHA-256 digest, and the key epoch
+ * whose wraps open it. `size` is the plaintext length the daemon confirmed, which is what lets a
+ * reader decline an oversized projection before fetching it.
  *
  * Deliberately **not** in `chunks`. `chunks` is the vendor's transcript byte for byte, reassembled
  * by concatenation (a fork restore writes it back to disk), so a projection mixed into it would
@@ -1718,6 +1764,8 @@ export const ArchiveProjectionEntry = z.object({
   keyId: z.number(),
   nonce: z.string(),
   size: z.number(),
+  encoding: ArchiveChunkEncodingSchema.optional(),
+  sha256: z.string().optional(),
   /**
    * How much of the vendor transcript the **daemon had archived** when it built this revision.
    *
@@ -1748,6 +1796,45 @@ export const ArchiveContentsResponse = z.object({
   projection: ArchiveProjectionEntry.optional(),
 });
 export type ArchiveContentsResponse = z.infer<typeof ArchiveContentsResponse>;
+
+export const ArchiveDeleteResponse = z.object({
+  deleted: z.boolean(),
+  sessionId: z.string(),
+  deletedObjects: z.number().int().nonnegative(),
+});
+export type ArchiveDeleteResponse = z.infer<typeof ArchiveDeleteResponse>;
+
+export const WorkspaceArchiveSummary = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  workspaceId: z.string(),
+  ownerUserId: z.string(),
+  machineId: z.string().optional(),
+  vendor: ArchiveVendorSchema,
+  status: ArchiveStatusSchema,
+  chunkCount: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative(),
+  hasRawChunks: z.boolean(),
+  hasSealedChunks: z.boolean(),
+  parentSessionId: z.string().optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type WorkspaceArchiveSummary = z.infer<typeof WorkspaceArchiveSummary>;
+
+export const WorkspaceArchivesResponse = z.object({
+  archives: z.array(WorkspaceArchiveSummary),
+  totalBytes: z.number().int().nonnegative(),
+  quotaBytes: z.number().int().nonnegative(),
+});
+export type WorkspaceArchivesResponse = z.infer<typeof WorkspaceArchivesResponse>;
+
+export const MachineDecommissionResponse = z.object({
+  machineId: z.string(),
+  sealedArchives: z.number().int().nonnegative(),
+  fenceEpoch: z.number().int().nonnegative(),
+});
+export type MachineDecommissionResponse = z.infer<typeof MachineDecommissionResponse>;
 
 // ---- archive fork (T5) ----
 export const ArchiveForkRequest = z.object({
@@ -1809,8 +1896,10 @@ export type ArchiveKeyWrapPostRequest = z.infer<typeof ArchiveKeyWrapPostRequest
 export const WorkspaceArchiveSettingsRequest = z
   .object({
     archiveEnabled: z.boolean().optional(),
+    archiveMode: ArchiveModeSchema.optional(),
     archiveRetentionDays: z.number().int().nonnegative().optional(),
-    recoveryMode: z.enum(["none", "guardians", "org-key"]).optional(),
+    archiveQuotaBytes: z.number().int().nonnegative().optional(),
+    recoveryMode: ArchiveRecoveryModeSchema.optional(),
     orgRecoveryPublicKey: z.string().min(1).nullable().optional(),
   })
   .superRefine((settings, ctx) => {
@@ -1823,6 +1912,19 @@ export const WorkspaceArchiveSettingsRequest = z
     });
   });
 export type WorkspaceArchiveSettingsRequest = z.infer<typeof WorkspaceArchiveSettingsRequest>;
+
+export const WorkspaceArchiveSettingsResponse = z.object({
+  id: z.string(),
+  name: z.string(),
+  archiveEnabled: z.boolean(),
+  archiveMode: ArchiveModeSchema,
+  archiveRetentionDays: z.number().int().nonnegative(),
+  archiveQuotaBytes: z.number().int().nonnegative(),
+  recoveryMode: ArchiveRecoveryModeSchema,
+  orgRecoveryPublicKey: z.string().nullable(),
+  storageConfigured: z.boolean().optional(),
+});
+export type WorkspaceArchiveSettingsResponse = z.infer<typeof WorkspaceArchiveSettingsResponse>;
 
 // ---- org tree + checkouts (U6) ----
 export const OrgCheckoutInfo = z.object({

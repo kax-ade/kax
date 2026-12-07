@@ -241,6 +241,12 @@ pub trait ForwarderHost: Send + Sync {
         let _ = rotate;
     }
 
+    /// Issue #870 / #169 §A: a sharee was revoked while `defer_session_grants` is active; claim a
+    /// fresh archive epoch and rotate this session's key (or rotate directly if unarchived).
+    fn rotate_archive_session_key(&self, session_id: &str) {
+        let _ = session_id;
+    }
+
     /// 4b: an inbound WebRTC signal, already filtered to this machine and to a **relay-stamped**
     /// sender.
     ///
@@ -409,6 +415,20 @@ impl ForwarderHost for ManagerHost {
         runtime.spawn(async move {
             manager
                 .refresh_archive_relay_wraps(&binding_id, rotate)
+                .await;
+        });
+    }
+
+    fn rotate_archive_session_key(&self, session_id: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = self.manager.clone();
+        let binding_id = self.binding_id.clone();
+        let session_id = session_id.to_owned();
+        runtime.spawn(async move {
+            manager
+                .rotate_archive_session_key_for_revocation(&binding_id, &session_id)
                 .await;
         });
     }

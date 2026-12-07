@@ -1271,3 +1271,26 @@ Sprite Actions samples local video and splits local/generated image grids; it do
   can leave an output on disk if a later write or chat-context check fails.
   The existing filesystem check/use race against a hostile concurrent OS owner
   still applies. See [named move films](user-guide.md#film-named-moves-from-a-web-build).
+
+## Durable sessions and relay archives
+
+- **Local transcripts at rest are plaintext.** Vendor transcripts (`~/.claude`, `~/.codex`) and
+  CADRE's local conversation vault (bounded to 512 MiB, oldest-modified pruned first while
+  protecting the active file) are stored as plaintext under the OS user's permissions. Local
+  encryption at rest is intentionally out of scope because the vendor CLIs themselves write
+  plaintext on the same host.
+- **Archive mode transitions are one-way and non-retroactive.** Switching a workspace from
+  `raw` to `encrypted` does not re-encrypt previously uploaded plaintext chunks; only new chunks
+  and epochs are sealed, and mixed archives display a warning banner. Once a workspace is in
+  `encrypted` mode or holds any sealed archive, switching back to `raw` is permanently refused
+  (`409`). Switching from relay archiving back to **Distributed** stops new uploads and leaves
+  existing archives frozen read-only until deleted by their owner or expired by retention.
+- **Decommissioned machines leave `partial` archives.** Decommissioning a machine via
+  `POST /machines/{id}/decommission` disconnects its uplinks and seals active archives as
+  `partial`; any unuploaded tail still sitting only on that machine's disk is not recovered.
+- **TOFU key pinning.** Clients pin machine signing keys per relay on first observation
+  (`localMachineKeyPins`) and verify both archive unwrap senders and fork target machine keys
+  before unboxing or sealing session keys. Daemons similarly pin each workspace's
+  `orgRecoveryPublicKey` on first observation (`org-recovery-pins.json`). A legitimate key
+  replacement requires clearing the local pin explicitly rather than silently accepting the new
+  key. See [Session storage and archives](user-guide.md#session-storage-and-archives).

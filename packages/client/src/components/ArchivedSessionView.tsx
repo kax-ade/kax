@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { relayAuthenticate } from "@cadre/transport/client";
+import { relayAuthenticate, type MachineKeyPinStore } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
 import { providerCan, type ArchiveContentsResponse, type SessionEventMsg } from "@cadre/protocol";
+import { GitFork, Lock, ShieldAlert, Trash2 } from "lucide-react";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./transcript/scroll-anchor.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import {
   ArchiveReadError,
   hasOrgUnwrap,
   hasRawReader,
+  isPureRawArchive,
   orgSecretOpensArchive,
   readArchive,
   type ArchiveReadResult,
 } from "../crypto/archive-reader.js";
-import { getArchiveContents } from "../relay/archive.js";
+import { deleteArchive, getArchiveContents, getMachineRelayKey } from "../relay/archive.js";
+import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { useSessionState } from "../react/context.js";
 import { t, useT, type MessageKey } from "../i18n/index.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
@@ -30,6 +34,16 @@ interface Props {
    * to show what a seam looks like would not be a scenario anybody runs. Production passes nothing.
    */
   windowBytes?: number;
+  /** Producing machine ID from caller context outside `/contents`, verified against the response (#927). */
+  expectedMachineId?: string;
+  /** Injectable TOFU pin store; production defaults to `localMachineKeyPins(server.relayUrl)`. */
+  machineKeyPins?: MachineKeyPinStore;
+  /** Show the owner-only Delete archive control. Defaults to true when `onDeleted` is supplied. */
+  canDelete?: boolean;
+  /** Called after the owner permanently deletes this archive. */
+  onDeleted?: () => void;
+  /** Called when the viewer asks to fork this archived session. */
+  onFork?: () => void;
 }
 
 type ArchiveServer = JoinedServer & {
@@ -64,6 +78,8 @@ const FAILURE_KEYS = {
   "decrypt-failed": "session.archivedSessionView.failureDecryptFailed",
   "fetch-failed": "session.archivedSessionView.failureFetchFailed",
   "no-reader": "session.archivedSessionView.failureNoReader",
+  "machine-key-mismatch": "session.archivedSessionView.failureMachineKeyMismatch",
+  "digest-mismatch": "session.archivedSessionView.failureDigestMismatch",
 } as const satisfies Record<ArchiveFailure, MessageKey>;
 
 function failureMessage(reason: ArchiveFailure, values?: { vendor: string }): string {
@@ -131,7 +147,16 @@ const ANCHOR_LEASH_MS = 4000;
  */
 export const ARCHIVE_SEQ_END = 1_000_000_000;
 
-export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes }: Props) {
+export function ArchivedSessionView({
+  sessionId,
+  fetchImpl = fetch,
+  windowBytes,
+  expectedMachineId,
+  machineKeyPins,
+  canDelete,
+  onDeleted,
+  onFork,
+}: Props) {
   /**
    * `useShallow`, and it is the difference between reading an archive once and reading it forever.
    *
@@ -186,6 +211,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   const [extending, setExtending] = useState(false);
   /** Why the last step did not happen. Never replaces the transcript - see `loadEarlier`. */
   const [stepProblem, setStepProblem] = useState<string>();
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string>();
 
   const keyInputs = useMemo(
     () => ({ ...loadLocalKeys(server), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
@@ -214,9 +242,16 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
         const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
         vendor = archiveContents.archive.vendor;
         if (!cancelled) setContents(archiveContents);
+        const pins = machineKeyPins ?? localMachineKeyPins(server.relayUrl);
+        const relayGrantPublicKey = !isPureRawArchive(archiveContents) && archiveContents.archive.machineId
+          ? await getMachineRelayKey(server.relayUrl, token, archiveContents.archive.machineId, fetchImpl)
+          : undefined;
         const result = await readArchive(archiveContents, {
           ...keyInputs,
           fetchImpl,
+          machineKeyPins: pins,
+          ...(relayGrantPublicKey !== undefined ? { relayGrantPublicKey } : {}),
+          ...(expectedMachineId !== undefined ? { expectedMachineId } : {}),
           ...(windowBytes !== undefined ? { windowBytes } : {}),
         });
         if (cancelled) return;
@@ -247,7 +282,23 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       held.current = undefined;
       stepping.current = undefined;
     };
-  }, [server, fetchImpl, keyInputs, sessionId, windowBytes]);
+  }, [server, fetchImpl, keyInputs, sessionId, windowBytes, expectedMachineId, machineKeyPins]);
+
+  const handleConfirmDelete = useCallback(async (): Promise<void> => {
+    if (!server || deleting) return;
+    setDeleting(true);
+    setDeleteError(undefined);
+    try {
+      const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
+      await deleteArchive(server.relayUrl, token, sessionId, fetchImpl);
+      setConfirmDeleteOpen(false);
+      onDeleted?.();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleting(false);
+    }
+  }, [server, deleting, fetchImpl, sessionId, onDeleted]);
 
   /**
    * One step further up the file, prepended into the transcript that is already on screen.
@@ -459,8 +510,90 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
   // adapter demands and renders no composer, so the transcript is genuinely read-only.
   // The identity whose keys opened the archive is also the reader, so their own turns in the
   // replayed conversation still sit on their side of it.
+  const encodingPosture = archiveEncodingPosture(contents);
+  const isPartialArchive = contents?.archive.status === "partial";
+  const allowDelete = (canDelete ?? onDeleted !== undefined)
+    && contents !== undefined
+    && server !== undefined
+    && contents.archive.ownerUserId === server.userId;
+
   return (
     <div ref={pane} className="flex min-h-0 flex-1 flex-col">
+      {encodingPosture !== undefined ? (
+        <div
+          data-archive-mode={encodingPosture}
+          role={encodingPosture === "encrypted" ? undefined : "status"}
+          className={
+            encodingPosture === "encrypted"
+              ? "flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+              : "flex flex-wrap items-center justify-between gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-xs text-warn"
+          }
+        >
+          <span className="flex items-center gap-1.5">
+            {encodingPosture === "encrypted" ? <Lock aria-hidden className="h-3.5 w-3.5 shrink-0" /> : <ShieldAlert aria-hidden className="h-3.5 w-3.5 shrink-0" />}
+            {tr(
+              encodingPosture === "mixed"
+                ? "session.archivedSessionView.modeMixedBanner"
+                : encodingPosture === "raw"
+                  ? "session.archivedSessionView.modeRawBanner"
+                  : "session.archivedSessionView.modeEncryptedBadge",
+            )}
+          </span>
+          {(onFork !== undefined || allowDelete) ? (
+            <div className="flex items-center gap-2">
+              {onFork !== undefined ? (
+                <Button type="button" variant="outline" size="sm" onClick={onFork}>
+                  <GitFork aria-hidden className="h-3.5 w-3.5" />
+                  {tr("session.archivedSessionView.forkArchive")}
+                </Button>
+              ) : null}
+              {allowDelete ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive"
+                  onClick={() => {
+                    setDeleteError(undefined);
+                    setConfirmDeleteOpen(true);
+                  }}
+                >
+                  <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                  {tr("session.archivedSessionView.deleteArchive")}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {isPartialArchive ? (
+        <div
+          data-archive-status="partial"
+          role="status"
+          className="border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-xs text-warn"
+        >
+          {tr("session.archivedSessionView.statusPartialBanner")}
+        </div>
+      ) : null}
+      {confirmDeleteOpen ? (
+        <Dialog open onOpenChange={(next) => { if (!next && !deleting) setConfirmDeleteOpen(false); }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>{tr("session.archivedSessionView.deleteArchiveConfirmTitle")}</DialogTitle>
+              <DialogDescription>{tr("session.archivedSessionView.deleteArchiveConfirmBody")}</DialogDescription>
+            </DialogHeader>
+            {deleteError ? <p role="alert" className="text-xs text-destructive">{deleteError}</p> : null}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={deleting} onClick={() => setConfirmDeleteOpen(false)}>
+                {tr("session.archivedSessionView.deleteArchiveCancel")}
+              </Button>
+              <Button type="button" variant="destructive" disabled={deleting} onClick={() => void handleConfirmDelete()}>
+                {tr(deleting ? "session.archivedSessionView.deletingArchive" : "session.archivedSessionView.deleteArchiveConfirmCta")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
       {state.window.windowStart > 0 && hasRawReader(state.window.vendor) ? (
         <ArchiveSeam window={state.window} extending={extending} problem={stepProblem} onLoadEarlier={loadEarlier} />
       ) : null}
@@ -649,6 +782,19 @@ export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[])
  */
 function transcriptHead(pane: HTMLElement | null): string | null {
   return pane?.querySelector(`[${WINDOW_MARKER_ATTR}]`)?.getAttribute(HEAD_ATTR) ?? null;
+}
+
+function archiveEncodingPosture(contents: ArchiveContentsResponse | undefined): "raw" | "mixed" | "encrypted" | undefined {
+  if (contents === undefined) return undefined;
+  const hasRawChunk = contents.chunks.some((chunk) => chunk.encoding === "raw");
+  const hasSealedChunk = contents.chunks.some((chunk) => chunk.encoding !== "raw");
+  const hasRawProj = contents.projection?.encoding === "raw";
+  const hasSealedProj = contents.projection !== undefined && contents.projection.encoding !== "raw";
+  const hasRaw = hasRawChunk || hasRawProj || (contents.chunks.length === 0 && contents.archive.archiveMode === "raw");
+  const hasSealed = hasSealedChunk || hasSealedProj;
+  if (hasRaw && hasSealed) return "mixed";
+  if (hasRaw) return "raw";
+  return "encrypted";
 }
 
 function loadLocalKeys(server: ArchiveServer | undefined): { uskB64?: string; deviceSecretKeyB64?: string } {

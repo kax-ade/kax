@@ -2911,23 +2911,25 @@ impl RelayForwarder {
     /// keeping the key a grant replaced as an inbound fallback. The old keys are kept here too, for
     /// [`RETIRED_KEY_GRACE`], for commands that grantees sealed before their new grant arrived.
     ///
-    /// # Session keys under the archiver
+    /// # Session keys under the archiver (#870 / #169 §A)
     ///
-    /// With `defer_session_grants` a session key belongs to an archive epoch, and replacing it
-    /// without claiming a new epoch would re-stamp the old epoch's grant with a key that does not
-    /// open that epoch's chunks. Session keys are therefore left alone in that mode (the machine key
-    /// is still rotated) and the gap is logged. No shipped build runs the archiver today.
+    /// With `defer_session_grants`, each session key belongs to an archive epoch, so we cannot
+    /// overwrite `session_key_store` in place without desyncing it from the archiver. Instead we
+    /// retire the old keys for inbound grace and ask the host to claim a fresh archive epoch and
+    /// rotate each owned session (`rotate_archive_session_key`), which republishes grants for the
+    /// remaining grantees once the new epoch's wraps have landed.
     fn rotate_scope_keys(&self) {
         let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         let until = std::time::Instant::now() + RETIRED_KEY_GRACE;
         let machine_key = generate_symmetric_key();
         let mut sessions: Vec<(String, String, String)> = Vec::new();
+        let mut deferred_sessions: Vec<(String, String)> = Vec::new();
         if self.inner.defer_session_grants {
-            self.log(
-                "[cadred:relay] a revocation rotated the machine key but not the session keys: \
-                 this uplink defers session grants to the archiver, and a session key cannot be \
-                 replaced without claiming a new archive epoch",
-            );
+            for (session_id, old) in self.inner.keys.entries() {
+                if self.owns_session(&session_id) {
+                    deferred_sessions.push((session_id, old));
+                }
+            }
         } else {
             for (session_id, old) in self.inner.keys.entries() {
                 if self.owns_session(&session_id) {
@@ -2947,7 +2949,7 @@ impl RelayForwarder {
             );
         }
 
-        let mut retired = Vec::with_capacity(sessions.len() + 1);
+        let mut retired = Vec::with_capacity(sessions.len() + deferred_sessions.len() + 1);
         let old_machine_key = std::mem::replace(
             &mut *self
                 .inner
@@ -2971,6 +2973,13 @@ impl RelayForwarder {
                 until,
             });
         }
+        for (session_id, old) in &deferred_sessions {
+            retired.push(RetiredKey {
+                session_id: Some(session_id.clone()),
+                key: old.clone(),
+                until,
+            });
+        }
         let rotated = retired.len();
         {
             let now = std::time::Instant::now();
@@ -2981,6 +2990,9 @@ impl RelayForwarder {
                 .expect("retired keys mutex poisoned");
             held.retain(|key| key.until > now);
             held.extend(retired);
+        }
+        for (session_id, _) in deferred_sessions {
+            self.inner.host.rotate_archive_session_key(&session_id);
         }
         self.log(&format!(
             "[cadred:relay] a revocation rotated {rotated} scope key(s) and re-sealed them to the \

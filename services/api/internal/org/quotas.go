@@ -97,6 +97,9 @@ func (s *Session) RemoveMachine(ctx context.Context, store *lifecycle.Store, mac
 	if err := s.steps(ctx, []step{
 		{"the machine's key grants", `DELETE FROM public."KeyGrant" WHERE "machineId" = $1`, []any{machineID}},
 		{"the machine's shares", `DELETE FROM public."Share" WHERE "machineId" = $1`, []any{machineID}},
+		// Issue #169 §B Q4: a removed/gone machine can never finish uploading, so seal its active
+		// archives as `partial` rather than leaving them perpetually active.
+		{"sealing the machine's active archives", `UPDATE public."SessionArchive" SET "status" = 'partial', "updatedAt" = now() WHERE "machineId" = $1 AND "status" = 'active'`, []any{machineID}},
 	}); err != nil {
 		return err
 	}

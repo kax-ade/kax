@@ -135,6 +135,17 @@ pub trait ArchiveEnvironment: Send + Sync {
         let _ = (machine_id, binding_id);
         None
     }
+
+    /// Optional TOFU pin verifier for workspace org recovery keys (#881 / #169 §A). Default `None`
+    /// keeps unpinned org keys untrusted.
+    fn org_key_tofu_for(
+        &self,
+        machine_id: &str,
+        binding_id: Option<&str>,
+    ) -> Option<cadre_archive::OrgKeyTofuFn> {
+        let _ = (machine_id, binding_id);
+        None
+    }
 }
 
 /// Where a vendor keeps the transcript for a session, if it is on disk now.
@@ -481,6 +492,9 @@ impl SessionManager {
                 relay_grantee: env.relay_grantee_for(&summary.machine_id, binding_id.as_deref()),
             },
         );
+        if let Some(tofu) = env.org_key_tofu_for(&summary.machine_id, binding_id.as_deref()) {
+            archiver.set_org_key_tofu(tofu);
+        }
         self.inner.with_state(|state| {
             state
                 .archivers
@@ -584,6 +598,56 @@ impl SessionManager {
                     state.emit_error(&session_id, &err.to_string(), None);
                 });
             }
+        }
+    }
+
+    /// Issue #870 / #169 §A: rotate one session's key after a sharee is revoked.
+    ///
+    /// When the session has an active archiver on `binding_id`, claims a fresh archive epoch first
+    /// (`POST /archives/{id}/rotate-key` with `reason = "revocation"`) so the revoked grantee's
+    /// prior epoch key cannot open subsequent archived chunks. When the session has no active
+    /// archiver (e.g. `distributed` mode), rotates `session_key_store` directly and triggers
+    /// `on_session_key_rotated` so remaining grantees get the fresh live key.
+    pub async fn rotate_archive_session_key_for_revocation(
+        &self,
+        binding_id: &str,
+        session_id: &str,
+    ) {
+        let (archiver, belongs) = self.inner.with_state(|state| {
+            let belongs =
+                state.session_bindings.get(session_id).map(String::as_str) == Some(binding_id);
+            let archiver = belongs
+                .then(|| state.archivers.get(session_id).cloned())
+                .flatten();
+            (archiver, belongs)
+        });
+        if !belongs {
+            return;
+        }
+        if let Some(archiver) = archiver {
+            match archiver.rotate_for_revocation().await {
+                Ok(true) => return,
+                Ok(false) => {
+                    // Archiver is inactive/disabled; fall through so the live session key still
+                    // rotates immediately for the revocation.
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[daemon] archive key rotation on revocation failed for {session_id}: {err}"
+                    );
+                    self.inner.with_state(|state| {
+                        state.emit_error(session_id, &err.to_string(), None);
+                    });
+                    // Fall through to rotate the live session key anyway so a revoked sharee
+                    // cannot keep decrypting live traffic while archive rotation is unavailable.
+                }
+            }
+        }
+        // Session is not actively archived (or archive epoch rotation did not complete): rotate
+        // live session key directly and notify forwarders.
+        let fresh = self.inner.deps.session_key_store.rotate_fresh(session_id);
+        if let Some(sink) = &self.inner.deps.on_session_key_rotated {
+            sink.session_key_rotated(session_id, &fresh).await;
         }
     }
 

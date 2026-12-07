@@ -346,6 +346,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // -- it renamed the machine row to a cuid that no session on disk carried, and every one of
     // this daemon's conversations fell into a synthesized off-roster machine. So the daemon states
     // it instead: `DaemonInfoResult::machine_id`.
+    // Persistent local-first daemon identity (#169 §C): created at `<config_dir>/daemon.json`
+    // (`0600`, atomic write-fsync-rename) so this daemon owns a durable identity across relay
+    // bindings while per-relay derived IDs always go through `HKDF(daemonId, relayUrl)`.
+    // Loopback attribution (`stamped_machine_id`) keeps `"local"` when no relay binding exists so
+    // unbound desktop/CLI clients retain the local seed id without racing `daemon.info.result`.
+    if let Ok(mut id) = crate::daemon_identity::DaemonIdentity::load_or_create(&config_dir) {
+        for b in &bindings {
+            let _ = id.record_alias(&config_dir, &b.relay_url, &b.machine_id);
+        }
+    }
     let stamped_machine_id = bindings
         .first()
         .map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
@@ -562,6 +572,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             Arc::clone(&daemon_http),
             Arc::clone(&uplinks_for_archive),
         )));
+        deps.restore_fork_transcript = Some(Arc::new(cadre_daemon::ArchiveForkRestorer::new(
+            Arc::clone(&daemon_http),
+        )));
+        deps.on_session_key_rotated = Some(Arc::new(UplinksKeyRotationSink {
+            uplinks: Arc::clone(&uplinks_for_archive),
+        }));
     }
     let mirror_config = crate::paths::read_mirror_config(&state_dir);
     if let Some(max) = mirror_config.max_live_mirrors {
@@ -1495,7 +1511,35 @@ pub(crate) fn forwarder_options(
     // keys only for that workspace, and only when it is trusted (issue #980); empty means a binding
     // written before the field, which never seals to the relay.
     options.workspace_id = Some(binding.workspace_id.clone()).filter(|id| !id.is_empty());
+    // Hold session grants until the archiver settles each session's epoch (#169 §A / #870), and
+    // log prominently if a duplicate daemon copy fences this uplink out (#169 §C item 4).
+    options.defer_session_grants = true;
+    options.on_fenced = Some(Arc::new(|event| {
+        eprintln!(
+            "[cadre:fence] relay fenced machine {} at epoch {} ({}): another daemon holds this \
+             identity; archiving and uplink writes on this host are stopped",
+            event.machine_id, event.fence_epoch, event.reason
+        );
+    }));
     options
+}
+
+/// Bridges `SessionArchiver` / `SessionManager` session-key rotations to every active relay
+/// forwarder (#169 §A / #870).
+struct UplinksKeyRotationSink {
+    uplinks: Arc<std::sync::OnceLock<std::sync::Weak<crate::bindings::BindingUplinks>>>,
+}
+
+#[async_trait::async_trait]
+impl cadre_archive::KeyRotationSink for UplinksKeyRotationSink {
+    async fn session_key_rotated(&self, session_id: &str, new_key: &str) {
+        let Some(uplinks) = self.uplinks.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        uplinks
+            .republish_session_key(session_id, Some(new_key))
+            .await;
+    }
 }
 
 /// A machine share also takes that principal's terminals — **and the output they retained**.
@@ -1587,6 +1631,10 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 
     fn refresh_archive_relay_wraps(&self, rotate: bool) {
         self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    fn rotate_archive_session_key(&self, session_id: &str) {
+        self.inner.rotate_archive_session_key(session_id);
     }
 
     // Every defaulted method below is **forwarded**, not inherited (issue #1530): the default body

@@ -7,6 +7,12 @@ use std::time::Duration;
 use cadre_protocol::generated::Vendor;
 use tokio::io::AsyncSeekExt as _;
 
+/// Default maximum byte budget for one local transcript vault (#169 §E Q3): 512 MiB.
+///
+/// The vault mirrors `owned` vendor transcripts only. When total stored bytes exceed this budget,
+/// the oldest-modified files (excluding the currently active file) are pruned first.
+pub const DEFAULT_VAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 /// What Claude Code assumes when `cleanupPeriodDays` is absent from `settings.json`. Used only to
 /// make the warning honest about *why* it fired; the sweep is the vendor's, not ours.
 pub const DEFAULT_CLEANUP_PERIOD_DAYS: f64 = 30.0;
@@ -95,6 +101,7 @@ pub struct CaptureResult {
 ///   to get out of sync with the file, and an interrupted pass resumes exactly where it stopped.
 pub struct TranscriptVault {
     root: PathBuf,
+    max_bytes: u64,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -103,6 +110,7 @@ impl TranscriptVault {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            max_bytes: DEFAULT_VAULT_MAX_BYTES,
             now_ms: Arc::new(|| {
                 i64::try_from(
                     std::time::SystemTime::now()
@@ -113,6 +121,19 @@ impl TranscriptVault {
                 .unwrap_or(i64::MAX)
             }),
         }
+    }
+
+    /// Override the maximum byte budget (0 disables pruning).
+    #[must_use]
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Return the configured byte budget for this vault.
+    #[must_use]
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
     }
 
     /// The default location, `~/.cadre/transcripts`.
@@ -219,11 +240,35 @@ impl TranscriptVault {
             use tokio::io::AsyncWriteExt as _;
             out.flush().await?;
         }
+        drop(out);
+        if copied > 0 && self.max_bytes > 0 {
+            let _ = self.prune_to_budget(Some(&target)).await;
+        }
         Ok(CaptureResult {
             copied,
             size,
             source_shrank: false,
         })
+    }
+
+    /// Prune oldest-modified `.jsonl` copies under `self.root` until total bytes are within
+    /// `self.max_bytes` (#169 §E Q3). `protected` (typically the file just written) is never
+    /// deleted. Returns the number of files deleted and bytes freed.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the vault root cannot be walked.
+    pub async fn prune_to_budget(&self, protected: Option<&Path>) -> std::io::Result<(usize, u64)> {
+        if self.max_bytes == 0 {
+            return Ok((0, 0));
+        }
+        let root = self.root.clone();
+        let protected = protected.map(Path::to_path_buf);
+        let max_bytes = self.max_bytes;
+        tokio::task::spawn_blocking(move || {
+            prune_vault_sync(&root, max_bytes, protected.as_deref())
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Durability layer 3 — **restore**: if the vendor transcript is gone, materialize it back from
@@ -404,5 +449,97 @@ impl CaptureLoop {
             let _ = task.await;
         }
         (self.pass)().await;
+    }
+}
+
+fn prune_vault_sync(
+    root: &Path,
+    max_bytes: u64,
+    protected: Option<&Path>,
+) -> std::io::Result<(usize, u64)> {
+    if !root.exists() {
+        return Ok((0, 0));
+    }
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                total = total.saturating_add(len);
+                files.push((path, len, mtime));
+            }
+        }
+    }
+
+    if total <= max_bytes {
+        return Ok((0, 0));
+    }
+
+    // Oldest modified first; break ties deterministically by path.
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut deleted = 0usize;
+    let mut freed = 0u64;
+    for (path, len, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if protected.is_some_and(|p| p == path) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            freed = freed.saturating_add(len);
+            deleted += 1;
+        }
+    }
+    Ok((deleted, freed))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prunes_oldest_transcripts_first_and_protects_active_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = TranscriptVault::new(dir.path().join("vault")).with_max_bytes(100);
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let p1 = src_dir.join("s1.jsonl");
+        let p2 = src_dir.join("s2.jsonl");
+        let p3 = src_dir.join("s3.jsonl");
+        std::fs::write(&p1, vec![b'a'; 60]).unwrap();
+        std::fs::write(&p2, vec![b'b'; 60]).unwrap();
+        std::fs::write(&p3, vec![b'c'; 60]).unwrap();
+
+        vault.capture(Vendor::Claude, "s1", &p1).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        vault.capture(Vendor::Claude, "s2", &p2).await.unwrap();
+        // s1 + s2 = 120 > 100 -> s1 (oldest) pruned, s2 (protected) kept.
+        assert!(!vault.copy_path(Vendor::Claude, "s1").exists());
+        assert!(vault.copy_path(Vendor::Claude, "s2").exists());
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        vault.capture(Vendor::Claude, "s3", &p3).await.unwrap();
+        // s2 + s3 = 120 > 100 -> s2 pruned, s3 kept.
+        assert!(!vault.copy_path(Vendor::Claude, "s2").exists());
+        assert!(vault.copy_path(Vendor::Claude, "s3").exists());
     }
 }

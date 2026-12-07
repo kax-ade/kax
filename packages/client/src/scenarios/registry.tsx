@@ -6765,6 +6765,7 @@ function archivedScenarioFixture(rawJsonl?: string, options: ArchivedScenarioOpt
         id: "archive-session-archived",
         sessionId,
         workspaceId: "workspace-core",
+        machineId: `machine-${sender.publicKey.slice(0, 8)}`,
         ownerUserId: server.userId,
         vendor: options.vendor ?? "claude",
         status: "complete",
@@ -7067,6 +7068,7 @@ function chunkedArchiveFixture(rawJsonl: string, tailRecords: number) {
         id: "archive-session-archived",
         sessionId,
         workspaceId: "workspace-core",
+        machineId: `machine-${sender.publicKey.slice(0, 8)}`,
         ownerUserId: server.userId,
         vendor: "claude" as const,
         status: "complete" as const,
@@ -13726,6 +13728,88 @@ export const SCENARIOS: Scenario[] = [
         <AutoPress label="create invite">
           <WorkspaceSettingsPage section="invite" />
         </AutoPress>,
+      );
+    },
+  },
+  {
+    id: "workspace-archives",
+    title: "Workspace Archives — storage modes and archived sessions",
+    description:
+      "The Archives section of Workspace settings (#169): Distributed vs Relay Raw vs Relay Encrypted "
+      + "controls, retention and quota settings, and the workspace's archived sessions list with "
+      + "Plaintext/Encrypted and partial badges.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      const activeContextId = store.getState().active.contextId;
+      store.getState().patchContext(activeContextId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+      });
+      const archivesFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith("/archive-settings")) {
+          return new Response(
+            JSON.stringify({
+              id: "workspace-core",
+              name: "Core",
+              archiveEnabled: true,
+              archiveMode: "encrypted",
+              archiveRetentionDays: 30,
+              archiveQuotaBytes: 512 * 1024 * 1024,
+              recoveryMode: "none",
+              orgRecoveryPublicKey: null,
+              storageConfigured: true,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/archives")) {
+          return new Response(
+            JSON.stringify({
+              archives: [
+                {
+                  id: "arch-1",
+                  sessionId: "sess-durable-raw-01",
+                  workspaceId: "workspace-core",
+                  machineId: "machine-dev",
+                  ownerUserId: "gui-scenario",
+                  vendor: "claude",
+                  status: "complete",
+                  hasRawChunks: true,
+                  hasSealedChunks: false,
+                  chunkCount: 4,
+                  totalBytes: 184320,
+                  createdAt: 1791000000,
+                  updatedAt: 1791003600,
+                },
+                {
+                  id: "arch-2",
+                  sessionId: "sess-decommissioned-02",
+                  workspaceId: "workspace-core",
+                  machineId: "machine-old",
+                  ownerUserId: "user-bea",
+                  vendor: "codex",
+                  status: "partial",
+                  hasRawChunks: false,
+                  hasSealedChunks: true,
+                  chunkCount: 2,
+                  totalBytes: 65536,
+                  createdAt: 1790900000,
+                  updatedAt: 1790901800,
+                },
+              ],
+              totalBytes: 249856,
+              quotaBytes: 512 * 1024 * 1024,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ token: "scenario-tok" }), { status: 200, headers: { "content-type": "application/json" } });
+      };
+      return renderComponent(
+        store,
+        controller,
+        <WorkspaceSettingsPage section="archives" fetchImpl={archivesFetch} />,
       );
     },
   },

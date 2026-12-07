@@ -665,6 +665,19 @@ func (s *PostgresRegistryStore) SetMachineShared(ctx context.Context, machineID 
 	return nil
 }
 
+// TouchMachine records when a machine's uplink last checked in (#169 §B Q4), keeping
+// `Machine.lastSeenAt` current so operators and clients can tell offline machines from gone ones.
+func (s *PostgresRegistryStore) TouchMachine(ctx context.Context, machineID string, now time.Time) error {
+	_, err := s.writer.exec(ctx,
+		`UPDATE public."Machine" SET "lastSeenAt" = $2 WHERE "id" = $1`,
+		machineID, now.UTC(),
+	)
+	if err != nil {
+		return fmt.Errorf("relay: touching lastSeenAt for machine %q: %w", machineID, err)
+	}
+	return nil
+}
+
 // DeleteShare removes one explicit machine share and reports whether a row was there.
 //
 // Deleting nothing is not an error -- two owners revoking the same share is one end state -- but it

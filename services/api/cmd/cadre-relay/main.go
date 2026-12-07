@@ -197,7 +197,8 @@ func run(logger *log.Logger, settings observe.Settings) error {
 		// cutover; the cost of that default is that a deployment which never turns it on keeps
 		// every transcript forever, with no route, no error and no counter to say so. This key is
 		// the only place it shows. See internal/relay/archive_gc.go.
-		ArchiveGC: archiveGCStatus(archiveGC),
+		ArchiveGC:      archiveGCStatus(archiveGC),
+		ArchiveStorage: archiveStorageHealth(cfg, databases),
 		// Derived from the configured interval, not from the default. A fixed budget would be a
 		// lie in both directions the moment an operator moved the interval: at `2m` the route
 		// would report `stale` before the first sweep could possibly have run, and at `5s` a
@@ -493,6 +494,7 @@ func openArchive(
 		return nil, "NONE - no archive store (fixture relay); /archives is not mounted", nil
 	}
 	var storage relay.ArchiveStorage
+	var deleter relay.ArchiveObjectDeleter
 	description := "control plane only - no " + relay.EnvS3Bucket + ", so presigned URLs are refused"
 	if cfg.Archive != nil {
 		built, err := relay.NewS3ArchiveStorage(*cfg.Archive)
@@ -500,9 +502,14 @@ func openArchive(
 			return nil, "", err
 		}
 		storage = built
+		deleter = built
 		// The bucket, the region and the endpoint are public; the secret is not and is not here.
 		description = "s3 bucket=" + cfg.Archive.Bucket + " region=" + cfg.Archive.Region +
-			" ttl=" + strconv.Itoa(cfg.Archive.URLTTLSeconds) + "s"
+			" ttl=" + strconv.Itoa(cfg.Archive.URLTTLSeconds) + "s" +
+			" raw-ttl=" + strconv.Itoa(built.RawURLTTLSeconds()) + "s"
+		if cfg.Archive.SSEAlgorithm != "" {
+			description += " sse=" + cfg.Archive.SSEAlgorithm
+		}
 		if cfg.Archive.Endpoint != "" {
 			description += " endpoint=" + cfg.Archive.Endpoint
 		}
@@ -516,8 +523,9 @@ func openArchive(
 		// those events cross to other nodes through the same fan-out every registry event uses --
 		// the target machine's uplink may be held by a different process than the one serving this
 		// request, and a bridge that only reached local sockets would drop the fork silently.
-		Emitter: server,
-		Storage: storage,
+		Emitter:       server,
+		Storage:       storage,
+		ObjectDeleter: deleter,
 		// The same grant key `/machines/{id}/keys` re-seals with (issue #980): archive keys in a
 		// trusted workspace are held and served under it too. Nil keeps the archive plane exactly
 		// as it was.
@@ -587,6 +595,7 @@ type databases struct {
 	// rather than by a query written here, so the `archiveRetentionDays > 0` rule -- and the test
 	// that fences it -- lives in exactly one place. Nil for a fixture relay.
 	retention relay.ArchiveRetentionSource
+	orgRepo   *org.Repository
 	// grants is the `public."KeyGrant"` read behind `GET /machines/{id}/keys`. Never nil: on
 	// Postgres it is the archive store, which already reads those rows for
 	// `GET /archives/{id}/contents`, and on a fixture relay it is the in-memory registry -- so the
@@ -674,7 +683,9 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		// The read-only pool, because `public."Workspace"` is `cadre-api`'s table and this service
 		// only ever reads it -- the same handle FindWorkspaceArchiveSettings uses, reached through
 		// the package that owns the query.
-		resolved.retention = orgRetention{repo: org.NewRepository(database.Reader)}
+		repo := org.NewRepository(database.Reader)
+		resolved.orgRepo = repo
+		resolved.retention = orgRetention{repo: repo}
 		resolved.ping = database.Ping
 		resolved.describeStore = "postgres (read-only)"
 		resolved.describeRegistry = `postgres public."Session" + public."MachineFence" (read-write)`
@@ -835,6 +846,42 @@ func archiveGCStatus(gc *relay.ArchiveGC) func() (relay.ArchiveGCStatus, bool) {
 		return nil
 	}
 	return func() (relay.ArchiveGCStatus, bool) { return gc.Status(), true }
+}
+
+// archiveStorageHealth builds `/health`'s archive storage probe and configuration-contradiction
+// reporter (#169 §D Q6). Returns nil on a fixture relay with no archive database.
+func archiveStorageHealth(cfg *relay.ServiceConfig, databases *databases) func(context.Context) (relay.DependencyStatus, []string) {
+	if databases.archives == nil {
+		return nil
+	}
+	var storage *relay.S3ArchiveStorage
+	if cfg.Archive != nil {
+		if built, err := relay.NewS3ArchiveStorage(*cfg.Archive); err == nil {
+			storage = built
+		}
+	}
+	repo := databases.orgRepo
+	return func(ctx context.Context) (relay.DependencyStatus, []string) {
+		var warnings []string
+		status := relay.DependencyDisabled
+		if storage != nil {
+			if err := storage.ProbeBucket(ctx); err != nil {
+				status = relay.DependencyDown
+			} else {
+				status = relay.DependencyUp
+			}
+		} else if repo != nil {
+			if n, err := repo.CountWorkspacesWithArchivesEnabled(ctx); err == nil && n > 0 {
+				warnings = append(warnings, "archive enabled on workspace(s) with no archive storage configured")
+			}
+		}
+		if !cfg.ArchiveGC && repo != nil {
+			if ws, err := repo.ListWorkspacesWithArchiveRetention(ctx); err == nil && len(ws) > 0 {
+				warnings = append(warnings, "archiveRetentionDays configured on workspace(s) while archive GC is disabled")
+			}
+		}
+		return status, warnings
+	}
 }
 
 // orgRetention adapts `internal/org`'s read-only Repository to the sweep's retention source.

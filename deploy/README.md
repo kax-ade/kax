@@ -913,6 +913,27 @@ Two things garage-init refuses by name rather than let them fail later:
 Keep `S3_REGION` at `us-east-1` (or unset) with the bundled store: it is `garage.toml`'s
 `s3_region`, and Garage rejects a request signed for any other region.
 
+Additional relay archive storage knobs (#169):
+
+- **`S3_PUBLIC_ENDPOINT`** — optional public S3 origin used when presigning upload/download URLs
+  for clients when the relay talks to Garage/S3 over an internal Docker URL (`S3_ENDPOINT`).
+- **`S3_SSE` / `S3_SSE_KMS_KEY_ID`** — optional server-side encryption at rest (`AES256` or
+  `aws:kms` plus KMS key ID). Signed into presigned `PUT` URLs and returned in `putHeaders` so
+  daemons must send matching `x-amz-server-side-encryption*` headers.
+- **`CADRE_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS`** — presigned `GET` TTL ceiling for plaintext
+  (`raw`) archives (default `60` seconds, capped at `300` seconds). `GET /archives/{id}/contents`
+  always sets `Cache-Control: no-store`, requests `response-cache-control=private, no-store` on
+  raw object URLs, and records a per-mint `ArchiveAuditEvent` row (failing closed if audit
+  recording fails on a raw archive).
+- **Per-workspace storage modes, quotas, deletion & decommission** — `GET`/`PUT /workspaces/{id}/archive-settings`
+  manages `archiveEnabled`, `archiveMode` (`raw` or `encrypted`), `archiveRetentionDays`, and
+  `archiveQuotaBytes` (`0` = unlimited; uploads exceeding quota return `413 archive_quota_exceeded`).
+  Switching `encrypted -> raw` is permanently refused (`409`). Archive owners can permanently delete
+  an archive (including frozen archives when `archiveEnabled=false`) via `DELETE /archives/{sessionId}`
+  (objects-first deletion plus an `archive.delete` audit row). Workspace managers or machine owners can
+  retire a machine via `POST /machines/{id}/decommission`, which fences the machine, disconnects live
+  uplinks, and seals any `active` archives from that machine as `partial`.
+
 `COMPOSE_PROFILES` belongs in `.env`, not on the command line as `--profile s3`, because
 `backup.sh`, `restore.sh` and every `docker compose` you type read the project from `.env`.
 A profile given on the command line to `up` only is missing from the next `ps` or backup.
@@ -985,12 +1006,15 @@ caddy routes it to neither:
 
 // cadre-relay
 {"status":"ok","checks":{"postgres":"up","redis":"up","outbox":"ok","visibility":"ok",
-                         "orgbus":"up","archivegc":"enabled","shares":"ok"}}
+                         "orgbus":"up","archivegc":"enabled","archivestorage":"up","shares":"ok"}}
 ```
 
 `status` is `ok` when every configured dependency answered and `degraded` when one did
 not. A check is `up`, `down`, or `disabled` — the last meaning this deployment does not
-run that dependency at all (`redis` with no `REDIS_URL`), which is not the same as down.
+run that dependency at all (`redis` with no `REDIS_URL`, `archivestorage` with no `S3_*`), which is not the same as down.
+When object storage is configured, `archivestorage` probes bucket reachability (`HeadBucket`).
+The relay also emits an optional `archiveWarnings` array when a workspace has `archiveEnabled=true`
+without configured storage, or `archiveRetentionDays > 0` while `archivegc` is disabled.
 Nothing else is in the body: no versions, no hostnames, no error text. A driver error
 quotes the connection string it failed to dial, so including it would publish
 `DATABASE_URL`'s password to anyone who can reach the port.
@@ -1249,10 +1273,10 @@ order would produce confirmed rows pointing at ciphertext no snapshot contains.
 Two limits of that argument, both stated in the script and worth knowing here:
 
 - Ordering fixes the create race, not the delete race. An object deleted between the two
-  snapshots leaves a row in the dump with no ciphertext behind it. Only the two GC sweeps
-  in `services/api/internal/relay/archive_gc.go` delete objects - unconfirmed chunks, and archives
-  past their retention window - and there is no archive-delete route, so in this stack
-  that window can only lose things already destined for deletion. **An age-based bucket
+  snapshots leaves a row in the dump with no ciphertext behind it. The two GC sweeps in
+  `services/api/internal/relay/archive_gc.go` (unconfirmed chunks and archives past their
+  retention window) and owner-initiated `DELETE /archives/{sessionId}` delete objects
+  objects-first before removing the row. **An age-based bucket
   lifecycle rule would take that guarantee away**: chunk objects are immutable and live as
   long as their archive does, so an expiry measured in days deletes live ciphertext whose
   row is still in the dump. That is the reason for the rule, and it is narrower than the
@@ -1406,8 +1430,11 @@ Three ways one is produced, all ordinary rather than exceptional:
 - **A superseded writer's late upload.** A presigned PUT stays valid for its whole TTL
   whatever the writer lease does afterwards, which is exactly why the key carries a fence
   epoch (`chunkObjectKey`, `services/api/internal/relay/archive_s3.go`): the loser writes
-  `…-e1-0.bin` while the holder's row names `…-e2-0.bin`. Avoiding that collision is the
-  point of the segment; the loser's object is what it costs.
+  `…-e1-0.bin` while the holder's row names `…-e2-0.bin`. Three chunk key shapes exist in the
+  bucket (#156): legacy `archives/<ws>/<sid>/<keyId>-<idx>.bin` (written before fence epochs),
+  `archives/<ws>/<sid>/<keyId>-e0-<idx>.bin` (sentinel epoch `0` when no fence epoch is bound),
+  and `archives/<ws>/<sid>/<keyId>-e<N>-<idx>.bin` (fenced epoch `N >= 1`). Avoiding that
+  collision is the point of the segment; the loser's object is what it costs.
 - **A re-claimed chunk slot.** `claimChunkSlot` overwrites `keyId` and `objectKey` on a row
   that is still unconfirmed, so anything the previous claim had already uploaded loses its
   only reference. A key rotation orphans an object the same way.
@@ -1660,10 +1687,14 @@ and leaves the post-backup row in place. The pre-#744 script restored anyway.
 
 ### Archive key material: what a backup of these volumes cannot give you
 
-Transcript archival is end-to-end encrypted, and **the relay never holds a key that opens
-anything**. Restoring `pgdata` and Garage's volumes restores ciphertext plus the wraps around
-the keys; whether that ciphertext is *readable* depends entirely on secrets that live
-outside this deployment. Three consequences, in descending order of how badly they bite:
+For **encrypted archives** (`archiveMode = "encrypted"`), **the relay never holds a key that opens
+anything unless `CADRE_RELAY_GRANT_KEY` is configured for trusted workspaces** (see *Relay-held
+keys* above). In **`raw` mode** (`archiveMode = "raw"`), chunks are stored unencrypted (with
+optional SSE at rest), so restoring `pgdata` and Garage's volumes restores readable transcripts
+directly without external secrets. For encrypted archives without a relay grant key, restoring
+`pgdata` and Garage's volumes restores ciphertext plus the wraps around the keys; whether that
+ciphertext is *readable* depends entirely on secrets that live outside this deployment. Three
+consequences, in descending order of how badly they bite:
 
 1. **Postgres is part of the archive key material, not just its index.** Each chunk is
    sealed with a per-epoch session key `K_s`, and the only *persisted* form of `K_s`
@@ -1677,8 +1708,8 @@ outside this deployment. Three consequences, in descending order of how badly th
    unreadable for good. **For archives, back up both or neither is worth taking** - a
    Postgres-only backup still restores every non-archive thing (users, devices,
    workspaces, machines, shares), it just restores archives you cannot open.
-2. **The secrets that open the wraps are not yours to back up.** A wrap is sealed to one of
-   three recipients (`services/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
+2. **The secrets that open the wraps are not yours to back up (outside `CADRE_RELAY_GRANT_KEY`).** A wrap is sealed to one of
+   four recipients (`services/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
    `packages/client/src/crypto/archive-reader.ts`):
    - `owner` → the user's USK. The relay keeps it only re-wrapped, to a device
      (`UserRecoveryWrap`) and to the printed recovery code (`User.recoveryCodeWrap`), so it
@@ -1687,6 +1718,10 @@ outside this deployment. Three consequences, in descending order of how badly th
      the CLI, the OS keystore for the desktop app).
    - `org` → the org recovery secret, Shamir-split with each share sealed to an admin
      device; reconstructing it needs `threshold` admins present (`RecoveryCeremonyDialog`).
+   - `relay` → (trusted workspaces only, when `CADRE_RELAY_GRANT_KEY` is configured on the
+     relay) the relay's grant keypair, used to re-seal keys per request to authorized readers.
+     Rotating or removing `CADRE_RELAY_GRANT_KEY` prevents the relay from serving epochs sealed
+     to the old relay key.
 
    So the operator's job is not to hold these but to make sure enough of them exist:
    **enable `org-key` recovery mode with a threshold your admins can actually assemble**,

@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import type { MachineKeyPinStore } from "@cadre/transport/client";
 import {
   b64,
   b64decode,
@@ -17,12 +19,15 @@ import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { buildProvisioning } from "./recovery.js";
 import {
   ARCHIVE_WINDOW_BYTES,
+  ArchiveReadError,
   hasOrgUnwrap,
+  isPureRawArchive,
   MAX_ARCHIVE_PLAINTEXT_BYTES,
   orgSecretOpensArchive,
   readArchive,
   unwrapArchiveSessionKey,
   unwrapArchiveSessionKeys,
+  verifyMachineKeyPin,
 } from "./archive-reader.js";
 
 const claudeJsonl = `${JSON.stringify({
@@ -929,6 +934,253 @@ describe("org recovery unwraps (mechanism C)", () => {
       expect(hasOrgUnwrap(contents)).toBe(false);
       expect(orgSecretOpensArchive(contents, orgKey.secretKey)).toBe(false);
       expect(hasOrgUnwrap(orgContents(generateSymmetricKey(), orgKey.publicKey))).toBe(true);
+    });
+  });
+
+  describe("durable sessions: machine key pinning (#927), raw mode & SHA-256 (#169)", () => {
+    function makePinStore(initial: Record<string, string> = {}): MachineKeyPinStore {
+      const map = new Map<string, string>(Object.entries(initial));
+      return {
+        get: (id) => map.get(id),
+        trust: (id, key) => {
+          const existing = map.get(id);
+          if (existing !== undefined) return existing;
+          map.set(id, key);
+          return key;
+        },
+      };
+    }
+
+    function digestHex(bytes: Uint8Array): string {
+      return createHash("sha256").update(bytes).digest("hex");
+    }
+
+    it("refuses a substituted grant senderPublicKey when the machine key is pinned (#927)", async () => {
+      const device = generateSigningKeyPair();
+      const genuineMachine = generateSigningKeyPair();
+      const attacker = generateSigningKeyPair();
+      const sessionKey = generateSymmetricKey();
+      const pins = makePinStore({ "m-1": genuineMachine.publicKey });
+
+      const recipientCurve = convertPublicKey(device.publicKey)!;
+      const forged = boxSeal(sessionKey, recipientCurve, convertSecretKey(attacker.secretKey));
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), machineId: "m-1" },
+        chunks: [],
+        unwraps: [{
+          kind: "grant",
+          boxed: forged.ciphertext,
+          nonce: forged.nonce,
+          senderPublicKey: attacker.publicKey,
+          keyId: 0,
+        }],
+        urlTtlSeconds: 60,
+      };
+
+      await expect(readArchive(contents, {
+        deviceSecretKeyB64: device.secretKey,
+        machineKeyPins: pins,
+        expectedMachineId: "m-1",
+        fetchImpl: fakeFetch({}),
+      })).rejects.toMatchObject({ reason: "machine-key-mismatch" });
+    });
+
+    it("refuses a substituted owner unwrap senderPublicKey when the machine key is pinned (#927)", () => {
+      const owner = generateSigningKeyPair();
+      const genuineMachine = generateSigningKeyPair();
+      const attacker = generateSigningKeyPair();
+      const sessionKey = generateSymmetricKey();
+      const pins = makePinStore({ "m-1": genuineMachine.publicKey });
+
+      const recipientCurve = convertPublicKey(owner.publicKey)!;
+      const forged = boxSeal(sessionKey, recipientCurve, convertSecretKey(attacker.secretKey));
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), machineId: "m-1", ownerRecoveryPublicKey: owner.publicKey },
+        chunks: [],
+        unwraps: [{
+          kind: "owner",
+          boxed: forged.ciphertext,
+          nonce: forged.nonce,
+          senderPublicKey: attacker.publicKey,
+          keyId: 0,
+        }],
+        urlTtlSeconds: 60,
+      };
+
+      expect(() => unwrapArchiveSessionKeys(contents, {
+        uskB64: owner.secretKey,
+        machineKeyPins: pins,
+        expectedMachineId: "m-1",
+      })).toThrow(ArchiveReadError);
+      try {
+        unwrapArchiveSessionKeys(contents, { uskB64: owner.secretKey, machineKeyPins: pins, expectedMachineId: "m-1" });
+      } catch (err) {
+        expect((err as ArchiveReadError).reason).toBe("machine-key-mismatch");
+      }
+    });
+
+    it("refuses omitted or mismatched machineId when pin verification is active (#927)", () => {
+      const device = generateSigningKeyPair();
+      const machine = generateSigningKeyPair();
+      const sessionKey = generateSymmetricKey();
+      const pins = makePinStore({ "m-1": machine.publicKey });
+      const sealed = boxSeal(sessionKey, convertPublicKey(device.publicKey)!, convertSecretKey(machine.secretKey));
+
+      const omitted: ArchiveContentsResponse = {
+        archive: archiveBase("claude"), // machineId omitted
+        chunks: [],
+        unwraps: [{ kind: "grant", boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: machine.publicKey, keyId: 0 }],
+        urlTtlSeconds: 60,
+      };
+      expect(() => unwrapArchiveSessionKeys(omitted, {
+        deviceSecretKeyB64: device.secretKey,
+        machineKeyPins: pins,
+      })).toThrow(/no machineId/);
+
+      const wrongMachine: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), machineId: "m-foreign" },
+        chunks: [],
+        unwraps: [{ kind: "grant", boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: machine.publicKey, keyId: 0 }],
+        urlTtlSeconds: 60,
+      };
+      expect(() => unwrapArchiveSessionKeys(wrongMachine, {
+        deviceSecretKeyB64: device.secretKey,
+        machineKeyPins: pins,
+        expectedMachineId: "m-1",
+      })).toThrow(/expected m-1/);
+    });
+
+    it("accepts a verified #980 relay-resealed grant without pinning the relay key as the machine key", () => {
+      const device = generateSigningKeyPair();
+      const relayKey = generateSigningKeyPair();
+      const genuineMachine = generateSigningKeyPair();
+      const sessionKey = generateSymmetricKey();
+      const pins = makePinStore({ "m-1": genuineMachine.publicKey });
+      const sealed = boxSeal(sessionKey, convertPublicKey(device.publicKey)!, convertSecretKey(relayKey.secretKey));
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), machineId: "m-1" },
+        chunks: [],
+        unwraps: [{ kind: "grant", boxed: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: relayKey.publicKey, keyId: 0 }],
+        urlTtlSeconds: 60,
+      };
+
+      const opened = unwrapArchiveSessionKey(contents, {
+        deviceSecretKeyB64: device.secretKey,
+        machineKeyPins: pins,
+        expectedMachineId: "m-1",
+        relayGrantPublicKey: relayKey.publicKey,
+      });
+      expect(opened).toBe(sessionKey);
+      expect(pins.get("m-1")).toBe(genuineMachine.publicKey);
+    });
+
+    it("reads pure-raw archives without any unwrap keys and verifies SHA-256 digests", async () => {
+      const rawBytes = new TextEncoder().encode(claudeJsonl);
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), archiveMode: "raw", totalBytes: rawBytes.byteLength, ownerRecoveryPublicKey: "" },
+        chunks: [{
+          index: 0,
+          keyId: 0,
+          nonce: "",
+          encoding: "raw",
+          sha256: digestHex(rawBytes),
+          size: rawBytes.byteLength,
+          getUrl: "https://objects.test/raw-0",
+        }],
+        unwraps: [],
+        urlTtlSeconds: 60,
+      };
+      expect(isPureRawArchive(contents)).toBe(true);
+
+      const res = await readArchive(contents, {
+        fetchImpl: fakeFetch({ "https://objects.test/raw-0": rawBytes }),
+      });
+      expect(res.events).toEqual([{ kind: "assistant_text", data: { text: "hello archive" } }]);
+    });
+
+    it("reads mixed raw + sealed archives (raw -> encrypted mid-session transition)", async () => {
+      const device = generateSigningKeyPair();
+      const machine = generateSigningKeyPair();
+      const sessionKey = generateSymmetricKey();
+      const rawLine = `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "turn-1-raw" }] } })}\n`;
+      const sealedLine = `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "turn-2-sealed" }] } })}\n`;
+      const rawBytes = new TextEncoder().encode(rawLine);
+      const sealedBytes = new TextEncoder().encode(sealedLine);
+      const sealedChunk = sealChunk({ bytes: sealedBytes, sessionKey, index: 0, keyId: 1, getUrl: "https://objects.test/e1-0" });
+      const sealedWrap = boxSeal(sessionKey, convertPublicKey(device.publicKey)!, convertSecretKey(machine.secretKey));
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), machineId: "m-1", archiveMode: "encrypted", currentKeyId: 1, chunkCount: 2, totalBytes: rawBytes.byteLength + sealedBytes.byteLength },
+        chunks: [
+          { index: 0, keyId: 0, nonce: "", encoding: "raw", sha256: digestHex(rawBytes), size: rawBytes.byteLength, getUrl: "https://objects.test/e0-0" },
+          { ...sealedChunk.entry, encoding: "sealed", sha256: digestHex(sealedChunk.cipherBytes) },
+        ],
+        unwraps: [{ kind: "grant", boxed: sealedWrap.ciphertext, nonce: sealedWrap.nonce, senderPublicKey: machine.publicKey, keyId: 1 }],
+        urlTtlSeconds: 60,
+      };
+      expect(isPureRawArchive(contents)).toBe(false);
+
+      const res = await readArchive(contents, {
+        deviceSecretKeyB64: device.secretKey,
+        machineKeyPins: makePinStore(),
+        expectedMachineId: "m-1",
+        fetchImpl: fakeFetch({
+          "https://objects.test/e0-0": rawBytes,
+          "https://objects.test/e1-0": sealedChunk.cipherBytes,
+        }),
+      });
+      expect(res.events.map((e) => (e.data as { text?: string }).text)).toEqual(["turn-1-raw", "turn-2-sealed"]);
+    });
+
+    it("rejects a tampered raw chunk with digest-mismatch", async () => {
+      const rawBytes = new TextEncoder().encode(claudeJsonl);
+      const tampered = new TextEncoder().encode(claudeJsonl.replace("hello archive", "tampered text"));
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), archiveMode: "raw", totalBytes: rawBytes.byteLength, ownerRecoveryPublicKey: "" },
+        chunks: [{
+          index: 0,
+          keyId: 0,
+          nonce: "",
+          encoding: "raw",
+          sha256: digestHex(rawBytes),
+          size: rawBytes.byteLength,
+          getUrl: "https://objects.test/tampered-0",
+        }],
+        unwraps: [],
+        urlTtlSeconds: 60,
+      };
+
+      await expect(readArchive(contents, {
+        fetchImpl: fakeFetch({ "https://objects.test/tampered-0": tampered }),
+      })).rejects.toMatchObject({ reason: "digest-mismatch" });
+    });
+
+    it("fails closed when a raw chunk omits its required SHA-256 digest", async () => {
+      const rawBytes = new TextEncoder().encode(claudeJsonl);
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), archiveMode: "raw", totalBytes: rawBytes.byteLength, ownerRecoveryPublicKey: "" },
+        chunks: [{
+          index: 0,
+          keyId: 0,
+          nonce: "",
+          encoding: "raw",
+          size: rawBytes.byteLength,
+          getUrl: "https://objects.test/nodigest-0",
+        }],
+        unwraps: [],
+        urlTtlSeconds: 60,
+      };
+
+      await expect(readArchive(contents, {
+        fetchImpl: fakeFetch({ "https://objects.test/nodigest-0": rawBytes }),
+      })).rejects.toMatchObject({ reason: "digest-mismatch" });
+    });
+
+    it("verifyMachineKeyPin pins on first use and refuses key changes", () => {
+      const pins = makePinStore();
+      verifyMachineKeyPin(pins, "m-target", "pk-1", "fork target machine");
+      expect(pins.get("m-target")).toBe("pk-1");
+      verifyMachineKeyPin(pins, "m-target", "pk-1", "fork target machine");
+      expect(() => verifyMachineKeyPin(pins, "m-target", "pk-2", "fork target machine")).toThrow(ArchiveReadError);
     });
   });
 });

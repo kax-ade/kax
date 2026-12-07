@@ -639,6 +639,7 @@ pub fn archive_info(owner_public_key: Option<String>) -> ArchiveInfo {
         owner_user_id: "U".to_owned(),
         vendor: ArchiveVendorSchema::Claude,
         status: ArchiveStatusSchema::Active,
+        archive_mode: None,
         current_key_id: 0.0,
         chunk_count: 0.0,
         total_bytes: 0.0,
@@ -657,7 +658,9 @@ pub fn projection_register_response(revision: i64, key_id: i64) -> ProjectionReg
         revision: revision as f64,
         object_key: format!("ws/W/sess/S/projection/{revision}.bin"),
         key_id: key_id as f64,
+        encoding: None,
         put_url: format!("https://objects.test/projection/{revision}"),
+        put_headers: None,
         ttl_seconds: 300.0,
     }
 }
@@ -671,8 +674,10 @@ pub fn register_response(index: i64, key_id: i64) -> ChunkRegisterResponse {
     ChunkRegisterResponse {
         index: index as f64,
         key_id: key_id as f64,
+        encoding: None,
         object_key: format!("k{index}"),
         put_url: format!("http://m/{index}"),
+        put_headers: None,
         ttl_seconds: 300.0,
     }
 }

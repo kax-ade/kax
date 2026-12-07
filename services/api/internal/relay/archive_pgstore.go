@@ -63,18 +63,24 @@ func NewPostgresArchiveStore(database *db.DB) *PostgresArchiveStore {
 func (s *PostgresArchiveStore) FindWorkspaceArchiveSettings(ctx context.Context, workspaceID string) (WorkspaceArchiveSettings, error) {
 	settings := WorkspaceArchiveSettings{WorkspaceID: workspaceID}
 	var orgKey sql.NullString
+	var archiveMode string
 	err := s.reader.queryRow(ctx,
-		`SELECT "archiveEnabled", "archiveRetentionDays", "recoveryMode", "orgRecoveryPublicKey",
-		        "trustMode" = 'trusted'
+		`SELECT "archiveEnabled", "archiveMode", "archiveRetentionDays", "archiveQuotaBytes",
+		        "recoveryMode", "orgRecoveryPublicKey", "trustMode" = 'trusted'
 		   FROM public."Workspace" WHERE "id" = $1`,
 		workspaceID,
-	).Scan(&settings.ArchiveEnabled, &settings.ArchiveRetentionDays, &settings.RecoveryMode, &orgKey,
-		&settings.Trusted)
+	).Scan(&settings.ArchiveEnabled, &archiveMode, &settings.ArchiveRetentionDays,
+		&settings.ArchiveQuotaBytes, &settings.RecoveryMode, &orgKey, &settings.Trusted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkspaceArchiveSettings{}, fmt.Errorf("%w: workspace %q", ErrNotFound, workspaceID)
 	}
 	if err != nil {
 		return WorkspaceArchiveSettings{}, fmt.Errorf("relay: reading the archive settings of workspace %q: %w", workspaceID, err)
+	}
+	if archiveMode == "" {
+		settings.ArchiveMode = ArchiveModeEncrypted
+	} else {
+		settings.ArchiveMode = ArchiveMode(archiveMode)
 	}
 	if orgKey.Valid {
 		settings.OrgRecoveryPublicKey = pointer(orgKey.String)
@@ -413,7 +419,7 @@ func isSerializationFailure(err error) bool {
 }
 
 // chunkColumns is the row shape every ArchiveChunk read scans.
-const chunkColumns = `"archiveId", "index", "keyId", "objectKey", "nonce", "size", "confirmed", "createdAt"`
+const chunkColumns = `"archiveId", "index", "keyId", "objectKey", "fenceEpoch", "encoding", "sha256", "nonce", "size", "confirmed", "createdAt"`
 
 // RegisterArchiveChunk claims a chunk slot, comparing the archive's epoch **inside the same
 // transaction as the write**.
@@ -525,27 +531,37 @@ func (t txRunner) queryRow(ctx context.Context, query string, args ...any) *sql.
 // Confirmed rows keep theirs along with everything else about them: they are immutable, and the
 // sweep does not look at them.
 func claimChunkSlot(ctx context.Context, runner sqlRunner, input RegisterChunkInput) (ArchiveChunk, error) {
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	return scanChunk(runner.queryRow(ctx,
-		`INSERT INTO public."ArchiveChunk" ("archiveId", "index", "keyId", "objectKey")
-		 VALUES ($1, $2, $3, $4)
+		`INSERT INTO public."ArchiveChunk" ("archiveId", "index", "keyId", "objectKey", "fenceEpoch", "encoding")
+		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT ("archiveId", "index") DO UPDATE SET
 		   "keyId" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."keyId"
 		                  ELSE EXCLUDED."keyId" END,
 		   "objectKey" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."objectKey"
 		                      ELSE EXCLUDED."objectKey" END,
+		   "fenceEpoch" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."fenceEpoch"
+		                       ELSE EXCLUDED."fenceEpoch" END,
+		   "encoding" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."encoding"
+		                     ELSE EXCLUDED."encoding" END,
 		   -- A re-claim is a new claim, so its age restarts. See the doc comment.
 		   "createdAt" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."createdAt"
 		                      ELSE now() END
 		 RETURNING `+chunkColumns,
-		input.ArchiveID, input.Index, input.KeyID, input.ObjectKey))
+		input.ArchiveID, input.Index, input.KeyID, input.ObjectKey, nullInt(input.FenceEpoch), string(encoding)))
 }
 
 // ConfirmArchiveChunk marks a chunk uploaded and advances the archive's counters.
 //
 // The counters move only when the UPDATE actually fired, so a repeated confirmation of the same
 // chunk does not inflate `chunkCount` -- `"confirmed" = false` in the predicate is what makes the
-// statement fire once. `expectedKeyId` in the same predicate skips the write when a later writer
-// re-stamped this slot, and the route compares the row's epoch afterwards to tell the caller so.
+// statement fire once. `expectedKeyId`, `fenceEpoch` (#156 1c.1) and `encoding` (#169 §4.1) in the
+// same transactional predicate skip the write when a later writer re-stamped this slot or the
+// asserted encoding disagrees with registration, and the route compares the read-back row to
+// tell the caller which check failed.
 func (s *PostgresArchiveStore) ConfirmArchiveChunk(ctx context.Context, input ConfirmChunkInput) (ArchiveChunk, error) {
 	tx, err := s.writer.begin(ctx, nil)
 	if err != nil {
@@ -553,13 +569,20 @@ func (s *PostgresArchiveStore) ConfirmArchiveChunk(ctx context.Context, input Co
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	now := time.Now().UTC()
 	result, err := tx.ExecContext(ctx,
 		`UPDATE public."ArchiveChunk"
-		    SET "nonce" = $3, "size" = $4, "confirmed" = true, "confirmedAt" = $5
+		    SET "nonce" = $3, "size" = $4, "sha256" = $5, "confirmed" = true, "confirmedAt" = $6
 		  WHERE "archiveId" = $1 AND "index" = $2 AND "confirmed" = false
-		    AND ($6::int IS NULL OR "keyId" = $6)`,
-		input.ArchiveID, input.Index, input.Nonce, input.Size, now, nullInt(input.ExpectedKeyID))
+		    AND ($7::int IS NULL OR "keyId" = $7)
+		    AND ($8::int IS NULL OR "fenceEpoch" = $8)
+		    AND "encoding" = $9`,
+		input.ArchiveID, input.Index, input.Nonce, input.Size, input.SHA256, now,
+		nullInt(input.ExpectedKeyID), nullInt(input.FenceEpoch), string(encoding))
 	if err != nil {
 		return ArchiveChunk{}, fmt.Errorf("relay: confirming chunk %d: %w", input.Index, err)
 	}
@@ -603,13 +626,10 @@ func (s *PostgresArchiveStore) ListArchiveChunks(ctx context.Context, archiveID 
 
 	chunks := []ArchiveChunk{}
 	for rows.Next() {
-		var chunk ArchiveChunk
-		var createdAt time.Time
-		if err := rows.Scan(&chunk.ArchiveID, &chunk.Index, &chunk.KeyID, &chunk.ObjectKey,
-			&chunk.Nonce, &chunk.Size, &chunk.Confirmed, &createdAt); err != nil {
+		chunk, err := scanChunk(rows)
+		if err != nil {
 			return nil, fmt.Errorf("relay: listing the chunks of archive %q: %w", archiveID, err)
 		}
-		chunk.CreatedAt = createdAt.UTC().UnixMilli()
 		chunks = append(chunks, chunk)
 	}
 	if err := rows.Err(); err != nil {
@@ -621,16 +641,28 @@ func (s *PostgresArchiveStore) ListArchiveChunks(ctx context.Context, archiveID 
 // ---- portable-transcript revisions (migration 00022) ----
 
 // projectionColumns is the row shape every ArchiveProjection read scans.
-const projectionColumns = `"archiveId", "revision", "keyId", "objectKey", "nonce", "size", ` +
+const projectionColumns = `"archiveId", "revision", "keyId", "objectKey", "fenceEpoch", "encoding", "sha256", "nonce", "size", ` +
 	`"coversBytes", "confirmed", "createdAt"`
 
 func scanProjection(row rowScanner) (ArchiveProjection, error) {
 	var projection ArchiveProjection
+	var fenceEpoch sql.NullInt32
+	var encoding string
 	var createdAt time.Time
 	if err := row.Scan(&projection.ArchiveID, &projection.Revision, &projection.KeyID,
-		&projection.ObjectKey, &projection.Nonce, &projection.Size, &projection.CoversBytes,
+		&projection.ObjectKey, &fenceEpoch, &encoding, &projection.SHA256,
+		&projection.Nonce, &projection.Size, &projection.CoversBytes,
 		&projection.Confirmed, &createdAt); err != nil {
 		return ArchiveProjection{}, err
+	}
+	if fenceEpoch.Valid {
+		epoch := int(fenceEpoch.Int32)
+		projection.FenceEpoch = &epoch
+	}
+	if encoding == "" {
+		projection.Encoding = EncodingSealed
+	} else {
+		projection.Encoding = ArchiveChunkEncoding(encoding)
 	}
 	projection.CreatedAt = createdAt.UTC().UnixMilli()
 	return projection, nil
@@ -639,20 +671,29 @@ func scanProjection(row rowScanner) (ArchiveProjection, error) {
 // claimProjectionSlot is claimChunkSlot for a revision: one upsert whose CASE leaves a confirmed
 // row untouched and re-stamps an abandoned one. See claimChunkSlot for why each arm is what it is.
 func claimProjectionSlot(ctx context.Context, runner sqlRunner, input RegisterProjectionInput) (ArchiveProjection, error) {
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	return scanProjection(runner.queryRow(ctx,
-		`INSERT INTO public."ArchiveProjection" ("archiveId", "revision", "keyId", "objectKey", "coversBytes")
-		 VALUES ($1, $2, $3, $4, $5)
+		`INSERT INTO public."ArchiveProjection" ("archiveId", "revision", "keyId", "objectKey", "fenceEpoch", "encoding", "coversBytes")
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT ("archiveId", "revision") DO UPDATE SET
 		   "keyId" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."keyId"
 		                  ELSE EXCLUDED."keyId" END,
 		   "objectKey" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."objectKey"
 		                      ELSE EXCLUDED."objectKey" END,
+		   "fenceEpoch" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."fenceEpoch"
+		                       ELSE EXCLUDED."fenceEpoch" END,
+		   "encoding" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."encoding"
+		                     ELSE EXCLUDED."encoding" END,
 		   "coversBytes" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."coversBytes"
 		                        ELSE EXCLUDED."coversBytes" END,
 		   "createdAt" = CASE WHEN "ArchiveProjection"."confirmed" THEN "ArchiveProjection"."createdAt"
 		                      ELSE now() END
 		 RETURNING `+projectionColumns,
-		input.ArchiveID, input.Revision, input.KeyID, input.ObjectKey, input.CoversBytes))
+		input.ArchiveID, input.Revision, input.KeyID, input.ObjectKey,
+		nullInt(input.FenceEpoch), string(encoding), input.CoversBytes))
 }
 
 // RegisterArchiveProjection claims a revision's slot, comparing the archive's epoch inside the same
@@ -704,13 +745,20 @@ func (s *PostgresArchiveStore) ConfirmArchiveProjection(ctx context.Context, inp
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	now := time.Now().UTC()
 	result, err := tx.ExecContext(ctx,
 		`UPDATE public."ArchiveProjection"
-		    SET "nonce" = $3, "size" = $4, "confirmed" = true, "confirmedAt" = $5
+		    SET "nonce" = $3, "size" = $4, "sha256" = $5, "confirmed" = true, "confirmedAt" = $6
 		  WHERE "archiveId" = $1 AND "revision" = $2 AND "confirmed" = false
-		    AND ($6::int IS NULL OR "keyId" = $6)`,
-		input.ArchiveID, input.Revision, input.Nonce, input.Size, now, nullInt(input.ExpectedKeyID))
+		    AND ($7::int IS NULL OR "keyId" = $7)
+		    AND ($8::int IS NULL OR "fenceEpoch" = $8)
+		    AND "encoding" = $9`,
+		input.ArchiveID, input.Revision, input.Nonce, input.Size, input.SHA256, now,
+		nullInt(input.ExpectedKeyID), nullInt(input.FenceEpoch), string(encoding))
 	if err != nil {
 		return ArchiveProjection{}, fmt.Errorf("relay: confirming projection %d: %w", input.Revision, err)
 	}
@@ -1129,13 +1177,144 @@ func scanArchive(row rowScanner) (SessionArchive, error) {
 
 func scanChunk(row rowScanner) (ArchiveChunk, error) {
 	var chunk ArchiveChunk
+	var fenceEpoch sql.NullInt32
+	var encoding string
 	var createdAt time.Time
 	if err := row.Scan(&chunk.ArchiveID, &chunk.Index, &chunk.KeyID, &chunk.ObjectKey,
+		&fenceEpoch, &encoding, &chunk.SHA256,
 		&chunk.Nonce, &chunk.Size, &chunk.Confirmed, &createdAt); err != nil {
 		return ArchiveChunk{}, err
 	}
+	if fenceEpoch.Valid {
+		epoch := int(fenceEpoch.Int32)
+		chunk.FenceEpoch = &epoch
+	}
+	if encoding == "" {
+		chunk.Encoding = EncodingSealed
+	} else {
+		chunk.Encoding = ArchiveChunkEncoding(encoding)
+	}
 	chunk.CreatedAt = createdAt.UTC().UnixMilli()
 	return chunk, nil
+}
+
+// ---- durable sessions extensions (#169): audit, quotas, workspace list, delete, machine seal ----
+
+// RecordArchiveAuditEvent appends one row to `public."ArchiveAuditEvent"` (#169 decision 2 / §D Q3).
+func (s *PostgresArchiveStore) RecordArchiveAuditEvent(ctx context.Context, event ArchiveAuditEvent) error {
+	id := event.ID
+	if id == "" {
+		minted, err := newArchiveID()
+		if err != nil {
+			return fmt.Errorf("relay: minting an archive audit id: %w", err)
+		}
+		id = minted
+	}
+	_, err := s.writer.exec(ctx,
+		`INSERT INTO public."ArchiveAuditEvent"
+		   ("id", "workspaceId", "archiveId", "sessionId", "actorUserId", "action", "encoding", "chunkCount", "ttlSeconds")
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		id, event.WorkspaceID, nullString(event.ArchiveID), event.SessionID,
+		event.ActorUserID, event.Action, event.Encoding, event.ChunkCount, event.TTLSeconds)
+	if err != nil {
+		return fmt.Errorf("relay: recording archive audit event %q: %w", event.Action, err)
+	}
+	return nil
+}
+
+// WorkspaceArchiveBytes returns the sum of `SessionArchive.totalBytes` across one workspace (#169 §D Q8).
+func (s *PostgresArchiveStore) WorkspaceArchiveBytes(ctx context.Context, workspaceID string) (int64, error) {
+	var total int64
+	if err := s.writer.queryRow(ctx,
+		`SELECT COALESCE(SUM("totalBytes"), 0)::bigint FROM public."SessionArchive" WHERE "workspaceId" = $1`,
+		workspaceID).Scan(&total); err != nil {
+		return 0, fmt.Errorf("relay: summing archive bytes for workspace %q: %w", workspaceID, err)
+	}
+	return total, nil
+}
+
+// ListWorkspaceArchivesWithEncodings lists a workspace's archives newest-updated first alongside
+// whether each archive contains confirmed raw and/or sealed chunks.
+func (s *PostgresArchiveStore) ListWorkspaceArchivesWithEncodings(ctx context.Context, workspaceID string) ([]SessionArchive, map[string]archiveEncodingFlags, error) {
+	rows, err := s.writer.query(ctx,
+		`SELECT `+archiveColumns+` FROM public."SessionArchive"
+		  WHERE "workspaceId" = $1 ORDER BY "updatedAt" DESC`, workspaceID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("relay: listing workspace archives for %q: %w", workspaceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	archives := []SessionArchive{}
+	for rows.Next() {
+		a, err := scanArchive(rows)
+		if err != nil {
+			return nil, nil, fmt.Errorf("relay: listing workspace archives for %q: %w", workspaceID, err)
+		}
+		archives = append(archives, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("relay: listing workspace archives for %q: %w", workspaceID, err)
+	}
+
+	flags := make(map[string]archiveEncodingFlags, len(archives))
+	if len(archives) == 0 {
+		return archives, flags, nil
+	}
+	encRows, err := s.writer.query(ctx,
+		`SELECT c."archiveId",
+		        bool_or(c."encoding" = 'raw') AS has_raw,
+		        bool_or(c."encoding" = 'sealed') AS has_sealed
+		   FROM public."ArchiveChunk" c
+		   JOIN public."SessionArchive" a ON a."id" = c."archiveId"
+		  WHERE a."workspaceId" = $1 AND c."confirmed" = true
+		  GROUP BY c."archiveId"`, workspaceID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("relay: summarizing chunk encodings for workspace %q: %w", workspaceID, err)
+	}
+	defer func() { _ = encRows.Close() }()
+	for encRows.Next() {
+		var archiveID string
+		var f archiveEncodingFlags
+		if err := encRows.Scan(&archiveID, &f.HasRaw, &f.HasSealed); err != nil {
+			return nil, nil, fmt.Errorf("relay: scanning chunk encodings for workspace %q: %w", workspaceID, err)
+		}
+		flags[archiveID] = f
+	}
+	if err := encRows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("relay: summarizing chunk encodings for workspace %q: %w", workspaceID, err)
+	}
+	return archives, flags, nil
+}
+
+// DeleteSessionArchiveByID deletes one SessionArchive row (cascading chunks, projections and wraps).
+func (s *PostgresArchiveStore) DeleteSessionArchiveByID(ctx context.Context, archiveID string) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."SessionArchive" WHERE "id" = $1`, archiveID)
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting archive %q: %w", archiveID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting archive %q: %w", archiveID, err)
+	}
+	return affected > 0, nil
+}
+
+// SealActiveMachineArchives marks every `active` archive produced by machineID as `partial` (#169 §B Q4).
+func (s *PostgresArchiveStore) SealActiveMachineArchives(ctx context.Context, machineID string) (int, error) {
+	result, err := s.writer.exec(ctx,
+		`UPDATE public."SessionArchive"
+		    SET "status" = 'partial', "updatedAt" = $2
+		  WHERE "machineId" = $1 AND "status" = 'active'`,
+		machineID, time.Now().UTC())
+	if err != nil {
+		return 0, fmt.Errorf("relay: sealing active archives for machine %q: %w", machineID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("relay: sealing active archives for machine %q: %w", machineID, err)
+	}
+	return int(affected), nil
 }
 
 func nullString(value *string) any {

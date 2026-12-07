@@ -464,6 +464,7 @@ export const workspace = {
     invite: "招待",
     connection: "接続",
     machines: "マシン",
+    archives: "アーカイブ",
     members: "メンバー"
   },
   machines: {

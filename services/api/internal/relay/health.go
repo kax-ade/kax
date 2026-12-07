@@ -190,6 +190,13 @@ type HealthChecks struct {
 	OrgBus DependencyStatus `json:"orgbus,omitempty"`
 	// ArchiveGC is present only when the sweeper is wired in -- see HealthConfig.ArchiveGC.
 	ArchiveGC DependencyStatus `json:"archivegc,omitempty"`
+	// ArchiveStorage is present when the relay has an archive store and reports object-store
+	// reachability (`up` | `down` | `disabled`, #169 §D Q6).
+	ArchiveStorage DependencyStatus `json:"archivestorage,omitempty"`
+	// ArchiveWarnings surfaces archive configuration contradictions (#169 §D Q6), such as
+	// workspaces with `archiveEnabled=true` when no S3 bucket is configured or
+	// `archiveRetentionDays > 0` while archive GC is disabled.
+	ArchiveWarnings []string `json:"archiveWarnings,omitempty"`
 	// Shares is present only when a share watcher is running -- see HealthConfig.Shares.
 	//
 	// It reports the *daemon* half of the org plane, where `visibility` reports the socket half.
@@ -257,6 +264,9 @@ type HealthConfig struct {
 	// has to turn it on, and a health report that stayed green would leave "somebody forgot"
 	// indistinguishable from "everything is fine" forever after.
 	ArchiveGC func() (ArchiveGCStatus, bool)
+	// ArchiveStorage probes the archive object store and reports any configuration warnings
+	// (#169 §D Q6). Nil omits `archivestorage` and `archiveWarnings` (e.g. fixture relays).
+	ArchiveStorage func(ctx context.Context) (DependencyStatus, []string)
 	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
 	Now func() time.Time
 
@@ -399,6 +409,20 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		if status, wired := h.config.ArchiveGC(); wired {
 			checks.ArchiveGC = h.archiveGCHealth(status)
 			degraded = degraded || checks.ArchiveGC != DependencyUp
+		}
+	}
+
+	if h.config.ArchiveStorage != nil {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.config.ProbeTimeout)
+		status, warnings := h.config.ArchiveStorage(probeCtx)
+		cancel()
+		checks.ArchiveStorage = status
+		if len(warnings) > 0 {
+			checks.ArchiveWarnings = warnings
+			degraded = true
+		}
+		if status == DependencyDown {
+			degraded = true
 		}
 	}
 
