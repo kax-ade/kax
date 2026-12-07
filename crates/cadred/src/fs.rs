@@ -239,6 +239,17 @@ pub fn create_fs_authorizer(
     */
     let protected = cadre_fs::FsProtectedRoot::new(state_dir.to_string_lossy().into_owned())
         .except(state_dir.join("worktrees").to_string_lossy().into_owned());
+    let for_evidence = manager.clone();
+    let evidence_grants: cadre_fs::FsFileGrantsSource = Arc::new(move || {
+        for_evidence
+            .evidence_file_paths()
+            .into_iter()
+            .map(cadre_fs::FsFileGrant::read_only)
+            .collect()
+    });
+    // #996 §3: `with_unscoped_owner_reads(true)` is replaced by daemon-harvested evidence-based
+    // per-file grants (owner-only, read-only, exact `realpath` + open-handle device/inode
+    // containment) beneath the protected state-directory floor.
     Arc::new(
         FsAuthorizer::new(roots, role_for)
             .with_protected_roots(vec![protected])
@@ -247,7 +258,7 @@ pub fn create_fs_authorizer(
                     .to_string_lossy()
                     .into_owned(),
             )
-            .with_unscoped_owner_reads(true),
+            .with_file_grants(evidence_grants),
     )
 }
 
@@ -1748,5 +1759,256 @@ mod tests {
             },
             payload: bytes::Bytes::from_static(body),
         }
+    }
+
+    /// #996 §3: `cadred` no longer enables `with_unscoped_owner_reads(true)`. An arbitrary
+    /// out-of-project file is refused even to the owner unless the daemon observed an agent
+    /// file-tool call on that exact path; evidence grants stay read-only, owner-only, and below
+    /// the protected state-directory floor.
+    #[tokio::test]
+    async fn evidence_based_file_grants_replace_unscoped_owner_reads() {
+        let state_dir = tempdir("evidence-state");
+        let outside_dir = tempdir("evidence-outside");
+        let touched = outside_dir.join("agent-read.txt");
+        let sibling = outside_dir.join("untouched-sibling.txt");
+        let secret = state_dir.join("user.json");
+        std::fs::write(&touched, b"agent read me").unwrap();
+        std::fs::write(&sibling, b"never touched").unwrap();
+        std::fs::write(&secret, b"{\"secretKey\":\"secret\"}").unwrap();
+
+        let manager = manager();
+        let authz = create_fs_authorizer(&projects(&state_dir), &manager, &state_dir);
+        let (local, _) = context("c-local");
+        let owner = cadre_fs::requester_of(FsContext::of(&local).as_ref());
+
+        // Before any agent tool evidence, an out-of-project file is refused even to the owner.
+        assert!(matches!(
+            authz
+                .authorize(&owner, &touched.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+
+        // Bash commands never mint evidence grants; Read/Write tool calls do.
+        manager.record_tool_evidence(
+            "s-1",
+            &outside_dir.to_string_lossy(),
+            &serde_json::json!({ "name": "Bash", "input": { "command": format!("cat {}", sibling.display()), "path": sibling.to_string_lossy() } }),
+        );
+        manager.record_tool_evidence(
+            "s-1",
+            &outside_dir.to_string_lossy(),
+            &serde_json::json!({ "name": "Read", "input": { "file_path": touched.to_string_lossy() } }),
+        );
+        // Even if an agent tool call names `~/.cadre/user.json`, the protected floor still refuses.
+        manager.record_tool_evidence(
+            "s-1",
+            &outside_dir.to_string_lossy(),
+            &serde_json::json!({ "name": "Read", "input": { "file_path": secret.to_string_lossy() } }),
+        );
+
+        // Owner can now read the exact touched file...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &touched.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Allowed { ref root, .. } if root.id == cadre_fs::EVIDENCE_FILE_ROOT_ID
+        ));
+        // ...cannot write to it (an_owner_still_may_not_write_outside_every_root invariant)...
+        assert!(matches!(
+            authz
+                .authorize(
+                    &owner,
+                    &touched.to_string_lossy(),
+                    cadre_fs::FsAccess::Write
+                )
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...cannot read an untouched sibling file...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &sibling.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...cannot read a protected `~/.cadre` file even with tool evidence...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &secret.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...and a collaborator/observer never inherits evidence grants.
+        let remote_observer = cadre_fs::FsRequester {
+            connection_id: "relay:m1:u-obs".into(),
+            identity: Some(cadre_fs::CallerIdentity {
+                user_id: "u-obs".into(),
+                name: "Obs".into(),
+            }),
+        };
+        assert!(matches!(
+            authz
+                .authorize(
+                    &remote_observer,
+                    &touched.to_string_lossy(),
+                    cadre_fs::FsAccess::Read
+                )
+                .await,
+            cadre_fs::FsDecision::Denied { .. }
+        ));
+    }
+
+    /// #996 §3: device+inode identity containment catches a hard link inside a granted project
+    /// pointing to a secret file inside `~/.cadre`, which `realpath` alone cannot detect.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hard_link_from_project_into_protected_state_dir_is_refused_by_inode_identity() {
+        let state_dir = tempdir("hardlink-state");
+        let project_dir = tempdir("hardlink-project");
+        let secret = state_dir.join("accounts-secret.json");
+        std::fs::write(&secret, b"top-secret-key").unwrap();
+        let hardlink = project_dir.join("innocent.txt");
+        std::fs::hard_link(&secret, &hardlink).unwrap();
+
+        std::fs::write(
+            state_dir.join("state.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "projects": [{
+                    "projectId": "p1",
+                    "machineId": "m1",
+                    "name": "hardlink-project",
+                    "path": project_dir.to_string_lossy(),
+                    "health": "ok",
+                    "vcs": {
+                        "kind": "none",
+                        "refKind": "branch",
+                        "capabilities": {
+                            "aheadBehind": false, "branches": false, "fileStatus": false,
+                            "isolation": "none", "merge": false, "needsConnection": false,
+                            "stage": false
+                        }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let manager = manager();
+        let projects = projects(&state_dir);
+        projects
+            .handle(
+                cadre_daemon_support::projects::ProjectCommand::ProjectList,
+                &cadre_daemon_support::projects::Reply {
+                    projects: Box::new(|_| {}),
+                    worktrees: Box::new(|_, _| {}),
+                    error: Box::new(|_, _| {}),
+                },
+            )
+            .await;
+
+        let fs = create_fs_manager(&projects, &manager, &state_dir);
+        let (ctx, seen) = context("c-hardlink");
+        fs.handle(
+            cadre_fs::FsCommand::ReadFile(cadre_protocol::generated::FsReadFileCmd {
+                r#type: cadre_protocol::generated::FsReadFileCmd::TYPE.to_string(),
+                request_id: "r-hl".into(),
+                machine_id: "m1".into(),
+                path: hardlink.to_string_lossy().into_owned(),
+            }),
+            FsContext::of(&ctx),
+        )
+        .await;
+
+        {
+            let events = seen.events.lock().unwrap();
+            let res = events
+                .iter()
+                .find_map(|e| match e {
+                    DaemonEvent::FsReadFileResult(r) => Some(r),
+                    _ => None,
+                })
+                .expect("fs.readFile.result");
+            assert!(
+                res.error_detail
+                    .as_ref()
+                    .and_then(|d| d.denied.as_ref())
+                    .is_some(),
+                "hard link into ~/.cadre must be denied by device+inode floor: {res:?}"
+            );
+            assert!(
+                res.bytes.is_none() && res.chunks.is_none(),
+                "no bytes may be streamed: {res:?}"
+            );
+        }
+
+        // Writing through the same hard link must also be refused BEFORE truncation or write.
+        fs.handle(
+            cadre_fs::FsCommand::WriteFile(cadre_protocol::generated::FsWriteFileCmd {
+                r#type: cadre_protocol::generated::FsWriteFileCmd::TYPE.to_string(),
+                request_id: "w-hl".into(),
+                machine_id: "m1".into(),
+                path: hardlink.to_string_lossy().into_owned(),
+                bytes: Some(9.0),
+                create: None,
+                overwrite: Some(true),
+            }),
+            FsContext::of(&ctx),
+        )
+        .await;
+        fs.handle_binary(
+            &cadre_fs::BinaryFrame {
+                header: cadre_protocol::generated::BinaryFrameHeader {
+                    r#type: cadre_fs::FS_WRITE_CHUNK.to_string(),
+                    request_id: "w-hl".into(),
+                    machine_id: Some("m1".into()),
+                    seq: Some(0),
+                    r#final: Some(true),
+                    content_type: Some("application/octet-stream".into()),
+                    cols: None,
+                    error: None,
+                    rows: None,
+                    session_id: None,
+                    truncated: None,
+                },
+                payload: bytes::Bytes::from_static(b"corrupted"),
+            },
+            FsContext::of(&ctx),
+        )
+        .await;
+        let write_events = seen.events.lock().unwrap();
+        let write_res = write_events
+            .iter()
+            .find_map(|e| match e {
+                DaemonEvent::FsWriteFileResult(r) if r.request_id == "w-hl" => Some(r),
+                _ => None,
+            })
+            .expect("fs.writeFile.result");
+        assert!(
+            write_res
+                .error_detail
+                .as_ref()
+                .and_then(|d| d.denied.as_ref())
+                .is_some(),
+            "hard-link write into ~/.cadre must be denied by device+inode floor: {write_res:?}"
+        );
+        assert_eq!(
+            std::fs::read(&secret).unwrap(),
+            b"top-secret-key",
+            "protected file must remain completely untouched after refused hard-link write"
+        );
     }
 }

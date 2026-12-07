@@ -86,6 +86,227 @@ pub fn run_export(out: &Path, relay_url: Option<&str>, user_id: Option<&str>, fo
     }
 }
 
+/// Summary returned by `POST /auth/recovery/reset` (#996 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountResetOutcome {
+    pub recovery_code: String,
+    pub recovery_public_key: String,
+    pub revoked_devices: u64,
+    pub deregistered_machines: u64,
+    pub tombstoned_archives: u64,
+}
+
+/// `cadre accounts reset` / `cadre account reset` — rung 4 account reset (#996 §4).
+pub fn run_reset(
+    relay_url: Option<&str>,
+    user_id: Option<&str>,
+    confirm_reset: bool,
+    keep_this_device: bool,
+) -> u8 {
+    if !confirm_reset {
+        eprintln!(
+            "error: resetting your recovery identity cannot recover lost encrypted archives; it \
+             revokes all other devices, de-registers enrolled machines, and tombstones existing \
+             archives as 'encrypted with a key that no longer exists'. Pass --confirm-reset to \
+             proceed (see docs/runbooks/account-recovery.md)."
+        );
+        return 1;
+    }
+    let config_dir = cadred::paths::default_config_dir();
+    let http = cadred::http::DaemonHttpTransport::new();
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: could not start runtime ({err})");
+            return 1;
+        }
+    };
+    match rt.block_on(reset_account_with_http(
+        &config_dir,
+        relay_url,
+        user_id,
+        keep_this_device,
+        &http,
+    )) {
+        Ok(outcome) => {
+            println!("Recovery identity reset.");
+            println!("New recovery code: {}", outcome.recovery_code);
+            println!("New recovery public key: {}", outcome.recovery_public_key);
+            println!(
+                "Revoked {} other device(s), de-registered {} machine(s), tombstoned {} archive(s).",
+                outcome.revoked_devices,
+                outcome.deregistered_machines,
+                outcome.tombstoned_archives
+            );
+            0
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            1
+        }
+    }
+}
+
+/// Testable core of `cadre account reset` (#996 §4).
+///
+/// # Errors
+///
+/// Returns a human-readable error if no account matches, relay authentication or
+/// `POST /auth/recovery/reset` fails, or the updated local account record cannot be persisted.
+pub async fn reset_account_with_http(
+    config_dir: &Path,
+    relay_url: Option<&str>,
+    user_id: Option<&str>,
+    keep_this_device: bool,
+    http: &dyn cadre_archive::HttpTransport,
+) -> Result<AccountResetOutcome, String> {
+    let mut account = select_account(config_dir, relay_url, user_id)?;
+    let base = account.relay_url.trim_end_matches('/');
+
+    // 1. Authenticate this device against the relay.
+    let challenge = http
+        .send(cadre_archive::HttpRequest {
+            method: "POST",
+            url: format!("{base}/auth/challenge"),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Some(
+                serde_json::to_vec(&serde_json::json!({ "publicKey": account.public_key }))
+                    .map_err(|e| format!("encoding challenge request: {e}"))?,
+            ),
+        })
+        .await
+        .map_err(|e| format!("relay challenge request failed: {e}"))?;
+    if challenge.status < 200 || challenge.status >= 300 {
+        return Err(format!("relay challenge failed ({})", challenge.status));
+    }
+    let challenge_json: serde_json::Value = serde_json::from_slice(&challenge.body)
+        .map_err(|e| format!("parsing challenge response: {e}"))?;
+    let challenge_id = challenge_json["challengeId"]
+        .as_str()
+        .ok_or_else(|| "relay challenge missing challengeId".to_string())?;
+    let nonce = challenge_json["nonce"]
+        .as_str()
+        .ok_or_else(|| "relay challenge missing nonce".to_string())?;
+    if !cadre_crypto::is_challenge_nonce(nonce) {
+        return Err("relay issued a malformed challenge nonce".to_string());
+    }
+    let signature = cadre_crypto::sign_detached(nonce, &account.secret_key)
+        .map_err(|e| format!("signing relay challenge: {e}"))?;
+    let verify = http
+        .send(cadre_archive::HttpRequest {
+            method: "POST",
+            url: format!("{base}/auth/verify"),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Some(
+                serde_json::to_vec(&serde_json::json!({
+                    "challengeId": challenge_id,
+                    "signature": signature,
+                }))
+                .map_err(|e| format!("encoding verify request: {e}"))?,
+            ),
+        })
+        .await
+        .map_err(|e| format!("relay verify request failed: {e}"))?;
+    if verify.status < 200 || verify.status >= 300 {
+        return Err(format!("relay auth failed ({})", verify.status));
+    }
+    let verify_json: serde_json::Value = serde_json::from_slice(&verify.body)
+        .map_err(|e| format!("parsing verify response: {e}"))?;
+    let token = verify_json["token"]
+        .as_str()
+        .ok_or_else(|| "relay verify missing token".to_string())?;
+
+    // 2. Mint a fresh root keypair + recovery code + argon2id wrap (and optional device wrap).
+    let new_root = cadre_crypto::generate_signing_key_pair();
+    let recovery_code = cadre_crypto::generate_recovery_code();
+    let wrap = cadre_crypto::seal_with_recovery_code(&new_root.secret_key, &recovery_code)
+        .map_err(|e| format!("sealing new recovery key: {e}"))?;
+    let recovery_code_wrap =
+        serde_json::to_string(&wrap).map_err(|e| format!("serializing recovery code wrap: {e}"))?;
+
+    let mut device_wraps = Vec::new();
+    let keep_device_id = if keep_this_device {
+        account.device_id.clone()
+    } else {
+        None
+    };
+    if let Some(dev_id) = keep_device_id.as_deref() {
+        let sender_kp = cadre_crypto::generate_signing_key_pair();
+        let sender_curve_pk = cadre_crypto::convert_public_key(&sender_kp.public_key)
+            .ok_or_else(|| "converting ephemeral sender public key".to_string())?;
+        let sender_curve_sk = cadre_crypto::convert_secret_key(&sender_kp.secret_key)
+            .map_err(|e| format!("converting ephemeral sender secret key: {e}"))?;
+        let recipient_pub = cadre_crypto::convert_public_key(&account.public_key)
+            .ok_or_else(|| "converting device public key".to_string())?;
+        let sealed = cadre_crypto::box_seal(&new_root.secret_key, &recipient_pub, &sender_curve_sk)
+            .map_err(|e| format!("wrapping new root to current device: {e}"))?;
+        device_wraps.push(serde_json::json!({
+            "deviceId": dev_id,
+            "boxed": sealed.ciphertext,
+            "nonce": sealed.nonce,
+            "senderPublicKey": sender_curve_pk,
+        }));
+    }
+
+    let mut payload = serde_json::json!({
+        "recoveryPublicKey": new_root.public_key,
+        "recoveryCodeWrap": recovery_code_wrap,
+        "confirmReset": true,
+        "deviceWraps": device_wraps,
+    });
+    if let Some(dev_id) = keep_device_id.as_deref() {
+        payload["keepCurrentDeviceId"] = serde_json::json!(dev_id);
+    }
+
+    // 3. Submit rung-4 account reset to the relay.
+    let reset_res = http
+        .send(cadre_archive::HttpRequest {
+            method: "POST",
+            url: format!("{base}/auth/recovery/reset"),
+            headers: vec![
+                ("content-type".into(), "application/json".into()),
+                ("authorization".into(), format!("Bearer {token}")),
+            ],
+            body: Some(
+                serde_json::to_vec(&payload).map_err(|e| format!("encoding reset request: {e}"))?,
+            ),
+        })
+        .await
+        .map_err(|e| format!("relay account reset request failed: {e}"))?;
+    if reset_res.status < 200 || reset_res.status >= 300 {
+        let detail = String::from_utf8_lossy(&reset_res.body);
+        return Err(format!(
+            "relay account reset failed ({}): {}",
+            reset_res.status,
+            detail.trim()
+        ));
+    }
+    let res_json: serde_json::Value = serde_json::from_slice(&reset_res.body)
+        .map_err(|e| format!("parsing account reset response: {e}"))?;
+
+    // 4. Persist the new recovery root locally.
+    account.usk = Some(new_root.secret_key.clone());
+    account.recovery_secret_key = Some(new_root.secret_key);
+    account.recovery_public_key = Some(new_root.public_key.clone());
+    if !keep_this_device {
+        account.signed_out = true;
+        account.refresh_token = None;
+    }
+    cadred::paths::append_account(config_dir, &account)
+        .map_err(|e| format!("persisting reset account locally: {e}"))?;
+
+    Ok(AccountResetOutcome {
+        recovery_code,
+        recovery_public_key: new_root.public_key,
+        revoked_devices: res_json["revokedDevices"].as_u64().unwrap_or(0),
+        deregistered_machines: res_json["deregisteredMachines"].as_u64().unwrap_or(0),
+        tombstoned_archives: res_json["tombstonedArchives"].as_u64().unwrap_or(0),
+    })
+}
+
 /// What [`export_to`] wrote.
 #[derive(Debug)]
 pub struct Exported {
@@ -668,5 +889,119 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("no account for u-nobody"), "{err}");
+    }
+
+    #[test]
+    fn reset_refuses_without_confirm_flag() {
+        assert_eq!(run_reset(None, None, false, true), 1);
+    }
+
+    #[tokio::test]
+    async fn reset_account_mints_new_root_posts_reset_and_persists_locally() {
+        use std::sync::{Arc, Mutex};
+
+        struct StubResetHttp {
+            calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl cadre_archive::HttpTransport for StubResetHttp {
+            async fn send(
+                &self,
+                req: cadre_archive::HttpRequest,
+            ) -> Result<cadre_archive::HttpResponse, cadre_archive::ArchiveError> {
+                let body: serde_json::Value = req
+                    .body
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice(b).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                self.calls.lock().unwrap().push((req.url.clone(), body));
+                if req.url.ends_with("/auth/challenge") {
+                    return Ok(cadre_archive::HttpResponse {
+                        status: 200,
+                        body: serde_json::to_vec(&serde_json::json!({
+                            "challengeId": "ch-reset",
+                            "nonce": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA="
+                        }))
+                        .unwrap(),
+                    });
+                }
+                if req.url.ends_with("/auth/verify") {
+                    return Ok(cadre_archive::HttpResponse {
+                        status: 200,
+                        body: serde_json::to_vec(&serde_json::json!({ "token": "tok-reset" }))
+                            .unwrap(),
+                    });
+                }
+                if req.url.ends_with("/auth/recovery/reset") {
+                    return Ok(cadre_archive::HttpResponse {
+                        status: 200,
+                        body: serde_json::to_vec(&serde_json::json!({
+                            "ok": true,
+                            "revokedDevices": 2,
+                            "deregisteredMachines": 1,
+                            "tombstonedArchives": 3,
+                        }))
+                        .unwrap(),
+                    });
+                }
+                Err(cadre_archive::ArchiveError::Http {
+                    status: 404,
+                    body: format!("unexpected URL: {}", req.url),
+                })
+            }
+        }
+
+        let config = TempDir::new("config-reset");
+        let old_root = cadre_crypto::signing_key_pair_from_seed(&[9u8; 32]);
+        let device_kp = cadre_crypto::signing_key_pair_from_seed(&[3u8; 32]);
+        let mut account = account_with(&old_root);
+        account.public_key = device_kp.public_key;
+        account.secret_key = device_kp.secret_key;
+        account.device_id = Some("dev-cli-1".into());
+        cadred::paths::append_account(&config.0, &account).unwrap();
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let http = StubResetHttp {
+            calls: Arc::clone(&calls),
+        };
+        let outcome = reset_account_with_http(
+            &config.0,
+            Some("https://relay.test"),
+            Some("u-dee"),
+            true,
+            &http,
+        )
+        .await
+        .expect("reset succeeds");
+
+        assert_ne!(outcome.recovery_public_key, old_root.public_key);
+        assert_eq!(outcome.revoked_devices, 2);
+        assert_eq!(outcome.deregistered_machines, 1);
+        assert_eq!(outcome.tombstoned_archives, 3);
+
+        let recorded = calls.lock().unwrap();
+        let (_, reset_body) = recorded
+            .iter()
+            .find(|(u, _)| u.ends_with("/auth/recovery/reset"))
+            .expect("POST /auth/recovery/reset");
+        assert_eq!(reset_body["confirmReset"], serde_json::json!(true));
+        assert_eq!(
+            reset_body["keepCurrentDeviceId"],
+            serde_json::json!("dev-cli-1")
+        );
+        assert_eq!(reset_body["deviceWraps"].as_array().unwrap().len(), 1);
+        let wrap: cadre_crypto::RecoveryCodeWrap =
+            serde_json::from_str(reset_body["recoveryCodeWrap"].as_str().unwrap()).unwrap();
+        let opened = cadre_crypto::open_with_recovery_code(&wrap, &outcome.recovery_code)
+            .expect("recovery code opens new wrap");
+
+        let persisted = cadred::paths::read_accounts(&config.0);
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(
+            persisted[0].recovery_public_key.as_deref(),
+            Some(outcome.recovery_public_key.as_str())
+        );
+        assert_eq!(persisted[0].usk.as_deref(), Some(opened.as_str()));
     }
 }

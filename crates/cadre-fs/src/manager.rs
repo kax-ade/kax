@@ -942,12 +942,13 @@ impl FsManager {
                 r#type: FsStatResult::TYPE.to_string(),
             })
         };
-        if let Some(d) = self
-            .refuse_path(&command.path, &absolute, FsAccess::Read, ctx)
+        let decision = match self
+            .authorize_path(&command.path, &absolute, FsAccess::Read, ctx)
             .await
         {
-            return done(None, Some(d));
-        }
+            Ok(d) => d,
+            Err(err) => return done(None, Some(*err)),
+        };
         let link = match tokio::fs::symlink_metadata(&absolute).await {
             Ok(m) => m,
             Err(err) => return done(None, Some(fs_error_from(&err, &absolute, "lstat"))),
@@ -963,6 +964,11 @@ impl FsManager {
         } else {
             link
         };
+        if let Some(authorizer) = &self.inner.authorizer {
+            if let Err(reason) = authorizer.verify_open_file(&decision, &meta).await {
+                return done(None, Some(denial(reason, &absolute)));
+            }
+        }
         done(
             Some(FsStat {
                 size: meta.len() as f64,
@@ -1008,13 +1014,16 @@ impl FsManager {
                 r#type: FsReadFileResult::TYPE.to_string(),
             }));
         };
-        if let Some(d) = self
-            .refuse_path(&command.path, &absolute, FsAccess::Read, ctx)
+        let decision = match self
+            .authorize_path(&command.path, &absolute, FsAccess::Read, ctx)
             .await
         {
-            finish(Some(d), None);
-            return;
-        }
+            Ok(d) => d,
+            Err(err) => {
+                finish(Some(*err), None);
+                return;
+            }
+        };
         if !ctx.supports_binary() {
             finish(
                 Some(fs_denial(
@@ -1084,6 +1093,12 @@ impl FsManager {
                 return;
             }
         };
+        if let Some(authorizer) = &self.inner.authorizer {
+            if let Err(reason) = authorizer.verify_open_file(&decision, &meta).await {
+                finish(Some(denial(reason, &absolute)), None);
+                return;
+            }
+        }
         if meta.is_dir() {
             finish(
                 Some(errno(
@@ -1508,15 +1523,18 @@ impl FsManager {
             reply(Some(error), None);
             return;
         }
-        if let Some(d) = self
-            .refuse_path(&command.path, &absolute, FsAccess::Write, ctx)
+        let decision = match self
+            .authorize_path(&command.path, &absolute, FsAccess::Write, ctx)
             .await
         {
-            reply(Some(d), None);
-            return;
-        }
-        // Re-checked after the awaits above: `refuse` yields, and a cancel or a disconnect in that
-        // window means the caller is gone and the file must not be touched.
+            Ok(d) => d,
+            Err(d) => {
+                reply(Some(*d), None);
+                return;
+            }
+        };
+        // Re-checked after the awaits above: `authorize_path` yields, and a cancel or a disconnect
+        // in that window means the caller is gone and the file must not be touched.
         if pending.request.cancelled() {
             return;
         }
@@ -1555,16 +1573,69 @@ impl FsManager {
             );
             return;
         }
-        // `create_new` is the kernel's own exclusive create, so "does it exist" and "create it" are
-        // one operation rather than two with a window between them.
-        let written = if command.overwrite == Some(false) {
-            write_exclusive(&absolute, &payload).await
-        } else {
-            tokio::fs::write(&absolute, &payload).await
+        // Open without truncating first so open-handle device+inode verification (#996 §3) runs
+        // before a single byte of an existing file (e.g. a hard link into `~/.cadre` or a swapped
+        // symlink) can be truncated or overwritten.
+        let exclusive = command.overwrite == Some(false);
+        let (mut file, created_new) = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&absolute)
+            .await
+        {
+            Ok(f) => (f, true),
+            Err(err) if !exclusive && err.kind() == std::io::ErrorKind::AlreadyExists => {
+                match tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&absolute)
+                    .await
+                {
+                    Ok(f) => (f, false),
+                    Err(open_err) => {
+                        reply(Some(fs_error_from(&open_err, &absolute, "open")), None);
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                reply(Some(fs_error_from(&err, &absolute, "open")), None);
+                return;
+            }
         };
+        if let Some(authorizer) = &self.inner.authorizer {
+            let open_meta = match file.metadata().await {
+                Ok(m) => m,
+                Err(err) => {
+                    drop(file);
+                    if created_new {
+                        let _ = tokio::fs::remove_file(&absolute).await;
+                    }
+                    reply(Some(fs_error_from(&err, &absolute, "fstat")), None);
+                    return;
+                }
+            };
+            if let Err(reason) = authorizer.verify_open_file(&decision, &open_meta).await {
+                drop(file);
+                if created_new {
+                    let _ = tokio::fs::remove_file(&absolute).await;
+                }
+                reply(Some(denial(reason, &absolute)), None);
+                return;
+            }
+        }
+        let written: std::io::Result<()> = async {
+            use tokio::io::AsyncWriteExt as _;
+            if !created_new {
+                file.set_len(0).await?;
+            }
+            file.write_all(&payload).await?;
+            file.flush().await
+        }
+        .await;
         match written {
             Ok(()) => {
-                let mtime = tokio::fs::metadata(&absolute)
+                let mtime = file
+                    .metadata()
                     .await
                     .ok()
                     .and_then(|m| system_time_ms(m.modified().ok()));
@@ -1692,6 +1763,30 @@ impl FsManager {
      * Policy
      * ---------------------------------------------------------------- */
 
+    /// Like [`Self::refuse_path`], returning the [`FsDecision::Allowed`] on success so open-handle
+    /// identity verification (#996 §3) can confirm the opened descriptor against its grant.
+    async fn authorize_path(
+        &self,
+        raw: &str,
+        absolute: &str,
+        access: FsAccess,
+        ctx: &dyn ReplyContext,
+    ) -> Result<FsDecision, Box<FsError>> {
+        if let Some(refusal) = self.refuse_relative(raw) {
+            return Err(Box::new(refusal));
+        }
+        let Some(authorizer) = &self.inner.authorizer else {
+            return Err(Box::new(denial(FsDenialReason::NoPolicy, absolute)));
+        };
+        match authorizer
+            .authorize(&requester_of(ctx), absolute, access)
+            .await
+        {
+            decision @ FsDecision::Allowed { .. } => Ok(decision),
+            FsDecision::Denied { reason, .. } => Err(Box::new(denial(reason, absolute))),
+        }
+    }
+
     /// The single choke point for the root-scoped operations: the relative-path guard and the
     /// authorization check, in that order.
     async fn refuse_path(
@@ -1701,28 +1796,10 @@ impl FsManager {
         access: FsAccess,
         ctx: &dyn ReplyContext,
     ) -> Option<FsError> {
-        if let Some(refusal) = self.refuse_relative(raw) {
-            return Some(refusal);
-        }
-        self.refuse(absolute, access, ctx).await
-    }
-
-    /// No authorizer means no grants, so every root-scoped operation is refused. That is
-    /// deliberate: these operations read and write file *content*, and a daemon whose composition
-    /// root has not said what is shared must not be guessing.
-    async fn refuse(
-        &self,
-        path: &str,
-        access: FsAccess,
-        ctx: &dyn ReplyContext,
-    ) -> Option<FsError> {
-        let Some(authorizer) = &self.inner.authorizer else {
-            return Some(denial(FsDenialReason::NoPolicy, path));
-        };
-        match authorizer.authorize(&requester_of(ctx), path, access).await {
-            FsDecision::Allowed { .. } => None,
-            FsDecision::Denied { reason, .. } => Some(denial(reason, path)),
-        }
+        self.authorize_path(raw, absolute, access, ctx)
+            .await
+            .err()
+            .map(|e| *e)
     }
 
     /// Root-scoped operations take absolute paths only.
@@ -1917,18 +1994,6 @@ async fn is_self_rename(from: &str, to: &str) -> bool {
         // Case-insensitive equality is the only signal left; see the doc comment.
         true
     }
-}
-
-/// Exclusive create: the `wx` flag.
-async fn write_exclusive(path: &str, payload: &[u8]) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .await?;
-    file.write_all(payload).await?;
-    file.flush().await
 }
 
 /// Fold the stat into the listing (decisions doc §2.2, condition 2).

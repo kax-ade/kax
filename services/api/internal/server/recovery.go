@@ -8,6 +8,7 @@ import (
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
 )
 
@@ -73,6 +74,10 @@ type RecoveryRoutes struct {
 	// says so", and until then every one of those routes answers the same 501 for the same
 	// reason. See TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
 	Writes *recovery.Writer
+	// Lifecycle records device/machine/archive tombstones and bumps the user epoch during rung-4
+	// account reset (`POST /auth/recovery/reset`, #996 §4). Optional in unit tests without a
+	// lifecycle schema; always wired in cadre-api.
+	Lifecycle *lifecycle.Store
 }
 
 // registerRecovery mounts the group on the mux.
@@ -148,6 +153,7 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	// distinguisher: 401 is the answer to an anonymous caller whether or not a writer is
 	// configured, and whether or not the cutover has happened.
 	guarded("POST /auth/recovery/provision", handlers.provision)
+	guarded("POST /auth/recovery/reset", handlers.reset)
 	// The PUT that pairs with the GET registered above. Method-qualified patterns are what let one
 	// path carry a read and a write with different handlers.
 	guarded("PUT /auth/recovery/code-wrap", handlers.replaceCodeWrap)
@@ -169,6 +175,7 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 // not write" from "you have no recovery key".
 var writeRoutePatterns = []string{
 	"POST /auth/recovery/provision",
+	"POST /auth/recovery/reset",
 	"PUT /auth/recovery/code-wrap",
 	// Both methods on the root-wrap path, for the reason the comment above gives about
 	// `/auth/recovery/code-wrap`: the GET on this same path answers 404 for a wrap that does not

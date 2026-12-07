@@ -1967,6 +1967,17 @@ pub struct Account {
     pub signed_out: bool,
 }
 
+/// On-disk envelope for `accounts/<id>.json`. Keeps `secret_custody` strictly an on-disk storage
+/// concern so in-memory `Account` consumers and `cadre accounts list --json` stay unaffected (#996 §2).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedAccount {
+    #[serde(flatten)]
+    account: Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret_custody: Option<String>,
+}
+
 impl Account {
     /// Whether this record is usable as an identity. See [`Account::signed_out`].
     #[must_use]
@@ -2053,6 +2064,34 @@ struct ActivePointer {
 ///
 /// Propagates the directory or file write failure.
 pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<PathBuf> {
+    let vault = crate::credential_vault::OsSecretVault;
+    append_account_with_vault(
+        config_dir,
+        account,
+        crate::credential_vault::VaultMode::from_env(),
+        &vault,
+    )
+}
+
+/// Like [`append_account`], with an explicit [`crate::credential_vault::VaultMode`] and
+/// [`crate::credential_vault::SecretVault`] implementation so tests can verify OS keychain custody,
+/// headless fallback, and plaintext migration deterministically (#996 §2).
+///
+/// # Errors
+///
+/// Propagates directory/file write failures, identity collisions, or vault failures when
+/// `mode == VaultMode::Keychain`.
+pub fn append_account_with_vault(
+    config_dir: &Path,
+    account: &Account,
+    mode: crate::credential_vault::VaultMode,
+    vault: &dyn crate::credential_vault::SecretVault,
+) -> std::io::Result<PathBuf> {
+    use crate::credential_vault::{
+        is_ephemeral_config_dir, vault_key_for, AccountSecrets, StoredCustody, VaultMode,
+        CUSTODY_KEYCHAIN,
+    };
+
     // `0o700`, like `bindings/` and for a stronger reason: this is the directory holding the root
     // key and the recovery key (#755).
     create_private_dir(&accounts_dir(config_dir))?;
@@ -2061,22 +2100,94 @@ pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<P
     // Rewriting the file in that case would replace another account's secret key -- unreadable
     // archives, and no error until somebody opens a transcript. Rare enough to refuse rather than
     // design around, consequential enough not to leave silent.
+    let mut existing_keychain_custody = false;
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(existing) = serde_json::from_str::<Account>(&raw) {
-            let same_identity = same_relay_url(&existing.relay_url, &account.relay_url)
-                && existing.user_id == account.user_id;
+        if let Ok(existing) = serde_json::from_str::<PersistedAccount>(&raw) {
+            let same_identity = same_relay_url(&existing.account.relay_url, &account.relay_url)
+                && existing.account.user_id == account.user_id;
             if !same_identity {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
                     format!(
                         "account id {} is already held by {} on {} -- refusing to overwrite a different identity's key",
-                        account.account_id, existing.user_id, existing.relay_url
+                        account.account_id, existing.account.user_id, existing.account.relay_url
                     ),
                 ));
             }
+            existing_keychain_custody =
+                existing.secret_custody.as_deref() == Some(CUSTODY_KEYCHAIN);
         }
     }
-    write_private_json(&path, account)?;
+
+    let mut persisted_account = account.clone();
+    let mut secret_custody: Option<String> = None;
+    let mut stored_external_key: Option<(String, Option<AccountSecrets>)> = None;
+    let secrets = AccountSecrets {
+        secret_key: account.secret_key.clone(),
+        usk: account.usk.clone(),
+        recovery_secret_key: account.recovery_secret_key.clone(),
+        refresh_token: account.refresh_token.clone(),
+    };
+    let use_vault = match mode {
+        VaultMode::File => false,
+        VaultMode::Keychain => !secrets.is_empty(),
+        VaultMode::Auto => !secrets.is_empty() && !is_ephemeral_config_dir(config_dir),
+    };
+    if use_vault {
+        let key = vault_key_for(config_dir, &account.account_id);
+        let previous_vault_secrets = if existing_keychain_custody {
+            vault.load(&key, CUSTODY_KEYCHAIN).ok().flatten()
+        } else {
+            None
+        };
+        match vault.store(&key, &secrets) {
+            Ok(custody) => {
+                persisted_account.secret_key.clear();
+                persisted_account.usk = None;
+                persisted_account.recovery_secret_key = None;
+                persisted_account.refresh_token = None;
+                secret_custody = Some(match custody {
+                    StoredCustody::ExternalKeychain => {
+                        stored_external_key = Some((key, previous_vault_secrets));
+                        CUSTODY_KEYCHAIN.to_string()
+                    }
+                    StoredCustody::InlineEnvelope(blob) => blob,
+                });
+            }
+            Err(err) if mode == VaultMode::Keychain => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "credential vault custody required ({}) but OS vault failed: {err}",
+                        crate::credential_vault::VAULT_MODE_ENV
+                    ),
+                ));
+            }
+            Err(err) => {
+                // Transparent headless fallback: keep hardened 0o600 / Windows ACL file custody.
+                eprintln!(
+                    "[cadre] credential vault unavailable ({err}) -- falling back to 0600 file custody for {}",
+                    account.account_id
+                );
+            }
+        }
+    }
+    let envelope = PersistedAccount {
+        account: persisted_account,
+        secret_custody,
+    };
+    if let Err(err) = write_private_json(&path, &envelope) {
+        // Roll back the external keychain write so a failed file write neither orphans a new
+        // entry nor leaves an existing account pointing at mismatched secrets.
+        if let Some((key, previous)) = stored_external_key {
+            if let Some(prev_secrets) = previous {
+                let _ = vault.store(&key, &prev_secrets);
+            } else {
+                let _ = vault.delete(&key);
+            }
+        }
+        return Err(err);
+    }
     Ok(path)
 }
 
@@ -2086,6 +2197,16 @@ pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<P
 /// account must not hide the others, or a single corrupt file would read as "not signed in".
 #[must_use]
 pub fn read_accounts(config_dir: &Path) -> Vec<Account> {
+    let vault = crate::credential_vault::OsSecretVault;
+    read_accounts_with_vault(config_dir, &vault)
+}
+
+/// Like [`read_accounts`], hydrating vaulted records through `vault` (#996 §2).
+#[must_use]
+pub fn read_accounts_with_vault(
+    config_dir: &Path,
+    vault: &dyn crate::credential_vault::SecretVault,
+) -> Vec<Account> {
     let mut accounts: Vec<Account> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(accounts_dir(config_dir)) {
         for entry in entries.flatten() {
@@ -2096,8 +2217,39 @@ pub fn read_accounts(config_dir: &Path) -> Vec<Account> {
             let Ok(raw) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            match serde_json::from_str::<Account>(&raw) {
-                Ok(account) => accounts.push(account),
+            match serde_json::from_str::<PersistedAccount>(&raw) {
+                Ok(PersistedAccount {
+                    mut account,
+                    secret_custody,
+                }) => {
+                    if let Some(custody) = secret_custody {
+                        let key =
+                            crate::credential_vault::vault_key_for(config_dir, &account.account_id);
+                        match vault.load(&key, &custody) {
+                            Ok(Some(secrets)) => {
+                                account.secret_key = secrets.secret_key;
+                                account.usk = secrets.usk;
+                                account.recovery_secret_key = secrets.recovery_secret_key;
+                                account.refresh_token = secrets.refresh_token;
+                            }
+                            Ok(None) => {
+                                eprintln!(
+                                    "[cadre] {} references credential vault ({custody}) but no entry was found -- ignoring it",
+                                    path.display()
+                                );
+                                continue;
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[cadre] {} could not load secrets from credential vault ({err}) -- ignoring it",
+                                    path.display()
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    accounts.push(account);
+                }
                 Err(err) => eprintln!(
                     "[cadre] {} is invalid ({err}) -- ignoring it",
                     path.display()
@@ -5236,5 +5388,117 @@ mod tests {
             read_plugin_config(old.path(), "cadre.gear-zero-sync")["server"],
             "https://zero.alayalab.ai"
         );
+    }
+
+    #[derive(Default)]
+    struct MockVault {
+        entries: std::sync::Mutex<
+            std::collections::HashMap<String, crate::credential_vault::AccountSecrets>,
+        >,
+        fail_store: bool,
+    }
+
+    impl crate::credential_vault::SecretVault for MockVault {
+        fn store(
+            &self,
+            vault_key: &str,
+            secrets: &crate::credential_vault::AccountSecrets,
+        ) -> Result<crate::credential_vault::StoredCustody, String> {
+            if self.fail_store {
+                return Err("headless: no Secret Service daemon".into());
+            }
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(vault_key.to_string(), secrets.clone());
+            Ok(crate::credential_vault::StoredCustody::ExternalKeychain)
+        }
+
+        fn load(
+            &self,
+            vault_key: &str,
+            custody_marker: &str,
+        ) -> Result<Option<crate::credential_vault::AccountSecrets>, String> {
+            if custody_marker != crate::credential_vault::CUSTODY_KEYCHAIN {
+                return Err(format!("unexpected marker {custody_marker}"));
+            }
+            Ok(self.entries.lock().unwrap().get(vault_key).cloned())
+        }
+
+        fn delete(&self, vault_key: &str) -> Result<(), String> {
+            self.entries.lock().unwrap().remove(vault_key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn vaulted_account_strips_secrets_from_disk_and_hydrates_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = MockVault::default();
+        let mut acct = account("acc-vault", "https://relay.test", "u-vault");
+        acct.secret_key = "SUPER-SECRET-KEY".into();
+        acct.usk = Some("SUPER-SECRET-USK".into());
+        acct.recovery_secret_key = Some("SUPER-SECRET-RECOVERY".into());
+        acct.refresh_token = Some("SUPER-SECRET-REFRESH".into());
+
+        let path = append_account_with_vault(
+            dir.path(),
+            &acct,
+            crate::credential_vault::VaultMode::Keychain,
+            &vault,
+        )
+        .expect("vaulted write");
+        let on_disk = std::fs::read_to_string(&path).expect("read json");
+        assert!(
+            on_disk.contains("\"secretCustody\": \"keychain\""),
+            "{on_disk}"
+        );
+        for secret in [
+            "SUPER-SECRET-KEY",
+            "SUPER-SECRET-USK",
+            "SUPER-SECRET-RECOVERY",
+            "SUPER-SECRET-REFRESH",
+        ] {
+            assert!(
+                !on_disk.contains(secret),
+                "secret {secret} leaked to disk JSON: {on_disk}"
+            );
+        }
+
+        let loaded = read_accounts_with_vault(dir.path(), &vault);
+        assert_eq!(loaded, vec![acct]);
+    }
+
+    #[test]
+    fn auto_vault_falls_back_to_file_on_headless_hosts_while_required_mode_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let failing = MockVault {
+            fail_store: true,
+            ..Default::default()
+        };
+        let mut acct = account("acc-headless", "https://relay.test", "u-headless");
+        acct.secret_key = "FALLBACK-SECRET".into();
+
+        // Keychain-required mode refuses to write plaintext when the vault is unavailable.
+        let err = append_account_with_vault(
+            dir.path(),
+            &acct,
+            crate::credential_vault::VaultMode::Keychain,
+            &failing,
+        )
+        .expect_err("required mode must fail closed");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!account_path(dir.path(), &acct.account_id).exists());
+
+        // File mode (and Auto fallback) writes hardened file custody and reads back cleanly.
+        append_account_with_vault(
+            dir.path(),
+            &acct,
+            crate::credential_vault::VaultMode::File,
+            &failing,
+        )
+        .expect("file fallback");
+        let loaded = read_accounts_with_vault(dir.path(), &failing);
+        assert_eq!(loaded, vec![acct]);
     }
 }

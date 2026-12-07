@@ -1557,6 +1557,31 @@ impl SessionManager {
         })
     }
 
+    /// Snapshot all daemon-harvested out-of-project file paths touched by agent tool calls across
+    /// active/known sessions (#996 §3). Never populated from client input.
+    #[must_use]
+    pub fn evidence_file_paths(&self) -> Vec<String> {
+        self.inner.with_state(|state| {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for paths in state.evidence_files.values() {
+                for p in paths {
+                    if seen.insert(p.clone()) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Record daemon-observed file paths from a vendor `ToolCall` event payload (#996 §3).
+    pub fn record_tool_evidence(&self, session_id: &str, cwd: &str, data: &serde_json::Value) {
+        self.inner.with_state(|state| {
+            state.record_tool_evidence(session_id, cwd, data);
+        });
+    }
+
     /// Direct O(1) lookup of a session's parent id (for `session.taskOutput` authorization) without
     /// materialising the full roster.
     #[must_use]
