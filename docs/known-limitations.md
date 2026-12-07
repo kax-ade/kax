@@ -1184,6 +1184,19 @@ Legacy services without cloud path metadata keep all references included; they c
 trim a path that may already exist in the cloud. File identity and change stamps are checked
 on consent and snapshot, including same-size edits.
 
+## Game Export and Godot Play platform support
+
+- **Game Export** (`cadre.game-export`) supports local-owner macOS and Windows desktop hosts
+  (reviewed static web capture with no-symlink/no-junction containment, slimming, font subsetting,
+  GLB texture optimization, touch controls, phone runtime compatibility, and ZIP chunking). Linux
+  hosts return `PLATFORM_UNSUPPORTED`.
+- **Godot Play** (`cadre.godot-play`) native plugin services (Godot 4.7 discovery, project/scene/
+  values inspection, agent tools, and supervised process custody) support local-owner macOS and
+  Windows desktop hosts; Linux hosts return `PLATFORM_UNSUPPORTED`. The Tauri in-window embedded
+  game viewport (`CALayerHost` / `CAContext`) remains macOS-only.
+- **Gear Zero Sync** Godot Web-export CJK font subsetting and `?lang=en` browser language checks
+  support local-owner macOS and Windows desktop hosts.
+
 ## Game Assets catalogue
 
 [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence) supports bounded arrays
