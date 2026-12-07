@@ -315,6 +315,7 @@ export const spawn = {
     rename: "Your rename was not sent",
     markDone: 'Your "mark done" was not sent',
     notDone: 'Your "not done" was not sent',
+    keepCopy: 'Your "keep a copy" request was not sent',
     loopStatus: "Your change to the loop was not sent",
     /**
      * The three the `/` menu produces. Each names the command the reader typed rather than the

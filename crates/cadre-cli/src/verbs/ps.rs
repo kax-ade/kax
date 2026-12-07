@@ -347,6 +347,8 @@ mod tests {
             title_pending: None,
             // Absent means not done; `ps` neither reads nor prints the flag.
             done: None,
+            user_named: None,
+            cleanup_threat: None,
             parent_session_id: None,
             parent_tool_call_id: None,
             subagent_path: None,

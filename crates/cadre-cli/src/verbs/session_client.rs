@@ -1401,6 +1401,8 @@ mod tests {
             title: None,
             title_pending: None,
             done: None,
+            user_named: None,
+            cleanup_threat: None,
             parent_session_id: None,
             parent_tool_call_id: None,
             subagent_path: None,

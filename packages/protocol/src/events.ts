@@ -300,6 +300,12 @@ export const SessionSpawnSource = openEnum([
 ]);
 export type SessionSpawnSource = z.infer<typeof SessionSpawnSource>;
 
+export const SessionCleanupThreat = z.object({
+  /** Days until the vendor's retention sweep is entitled to delete this transcript. Never negative. */
+  daysLeft: z.number().nonnegative(),
+});
+export type SessionCleanupThreatMsg = z.infer<typeof SessionCleanupThreat>;
+
 export const SessionSummary = z.preprocess(withDerivedState, z.object({
   sessionId: SessionId,
   machineId: MachineId,
@@ -503,6 +509,17 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * `docs/superpowers/specs/2026-08-22-session-done-design.md` §1 for why the word differs.
    */
   done: z.boolean().optional(),
+  /**
+   * True when a person explicitly named this conversation (`session.rename`), distinguishing a
+   * user-chosen name from a derived title or folder fallback (#998 §3 / #372).
+   */
+  userNamed: z.boolean().optional(),
+  /**
+   * Durability layer 1 warning (#998 §3 / #373): present only when Claude's retention sweep is
+   * within 7 days, the local transcript vault does not already hold a mirrored copy, and the
+   * session is `dead` (neither `alive` nor `occupied`).
+   */
+  cleanupThreat: SessionCleanupThreat.optional(),
   /**
    * The session this one is a **subagent** of — the agent's own child, not a person's.
    *

@@ -1974,6 +1974,9 @@
           "$ref": "#/$defs/SessionSetDone"
         },
         {
+          "$ref": "#/$defs/SessionKeepCopy"
+        },
+        {
           "$ref": "#/$defs/SessionGoalSet"
         },
         {
@@ -13385,6 +13388,19 @@
       ],
       "additionalProperties": false
     },
+    "SessionCleanupThreat": {
+      "type": "object",
+      "properties": {
+        "daysLeft": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "daysLeft"
+      ],
+      "additionalProperties": false
+    },
     "SessionCommands": {
       "type": "object",
       "properties": {
@@ -13893,6 +13909,26 @@
         },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionKeepCopy": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.keepCopy"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [
@@ -15280,6 +15316,12 @@
         },
         "done": {
           "type": "boolean"
+        },
+        "userNamed": {
+          "type": "boolean"
+        },
+        "cleanupThreat": {
+          "$ref": "#/$defs/SessionCleanupThreat"
         },
         "parentSessionId": {
           "$ref": "#/$defs/SessionId"
