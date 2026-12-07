@@ -61,30 +61,113 @@ func TestAPreExistingWorkspaceIsTrusted(t *testing.T) {
 	}
 }
 
-// TestAPrivateWorkspaceCannotBeCreated is the route refusal: its own 400 and its own string, and no
-// row written.
-func TestAPrivateWorkspaceCannotBeCreated(t *testing.T) {
-	h := newOrgHarness(t, "trust_mode_private", orgHarnessOptions{})
-	got := h.request(t, http.MethodPost, "/workspaces", h.token(t, "u_stranger"),
+// TestAPrivateWorkspaceCanBeCreated verifies migration 00031 + POST /workspaces (#981):
+// a user can create a `private` workspace, it is reported as `private` in GET /workspaces and
+// GET /org, and it cannot be made `visibility: "public"`.
+func TestAPrivateWorkspaceCanBeCreated(t *testing.T) {
+	h := newOrgHarness(t, "trust_mode_private", orgHarnessOptions{allowPublicWorkspaces: true})
+	token := h.token(t, "u_stranger")
+	got := h.request(t, http.MethodPost, "/workspaces", token,
 		map[string]any{"name": "secret", "trustMode": "private"})
-	if got.Code != http.StatusBadRequest {
-		t.Fatalf("a private create answered %d, want 400: %s", got.Code, got.Body.String())
+	if got.Code != http.StatusOK {
+		t.Fatalf("a private create answered %d, want 200: %s", got.Code, got.Body.String())
 	}
-	if !strings.Contains(got.Body.String(), "private workspaces are not available yet") {
-		t.Fatalf("the refusal does not say private mode is unavailable: %s", got.Body.String())
+	created := decodeJSON[workspaceInfoResponse](t, got)
+	if created.TrustMode != "private" {
+		t.Fatalf("created workspace reports trustMode %q, want private", created.TrustMode)
 	}
-	var count int
-	if err := h.database.Reader.QueryRowContext(h.ctx,
-		`SELECT count(*) FROM public."Workspace" WHERE "name" = 'secret'`).Scan(&count); err != nil {
-		t.Fatalf("counting workspaces: %v", err)
+
+	listed := decodeJSON[[]workspaceInfoResponse](t,
+		h.request(t, http.MethodGet, "/workspaces", token, nil))
+	var found bool
+	for _, ws := range listed {
+		if ws.WorkspaceID == created.WorkspaceID {
+			found = true
+			if ws.TrustMode != "private" {
+				t.Fatalf("GET /workspaces reports %q for private workspace, want private", ws.TrustMode)
+			}
+		}
 	}
-	if count != 0 {
-		t.Fatalf("the refused create still wrote %d workspace rows", count)
+	if !found {
+		t.Fatalf("created private workspace %s missing from GET /workspaces", created.WorkspaceID)
+	}
+
+	// Private workspaces cannot be made public (#981).
+	pub := h.request(t, http.MethodPatch, "/workspaces/"+created.WorkspaceID, token,
+		map[string]any{"visibility": "public"})
+	if pub.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH visibility=public on private workspace answered %d, want 400: %s", pub.Code, pub.Body.String())
+	}
+	if !strings.Contains(pub.Body.String(), "private workspaces cannot be public") {
+		t.Fatalf("unexpected error body: %s", pub.Body.String())
+	}
+}
+
+// TestEnrollMachineRequirePrivateConsent verifies POST /enroll/machine (#981):
+// `requirePrivate: true` answers 409 before spending the auth key on a trusted workspace, and
+// succeeds returning `trustMode: "private"` on a private workspace.
+func TestEnrollMachineRequirePrivateConsent(t *testing.T) {
+	h := newOrgHarness(t, "trust_mode_enroll_consent", orgHarnessOptions{})
+	ownerToken := h.token(t, "u_owner")
+
+	// Mint a single-use key for the seeded trusted workspace w1.
+	minted := decodeJSON[struct {
+		AuthKey string `json:"authKey"`
+	}](t, h.request(t, http.MethodPost, "/workspaces/w1/auth-keys", ownerToken, map[string]any{
+		"name": "single-use", "role": "member", "maxUses": 1,
+	}))
+
+	// Enrolling with requirePrivate: true against a trusted workspace fails 409 and does NOT spend the key.
+	refused := h.request(t, http.MethodPost, "/enroll/machine", ownerToken, map[string]any{
+		"authKey":        minted.AuthKey,
+		"publicKey":      "pk-consent-1",
+		"name":           "box-1",
+		"requirePrivate": true,
+	})
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("requirePrivate on trusted workspace answered %d, want 409: %s", refused.Code, refused.Body.String())
+	}
+	if !strings.Contains(refused.Body.String(), "trusted workspace requires consent") {
+		t.Fatalf("unexpected 409 body: %s", refused.Body.String())
+	}
+
+	// Re-submitting the SAME single-use key without requirePrivate succeeds and reports trustMode: "trusted".
+	accepted := h.request(t, http.MethodPost, "/enroll/machine", ownerToken, map[string]any{
+		"authKey":   minted.AuthKey,
+		"publicKey": "pk-consent-1",
+		"name":      "box-1",
+	})
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("consented enroll on trusted workspace answered %d, want 200: %s", accepted.Code, accepted.Body.String())
+	}
+	if resp := decodeJSON[enrollMachineResponse](t, accepted); resp.TrustMode != "trusted" {
+		t.Fatalf("trusted enroll returned trustMode %q, want trusted", resp.TrustMode)
+	}
+
+	// Now create a private workspace and enroll with requirePrivate: true -> succeeds immediately!
+	priv := decodeJSON[workspaceInfoResponse](t, h.request(t, http.MethodPost, "/workspaces", ownerToken,
+		map[string]any{"name": "ZeroTrust", "trustMode": "private"}))
+	privKey := decodeJSON[struct {
+		AuthKey string `json:"authKey"`
+	}](t, h.request(t, http.MethodPost, "/workspaces/"+priv.WorkspaceID+"/auth-keys", ownerToken, map[string]any{
+		"name": "priv-key", "role": "member", "maxUses": 1,
+	}))
+	privEnroll := h.request(t, http.MethodPost, "/enroll/machine", ownerToken, map[string]any{
+		"authKey":        privKey.AuthKey,
+		"publicKey":      "pk-consent-priv",
+		"name":           "priv-box",
+		"requirePrivate": true,
+	})
+	if privEnroll.Code != http.StatusOK {
+		t.Fatalf("requirePrivate on private workspace answered %d, want 200: %s", privEnroll.Code, privEnroll.Body.String())
+	}
+	if resp := decodeJSON[enrollMachineResponse](t, privEnroll); resp.TrustMode != "private" {
+		t.Fatalf("private enroll returned trustMode %q, want private", resp.TrustMode)
 	}
 }
 
 // TestAnUnknownTrustModeIsABadRequest keeps the vocabulary closed: a value outside
-// `WorkspaceTrustMode` is the generic 400, not the "not available yet" one.
+// `WorkspaceTrustMode` is the generic 400.
 func TestAnUnknownTrustModeIsABadRequest(t *testing.T) {
 	h := newOrgHarness(t, "trust_mode_unknown", orgHarnessOptions{})
 	for _, mode := range []any{"zero-trust", "", 1, nil} {
@@ -93,26 +176,34 @@ func TestAnUnknownTrustModeIsABadRequest(t *testing.T) {
 		if got.Code != http.StatusBadRequest {
 			t.Fatalf("trustMode %#v answered %d, want 400: %s", mode, got.Code, got.Body.String())
 		}
-		if strings.Contains(got.Body.String(), "not available yet") {
-			t.Fatalf("trustMode %#v was treated as the planned private mode", mode)
-		}
 	}
 }
 
-// TestTheDatabaseRefusesAPrivateWorkspace is the constraint, for every write path that is not the
-// route: an insert and an update both fail.
-func TestTheDatabaseRefusesAPrivateWorkspace(t *testing.T) {
+// TestTheDatabaseEnforcesTrustModeInvariants checks the constraints and immutability trigger on
+// `Workspace."trustMode"` (migration 00031, #981).
+func TestTheDatabaseEnforcesTrustModeInvariants(t *testing.T) {
 	h := newOrgHarness(t, "trust_mode_constraint", orgHarnessOptions{})
 	if _, err := h.database.Writer.ExecContext(h.ctx,
-		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ('w_private', 'x', 'private')`); err == nil {
-		t.Fatal("the database accepted a private workspace insert")
+		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ('w_private', 'x', 'private')`); err != nil {
+		t.Fatalf("the database refused a valid private workspace insert: %v", err)
+	}
+	if _, err := h.database.Writer.ExecContext(h.ctx,
+		`UPDATE public."Workspace" SET "trustMode" = 'trusted' WHERE "id" = 'w_private'`); err == nil {
+		t.Fatal("the database accepted downgrading a private workspace to trusted")
 	}
 	if _, err := h.database.Writer.ExecContext(h.ctx,
 		`UPDATE public."Workspace" SET "trustMode" = 'private' WHERE "id" = 'w1'`); err == nil {
-		t.Fatal("the database accepted switching a workspace to private")
+		t.Fatal("the database accepted switching a trusted workspace to private")
 	}
-	// NULL is not `trusted` either, and a CHECK alone admits it: the NOT NULL is what refuses it,
-	// and a NULL row would fail every scan into org.TrustMode.
+	if _, err := h.database.Writer.ExecContext(h.ctx,
+		`UPDATE public."Workspace" SET "visibility" = 'public' WHERE "id" = 'w_private'`); err == nil {
+		t.Fatal("the database accepted making a private workspace public")
+	}
+	if _, err := h.database.Writer.ExecContext(h.ctx,
+		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ('w_bad', 'x', 'zero-trust')`); err == nil {
+		t.Fatal("the database accepted an unknown trustMode")
+	}
+	// NULL is not valid either: NOT NULL refuses it.
 	if _, err := h.database.Writer.ExecContext(h.ctx,
 		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ('w_null', 'x', NULL)`); err == nil {
 		t.Fatal("the database accepted a workspace with no trust mode")

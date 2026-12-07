@@ -593,3 +593,27 @@ func (s *PostgresStore) MentionsForMachine(ctx context.Context, machineID string
 	}
 	return out, nil
 }
+
+// ReadShareManifest reads the owner-signed share-list manifest stored for one machine, returning
+// `(nil, nil)` when none has been stored yet (issues #941, #981).
+func (s *PostgresStore) ReadShareManifest(ctx context.Context, machineID string) (*SignedShareManifest, error) {
+	var manifestJSON, sig string
+	err := s.reader.queryRow(ctx,
+		`SELECT "manifestJson", "signature" FROM public."MachineShareManifest" WHERE "machineId" = $1`,
+		machineID,
+	).Scan(&manifestJSON, &sig)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading the share manifest of machine %q: %w", machineID, err)
+	}
+	var body ShareManifestBody
+	if err := json.Unmarshal([]byte(manifestJSON), &body); err != nil {
+		return nil, fmt.Errorf("relay: decoding the share manifest of machine %q: %w", machineID, err)
+	}
+	if body.Entries == nil {
+		body.Entries = []ShareManifestEntry{}
+	}
+	return &SignedShareManifest{Manifest: body, Sig: sig}, nil
+}

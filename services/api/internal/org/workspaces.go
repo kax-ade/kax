@@ -59,8 +59,8 @@ const (
 	// TrustModeTrusted trusts the relay operator: TLS in transit, the relay's authorization between
 	// members. Every workspace is one.
 	TrustModeTrusted TrustMode = "trusted"
-	// TrustModePrivate is the zero-trust mode -- the relay sees only ciphertext. A future feature:
-	// nothing may create one yet, and the database refuses it.
+	// TrustModePrivate is the zero-trust, end-to-end encrypted mode -- the relay sees only
+	// ciphertext and holds no machine or archive keys (DESIGN.md §10, issue #981).
 	TrustModePrivate TrustMode = "private"
 )
 
@@ -251,13 +251,22 @@ func (r *Repository) ListWorkspaceMembers(ctx context.Context, workspaceID strin
 // auth keys, so a workspace whose owner row failed to land is a workspace nobody can manage,
 // rename or delete through any route.
 func (s *Session) CreateWorkspace(ctx context.Context, name, ownerUserID string) (Workspace, error) {
+	return s.CreateWorkspaceWithTrustMode(ctx, name, ownerUserID, TrustModeTrusted)
+}
+
+// CreateWorkspaceWithTrustMode inserts a workspace with the given trust mode (`trusted` or
+// `private`) and its creator's `owner` membership in one transaction (issue #981).
+func (s *Session) CreateWorkspaceWithTrustMode(ctx context.Context, name, ownerUserID string, trustMode TrustMode) (Workspace, error) {
+	if trustMode == "" {
+		trustMode = TrustModeTrusted
+	}
 	id, err := cuid.New()
 	if err != nil {
 		return Workspace{}, fmt.Errorf("org: minting a workspace id: %w", err)
 	}
 	workspace, err := scanWorkspace(s.tx.QueryRowContext(ctx,
-		`INSERT INTO public."Workspace" ("id", "name") VALUES ($1, $2)
-		 RETURNING `+workspaceColumns, id, name))
+		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ($1, $2, $3)
+		 RETURNING `+workspaceColumns, id, name, string(trustMode)))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("org: creating a workspace: %w", err)
 	}

@@ -6,10 +6,16 @@ import { NotOwnerError } from "../../relay/shares.js";
 import {
   readMachinePermissions,
   writeMachineRoleGrid,
+  writeMachineShareManifest,
   writeMachineSharing,
   writeMachineUserPermission,
   type MachinePermissions,
 } from "../../relay/permissions.js";
+import {
+  deriveShareManifestEntries,
+  isShareManifestInSync,
+  signShareManifest,
+} from "../../crypto/share-manifest.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
 import { Avatar } from "../Avatar.js";
@@ -76,20 +82,23 @@ function MachinePermissionsEditor({
   const locked = busy || relayOffline;
   const lockTitle = relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined;
 
-  const reload = useCallback(async () => {
-    if (!server) return;
+  const reload = useCallback(async (): Promise<MachinePermissions | undefined> => {
+    if (!server) return undefined;
     setError(undefined);
     try {
-      setPermissions(await readMachinePermissions(
+      const fresh = await readMachinePermissions(
         server.relayUrl,
         { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
         machineId,
         fetchImpl,
-      ));
+      );
+      setPermissions(fresh);
       setNotOwner(false);
+      return fresh;
     } catch (err) {
       if (err instanceof NotOwnerError) setNotOwner(true);
       else setError(err instanceof Error ? err.message : String(err));
+      return undefined;
     }
   }, [server, machineId, fetchImpl]);
 
@@ -98,18 +107,57 @@ function MachinePermissionsEditor({
   }, [reload]);
 
   /**
+   * Sign and upload the owner-signed share-list manifest for a `private` workspace machine
+   * (issues #941, #981). Requires the owner's account root (`usk`) on this device.
+   */
+  async function publishShareManifest(latest: MachinePermissions): Promise<void> {
+    if (!server) return;
+    const usk = server.usk || server.recoverySecretKey;
+    const ownerUpk = server.recoveryPublicKey;
+    if (!usk || !ownerUpk) {
+      throw new Error(
+        "This device does not hold your account root key, so it cannot sign the share list for this private workspace.",
+      );
+    }
+    const { entries } = deriveShareManifestEntries(latest);
+    const nextVersion = (latest.shareManifest?.manifest.version ?? 0) + 1;
+    const signed = signShareManifest(usk, {
+      machineId,
+      ownerUserId: server.userId,
+      ownerUpk,
+      version: nextVersion,
+      issuedAt: new Date().toISOString(),
+      entries,
+    });
+    await writeMachineShareManifest(
+      server.relayUrl,
+      { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+      machineId,
+      signed,
+      fetchImpl,
+    );
+  }
+
+  /**
    * Every write re-reads, and the pane renders only what came back.
    *
-   * So a rejected change cannot linger on screen as though it had applied: the control snaps back
-   * to the server's value, and the failure is said out loud beside it.
+   * In a `private` workspace (#941, #981), every permission mutation is followed by signing and
+   * uploading an updated owner-root-signed share-list manifest so the daemon enforces the change.
    */
-  async function run(work: () => Promise<void>): Promise<void> {
+  async function run(
+    work: () => Promise<void>,
+    options: { autoSignManifest?: boolean } = {},
+  ): Promise<void> {
     if (!server) return;
     setBusy(true);
     setError(undefined);
     try {
       await work();
-      await reload();
+      const fresh = await reload();
+      if (options.autoSignManifest !== false && fresh?.trustMode === "private" && !isShareManifestInSync(fresh)) {
+        await publishShareManifest(fresh);
+        await reload();
+      }
     } catch (err) {
       if (err instanceof NotOwnerError) setNotOwner(true);
       else setError(t("machine.permissions.saveFailed", { message: err instanceof Error ? err.message : String(err) }));
@@ -165,12 +213,58 @@ function MachinePermissionsEditor({
   }
 
   const inWorkspace = permissions.workspaceId !== null;
+  const isPrivateWorkspace = permissions.trustMode === "private";
+  const holdsRoot = Boolean((server.usk || server.recoverySecretKey) && server.recoveryPublicKey);
+  const manifestDerived = isPrivateWorkspace ? deriveShareManifestEntries(permissions) : undefined;
+  const manifestInSync = isPrivateWorkspace ? isShareManifestInSync(permissions) : true;
 
   return (
     <div className="grid gap-4">
       <p className="text-sm text-muted-foreground">
         {t("machine.permissions.lead", { machine: machineName })}
       </p>
+
+      {isPrivateWorkspace ? (
+        <div
+          aria-label="owner-signed share list"
+          className="grid gap-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">
+              {manifestInSync
+                ? permissions.shareManifest
+                  ? `Owner-signed share list v${permissions.shareManifest.manifest.version} active`
+                  : "Owner-signed share list (no sharees)"
+                : "Share list changes pending owner signature"}
+            </span>
+            {!manifestInSync ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={locked || !holdsRoot}
+                onClick={() => void run(() => publishShareManifest(permissions), { autoSignManifest: false })}
+              >
+                Sign &amp; apply
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground">
+            Private workspace: this machine only seals keys to sharees authorized by your signed share list.
+          </p>
+          {!holdsRoot ? (
+            <p role="alert" className="text-destructive">
+              This device does not hold your account root key, so it cannot sign share changes for this private workspace.
+            </p>
+          ) : null}
+          {manifestDerived && manifestDerived.missingUpkUsers.length > 0 ? (
+            <p className="text-muted-foreground">
+              Waiting for account root key from:{" "}
+              {manifestDerived.missingUpkUsers.map((u) => u.displayName).join(", ")}.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <p role="alert" aria-label="permissions error" className="text-xs text-destructive">

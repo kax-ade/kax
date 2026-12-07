@@ -189,6 +189,7 @@ pub mod peer;
 pub mod relay_transport;
 pub mod rest;
 pub mod root_pins;
+pub mod share_manifest;
 
 pub use channel::{
     mirror_openness, ChannelError, PeerChannel, WebRtcChannel, CHANNEL_QUEUE_DEPTH,
@@ -217,3 +218,8 @@ pub use relay_transport::{
 };
 pub use rest::{RelayKeyAnswer, RelayRest, RelayRestError};
 pub use root_pins::{FileRootPins, MemoryRootPins, RootPinStore};
+pub use share_manifest::{
+    canonical_share_manifest_bytes, cap_share_role, verify_share_manifest, AcceptedManifestMark,
+    FileManifestVersions, MemoryManifestVersions, ShareManifestError, ShareManifestVersionStore,
+    VerifiedShareManifest, SHARE_MANIFEST_DOMAIN_PREFIX,
+};

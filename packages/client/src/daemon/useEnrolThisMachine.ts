@@ -1,8 +1,10 @@
 import { useCallback, useMemo } from "react";
 
+import type { WorkspaceTrustMode } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { machineRosterIsStale } from "../relay/registry.js";
-import { selectActiveRelayUrl } from "../store/context.js";
+import { localWorkspaceTrustPins } from "../relay/workspaceTrustPins.js";
+import { selectActiveRelayUrl, selectActiveWorkspace } from "../store/context.js";
 import { useLocalDaemonControls } from "./context.js";
 import { bindingState, enrolledMachineIdsFor } from "./enrolment.js";
 import { canOfferStart } from "./status.js";
@@ -59,6 +61,10 @@ export interface EnrolThisMachine {
   busy: boolean;
   /** The CLI's own sentence when it refused — it names the role gate, which is the actionable part. */
   error: string | null;
+  /** Effective trust mode of the active workspace (pinned private wins over relay report, #981). */
+  workspaceTrustMode: WorkspaceTrustMode;
+  /** True when enrolling into the active workspace requires explicit trusted-relay consent (#981). */
+  needsTrustedConsent: boolean;
   /**
    * Do it.
    *
@@ -68,7 +74,7 @@ export interface EnrolThisMachine {
    * an action already in flight. `null` is not a failure and has no sentence to show, which is why it
    * is not folded into `problem`.
    */
-  enrol(authKey?: string): Promise<EnrolOutcome | null>;
+  enrol(arg?: string | { authKey?: string; trustRelay?: boolean }): Promise<EnrolOutcome | null>;
 }
 
 export function useEnrolThisMachine(options: {
@@ -87,6 +93,18 @@ export function useEnrolThisMachine(options: {
 
   const relayUrl = useSessionState(selectActiveRelayUrl);
   const workspaceId = useSessionState((s) => s.active.workspaceId);
+  const activeWorkspace = useSessionState(selectActiveWorkspace);
+
+  const workspaceTrustMode: WorkspaceTrustMode = useMemo(() => {
+    if (relayUrl !== undefined && activeWorkspace.workspaceId !== undefined) {
+      return localWorkspaceTrustPins(relayUrl).resolve(
+        activeWorkspace.workspaceId,
+        activeWorkspace.trustMode,
+      ).mode;
+    }
+    return activeWorkspace.trustMode ?? "trusted";
+  }, [relayUrl, activeWorkspace.workspaceId, activeWorkspace.trustMode]);
+  const needsTrustedConsent = workspaceTrustMode === "trusted";
 
   const status = daemon.status;
 
@@ -109,8 +127,12 @@ export function useEnrolThisMachine(options: {
     };
   }, [daemon.available, status, relayUrl, workspaceId, options.label]);
 
-  const enrol = useCallback(async (authKey?: string): Promise<EnrolOutcome | null> => {
+  const enrol = useCallback(async (
+    arg?: string | { authKey?: string; trustRelay?: boolean },
+  ): Promise<EnrolOutcome | null> => {
     if (relayUrl === undefined) return null;
+    const authKey = typeof arg === "string" ? arg : arg?.authKey;
+    const trustRelay = typeof arg === "object" && arg !== null ? arg.trustRelay : undefined;
     /*
       No `workspaceId` on the key path. The key *names* the workspace, so the CLI sends none — but it
       does use `--workspace` as the id for its already-enrolled short-circuit, and a key for a sibling
@@ -119,9 +141,10 @@ export function useEnrolThisMachine(options: {
     */
     let added;
     try {
-      added = await daemon.addThisMachine(
-        authKey === undefined ? { relayUrl, workspaceId } : { relayUrl, authKey },
-      );
+      added = await daemon.addThisMachine({
+        ...(authKey === undefined ? { relayUrl, workspaceId } : { relayUrl, authKey }),
+        ...(trustRelay ? { trustRelay: true } : {}),
+      });
     } catch (err) {
       // Already in `daemon.actionError` for the surfaces that render it; returned as well for the
       // caller that has to decide what to try next. See {@link EnrolOutcome}.
@@ -163,6 +186,8 @@ export function useEnrolThisMachine(options: {
     pending,
     busy: daemon.busy === "enrol",
     error: daemon.actionError,
+    workspaceTrustMode,
+    needsTrustedConsent,
     enrol,
   };
 }

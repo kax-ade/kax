@@ -52,6 +52,7 @@
 use cadre_archive::{HttpRequest, HttpTransport};
 use cadre_protocol::generated::{
     IceServer, IceServersResponse, KeyGrant, MachineOwnerResponse, MachineShareInfo,
+    SignedShareManifest,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -537,6 +538,34 @@ impl RelayRest {
             .into_iter()
             .filter_map(|row| serde_json::from_value::<KeyGrant>(row).ok())
             .collect())
+    }
+
+    /// `GET /machines/:id/share-manifest` (issues #941, #981).
+    ///
+    /// Returns `Ok(None)` when the relay has no manifest stored (`404`/`405`/`501`), and
+    /// `Ok(Some(signed))` when one is present. Transport or parse failures return `Err` so a
+    /// transient failure never erases a previously accepted manifest.
+    pub async fn share_manifest(&self) -> Result<Option<SignedShareManifest>, RelayRestError> {
+        const ROUTE: &str = "GET /machines/:id/share-manifest";
+        let url = machine_url(&self.relay_url, &self.machine_id, "share-manifest");
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if matches!(response.status, 404 | 405 | 501) {
+            return Ok(None);
+        }
+        if !response.ok() {
+            return Err(RelayRestError::Status {
+                route: ROUTE,
+                status: response.status,
+            });
+        }
+        let parsed =
+            serde_json::from_slice::<SignedShareManifest>(&response.body).map_err(|err| {
+                RelayRestError::Body {
+                    route: ROUTE,
+                    detail: err.to_string(),
+                }
+            })?;
+        Ok(Some(parsed))
     }
 
     /// `GET /machines/:id/relay-key` (issue #980). Never an error: see [`RelayKeyAnswer`] for which

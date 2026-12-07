@@ -62,6 +62,8 @@ type FixtureRegistryStore struct {
 	// A `map[string]bool` cannot express "absent" versus "false" through a plain read, so the read
 	// half returns the two separately rather than defaulting -- see machineShared.
 	sharing map[string]bool
+	// shareManifests is `public."MachineShareManifest"`, keyed by machine id (#941, #981).
+	shareManifests map[string]SignedShareManifest
 	// mentions is `public."Mention"`, keyed (machine, session) -> user -> count. On the write side
 	// with `shares` and `grids`, and for the same reason: the uplink writes it and the badge reads
 	// it, so two copies would let an uplink test pass while every client kept the old count.
@@ -108,12 +110,13 @@ type keyGrantKey struct {
 
 func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
 	store := &FixtureRegistryStore{
-		sessions: make(map[string]RegistrySession, len(fixture.Sessions)),
-		fences:   make(map[string]MachineFence),
-		machines: make(map[string]string, len(fixture.Machines)),
-		names:    make(map[string]machineNames, len(fixture.Machines)),
-		grants:   make(map[keyGrantKey]KeyGrant),
-		shares:   make(map[shareKey]ShareRole, len(fixture.Shares)),
+		sessions:       make(map[string]RegistrySession, len(fixture.Sessions)),
+		fences:         make(map[string]MachineFence),
+		machines:       make(map[string]string, len(fixture.Machines)),
+		names:          make(map[string]machineNames, len(fixture.Machines)),
+		grants:         make(map[keyGrantKey]KeyGrant),
+		shares:         make(map[shareKey]ShareRole, len(fixture.Shares)),
+		shareManifests: make(map[string]SignedShareManifest),
 	}
 	for _, machine := range fixture.Machines {
 		store.machines[machine.ID] = machine.WorkspaceID
@@ -584,4 +587,45 @@ func (s *FixtureRegistryStore) mentionsForMachine(machineID string) map[string]m
 		out[key.sessionID] = copied
 	}
 	return out
+}
+
+// UpsertShareManifest stores a signed share manifest in memory with monotonic version enforcement.
+func (s *FixtureRegistryStore) UpsertShareManifest(_ context.Context, machineID string, signed SignedShareManifest) error {
+	if signed.Manifest.MachineID != machineID {
+		return ErrScopeMismatch
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shareManifests == nil {
+		s.shareManifests = make(map[string]SignedShareManifest)
+	}
+	if existing, ok := s.shareManifests[machineID]; ok {
+		if signed.Manifest.Version < existing.Manifest.Version {
+			return ErrManifestVersionConflict
+		}
+		if signed.Manifest.Version == existing.Manifest.Version {
+			existingBytes, _ := CanonicalShareManifestBytes(existing.Manifest)
+			incomingBytes, _ := CanonicalShareManifestBytes(signed.Manifest)
+			if string(existingBytes) == string(incomingBytes) && existing.Sig == signed.Sig {
+				return nil
+			}
+			return ErrManifestVersionConflict
+		}
+	}
+	copied := signed
+	copied.Manifest.Entries = append([]ShareManifestEntry(nil), signed.Manifest.Entries...)
+	s.shareManifests[machineID] = copied
+	return nil
+}
+
+func (s *FixtureRegistryStore) readShareManifest(machineID string) *SignedShareManifest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.shareManifests[machineID]
+	if !ok {
+		return nil
+	}
+	copied := existing
+	copied.Manifest.Entries = append([]ShareManifestEntry(nil), existing.Manifest.Entries...)
+	return &copied
 }

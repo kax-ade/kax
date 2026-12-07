@@ -751,3 +751,61 @@ func (s *PostgresRegistryStore) ReplaceSessionMentions(ctx context.Context, inpu
 	}
 	return nil
 }
+
+// UpsertShareManifest stores an owner-signed share-list manifest with monotonic version
+// enforcement inside a serializable transaction (issues #941, #981).
+func (s *PostgresRegistryStore) UpsertShareManifest(ctx context.Context, machineID string, signed SignedShareManifest) error {
+	if signed.Manifest.MachineID != machineID {
+		return fmt.Errorf("%w: manifest names %q, route is %q", ErrScopeMismatch, signed.Manifest.MachineID, machineID)
+	}
+	canonical, err := CanonicalShareManifestBytes(signed.Manifest)
+	if err != nil {
+		return err
+	}
+	manifestJSON := string(canonical[len(ShareManifestDomainPrefix):])
+
+	tx, err := s.writer.begin(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("relay: storing the share manifest of machine %q: %w", machineID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentVersion int64
+	var currentJSON, currentSig string
+	err = tx.QueryRowContext(ctx,
+		`SELECT "version", "manifestJson", "signature" FROM public."MachineShareManifest" WHERE "machineId" = $1`,
+		machineID,
+	).Scan(&currentVersion, &currentJSON, &currentSig)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("relay: reading existing share manifest of machine %q: %w", machineID, err)
+	}
+	if err == nil {
+		if signed.Manifest.Version < currentVersion {
+			return ErrManifestVersionConflict
+		}
+		if signed.Manifest.Version == currentVersion {
+			if currentJSON == manifestJSON && currentSig == signed.Sig {
+				return nil
+			}
+			return ErrManifestVersionConflict
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO public."MachineShareManifest" ("machineId", "version", "manifestJson", "signature", "ownerUpk", "updatedAt")
+		 VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+		 ON CONFLICT ("machineId") DO UPDATE SET
+		   "version"      = EXCLUDED."version",
+		   "manifestJson" = EXCLUDED."manifestJson",
+		   "signature"    = EXCLUDED."signature",
+		   "ownerUpk"     = EXCLUDED."ownerUpk",
+		   "updatedAt"    = CURRENT_TIMESTAMP`,
+		machineID, signed.Manifest.Version, manifestJSON, signed.Sig, signed.Manifest.OwnerUPK,
+	); err != nil {
+		return fmt.Errorf("relay: writing the share manifest of machine %q: %w", machineID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("relay: committing the share manifest of machine %q: %w", machineID, err)
+	}
+	return nil
+}

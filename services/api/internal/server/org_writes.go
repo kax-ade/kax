@@ -138,11 +138,26 @@ func writeOrgKeyRequiresPublicKey(w http.ResponseWriter) {
 	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "org-key mode requires orgRecoveryPublicKey"})
 }
 
-// writePrivateWorkspaceUnavailable refuses `trustMode: "private"`. A 400 with its own string rather
-// than the generic one, so a client can say "not available yet" instead of "invalid request": the
-// value is in the vocabulary and is a planned feature, not a typo.
-func writePrivateWorkspaceUnavailable(w http.ResponseWriter) {
-	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "private workspaces are not available yet"})
+// trustedConsentRequiredError is returned by `POST /enroll/machine` when `requirePrivate: true`
+// targets a `trusted` workspace. Answering 409 before spending the auth key lets the CLI prompt
+// the machine owner for explicit trusted-relay consent without wasting single-use keys (#981).
+type trustedConsentRequiredError struct {
+	WorkspaceID   string
+	WorkspaceName string
+	TrustMode     string
+}
+
+func (e *trustedConsentRequiredError) Error() string {
+	return "trusted workspace requires consent"
+}
+
+func writeTrustedConsentRequired(w http.ResponseWriter, req *trustedConsentRequiredError) {
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error":         req.Error(),
+		"trustMode":     req.TrustMode,
+		"workspaceId":   req.WorkspaceID,
+		"workspaceName": req.WorkspaceName,
+	})
 }
 
 // The route-level outcomes, as sentinels the write callback returns.
@@ -151,19 +166,19 @@ func writePrivateWorkspaceUnavailable(w http.ResponseWriter) {
 // the response must not be written until the transaction has been rolled back or committed.
 var (
 	// errOrgConceal is every authorization refusal on this surface -- including "no such row".
-	errOrgConceal              = errors.New("unauthorized")
-	errOrgBadRequest           = errors.New("bad request")
-	errOrgOwnerTarget          = errors.New("the target is an owner")
-	errOrgWorkspaceHasMachines = errors.New("workspace has machines")
-	errOrgMachineNotInScope    = errors.New("machine not in this workspace")
-	errOrgUserNotInWorkspace   = errors.New("user not in this workspace")
-	errOrgInvalidInvite        = errors.New("invalid invite")
-	errOrgInvalidAuthKey       = errors.New("invalid auth key")
-	errOrgKeyAlreadyEnrolled   = errors.New("key already enrolled")
-	errOrgStorageUnconfigured  = errors.New("archive storage not configured")
-	errOrgKeyRequiresPublicKey = errors.New("org-key mode requires orgRecoveryPublicKey")
-	errOrgPrivateUnavailable   = errors.New("private workspaces are not available yet")
-	errOrgNotFound             = errors.New("not found")
+	errOrgConceal               = errors.New("unauthorized")
+	errOrgBadRequest            = errors.New("bad request")
+	errOrgOwnerTarget           = errors.New("the target is an owner")
+	errOrgWorkspaceHasMachines  = errors.New("workspace has machines")
+	errOrgMachineNotInScope     = errors.New("machine not in this workspace")
+	errOrgUserNotInWorkspace    = errors.New("user not in this workspace")
+	errOrgInvalidInvite         = errors.New("invalid invite")
+	errOrgInvalidAuthKey        = errors.New("invalid auth key")
+	errOrgKeyAlreadyEnrolled    = errors.New("key already enrolled")
+	errOrgStorageUnconfigured   = errors.New("archive storage not configured")
+	errOrgKeyRequiresPublicKey  = errors.New("org-key mode requires orgRecoveryPublicKey")
+	errOrgPrivateCannotBePublic = errors.New("private workspaces cannot be public")
+	errOrgNotFound              = errors.New("not found")
 	// The enrolment proof's two refusals (#995 §2), with the device routes' strings so a client
 	// branches on one vocabulary.
 	errOrgKeyProofRequired = errors.New("key proof required")
@@ -319,8 +334,12 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeStorageUnconfigured(w)
 	case errors.Is(err, errOrgKeyRequiresPublicKey):
 		writeOrgKeyRequiresPublicKey(w)
-	case errors.Is(err, errOrgPrivateUnavailable):
-		writePrivateWorkspaceUnavailable(w)
+	case errors.Is(err, errOrgPrivateCannotBePublic):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.As(err, new(*trustedConsentRequiredError)):
+		var consent *trustedConsentRequiredError
+		_ = errors.As(err, &consent)
+		writeTrustedConsentRequired(w, consent)
 	case errors.Is(err, errOrgNotFound):
 		writeNotFound(w)
 	case errors.Is(err, errOrgKeyProofRequired), errors.Is(err, errOrgKeyProofInvalid):
@@ -443,9 +462,7 @@ func decodeWorkspaceCreateRequest(raw []byte) (workspaceCreateRequest, error) {
 	})
 }
 
-// valid is the schema: a name, and a `WorkspaceTrustMode` if a trust mode is given. `private` is
-// valid here and refused by the handler, because it is a real value nothing can create yet rather
-// than a malformed one.
+// valid is the schema: a non-empty name, and a valid `WorkspaceTrustMode` if a trust mode is given.
 func (b workspaceCreateRequest) valid() bool {
 	if b.Name == "" {
 		return false
@@ -460,9 +477,12 @@ func (b workspaceCreateRequest) valid() bool {
 	return true
 }
 
-// wantsPrivate reports a request for the zero-trust mode, which is a future feature.
-func (b workspaceCreateRequest) wantsPrivate() bool {
-	return b.TrustMode != nil && org.TrustMode(*b.TrustMode) == org.TrustModePrivate
+// trustMode returns the requested trust mode, defaulting to `trusted` when omitted.
+func (b workspaceCreateRequest) trustMode() org.TrustMode {
+	if b.TrustMode != nil && org.TrustMode(*b.TrustMode) == org.TrustModePrivate {
+		return org.TrustModePrivate
+	}
+	return org.TrustModeTrusted
 }
 
 type workspaceMemberRequest struct {
@@ -641,16 +661,23 @@ type enrollMachineRequest struct {
 	// Proof is the optional proof of possession of PublicKey (#995 §2), over the
 	// `enroll-machine` key-binding transcript.
 	Proof *keyProof
+	// RequirePrivate causes `POST /enroll/machine` to answer 409 before spending `AuthKey` if the
+	// target workspace is not `private` (#981).
+	RequirePrivate bool
 }
 
 func decodeEnrollMachineRequest(raw []byte) (enrollMachineRequest, error) {
 	return decodeObject(raw, func(r reader) enrollMachineRequest {
-		return enrollMachineRequest{
+		req := enrollMachineRequest{
 			AuthKey:   r.str("authKey"),
 			PublicKey: r.str("publicKey"),
 			Name:      r.str("name"),
 			Proof:     r.optionalKeyProof("proof"),
 		}
+		if rp := r.optionalBool("requirePrivate"); rp != nil {
+			req.RequirePrivate = *rp
+		}
+		return req
 	})
 }
 
@@ -719,8 +746,8 @@ func isRedeemableRole(role string) bool { return org.IsRedeemable(org.Role(role)
 // `owner` membership is written by the store in the same transaction -- a workspace without it is
 // one nobody can rename, delete or add anyone to.
 //
-// Every workspace is a trusted-relay one. `trustMode: "private"` gets its own 400 until the
-// zero-trust mode ships (DESIGN.md §10), and the column's constraint refuses it as well.
+// `trustMode` defaults to `trusted`; `private` creates a zero-trust, E2E-encrypted workspace
+// (DESIGN.md §10, issue #981).
 func (h *orgWriteHandlers) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	body, parseErr := decodeBody(r, decodeWorkspaceCreateRequest)
@@ -731,10 +758,7 @@ func (h *orgWriteHandlers) createWorkspace(w http.ResponseWriter, r *http.Reques
 		if parseErr != nil || !body.valid() {
 			return errOrgBadRequest
 		}
-		if body.wantsPrivate() {
-			return errOrgPrivateUnavailable
-		}
-		workspace, err := session.CreateWorkspace(ctx, body.Name, principal.ID)
+		workspace, err := session.CreateWorkspaceWithTrustMode(ctx, body.Name, principal.ID, body.trustMode())
 		if err != nil {
 			return err
 		}
@@ -769,6 +793,18 @@ func (h *orgWriteHandlers) renameWorkspace(w http.ResponseWriter, r *http.Reques
 		role, err := requireManage(ctx, session, principal.ID, org.RoleScope{WorkspaceID: workspaceID})
 		if err != nil {
 			return err
+		}
+		if body.wantsPublic() {
+			existing, err := session.FindWorkspace(ctx, workspaceID)
+			if errors.Is(err, org.ErrNotFound) {
+				return errOrgConceal
+			}
+			if err != nil {
+				return err
+			}
+			if existing.TrustMode == org.TrustModePrivate {
+				return errOrgPrivateCannotBePublic
+			}
 		}
 		update := org.WorkspaceUpdate{
 			Name:             body.Name,
@@ -1970,6 +2006,20 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 		} else if !errors.Is(err, org.ErrNotFound) {
 			return err
 		}
+		workspace, err := session.FindWorkspace(ctx, key.WorkspaceID)
+		if errors.Is(err, org.ErrNotFound) {
+			return errOrgInvalidAuthKey
+		}
+		if err != nil {
+			return err
+		}
+		if body.RequirePrivate && workspace.TrustMode != org.TrustModePrivate {
+			return &trustedConsentRequiredError{
+				WorkspaceID:   workspace.ID,
+				WorkspaceName: workspace.Name,
+				TrustMode:     string(workspace.TrustMode),
+			}
+		}
 		// Attribution follows the **redeemer**, not the key's minter, when there is one:
 		// `EffectiveRole` grants a machine's owner `owner` over it, which is what makes the
 		// teammate's `cadre ps` show the laptop they just enrolled.
@@ -2014,6 +2064,7 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 		response = enrollMachineResponse{
 			MachineID: machine.ID, WorkspaceID: key.WorkspaceID,
 			Role: string(key.Role), OwnerUserID: ownerUserID,
+			TrustMode: string(workspace.TrustMode),
 		}
 		if redeemerID != "" && org.IsRedeemable(key.Role) {
 			member, err := session.AddWorkspaceMemberIfAbsent(ctx, key.WorkspaceID, redeemerID, key.Role)
@@ -2085,6 +2136,7 @@ type enrollMachineResponse struct {
 	Role        string            `json:"role"`
 	OwnerUserID string            `json:"ownerUserId"`
 	Membership  *enrollMembership `json:"membership"`
+	TrustMode   string            `json:"trustMode,omitempty"`
 }
 
 // hashAuthKey is `auth-key-token.ts`'s `createHash("sha256").update(token).digest("base64url")`.

@@ -1649,6 +1649,29 @@ pub struct Binding {
     /// stay a prefix of one written by this one.
     #[serde(default)]
     pub owner_recovery_public_key: String,
+    /// Pinned workspace trust mode recorded at enrolment (`"trusted"` or `"private"`, or empty on
+    /// bindings written before #981, which were all trusted).
+    ///
+    /// Immutable once pinned to `"private"`: a private-pinned binding never seals keys to the
+    /// relay regardless of what the relay later claims (downgrade protection, DESIGN.md §10).
+    /// Moving private -> trusted requires explicit re-enrolment by the machine owner.
+    ///
+    /// `#[serde(default)]` and last in declaration order so every existing `bindings/<id>.json`
+    /// keeps parsing and stays a prefix of one written by this version.
+    #[serde(default)]
+    pub trust_mode: String,
+}
+
+impl Binding {
+    /// Parsed workspace trust mode for this binding, defaulting legacy empty values to `Trusted`.
+    #[must_use]
+    pub fn parsed_trust_mode(&self) -> cadre_protocol::generated::WorkspaceTrustMode {
+        if self.trust_mode == "private" {
+            cadre_protocol::generated::WorkspaceTrustMode::Private
+        } else {
+            cadre_protocol::generated::WorkspaceTrustMode::Trusted
+        }
+    }
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
@@ -1754,6 +1777,14 @@ pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
 pub fn root_pins_path(config_dir: &Path, binding_id: &str) -> PathBuf {
     config_dir
         .join("root_pins")
+        .join(format!("{binding_id}.json"))
+}
+
+/// Persisted high-water mark for accepted owner-signed share manifests for one binding (#941, #981).
+#[must_use]
+pub fn share_manifest_versions_path(config_dir: &Path, binding_id: &str) -> PathBuf {
+    config_dir
+        .join("share_manifest_versions")
         .join(format!("{binding_id}.json"))
 }
 
@@ -4012,6 +4043,7 @@ mod tests {
             workspace_id: workspace.into(),
             account_id: account.into(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         };
         let mine = binding("http://relay.test", "w-1", "acct-1");
 
@@ -4072,6 +4104,7 @@ mod tests {
             workspace_id: "w-1".into(),
             account_id: "acct-1".into(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         };
         append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
         append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
@@ -4104,6 +4137,7 @@ mod tests {
             workspace_id: format!("w-{machine}"),
             account_id: format!("acc-{machine}"),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         };
         let b1 = binding("bbb", "http://relay-b.test", "m-b");
         let b2 = binding("aaa", "http://relay-a.test", "m-a");
@@ -4126,8 +4160,8 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600, "{id}");
             }
         }
-        // The keys are in `pair.ts`'s insertion order, with `accountId` and then
-        // `ownerRecoveryPublicKey` appended.
+        // The keys are in `pair.ts`'s insertion order, with `accountId`, `ownerRecoveryPublicKey`,
+        // and then `trustMode` appended.
         //
         // The original point of pinning this was byte-parity with the TypeScript CLI writing the
         // same state dir. That CLI is gone (`packages/cli` was deleted by the Rust port), so the
@@ -4135,9 +4169,9 @@ mod tests {
         // so a binding written by the previous version stays a prefix of one written by this one
         // and a diff of two state dirs reads as an addition rather than a rewrite.
         //
-        // `ownerRecoveryPublicKey` going *last* is what keeps that true, and this assertion is
-        // what caught it being right -- an appended key extends the list, while one inserted
-        // anywhere else would have changed a position and shown up here as a reordering.
+        // `trustMode` going *last* is what keeps that true, and this assertion is what caught it
+        // being right -- an appended key extends the list, while one inserted anywhere else would
+        // have changed a position and shown up here as a reordering.
         let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
         let keys: Vec<&str> = raw
             .lines()
@@ -4155,6 +4189,7 @@ mod tests {
                 "workspaceId",
                 "accountId",
                 "ownerRecoveryPublicKey",
+                "trustMode",
             ]
         );
     }

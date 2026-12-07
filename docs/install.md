@@ -334,10 +334,10 @@ to stderr. The surface:
 | `cadre daemon mirror [on\|off]` | Read or set whether the engine mirrors Claude and Codex conversations you started in your own terminal (read-only). On by default. It applies to the next engine start. |
 | `cadre daemon enable\|disable` | Register (or remove) a per-user OS login entry. No admin rights needed. |
 | `cadre login <relay-url>` | Sign in as a human: approve the device code in the browser this opens. |
-| `cadre login <relay-url> --key <auth-key>` | Enrol **this machine** into the workspace the auth key was minted for. |
+| `cadre login <relay-url> --key <auth-key> [--trust-relay]` | Enrol **this machine** into the workspace the auth key was minted for. Pass `--trust-relay` in non-interactive scripts when enrolling into a trusted-relay workspace. |
 | `cadre logout [relay-url]` | Sign one account out. Keeps the device keypair, this machine's enrolment and running sessions. |
 | `cadre bindings` | List this machine's relay enrolments. |
-| `cadre machine add` | Enrol this machine into a workspace you already belong to. |
+| `cadre machine add [--trust-relay]` | Enrol this machine into a workspace you already belong to. Prompts for confirmation on trusted-relay workspaces unless `--trust-relay` is passed; private workspaces need no prompt. |
 | `cadre accounts list\|upsert` | The accounts signed in on this machine. |
 | `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated Claude/Codex logins; login runs locally. Owner controls and quota are also in Providers. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
@@ -564,7 +564,7 @@ For a **headless machine**, or from scripts, mint a workspace auth key with the 
 human first (§12), then create a workspace once and mint one key per machine:
 
 ```sh
-$ cadre workspaces create Dev
+$ cadre workspaces create Dev             # trusted relay (default); add --private for zero-trust E2E
 created workspace Dev (<workspace-id>); you are its owner
 
 $ cadre invite --name bob-laptop
@@ -574,6 +574,11 @@ run these on the machine being enrolled - the relay keeps only a hash, so this i
   cadre login https://relay.example.com
   cadre login https://relay.example.com --key <auth-key> --name <machine-name>
 ```
+
+When enrolling into a **trusted-relay** workspace from an interactive terminal, `cadre login --key`
+and `cadre machine add` prompt for confirmation (`[y/N]`) that the relay operator is trusted with
+this machine's sessions; pass `--trust-relay` in headless scripts. Enrolling into a **private**
+(`--private`) workspace never needs `--trust-relay`.
 
 Hand those two lines to the person enrolling the machine. The key is a bearer secret: whoever
 holds it can enrol a machine into that workspace, at that role, until it is used or expires. So:

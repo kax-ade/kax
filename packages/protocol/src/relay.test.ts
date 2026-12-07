@@ -43,6 +43,9 @@ import {
   MachineSharingRequest,
   MachineShareInfo,
   MachineShareRevoked,
+  ShareManifestEntry,
+  ShareManifestBody,
+  SignedShareManifest,
   MachinePermission,
   MachinePermissionSetting,
   MachinePermissionsResponse,
@@ -763,5 +766,63 @@ describe("RegistrySession.state", () => {
   it("maps a legacy class rather than falling through to the default", () => {
     expect(RegistrySession.parse({ ...base, class: "human-started" }).state).toBe("occupied");
     expect(RegistrySession.parse({ ...base, class: "app-managed" }).state).toBe("alive");
+  });
+});
+
+describe("private workspace & signed share manifest schemas (#981)", () => {
+  it("accepts ShareManifestEntry, ShareManifestBody, and SignedShareManifest", () => {
+    const entry = { userId: "u-2", role: "observer" as const, upk: "upk-sharee" };
+    expect(ShareManifestEntry.parse(entry)).toEqual(entry);
+    expect(ShareManifestEntry.parse({ ...entry, expiresAt: "2027-01-01T00:00:00.000Z" }).expiresAt)
+      .toBe("2027-01-01T00:00:00.000Z");
+
+    const body = {
+      machineId: "m-1",
+      ownerUserId: "u-1",
+      ownerUpk: "upk-owner",
+      version: 1,
+      issuedAt: "2026-12-08T00:00:00.000Z",
+      entries: [entry],
+    };
+    expect(ShareManifestBody.parse(body)).toEqual(body);
+    expect(ShareManifestBody.safeParse({ ...body, version: 0 }).success).toBe(false);
+
+    const signed = { manifest: body, sig: "sig-b64" };
+    expect(SignedShareManifest.parse(signed)).toEqual(signed);
+  });
+
+  it("accepts trustMode and requirePrivate on enrolment and permissions shapes", () => {
+    expect(WorkspaceCreateRequest.parse({ name: "Secret", trustMode: "private" }).trustMode).toBe("private");
+    expect(EnrollMachineWithKeyRequest.parse({
+      authKey: "k",
+      publicKey: "pk",
+      name: "box",
+      requirePrivate: true,
+    }).requirePrivate).toBe(true);
+    expect(EnrollMachineWithKeyResponse.parse({
+      machineId: "m-1",
+      workspaceId: "w-1",
+      role: "member",
+      trustMode: "private",
+    }).trustMode).toBe("private");
+    const perms = MachinePermissionsResponse.parse({
+      machineId: "m-1",
+      workspaceId: "w-1",
+      shared: true,
+      trustMode: "private",
+      roles: { owner: "write", admin: "write", member: "read", viewer: "none" },
+      users: [{
+        userId: "u-2",
+        displayName: "Bob",
+        workspaceRole: "member",
+        grant: "write",
+        effective: "write",
+        upk: "upk-bob",
+      }],
+      shareManifest: null,
+    });
+    expect(perms.trustMode).toBe("private");
+    expect(perms.users[0].upk).toBe("upk-bob");
+    expect(perms.shareManifest).toBeNull();
   });
 });

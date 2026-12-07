@@ -355,6 +355,7 @@ fn cadre_machine_add(
     workspace_id: Option<String>,
     name: Option<String>,
     auth_key: Option<String>,
+    trust_relay: Option<bool>,
 ) -> Result<String, String> {
     enroll::add(
         &native_cli(&app)?,
@@ -363,6 +364,7 @@ fn cadre_machine_add(
             workspace_id,
             name,
             auth_key,
+            trust_relay: trust_relay.unwrap_or(false),
         },
     )
 }

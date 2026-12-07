@@ -1,4 +1,5 @@
 import type { OrgWorkspaceNode, PublicWorkspaceSummary, WorkspaceInvitationInfo } from "@cadre/protocol";
+import type { WorkspaceTrustMode } from "@cadre/protocol";
 import { useEffect, useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -123,7 +124,10 @@ function CreateJoinTabs({
   const roster = useSessionState((s) => s.contexts.get(s.active.contextId)?.org?.workspaces);
   const [tab, setTab] = useState<"create" | "join">("create");
   const [name, setName] = useState("");
+  const [trustMode, setTrustMode] = useState<WorkspaceTrustMode>("trusted");
   const [inviteCode, setInviteCode] = useState("");
+  const [trustedConsent, setTrustedConsent] = useState(false);
+  const [needsTrustedConsent, setNeedsTrustedConsent] = useState(false);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [invitations, setInvitations] = useState<WorkspaceInvitationInfo[]>([]);
@@ -213,7 +217,7 @@ function CreateJoinTabs({
             // still reach this handler, and the guard has to hold on every path into `create`.
             if (clash) return;
             void run(async () => {
-              const workspace = await controller.createWorkspace(name.trim());
+              const workspace = await controller.createWorkspace(name.trim(), trustMode);
               // Still pinned, though nothing shows a pin any more: this is what the rail lists
               // while the server is not connected, so a workspace created and never pinned would
               // vanish from the rail the moment the connection dropped.
@@ -230,16 +234,17 @@ function CreateJoinTabs({
               onChange={(event) => setName(event.target.value)}
             />
           </div>
-          {/*
-           * Every workspace is a trusted-relay one; private (end-to-end encrypted) is a future
-           * feature the relay refuses to create. It is shown, disabled, so the choice is visible
-           * rather than silently made - and nothing here sends a `trustMode`, so the relay's
-           * default is what applies.
-           */}
           <fieldset className="grid gap-1.5" aria-label={t("project.workspaceDialog.trustAria")}>
             <legend className="mb-1 text-sm font-medium">{t("project.workspaceDialog.trustLabel")}</legend>
             <label className="flex items-start gap-2 text-sm">
-              <input type="radio" name="workspace-trust" className="mt-1" checked readOnly />
+              <input
+                type="radio"
+                name="workspace-trust"
+                value="trusted"
+                className="mt-1"
+                checked={trustMode === "trusted"}
+                onChange={() => setTrustMode("trusted")}
+              />
               <span>
                 {t("project.workspaceDialog.trustTrusted")}
                 <span className="block text-xs text-muted-foreground">
@@ -247,11 +252,20 @@ function CreateJoinTabs({
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2 text-sm text-muted-foreground">
-              <input type="radio" name="workspace-trust" className="mt-1" disabled />
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="radio"
+                name="workspace-trust"
+                value="private"
+                className="mt-1"
+                checked={trustMode === "private"}
+                onChange={() => setTrustMode("private")}
+              />
               <span>
                 {t("project.workspaceDialog.trustPrivate")}
-                <span className="block text-xs">{t("project.workspaceDialog.trustPrivateSoon")}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {t("project.workspaceDialog.trustPrivateHint")}
+                </span>
               </span>
             </label>
           </fieldset>
@@ -322,12 +336,18 @@ function CreateJoinTabs({
             const secret = parsed.code;
             const joinWorkspace = () => controller.joinWorkspace(secret).then(() => undefined);
             const enrolWithKey = async (): Promise<void> => {
-              const outcome = await enrolment.enrol(secret);
+              const outcome = await enrolment.enrol({ authKey: secret, trustRelay: trustedConsent });
               // The CLI's own sentence, carried back on the call rather than read out of the hook's
               // state - which this tick has not seen yet. It names the owner-or-admin gate, which is
               // the difference between "ask an admin for a key" and "that key is wrong".
               if (outcome === null) throw new Error("This app cannot add a machine on this platform.");
-              if ("problem" in outcome) throw new Error(outcome.problem);
+              if ("problem" in outcome) {
+                if (outcome.problem.includes("--trust-relay") || outcome.problem.includes("trusted workspace requires consent")) {
+                  setNeedsTrustedConsent(true);
+                }
+                throw new Error(outcome.problem);
+              }
+              setNeedsTrustedConsent(false);
             };
             const shape = parsed.kind ?? classifyWorkspaceSecret(secret);
             if (shape !== "unknown") {
@@ -356,14 +376,33 @@ function CreateJoinTabs({
               id="workspace-invite"
               aria-label={t("project.workspaceDialog.inviteAria")}
               value={inviteCode}
-              onChange={(event) => setInviteCode(event.target.value)}
+              onChange={(event) => {
+                setInviteCode(event.target.value);
+                setNeedsTrustedConsent(false);
+                setTrustedConsent(false);
+              }}
             />
             <p className="text-xs text-muted-foreground">
               {t("project.workspaceDialog.inviteHint")}
             </p>
           </div>
+          {needsTrustedConsent ? (
+            <label className="flex items-start gap-2 rounded-md border border-border bg-muted/30 p-2 text-xs">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={trustedConsent}
+                onChange={(event) => setTrustedConsent(event.target.checked)}
+              />
+              <span>{t("project.workspaceDialog.trustedConsentLabel")}</span>
+            </label>
+          ) : null}
           {problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : null}
-          <Button type="submit" disabled={busy || !inviteCode.trim()} aria-busy={busy}>
+          <Button
+            type="submit"
+            disabled={busy || !inviteCode.trim() || (needsTrustedConsent && !trustedConsent)}
+            aria-busy={busy}
+          >
             {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             {t("project.workspaceDialog.joinCta")}
           </Button>

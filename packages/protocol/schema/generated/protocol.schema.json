@@ -2552,6 +2552,9 @@
           "type": "string",
           "minLength": 1
         },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
+        },
         "trustAlerts": {
           "type": "array",
           "items": {
@@ -3454,6 +3457,9 @@
         },
         "proof": {
           "$ref": "#/$defs/KeyProof"
+        },
+        "requirePrivate": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3500,6 +3506,9 @@
               "type": "null"
             }
           ]
+        },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
         }
       },
       "required": [
@@ -5955,6 +5964,19 @@
           "items": {
             "$ref": "#/$defs/MachineUserPermission"
           }
+        },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
+        },
+        "shareManifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedShareManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7339,6 +7361,10 @@
         },
         "effective": {
           "$ref": "#/$defs/MachinePermission"
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -15573,6 +15599,68 @@
       ],
       "additionalProperties": true
     },
+    "ShareManifestBody": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "ownerUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "ownerUpk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "issuedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShareManifestEntry"
+          }
+        }
+      },
+      "required": [
+        "machineId",
+        "ownerUserId",
+        "ownerUpk",
+        "version",
+        "issuedAt",
+        "entries"
+      ],
+      "additionalProperties": true
+    },
+    "ShareManifestEntry": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "role": {
+          "$ref": "#/$defs/ShareRole"
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "upk"
+      ],
+      "additionalProperties": true
+    },
     "ShareRole": {
       "type": "string",
       "enum": [
@@ -16154,6 +16242,23 @@
       "required": [
         "kind",
         "sdp"
+      ],
+      "additionalProperties": true
+    },
+    "SignedShareManifest": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/ShareManifestBody"
+        },
+        "sig": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "manifest",
+        "sig"
       ],
       "additionalProperties": true
     },

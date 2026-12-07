@@ -44,6 +44,9 @@ type machinePermissionUser struct {
 	WorkspaceRole *string `json:"workspaceRole"`
 	Grant         *string `json:"grant"`
 	Effective     string  `json:"effective"`
+	// UPK is the user's account root public key (`User.recoveryPublicKey`), when provisioned, so
+	// the machine owner can include them in a signed share manifest for a private workspace (#981).
+	UPK string `json:"upk,omitempty"`
 }
 
 type machinePermissionsResponse struct {
@@ -56,9 +59,11 @@ type machinePermissionsResponse struct {
 	// the two together and the relationship between them is the thing a reader needs to see -- the
 	// grid below the switch is inert while the switch is off. A second fetch for one boolean would
 	// also open a window where the page shows a grid and does not yet know whether it applies.
-	Shared bool                    `json:"shared"`
-	Roles  map[string]string       `json:"roles"`
-	Users  []machinePermissionUser `json:"users"`
+	Shared        bool                    `json:"shared"`
+	Roles         map[string]string       `json:"roles"`
+	Users         []machinePermissionUser `json:"users"`
+	TrustMode     string                  `json:"trustMode,omitempty"`
+	ShareManifest *SignedShareManifest    `json:"shareManifest,omitempty"`
 }
 
 func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
@@ -82,15 +87,27 @@ func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, 
 		grants[share.UserID] = share.Role
 	}
 
+	manifest, err := m.deps.Store.ReadShareManifest(ctx, machine.ID)
+	if err != nil {
+		m.storeFailure(w, err, "a machine's share manifest")
+		return
+	}
+
 	response := machinePermissionsResponse{
-		MachineID: machine.ID,
-		Shared:    machine.Shared,
-		Roles:     make(map[string]string, len(GridRoles)),
-		Users:     []machinePermissionUser{},
+		MachineID:     machine.ID,
+		Shared:        machine.Shared,
+		Roles:         make(map[string]string, len(GridRoles)),
+		Users:         []machinePermissionUser{},
+		ShareManifest: manifest,
 	}
 	if machine.WorkspaceID != "" {
 		workspaceID := machine.WorkspaceID
 		response.WorkspaceID = &workspaceID
+		if machine.WorkspaceTrusted {
+			response.TrustMode = "trusted"
+		} else {
+			response.TrustMode = "private"
+		}
 	}
 	for _, role := range GridRoles {
 		response.Roles[string(role)] = string(GridPermissionFor(grid, role))
@@ -99,7 +116,7 @@ func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, 
 	// row resolves one person. `workspaceRole` is nil for somebody who holds a grant without being
 	// a member -- including every row on a machine that belongs to no workspace.
 	row := func(userID string, workspaceRole *Role) (machinePermissionUser, bool, error) {
-		displayName, err := m.deps.Store.FindUserDisplayName(ctx, userID)
+		user, err := m.deps.Store.FindUser(ctx, userID)
 		if errors.Is(err, ErrNotFound) {
 			// A membership or a grant naming a user row that no longer exists. Skipped rather than
 			// failed, matching the derivation's posture toward the same state.
@@ -109,7 +126,7 @@ func (m *MachineRoutes) readPermissions(w http.ResponseWriter, r *http.Request, 
 			return machinePermissionUser{}, false, err
 		}
 		fromRole := PermissionNone
-		entry := machinePermissionUser{UserID: userID, DisplayName: displayName}
+		entry := machinePermissionUser{UserID: userID, DisplayName: user.DisplayName, UPK: user.RootPublicKey}
 		if workspaceRole != nil {
 			name := string(*workspaceRole)
 			entry.WorkspaceRole = &name

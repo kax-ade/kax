@@ -128,6 +128,8 @@ var addedAfterBaseline = map[string]string{
 	"WorkspaceInviteLinkRedemption": "migration 00029; per-user redemption log for multi-use invite links (#999 §2)",
 	// Migration 00030 (#2064). Per-user roaming scope selection memory with lineage concurrency.
 	"UserSelectionMemory": "migration 00030; per-user roaming scope selection memory (#2064)",
+	// Migration 00031 (#981, #941). Owner-root-signed share-list manifest per machine for private workspaces.
+	"MachineShareManifest": "migration 00031; owner-signed share-list manifest per machine (#981, #941)",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
@@ -209,12 +211,10 @@ var constraintsAddedAfterBaseline = map[string]string{
 	// a blank row instead of falling back to its default.
 	"Machine.Machine_nameOverride_nonempty": "migration 00012; an override is a real name or it is " +
 		"NULL, never the empty string",
-	// Migration 00021. Refuses exactly one thing no correct writer does: a private workspace. The
-	// route refuses `trustMode: "private"` before it writes and no other path names the column, so
-	// this cannot refuse a row any caller can construct -- it keeps the zero-trust mode, a future
-	// feature, from being created by a write path added before that feature exists.
-	"Workspace.Workspace_trustMode_trusted_only": "migration 00021; every workspace is trusted until " +
-		"private mode ships",
+	// Migration 00031 (#981). Widens 00021's trusted-only constraint to admit private workspaces
+	// and forbids combining `trustMode = 'private'` with `visibility = 'public'`.
+	"Workspace.Workspace_trustMode_valid":    "migration 00031; trustMode is always trusted or private (#981)",
+	"Workspace.Workspace_private_not_public": "migration 00031; private workspaces cannot be public (#981)",
 	// Migration 00026 (#95). Refuses an empty familyId, which would otherwise collapse unrelated
 	// tokens into one shared family.
 	"RefreshToken.RefreshToken_familyId_nonempty": "migration 00026; every refresh token carries a non-empty family id (#95)",

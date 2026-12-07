@@ -68,3 +68,23 @@ export type SessionPeerAccess = z.infer<typeof SessionPeerAccess>;
  */
 export const SessionPeerMode = z.enum(["fork", "write"]);
 export type SessionPeerMode = z.infer<typeof SessionPeerMode>;
+
+/**
+ * Who a workspace trusts with its sessions (DESIGN.md §10, issue #981).
+ *
+ * - `trusted` — the relay operator is trusted: TLS protects traffic in transit and the relay's
+ *   authorization keeps members apart. The relay may hold and re-seal machine/archive keys.
+ * - `private` — zero-trust, end-to-end encrypted mode: the relay holds no keys and sees only
+ *   ciphertext, daemons and clients pin `private` locally against downgrade, and sharees are
+ *   authorized only by an owner-root-signed share manifest.
+ *
+ * Optional on the read shapes so a relay that predates the field still parses; read an absent
+ * value as `trusted` ({@link workspaceTrustMode}).
+ */
+export const WorkspaceTrustMode = z.enum(["trusted", "private"]);
+export type WorkspaceTrustMode = z.infer<typeof WorkspaceTrustMode>;
+
+/** A workspace's trust mode, reading a relay that predates the field as `trusted`. */
+export function workspaceTrustMode(workspace: { trustMode?: WorkspaceTrustMode }): WorkspaceTrustMode {
+  return workspace.trustMode ?? "trusted";
+}

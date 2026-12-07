@@ -195,6 +195,7 @@ impl Local {
                 name: service.hello_name().into(),
                 user_id: service.user_id().into(),
                 protocol_version: Some(cadre_transport::PROTOCOL_VERSION.into()),
+                supported_contribution_kinds: None,
                 token: None,
             },
             cadre_transport::IDENTITY_TIMEOUT_MS,

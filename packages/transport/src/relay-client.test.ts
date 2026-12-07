@@ -2426,6 +2426,41 @@ describe("relayAuthenticate refusals", () => {
 });
 
 describe("RelayTransportClient parallel grant and relay-key fetch", () => {
+  const makeFakeSocket = () => {
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const onceHandlers = new Map<(...args: unknown[]) => void, (...args: unknown[]) => void>();
+    const emitted: { ev: string; payload: unknown }[] = [];
+    const emitLocal = (ev: string, ...args: unknown[]) => {
+      for (const fn of [...(listeners.get(ev) ?? [])]) fn(...args);
+    };
+    return {
+      emitted,
+      on(ev: string, fn: (...args: unknown[]) => void) {
+        let set = listeners.get(ev);
+        if (!set) { set = new Set(); listeners.set(ev, set); }
+        set.add(fn);
+      },
+      once(ev: string, fn: (...args: unknown[]) => void) {
+        const wrapped = (...args: unknown[]) => {
+          this.off(ev, fn);
+          fn(...args);
+        };
+        onceHandlers.set(fn, wrapped);
+        this.on(ev, wrapped);
+      },
+      off(ev: string, fn: (...args: unknown[]) => void) {
+        listeners.get(ev)?.delete(onceHandlers.get(fn) ?? fn);
+        onceHandlers.delete(fn);
+      },
+      emit(ev: string, payload: unknown, ack?: (reply: { ok: boolean }) => void) {
+        emitted.push({ ev, payload });
+        if (ev === "room" && ack) ack({ ok: true });
+      },
+      disconnect() { /* noop */ },
+      triggerConnect() { emitLocal("connect"); },
+    };
+  };
+
   it("dispatches /relay-key in parallel before /keys resolves", async () => {
     const userKp = generateSigningKeyPair();
     const machineKp = generateSigningKeyPair();
@@ -2441,37 +2476,6 @@ describe("RelayTransportClient parallel grant and relay-key fetch", () => {
     };
     const seenUrls: string[] = [];
     let releaseKeys!: (res: Response) => void;
-    const makeFakeSocket = () => {
-      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-      const onceHandlers = new Map<(...args: unknown[]) => void, (...args: unknown[]) => void>();
-      const emitLocal = (ev: string, ...args: unknown[]) => {
-        for (const fn of [...(listeners.get(ev) ?? [])]) fn(...args);
-      };
-      return {
-        on(ev: string, fn: (...args: unknown[]) => void) {
-          let set = listeners.get(ev);
-          if (!set) { set = new Set(); listeners.set(ev, set); }
-          set.add(fn);
-        },
-        once(ev: string, fn: (...args: unknown[]) => void) {
-          const wrapped = (...args: unknown[]) => {
-            this.off(ev, fn);
-            fn(...args);
-          };
-          onceHandlers.set(fn, wrapped);
-          this.on(ev, wrapped);
-        },
-        off(ev: string, fn: (...args: unknown[]) => void) {
-          listeners.get(ev)?.delete(onceHandlers.get(fn) ?? fn);
-          onceHandlers.delete(fn);
-        },
-        emit(ev: string, _payload: unknown, ack?: (reply: { ok: boolean }) => void) {
-          if (ev === "room" && ack) ack({ ok: true });
-        },
-        disconnect() { /* noop */ },
-        triggerConnect() { emitLocal("connect"); },
-      };
-    };
 
     const exp = Math.floor(Date.now() / 1000) + 300;
     const jwt = `header.${btoa(JSON.stringify({ exp }))}.sig`;
@@ -2508,6 +2512,120 @@ describe("RelayTransportClient parallel grant and relay-key fetch", () => {
     releaseKeys(Response.json([machineGrant]));
     await connecting;
     expect(client.send({ type: "project.list" })).toBe(true);
+    await client.close();
+  });
+
+  it("never fetches /relay-key or accepts relay-sealed grants when allowRelayKey is false (#981)", async () => {
+    const userKp = generateSigningKeyPair();
+    const machineKp = generateSigningKeyPair();
+    const relayKp = generateSigningKeyPair();
+    const machineKey = generateSymmetricKey();
+    const sealedByRelay = boxSeal(
+      machineKey,
+      convertPublicKey(userKp.publicKey)!,
+      convertSecretKey(relayKp.secretKey),
+    );
+    const relayGrant = {
+      machineId: "m-private",
+      scope: "machine" as const,
+      granteeUserId: "u-1",
+      boxedKey: sealedByRelay.ciphertext,
+      nonce: sealedByRelay.nonce,
+      senderPublicKey: relayKp.publicKey,
+    };
+    const seenUrls: string[] = [];
+    const exp = Math.floor(Date.now() / 1000) + 300;
+    const jwt = `header.${btoa(JSON.stringify({ exp }))}.sig`;
+    const fakeSocket = makeFakeSocket();
+    const keyChanges: { machineId: string; pinned: string; offered: string }[] = [];
+
+    const client = new RelayTransportClient({
+      relayUrl: "https://relay.private.test",
+      machineId: "m-private",
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      pinnedMachinePublicKey: machineKp.publicKey,
+      allowRelayKey: false,
+      onMachineKeyChanged: (change) => keyChanges.push(change),
+      socketFactory: () => {
+        queueMicrotask(() => fakeSocket.triggerConnect());
+        return fakeSocket as unknown as RelaySocket;
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.endsWith("/auth/challenge")) return Response.json({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) });
+        if (url.endsWith("/auth/verify")) return Response.json({ token: jwt, principal: { kind: "user", id: "u-1" } });
+        if (url.endsWith("/machines/m-private/keys")) return Response.json([relayGrant]);
+        if (url.endsWith("/machines/m-private/relay-key")) return Response.json({ held: true, publicKey: relayKp.publicKey });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch,
+    });
+
+    await client.connect();
+    expect(seenUrls.some((u) => u.endsWith("/relay-key"))).toBe(false);
+    // Relay-sealed grant was refused against the machine pin: no sealed frame leaves the socket.
+    client.send({ type: "project.list" });
+    await vi.waitFor(() => expect(keyChanges.length).toBeGreaterThanOrEqual(1));
+    expect(fakeSocket.emitted.filter((e) => e.ev === "frame")).toHaveLength(0);
+    expect(keyChanges[0]?.offered).toBe(relayKp.publicKey);
+    await client.close();
+  });
+
+  it("refuses relay-sealed grants and never TOFU-pins the relay key on first use when allowRelayKey is false (#981)", async () => {
+    const userKp = generateSigningKeyPair();
+    const relayKp = generateSigningKeyPair();
+    const machineKey = generateSymmetricKey();
+    const sealedByRelay = boxSeal(
+      machineKey,
+      convertPublicKey(userKp.publicKey)!,
+      convertSecretKey(relayKp.secretKey),
+    );
+    const relayGrant = {
+      machineId: "m-private-unpinned",
+      scope: "machine" as const,
+      granteeUserId: "u-1",
+      boxedKey: sealedByRelay.ciphertext,
+      nonce: sealedByRelay.nonce,
+      senderPublicKey: relayKp.publicKey,
+    };
+    const pins = new Map<string, string>();
+    const pinStore = {
+      get: (id: string) => pins.get(id),
+      trust: (id: string, pk: string) => {
+        const existing = pins.get(id);
+        if (existing !== undefined) return existing;
+        pins.set(id, pk);
+        return pk;
+      },
+    };
+    const exp = Math.floor(Date.now() / 1000) + 300;
+    const jwt = `header.${btoa(JSON.stringify({ exp }))}.sig`;
+    const fakeSocket = makeFakeSocket();
+
+    const client = new RelayTransportClient({
+      relayUrl: "https://relay.private.test",
+      machineId: "m-private-unpinned",
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      machineKeyPins: pinStore,
+      allowRelayKey: false,
+      socketFactory: () => {
+        queueMicrotask(() => fakeSocket.triggerConnect());
+        return fakeSocket as unknown as RelaySocket;
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/challenge")) return Response.json({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) });
+        if (url.endsWith("/auth/verify")) return Response.json({ token: jwt, principal: { kind: "user", id: "u-1" } });
+        if (url.endsWith("/machines/m-private-unpinned/keys")) return Response.json([relayGrant]);
+        if (url.endsWith("/machines/m-private-unpinned/relay-key")) return Response.json({ held: true, publicKey: relayKp.publicKey });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch,
+    });
+
+    await client.connect();
+    client.send({ type: "project.list" });
+    expect(pins.get("m-private-unpinned")).toBeUndefined();
+    expect(fakeSocket.emitted.filter((e) => e.ev === "frame")).toHaveLength(0);
     await client.close();
   });
 });

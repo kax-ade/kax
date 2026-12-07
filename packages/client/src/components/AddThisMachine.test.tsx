@@ -110,13 +110,14 @@ function controls(over: Partial<LocalDaemonControls> = {}): LocalDaemonControls 
   };
 }
 
-function orgTree(): OrgTree {
+function orgTree(trustMode: "trusted" | "private" = "trusted"): OrgTree {
   return {
     workspaces: [
       {
         workspaceId: "ws-1",
         name: "Core",
         role: "owner",
+        trustMode,
         createdAt: "2026-06-25T00:00:00.000Z",
         projects: [
           {
@@ -138,7 +139,7 @@ function orgTree(): OrgTree {
  * `idleLocal` dials the local daemon and leaves it empty, which is the only state that lets the restart
  * be taken silently: without it an empty session map means "never asked", not "nothing running".
  */
-function relayStore(options: { machineIds?: string[]; idleLocal?: boolean } = {}) {
+function relayStore(options: { machineIds?: string[]; idleLocal?: boolean; trustMode?: "trusted" | "private" } = {}) {
   const machineIds = options.machineIds ?? [];
   const store = createSessionStore();
   store.getState().addServer(RELAY_USER);
@@ -148,7 +149,7 @@ function relayStore(options: { machineIds?: string[]; idleLocal?: boolean } = {}
     store.getState().setConnection("connected", undefined, "local");
     store.getState().applyEvent({ type: "session.list.result", sessions: [] }, "local");
   }
-  store.getState().setOrgTree(orgTree(), SERVER_ID);
+  store.getState().setOrgTree(orgTree(options.trustMode), SERVER_ID);
   store.getState().setMachines(
     machineIds.map((machineId) => ({
       machineId,
@@ -268,16 +269,73 @@ describe("the add-this-machine callout", () => {
     what this asserts is the draft against that id. The tab it also opens belongs to the workbench and
     is `e2e/enrol-this-machine.spec.ts`'s to prove.
   */
-  it("enrols and opens a draft chat on the new machine from a single click", async () => {
+  it("requires explicit trusted-relay consent before enrolling into a trusted workspace (#981)", async () => {
     const user = userEvent.setup();
-    const { daemon, store } = renderChats(controls(), relayStore({ idleLocal: true }));
+    const { daemon, store } = renderChats(controls(), relayStore({ idleLocal: true, trustMode: "trusted" }));
 
-    await user.click(screen.getByLabelText("add this machine to the workspace"));
+    const button = screen.getByLabelText("add this machine to the workspace") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
 
-    expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
+    await user.click(screen.getByRole("checkbox"));
+    expect(button.disabled).toBe(false);
+    await user.click(button);
+
+    expect(daemon.addThisMachine).toHaveBeenCalledWith({
+      relayUrl: RELAY_URL,
+      workspaceId: "ws-1",
+      trustRelay: true,
+    });
     // Nothing else. The daemon watches `bindings/` and starts the uplink itself.
     expect(daemon.restart).not.toHaveBeenCalled();
     expect(store.getState().drafts["m-this-box"]).toEqual({ machineId: "m-this-box" });
+  });
+
+  it("enrols into a private workspace from a single click with no trusted-relay checkbox (#981)", async () => {
+    const user = userEvent.setup();
+    const { daemon, store } = renderChats(controls(), relayStore({ idleLocal: true, trustMode: "private" }));
+
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(screen.getByLabelText("add this machine to the workspace"));
+
+    expect(daemon.addThisMachine).toHaveBeenCalledWith({ relayUrl: RELAY_URL, workspaceId: "ws-1" });
+    expect(daemon.restart).not.toHaveBeenCalled();
+    expect(store.getState().drafts["m-this-box"]).toEqual({ machineId: "m-this-box" });
+  });
+
+  it("resets trusted-relay consent when switching to another trusted workspace (#981)", async () => {
+    const user = userEvent.setup();
+    const store = relayStore({ trustMode: "trusted" });
+    store.getState().setOrgTree(
+      {
+        workspaces: [
+          ...orgTree("trusted").workspaces,
+          {
+            workspaceId: "ws-2",
+            name: "Second",
+            role: "owner",
+            trustMode: "trusted",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            projects: [],
+          },
+        ],
+      },
+      SERVER_ID,
+    );
+    renderChats(controls(), store);
+
+    const checkbox = screen.getByRole("checkbox") as HTMLInputElement;
+    const button = screen.getByLabelText("add this machine to the workspace") as HTMLButtonElement;
+    await user.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(button.disabled).toBe(false);
+
+    // Switching workspaces must require fresh consent for the newly selected workspace.
+    const { act } = await import("@testing-library/react");
+    act(() => {
+      store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-2" });
+    });
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("add this machine to the workspace") as HTMLButtonElement).disabled).toBe(true);
   });
 
   /*
@@ -293,6 +351,7 @@ describe("the add-this-machine callout", () => {
     // case the banner existed for.
     const { daemon, store } = renderChats();
 
+    await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
     expect(store.getState().drafts["m-this-box"]).toBeDefined();
@@ -306,6 +365,7 @@ describe("the add-this-machine callout", () => {
     const daemon = controls({ addThisMachine: vi.fn(() => new Promise<MachineAdded>(() => {})) });
     renderChats(daemon);
 
+    await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
     expect(screen.getByRole("status").textContent).toBe("Adding this machine…");
@@ -319,6 +379,7 @@ describe("the add-this-machine callout", () => {
     });
     renderChats(daemon);
 
+    await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
     const button = screen.getByLabelText("add this machine to the workspace");

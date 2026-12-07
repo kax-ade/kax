@@ -60,4 +60,23 @@ func TestMigration00021MakesEveryExistingWorkspaceTrusted(t *testing.T) {
 		`UPDATE public."Workspace" SET "trustMode" = 'private' WHERE "id" = 'w1'`); err == nil {
 		t.Fatal("a migrated workspace could be switched to private")
 	}
+
+	// Migration 00032 (#981): new private workspaces are allowed, immutable on UPDATE, and cannot
+	// be public.
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO public."Workspace" ("id", "name", "trustMode") VALUES ('w_priv', 'Secret', 'private')`); err != nil {
+		t.Fatalf("inserting a private workspace failed after migration 00032: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE public."Workspace" SET "trustMode" = 'trusted' WHERE "id" = 'w_priv'`); err == nil {
+		t.Fatal("a private workspace could be downgraded to trusted")
+	}
+	if _, err := conn.ExecContext(ctx,
+		`UPDATE public."Workspace" SET "visibility" = 'public' WHERE "id" = 'w_priv'`); err == nil {
+		t.Fatal("a private workspace could be made public")
+	}
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO public."Workspace" ("id", "name", "trustMode", "visibility") VALUES ('w_bad', 'Bad', 'private', 'public')`); err == nil {
+		t.Fatal("a private + public workspace insert succeeded")
+	}
 }

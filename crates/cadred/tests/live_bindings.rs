@@ -106,6 +106,7 @@ async fn a_machine_enrolled_under_a_running_daemon_comes_online_without_a_restar
             workspace_id: "w-live".to_string(),
             account_id: "acct-live".to_string(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         },
     )
     .expect("binding");
