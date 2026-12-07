@@ -440,6 +440,175 @@ it('free-first treats malformed native readiness as unavailable', async () => {
     expect(confirm).toHaveBeenCalledOnce();
 });
 
+it('free-first probes host Blender, action-library, and refuses forged Freesound hints', async () => {
+    const f = fixture();
+    const impl = call.getMockImplementation()!;
+    call.mockImplementation(async (who, method, params) => {
+        if (method === 'blender.program.discover') return { ok: true, value: { selected: { available: true }, candidates: [] } };
+        return impl(who, method, params);
+    });
+    const modelChoice = await f.actions.freeFirst({
+        operation: 'tripo.text',
+        candidates: [
+            { provider: 'blender', available: false, free: true },
+            { provider: 'action-library', available: false, free: true },
+            { provider: 'gear-zero', available: true, free: false, model: 'tripo.text' },
+        ],
+    }, identity, signal);
+    expect(modelChoice).toEqual({ kind: 'model', provider: 'blender', free: true });
+    expect(confirm).not.toHaveBeenCalled();
+
+    // Action library is available via host game-design assets plugin.
+    const actionChoice = await f.actions.freeFirst({
+        operation: 'sprite-grid',
+        candidates: [
+            { provider: 'action-library', available: false, free: true },
+            { provider: 'gear-zero', available: true, free: false, model: 'sprite-grid' },
+        ],
+    }, identity, signal);
+    expect(actionChoice).toEqual({ kind: 'action', provider: 'action-library', free: true });
+
+    // Forged freesound hint cannot bypass paid fallback when no Freesound provider is installed.
+    f.support.providerReady = (_who, pluginId) => pluginId !== 'cadre.freesound';
+    confirm.mockResolvedValueOnce(false);
+    const soundChoice = await f.actions.freeFirst({
+        operation: 'elevenlabs.sfx',
+        candidates: [
+            { provider: 'freesound', available: true, free: true },
+            { provider: 'gear-zero', available: true, free: false, model: 'elevenlabs.sfx' },
+        ],
+    }, identity, signal);
+    expect(soundChoice).toEqual({ cancelled: true, kind: 'sound' });
+    expect(confirm).toHaveBeenCalledOnce();
+});
+
+it('routes direct Tripo image, multiview, simplify, and retexture operations through host review', async () => {
+    const f = fixture();
+    const impl = call.getMockImplementation()!;
+    const tripoReviews: Record<string, unknown>[] = [];
+    let reviewSha = 'a'.repeat(64);
+    call.mockImplementation(async (who, method, params) => {
+        if (method === 'readiness' && who.pluginId === 'cadre.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
+        if (method === 'cadre-plugin-bridge.tripo.review') {
+            tripoReviews.push(params);
+            const pics = Array.isArray(params.pictures)
+                ? (params.pictures as { path: string }[]).map(pic => ({ path: pic.path, sha256: reviewSha, bytes: 128, format: 'png' }))
+                : [];
+            return {
+                ok: true,
+                value: {
+                    token: 'b'.repeat(32),
+                    account: { accountId: 'tripo-1', email: 'owner@example.test', membership: 'pro', credits: 40 },
+                    tool: params.tool,
+                    prompt: String(params.prompt ?? '').trim(),
+                    faces: params.faces,
+                    public: false,
+                    pictures: pics,
+                    modelProject: params.modelProject ?? null,
+                    root: '/game',
+                    sessionId: 'chat',
+                },
+            };
+        }
+        if (method === 'cadre-plugin-bridge.tripo.authorize') return { ok: true, value: { id: tripoReviews.at(-1)!.id, accountId: 'tripo-1', status: 'approved' } };
+        if (method === 'generation.submit' && who.pluginId === 'cadre.tripo') return { ok: true, value: { id: params.id, accountId: 'tripo-1', status: 'working' } };
+        return impl(who, method, params);
+    });
+
+    // Local image -> image-model via auto route, binding exact SHA-256 fingerprint
+    f.request.operation = 'tripo.image';
+    f.request.prompt = 'wooden bird';
+    f.request.input = 'assets/bird.png';
+    (f.request as { inputVersion: string | null }).inputVersion = 'a'.repeat(64);
+    await f.actions.start({ ...scope, id, route: 'auto' }, identity, signal);
+    expect(tripoReviews.at(-1)).toMatchObject({ tool: 'image-model', pictures: [{ path: 'assets/bird.png' }] });
+    expect(f.rows.at(-1)!.route).toBe('tripo');
+
+    // Mismatched fingerprint from native Tripo review must refuse before confirmation/authorization
+    f.rows.length = 0;
+    reviewSha = 'f'.repeat(64);
+    await expect(f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal)).rejects.toThrow('Invalid native Tripo review');
+    reviewSha = 'a'.repeat(64);
+
+    // 4-view local multiview -> multiview-model in [front, back, left, right] order
+    f.rows.length = 0;
+    f.request.operation = 'tripo.multiview';
+    f.request.prompt = 'wooden bird views';
+    f.request.input = '';
+    f.request.inputVersion = null;
+    (f.request as Record<string, unknown>).references = [
+        { view: 'right', inputPath: 'assets/r.png', expectedInputSha256: 'a'.repeat(64) },
+        { view: 'front', inputPath: 'assets/f.png', expectedInputSha256: 'a'.repeat(64) },
+        { view: 'left', inputPath: 'assets/l.png', expectedInputSha256: 'a'.repeat(64) },
+        { view: 'back', inputPath: 'assets/b.png', expectedInputSha256: 'a'.repeat(64) },
+    ];
+    await f.actions.start({ ...scope, id, route: 'auto' }, identity, signal);
+    expect(tripoReviews.at(-1)).toMatchObject({
+        tool: 'multiview-model',
+        pictures: [
+            { path: 'assets/f.png' },
+            { path: 'assets/b.png' },
+            { path: 'assets/l.png' },
+            { path: 'assets/r.png' },
+        ],
+    });
+    expect(f.rows.at(-1)!.route).toBe('tripo');
+    delete (f.request as Record<string, unknown>).references;
+
+    // Simplify -> tripo.lowpoly with modelProject (explicit tripo only; auto refused)
+    f.rows.length = 0;
+    f.request.operation = 'tripo.lowpoly';
+    f.request.prompt = '';
+    f.request.input = '';
+    f.request.inputVersion = null;
+    f.request.parameters = { modelProject: 'project-1', faces: 1500 };
+    await expect(f.actions.start({ ...scope, id, route: 'auto' }, identity, signal)).rejects.toThrow('Automatic Tripo selection');
+    await f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal);
+    expect(tripoReviews.at(-1)).toMatchObject({ tool: 'simplify', modelProject: 'project-1', faces: 1500 });
+
+    // Retexture -> tripo.texture with modelProject
+    f.rows.length = 0;
+    f.request.operation = 'tripo.texture';
+    f.request.parameters = { modelProject: 'project-1' };
+    await f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal);
+    expect(tripoReviews.at(-1)).toMatchObject({ tool: 'retexture', modelProject: 'project-1' });
+});
+
+it('requires a Tripo coin exception when choosing Gear Zero for local tripo.image while Tripo is ready', async () => {
+    const f = fixture();
+    const impl = call.getMockImplementation()!;
+    f.request.operation = 'tripo.image';
+    f.request.prompt = 'bird';
+    f.request.input = 'assets/bird.png';
+    (f.request as { inputVersion: string | null }).inputVersion = 'a'.repeat(64);
+    const exceptionId = '33333333-3333-4333-8333-333333333333';
+    call.mockImplementation(async (who, method, params) => {
+        if (method === 'readiness' && who.pluginId === 'cadre.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
+        if (method === 'cadre-plugin-bridge.tripo.coin.review') {
+            return { ok: true, value: { token: 'c'.repeat(32), request: params.request, reason: params.reason, detail: params.detail, tripoAccountId: 'tripo-1', zeroAccountId: 'account', server: 'local' } };
+        }
+        if (method === 'cadre-plugin-bridge.tripo.coin.confirm') return { ok: true, value: { tripoException: exceptionId } };
+        return impl(who, method, params);
+    });
+    await f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal);
+    const submitted = call.mock.calls.find(row => row[1] === 'generation.submit' && row[0].pluginId === 'cadre.gear-zero-assets')!;
+    expect(submitted[2].tripoException).toBe(exceptionId);
+    expect(confirm).toHaveBeenCalledTimes(2);
+});
+
+it('allows native Codex route for gemini.generate and discloses free ChatGPT readiness on Gear Zero fallback', async () => {
+    const f = fixture();
+    f.request.operation = 'gemini.generate';
+    f.request.prompt = 'a cozy lantern';
+    await f.actions.start({ ...scope, id, route: 'native' }, identity, signal);
+    expect(f.rows[0]!.route).toBe('native');
+
+    f.rows.length = 0;
+    confirm.mockClear();
+    await f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal);
+    expect(confirm.mock.calls[0]![0].params.text).toContain('Free native Codex/ChatGPT image generation is currently ready');
+});
+
 it('retains finite and message funding identities across later native funding changes', async () => {
     for (const messageId of [undefined,'44444444-4444-4444-8444-444444444444']) {
         const f=fixture(),impl=call.getMockImplementation()!;f.request.operation='tripo.text';

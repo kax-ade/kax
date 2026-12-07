@@ -36,6 +36,17 @@ it('shows data handling before a native email code is requested, without trustin
  expect(confirm.mock.calls[0]![0].params.text).toContain('macOS Keychain');
  await f.handle('host.auth.start',{email:'owner@example.test'});expect(f.runtime.call).toHaveBeenCalledWith(identity,'cadre-plugin-bridge.tripo.auth.start',{email:'owner@example.test',confirmed:true});
 });
+it('reviews simplify and retexture model edit operations with source project disclosure',async()=>{
+ const f=setup();
+ for(const tool of ['simplify','retexture'] as const){
+  vi.mocked(f.runtime.call).mockImplementationOnce(async()=>({ok:true,value:{...review,tool,prompt:'',faces:1500,modelProject:'project-1'}}));
+  expect(await f.handle('host.generate',{tool,modelProject:'project-1',faces:1500})).toMatchObject({result:{ok:true,value:{id}}});
+  const text=confirm.mock.calls.at(-1)![0].params.text;
+  expect(text).toContain(`Run the Tripo ${tool} operation`);
+  expect(text).toContain('"modelProject":"project-1"');
+  expect(text).toContain('Inherited from source Tripo project');
+ }
+});
 it('binds explicit coin exceptions to canonical exact request and only confirms after owner review',async()=>{
  const f=setup(),request={operation:'tripo.text',prompt:'a bird',expectedFunding:{automaticId:id},parameters:{b:2,a:1}},exception='22222222-2222-4222-8222-222222222222';
  vi.mocked(f.runtime.call).mockImplementation(async(_who,method)=>({ok:true,value:method===TRIPO_COIN_REVIEW?{token:review.token,request:{...request,parameters:{a:1,b:2}},reason:'person_asked',detail:'chosen',tripoAccountId:'own',zeroAccountId:'coins',server:'local'}:{tripoException:exception}}));
