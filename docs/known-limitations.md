@@ -1178,7 +1178,7 @@ Inventory is bounded to 100,000 entries, 4 MiB of path names, 512 bytes per path
 levels; projects beyond those bounds require narrower explicit scope. The current upload
 contract replaces cloud source rather than carrying cloud-only bytes into the new source tree.
 Content-change counts are unavailable when inspection reports held-back or over-limit files.
-The no-follow source snapshot route is supported on macOS and Windows; Linux uses standard contained opens.
+The no-follow source snapshot route is supported on macOS, Linux, and Windows.
 
 Legacy services without cloud path metadata keep all references included; they cannot safely
 trim a path that may already exist in the cloud. File identity and change stamps are checked
@@ -1186,16 +1186,17 @@ on consent and snapshot, including same-size edits.
 
 ## Game Export and Godot Play platform support
 
-- **Game Export** (`cadre.game-export`) supports local-owner macOS and Windows desktop hosts
-  (reviewed static web capture with no-symlink/no-junction containment, slimming, font subsetting,
-  GLB texture optimization, touch controls, phone runtime compatibility, and ZIP chunking). Linux
-  hosts return `PLATFORM_UNSUPPORTED`.
+- **Game Export** (`cadre.game-export`) supports local-owner macOS, Linux, and Windows desktop
+  hosts (reviewed static web capture with no-symlink/no-junction containment, slimming, font
+  subsetting, GLB texture optimization, touch controls, phone runtime compatibility, and ZIP
+  chunking).
 - **Godot Play** (`cadre.godot-play`) native plugin services (Godot 4.7 discovery, project/scene/
-  values inspection, agent tools, and supervised process custody) support local-owner macOS and
-  Windows desktop hosts; Linux hosts return `PLATFORM_UNSUPPORTED`. The Tauri in-window embedded
-  game viewport (`CALayerHost` / `CAContext`) remains macOS-only.
+  values inspection, agent tools, and supervised process custody) support local-owner macOS,
+  Linux, and Windows desktop hosts. The Tauri in-window embedded game viewport (`CALayerHost` /
+  `CAContext`) remains macOS-only.
 - **Gear Zero Sync** Godot Web-export CJK font subsetting and `?lang=en` browser language checks
-  support local-owner macOS and Windows desktop hosts.
+  support local-owner macOS, Linux, and Windows desktop hosts; Keychain/Credential Manager
+  secret storage remains macOS and Windows only.
 
 ## Game Assets catalogue
 
