@@ -195,17 +195,55 @@ function CreateJoinTabs({
 
   return (
     <div className="overflow-y-auto p-5">
-      <div className="mb-4 flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("project.workspaceDialog.tabsAria")}>
-        <TabButton selected={tab === "create"} onClick={() => setTab("create")}>
+      <div
+        className="mb-4 flex gap-1 rounded-md bg-muted p-1"
+        role="tablist"
+        aria-label={t("project.workspaceDialog.tabsAria")}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") {
+            return;
+          }
+          const tabs = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])'),
+          );
+          if (tabs.length === 0) return;
+          const current = tabs.indexOf(event.target as HTMLButtonElement);
+          const next =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? tabs.length - 1
+                : event.key === "ArrowRight"
+                  ? (current + 1 + tabs.length) % tabs.length
+                  : (current - 1 + tabs.length) % tabs.length;
+          event.preventDefault();
+          tabs[next]?.focus();
+          tabs[next]?.click();
+        }}
+      >
+        <TabButton
+          id="workspace-tab-create"
+          controls="workspace-tabpanel-create"
+          selected={tab === "create"}
+          onClick={() => setTab("create")}
+        >
           {t("project.workspaceDialog.createTab")}
         </TabButton>
-        <TabButton selected={tab === "join"} onClick={() => setTab("join")}>
+        <TabButton
+          id="workspace-tab-join"
+          controls="workspace-tabpanel-join"
+          selected={tab === "join"}
+          onClick={() => setTab("join")}
+        >
           {t("project.workspaceDialog.joinTab")}
         </TabButton>
       </div>
 
       {tab === "create" ? (
         <form
+          id="workspace-tabpanel-create"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-create"
           className="grid gap-3"
           onSubmit={(event) => {
             event.preventDefault();
@@ -269,7 +307,12 @@ function CreateJoinTabs({
           </Button>
         </form>
       ) : (
-        <div className="grid gap-4">
+        <div
+          id="workspace-tabpanel-join"
+          role="tabpanel"
+          aria-labelledby="workspace-tab-join"
+          className="grid gap-4"
+        >
         <form
           className="grid gap-3"
           onSubmit={(event) => {
@@ -539,19 +582,26 @@ function normalizeName(name: string): string {
 }
 
 function TabButton({
+  id,
+  controls,
   selected,
   onClick,
   children,
 }: {
+  id: string;
+  controls: string;
   selected: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
   return (
     <button
+      id={id}
       type="button"
       role="tab"
       aria-selected={selected}
+      aria-controls={controls}
+      tabIndex={selected ? 0 : -1}
       onClick={onClick}
       className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} ${
         selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"

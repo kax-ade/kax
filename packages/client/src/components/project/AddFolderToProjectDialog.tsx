@@ -92,6 +92,7 @@ export function AddFolderToProjectDialog({
 
   const [browseOpen, setBrowseOpen] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
+  const [error, setError] = useState<string | undefined>();
   // Synchronous, per path -- the guard `LocalFoldersSection` explains: a state set would be read
   // from the render that queued the click, and a double click would file one folder twice.
   const inFlight = useRef(new Set<string>()).current;
@@ -114,6 +115,7 @@ export function AddFolderToProjectDialog({
       inFlight.add(key);
       setBusy([...inFlight]);
       setNotice(undefined);
+      setError(undefined);
       try {
         const outcome = await addFolder(
           {
@@ -133,9 +135,11 @@ export function AddFolderToProjectDialog({
         );
         if (outcome.kind === "added") {
           setNotice(t("project.addFolder.added", { path: outcome.path, project: entry.name }));
+        } else if (outcome.kind === "already") {
+          setNotice(t("project.addFolder.already", { path, project: entry.name }));
         }
       } catch (err) {
-        setNotice(t("project.addFolder.failed", { path, message: err instanceof Error ? err.message : String(err) }));
+        setError(t("project.addFolder.failed", { path, message: err instanceof Error ? err.message : String(err) }));
       } finally {
         inFlight.delete(key);
         setBusy([...inFlight]);
@@ -152,6 +156,7 @@ export function AddFolderToProjectDialog({
         writable={writable}
         busy={busy}
         {...(notice === undefined ? {} : { notice })}
+        {...(error === undefined ? {} : { error })}
         title={t("project.addFolder.title", { project: entry.name })}
         lead={t("project.addFolder.lead", { machine: machineName })}
         actions={

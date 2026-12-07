@@ -35,6 +35,7 @@ import type { TFunction } from "i18next";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useComposerTypeahead, type TypeaheadSpec } from "./composerTypeahead.js";
+import { TypeaheadPopover } from "./TypeaheadPopover.js";
 import {
   CADRE_COMMANDS,
   COMMANDS_WITH_ARGUMENTS,
@@ -163,12 +164,15 @@ export function SlashCommandMenu({
       <div role="status" className="sr-only">
         {menu.open ? t("session.commands.pickerAvailable", { count: menu.matches.length }) : ""}
       </div>
-      {!menu.open ? null : (
+      <TypeaheadPopover anchor={menu.anchor} open={menu.open} widthPx={320} maxHeightPx={288}>
+        {(style) => (
         <ul
           id={menu.listId}
           role="listbox"
           aria-label={t("session.commands.pickerAria")}
-          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-72 w-80 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md bg-popover p-1 shadow-md"
+          style={style}
+          onMouseDown={(event) => event.preventDefault()}
+          className="surface-pop overflow-y-auto rounded-md bg-popover p-1 shadow-md"
         >
           {menu.matches.map((row, index) => {
             const key = rowKey(row);
@@ -262,7 +266,8 @@ export function SlashCommandMenu({
             );
           })}
         </ul>
-      )}
+        )}
+      </TypeaheadPopover>
     </div>
   );
 }

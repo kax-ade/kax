@@ -33,5 +33,6 @@ export const mobile = {
     androidHint: "安装应用，获得全屏对话体验。",
     install: "安装",
     dismiss: "以后再说",
+    failed: "无法打开安装提示。",
   },
 };

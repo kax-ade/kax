@@ -14,6 +14,7 @@ import {
   useComposerTypeahead,
   type TypeaheadSpec,
 } from "./composerTypeahead.js";
+import { TypeaheadPopover } from "./TypeaheadPopover.js";
 import {
   findMentionQuery,
   matchPeople,
@@ -107,12 +108,15 @@ export function InlineMentionMenu({
       <div role="status" className="sr-only">
         {menu.open ? t("session.mentions.pickerAvailable", { count: menu.matches.length }) : ""}
       </div>
-      {!menu.open ? null : (
+      <TypeaheadPopover anchor={menu.anchor} open={menu.open} widthPx={256} maxHeightPx={224}>
+        {(style) => (
         <ul
           id={menu.listId}
           role="listbox"
           aria-label={t("session.mentions.pickerAria")}
-          className="surface-pop absolute bottom-full left-2 z-30 mb-1 max-h-56 w-64 max-w-[calc(100%-1rem)] overflow-y-auto rounded-md bg-popover p-1 shadow-md"
+          style={style}
+          onMouseDown={(event) => event.preventDefault()}
+          className="surface-pop overflow-y-auto rounded-md bg-popover p-1 shadow-md"
         >
           {menu.matches.map((person, index) => (
             <li
@@ -154,7 +158,8 @@ export function InlineMentionMenu({
             </li>
           ))}
         </ul>
-      )}
+        )}
+      </TypeaheadPopover>
     </div>
   );
 }

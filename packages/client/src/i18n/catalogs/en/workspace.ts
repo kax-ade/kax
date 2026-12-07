@@ -524,6 +524,7 @@ export const workspace = {
     loading: "Loading plugins…",
     loadFailed: "Plugins could not be loaded: {{message}}",
     retry: "Try again",
+    dismissError: "Dismiss",
     empty: "This build includes no plugins.",
     offline: "{{machine}} is offline. Installed plugins are visible, but cannot be changed.",
     official: "Official",
@@ -853,6 +854,9 @@ export const workspace = {
     remove: "Remove",
     addHeading: "Add someone already on this server",
     addNobody: "There is nobody on this server to add. Use Invite to bring someone new in.",
+    retry: "Retry",
+    directoryLoading: "Loading directory…",
+    directoryFailed: "Could not load the directory of people to add.",
     addWhoAria: "member to add",
     addWhoPlaceholder: "Choose someone…",
     addRoleAria: "role to add with",
@@ -881,5 +885,9 @@ export const workspace = {
     manageMembers: "manage members",
     startSessions: "start and join sessions",
     readOnly: "read sessions, and nothing else",
+  },
+  copyField: {
+    copy: "Copy",
+    copyAria: "Copy {{label}}",
   },
 };

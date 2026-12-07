@@ -35,12 +35,12 @@ export function MessageActions({
   const sent = sentAt === undefined ? NaN : Date.parse(sentAt);
   const branch = useBranchAction();
   const rewind = useRewindAction();
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
-    if (!copied) return undefined;
-    const timer = setTimeout(() => setCopied(false), 1500);
+    if (copyState === "idle") return undefined;
+    const timer = setTimeout(() => setCopyState("idle"), copyState === "failed" ? 3000 : 1500);
     return () => clearTimeout(timer);
-  }, [copied]);
+  }, [copyState]);
 
   /*
     One string per button, used for **both** the tooltip and the accessible name, so the two can
@@ -51,7 +51,12 @@ export function MessageActions({
     message branching also pre-fills the prompt to edit and resend, and that is a difference the
     reader has to be told before opening the dialog, not after.
   */
-  const copyLabel = copied ? t("session.branch.copied") : t("session.branch.copy");
+  const copyLabel =
+    copyState === "copied"
+      ? t("session.branch.copied")
+      : copyState === "failed"
+        ? t("session.branch.copyFailed")
+        : t("session.branch.copy");
   const branchLabel = side === "user" ? t("session.branch.messageActionUser") : t("session.branch.messageAction");
 
   return (
@@ -72,19 +77,29 @@ export function MessageActions({
           <button
             type="button"
             data-testid="message-copy"
-            className={ACTION}
+            className={cn(ACTION, copyState === "failed" && "text-destructive hover:text-destructive")}
             aria-label={copyLabel}
             onClick={() => {
-              void navigator.clipboard?.writeText(text).then(
-                () => setCopied(true),
-                () => undefined,
+              const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+              if (!clipboard?.writeText) {
+                setCopyState("failed");
+                return;
+              }
+              void clipboard.writeText(text).then(
+                () => setCopyState("copied"),
+                () => setCopyState("failed"),
               );
             }}
           >
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+            {copyState === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />}
           </button>
         </Tooltip>
       )}
+      {copyState === "failed" ? (
+        <span role="alert" className="text-2xs text-destructive">
+          {t("session.branch.copyFailed")}
+        </span>
+      ) : null}
       {branch === undefined ? null : (
         <Tooltip label={branchLabel}>
           <button

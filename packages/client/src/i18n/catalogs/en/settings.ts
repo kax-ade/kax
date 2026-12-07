@@ -357,6 +357,8 @@ export const settings = {
     */
     nodeNoEngine: "There is no daemon on this machine, so there is no runtime to configure. Start one under Daemon.",
     nodeChecking: "Asking this machine which Node.js it would use…",
+    nodeReadFailed: "Could not check Node.js runtime: {{message}}",
+    nodeRetry: "Retry",
     nodeUsing: "Using {{source}} Node v{{version}} at {{path}}",
     nodeResolvedSource: "Resolved from {{source}} Node.",
     nodeSourceConfigured: "the configured",
@@ -456,6 +458,7 @@ export const settings = {
     noneLeft: "Nothing else is waiting. An approved machine picks up the key the next time it signs in.",
     loading: "Checking for machines waiting to be added...",
     unreachable: "Could not list this account's machines: {{detail}}",
+    retry: "Retry",
     signedOut: "Sign in on this server to see machines waiting for approval.",
     unnamed: "Unnamed machine",
     approveCta: "Approve",
@@ -490,6 +493,9 @@ export const settings = {
     handedOff: "Your data was handed to the browser to download.",
     cancelled: "Nothing was saved.",
     signedOut: "Your sign-in on this server has expired. Sign in again, then download your data.",
+  },
+  account: {
+    retry: "Retry",
   },
   deleteAccount: {
     openBrowser: "Open account in browser",

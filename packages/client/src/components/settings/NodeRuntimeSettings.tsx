@@ -109,6 +109,8 @@ export function NodeRuntimeSettings({
   const pathStyle = useSessionState((s) => (machineId === undefined ? undefined : s.machines.get(machineId)?.pathStyle));
   const [busy, setBusy] = useState<"save" | "install" | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [readError, setReadError] = useState<string | undefined>(undefined);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [notice, setNotice] = useState<"downloaded" | undefined>(undefined);
   /** Which read, write or install is the live one -- see `DefaultMachineName` for why it moves. */
   const generation = useRef(0);
@@ -139,19 +141,22 @@ export function NodeRuntimeSettings({
     if (machineId === undefined) return;
     const mine = ++generation.current;
     setSnapshot(undefined);
+    setReadError(undefined);
     void controller
       .readMachineNode(machineId)
       .then((next) => {
         if (generation.current !== mine) return;
+        setReadError(undefined);
         adopt(next);
       })
-      // A daemon too old to answer times out and the section never appears -- the setting does not
-      // exist there. A transient failure is retried on the next daemon state change, as above.
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        if (generation.current !== mine) return;
+        setReadError(err instanceof Error ? err.message : String(err));
+      });
     return () => {
       generation.current += 1;
     };
-  }, [controller, machineId, daemonState, adopt]);
+  }, [controller, machineId, daemonState, adopt, readAttempt]);
 
   useEffect(() => {
     // The mutation's result settles the draft and carries the fresh CAS token. Its broadcast
@@ -219,6 +224,19 @@ export function NodeRuntimeSettings({
   // Checked before the snapshot, so a machine that can never answer says so rather than "checking…"
   // for ever.
   if (!remote && !daemon.available) return nothingToShow("unavailable");
+  if (machineId !== undefined && snapshot === undefined && readError !== undefined) {
+    return (
+      <div className="flex flex-col items-start gap-2 text-sm" data-testid="node-runtime-settings">
+        {standalone ? <p className="text-xs text-muted-foreground">{t("settings.connection.nodeHint")}</p> : null}
+        <p role="alert" className="text-xs text-destructive">
+          {t("settings.connection.nodeReadFailed", { message: readError })}
+        </p>
+        <Button type="button" size="xs" variant="outline" onClick={() => setReadAttempt((n) => n + 1)}>
+          {t("settings.connection.nodeRetry")}
+        </Button>
+      </div>
+    );
+  }
   if (machineId === undefined || snapshot === undefined) return nothingToShow("checking");
 
   const { resolution } = snapshot;

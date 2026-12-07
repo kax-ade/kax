@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { QueueEntry } from "@cadre/protocol";
 import { QueueStrip } from "./QueueStrip.js";
 
@@ -117,4 +117,18 @@ describe("the steer controls (#1443)", () => {
 it("labels a daemon command result while it waits", () => {
   strip([entry({replyCommandRunId:"run-1"})]);
   expect(screen.getByText("Command result")).toBeDefined();
+});
+
+it("allows expanding and collapsing a truncated queued message (#998)", () => {
+  const longText = `${"alpha ".repeat(35)}TAIL_SENTINEL`;
+  strip([entry({ text: longText })]);
+  expect(screen.queryByText(/TAIL_SENTINEL/)).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Show full" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(screen.getByText(/TAIL_SENTINEL/)).toBeDefined();
+  const collapse = screen.getByRole("button", { name: "Show less" });
+  expect(collapse.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(collapse);
+  expect(screen.queryByText(/TAIL_SENTINEL/)).toBeNull();
 });

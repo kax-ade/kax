@@ -8,8 +8,9 @@
  */
 
 import { useT } from "../../i18n/index.js";
+import { Button } from "../ui/button.js";
 import { EYEBROW } from "../ui/typography.js";
-import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
+import { FOCUS_RING_ROW } from "../ui/focus.js";
 
 export interface SearchEmptyProps {
   /** The query that found nothing. Absent means nothing has been searched yet. */
@@ -62,14 +63,16 @@ export function SearchEmpty({
             <span className={EYEBROW}>
               {t("search.empty.recentHeading")}
             </span>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="xs"
               aria-label={t("search.empty.recentClearAria")}
               onClick={onClearRecent}
-              className={`rounded-sm text-xs text-muted-foreground hover:text-foreground ${FOCUS_RING}`}
+              className="text-muted-foreground hover:text-foreground"
             >
               {t("search.empty.recentClear")}
-            </button>
+            </Button>
           </div>
           <ul className="flex flex-col">
             {recent.map((query) => (

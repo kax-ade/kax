@@ -76,4 +76,22 @@ describe("Join page", () => {
     render(<Join code="" navigate={vi.fn()} />);
     expect(screen.getByRole("alert").textContent).toContain("no invite code");
   });
+
+  it("shows a visible error alert when copying the invite code fails", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    try {
+      render(<Join code="ABCD2345EFGH6789" navigate={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+      await waitFor(() => {
+        expect(screen.getByRole("alert").textContent).toContain("Could not copy");
+      });
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
 });

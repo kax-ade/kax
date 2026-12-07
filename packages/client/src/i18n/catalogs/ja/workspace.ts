@@ -335,6 +335,7 @@ export const workspace = {
     loading: "プラグインを読み込み中…",
     loadFailed: "プラグインを読み込めませんでした：{{message}}",
     retry: "再試行",
+    dismissError: "閉じる",
     empty: "このビルドにはプラグインが含まれていません。",
     offline: "{{machine}} はオフラインです。インストール済みプラグインは表示できますが、変更はできません。",
     official: "公式",
@@ -504,6 +505,9 @@ export const workspace = {
     remove: "削除",
     addHeading: "このサーバーに登録済みのユーザーを追加",
     addNobody: "このサーバーには追加できるユーザーがいません。「招待」から新しいユーザーを招待してください。",
+    retry: "再試行",
+    directoryLoading: "ユーザー一覧を読み込み中…",
+    directoryFailed: "追加可能なユーザー一覧を読み込めませんでした。",
     addWhoAria: "追加するメンバー",
     addWhoPlaceholder: "ユーザーを選択…",
     addRoleAria: "追加するロール",
@@ -527,5 +531,9 @@ export const workspace = {
     manageMembers: "メンバーの管理",
     startSessions: "セッションの開始と参加",
     readOnly: "セッションの閲覧のみ"
-  }
+  },
+  copyField: {
+    copy: "コピー",
+    copyAria: "{{label}}をコピー",
+  },
 };

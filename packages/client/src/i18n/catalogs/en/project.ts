@@ -28,6 +28,7 @@ export const project = {
     lead: "Folders on {{machine}} that sessions have run in, or that are in another project. A folder is in one project at a time, so adding it here moves it.",
     browse: "Browse…",
     added: "Added {{path}} to {{project}}.",
+    already: "{{path}} is already in {{project}}.",
     failed: "Could not add {{path}}: {{message}}",
   },
   /**

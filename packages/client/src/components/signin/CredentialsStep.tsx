@@ -292,11 +292,48 @@ export function CredentialsStep({
         {t("signin.credentialsStep.relayLine", { host: hostOf(relayUrl) })}
       </p>
 
-      <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("signin.credentialsStep.tabsAria")}>
-        <TabButton selected={mode === "signin"} disabled={busy && mode !== "signin"} onClick={() => setMode("signin")}>
+      <div
+        className="flex gap-1 rounded-md bg-muted p-1"
+        role="tablist"
+        aria-label={t("signin.credentialsStep.tabsAria")}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") {
+            return;
+          }
+          const tabs = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not([disabled])'),
+          );
+          if (tabs.length === 0) return;
+          const current = tabs.indexOf(event.target as HTMLButtonElement);
+          const next =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? tabs.length - 1
+                : event.key === "ArrowRight"
+                  ? (current + 1 + tabs.length) % tabs.length
+                  : (current - 1 + tabs.length) % tabs.length;
+          event.preventDefault();
+          tabs[next]?.focus();
+          tabs[next]?.click();
+        }}
+      >
+        <TabButton
+          id="signin-tab-signin"
+          controls="signin-tabpanel"
+          selected={mode === "signin"}
+          disabled={busy && mode !== "signin"}
+          onClick={() => setMode("signin")}
+        >
           {t("signin.credentialsStep.signInTab")}
         </TabButton>
-        <TabButton selected={mode === "register"} disabled={busy && mode !== "register"} onClick={() => setMode("register")}>
+        <TabButton
+          id="signin-tab-register"
+          controls="signin-tabpanel"
+          selected={mode === "register"}
+          disabled={busy && mode !== "register"}
+          onClick={() => setMode("register")}
+        >
           {t("signin.credentialsStep.registerTab")}
         </TabButton>
       </div>
@@ -327,6 +364,9 @@ export function CredentialsStep({
         * like a real condition.
         */}
       <form
+        id="signin-tabpanel"
+        role="tabpanel"
+        aria-labelledby={mode === "signin" ? "signin-tab-signin" : "signin-tab-register"}
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
@@ -606,11 +646,15 @@ function AltchaNotice({
 }
 
 function TabButton({
+  id,
+  controls,
   selected,
   onClick,
   disabled,
   children,
 }: {
+  id: string;
+  controls: string;
   selected: boolean;
   onClick: () => void;
   /** While a sign-in or registration is in flight: switching flows under it would show one flow's result on the other. */
@@ -619,9 +663,12 @@ function TabButton({
 }) {
   return (
     <button
+      id={id}
       type="button"
       role="tab"
       aria-selected={selected}
+      aria-controls={controls}
+      tabIndex={selected ? 0 : -1}
       disabled={disabled}
       onClick={onClick}
       className={`flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 ${

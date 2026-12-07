@@ -224,9 +224,10 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
   const fieldsRef = useRef(fields);
   fieldsRef.current = fields;
 
-  useEffect(() => {
+  const loadConfig = useCallback(() => {
     const mine = ++generation.current;
     setPhase("loading");
+    setMessage(undefined);
     controller.readPluginConfig(machineId, pluginId).then(
       (snapshot) => {
         if (generation.current !== mine) return;
@@ -245,10 +246,14 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         setPhase("readFailed");
       },
     );
+  }, [controller, machineId, pluginId]);
+
+  useEffect(() => {
+    loadConfig();
     return () => {
       generation.current += 1;
     };
-  }, [controller, machineId, pluginId]);
+  }, [loadConfig]);
 
   async function save() {
     const mine = generation.current;
@@ -455,17 +460,28 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
       >
         {fields.map(control)}
         {!writable ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.settingsReadOnly")}</p> : null}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" size="sm" disabled={disabled} className="shrink-0">
             {phase === "saving" ? t("workspace.pluginStore.settingsSaving") : t("workspace.pluginStore.settingsSave")}
           </Button>
+          {phase === "readFailed" ? (
+            <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={loadConfig}>
+              {t("workspace.pluginStore.retry")}
+            </Button>
+          ) : null}
           {/* A flex item carrying a plugin's or daemon's words: it may shrink and break anywhere. */}
-          <span role="status" className={cn("min-w-0 flex-1 text-xs [overflow-wrap:anywhere]", phase === "saveFailed" || phase === "readFailed" ? "text-destructive" : "text-muted-foreground")}>
-            {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
-            {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
-            {phase === "readFailed" ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" }) : null}
-            {phase === "saveFailed" ? t("workspace.pluginStore.settingsFailed", { message: message ?? "" }) : null}
-          </span>
+          {phase === "saveFailed" || phase === "readFailed" ? (
+            <span role="alert" className="min-w-0 flex-1 text-xs text-destructive [overflow-wrap:anywhere]">
+              {phase === "readFailed"
+                ? t("workspace.pluginStore.settingsReadFailed", { message: message ?? "" })
+                : t("workspace.pluginStore.settingsFailed", { message: message ?? "" })}
+            </span>
+          ) : (
+            <span role="status" className="min-w-0 flex-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {phase === "loading" ? t("workspace.pluginStore.settingsLoading") : null}
+              {phase === "saved" ? t("workspace.pluginStore.settingsSaved") : null}
+            </span>
+          )}
         </div>
       </form>
     </section>
@@ -579,7 +595,7 @@ function SharedWorkspacePluginStore({ preferredMachineId, registryClientForTests
     return () => { active = false; unrouteAssets?.(); local.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the platform is fixed for the app's life (`main.tsx` builds it once); a scenario's inline stub would restart the Store on every render
   }, [store, base, attempt]);
-  if (!controller) return <p role="status" className="p-6">{t("workspace.pluginStore.loading")}</p>;
+  if (!controller) return <p role="status" className="p-6 text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p>;
   return <AppProvider value={{ store, controller }}>
     <PluginStoreContent
       preferredMachineId={preferredMachineId}
@@ -731,7 +747,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   const isEnabled = (plugin: PluginState) => appOnly(plugin) ? !disabledAppPlugins?.includes(plugin.manifest.id) : plugin.enabled;
 
 
-  const [error, setError] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
+  const [actionError, setActionError] = useState<string>();
   const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginAction>>(() => new Map());
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string>();
@@ -817,13 +834,14 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     setUrlDraft(undefined);
     setUrlProblem(undefined);
     const mine = ++generation.current;
-    setError(undefined);
+    setLoadError(undefined);
+    setActionError(undefined);
     // `unavailable` is this box's own connection, so this skips the read only for the machine that
     // connection serves -- a relayed machine answers over the workspace's controller regardless.
     if (!machineId || offline || unavailable) return;
     void controller.readMachinePlugins(machineId).catch((reason: unknown) => {
       if (generation.current !== mine) return;
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setLoadError(reason instanceof Error ? reason.message : String(reason));
     });
     // Asked alongside the roster so a service plugin's card can say whether it has a Node to run
     // on. The answer lands in the store (`setMachineNodeRuntime`), not here; a daemon that predates
@@ -972,8 +990,12 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     through `read`. The roster's arrival is the evidence the failure is stale.
   */
   useEffect(() => {
-    if (machine?.plugins !== undefined) setError(undefined);
+    if (machine?.plugins !== undefined) setLoadError(undefined);
   }, [machine?.plugins]);
+
+  useEffect(() => {
+    setActionError(undefined);
+  }, [selectedId]);
 
   /**
    * Whether the viewer may change this machine's roster **right now**, from the store's enforcing
@@ -1020,7 +1042,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const mine = generation.current;
     setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
-    setError(undefined);
+    setActionError(undefined);
     try {
       if (currentPlugin.enabled !== enabled) {
         /*
@@ -1034,7 +1056,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       }
       if (generation.current === mine && store.getState().active.contextId === contextId) store.getState().setPluginInstalled(pluginId, true);
     } catch (reason) {
-      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+      if (generation.current === mine) setActionError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) {
         setPendingActions((current) => { const next = new Map(current); next.delete(pluginId); return next; });
@@ -1087,7 +1109,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     setPendingDetails(undefined);
     const mine = generation.current;
     setAdding(true);
-    setError(undefined);
+    setActionError(undefined);
     try {
       const snapshot = await controller.installMachinePlugin(machineId, source);
       if (generation.current !== mine || store.getState().active.contextId !== contextId) return;
@@ -1137,7 +1159,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         });
       }
     } catch (reason) {
-      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+      if (generation.current === mine) setActionError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) setAdding(false);
     }
@@ -1171,7 +1193,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     */
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(pending.pluginId));
-    setError(undefined);
+    setActionError(undefined);
     try {
       /*
         **The answer names the question it answers.** Another window can install again while this
@@ -1183,7 +1205,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       if (generation.current === mine) setPendingChange(undefined);
     } catch (reason) {
       if (generation.current !== mine) return;
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setActionError(reason instanceof Error ? reason.message : String(reason));
       /*
         **The screen survives a failure only while its question is still the open one.**
 
@@ -1239,7 +1261,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const base = registryUrl;
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(entry.id));
-    setError(undefined);
+    setActionError(undefined);
     try {
       const result = await registry.readCatalogVersion(entry.id, version);
       if (generation.current !== mine) return;
@@ -1253,7 +1275,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       */
       if (store.getState().registryUrl !== base) return;
       if (!result.ok) {
-        setError(result.error.message);
+        setActionError(result.error.message);
         return;
       }
       /*
@@ -1270,7 +1292,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         // independent review; the daemon checks both halves as well (install.rs), which is the
         // point — neither end being wrong is the property.
         || result.value.manifest.id !== entry.id || result.value.manifest.version !== version) {
-        setError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
+        setActionError(t("workspace.pluginStore.catalogMismatch", { plugin: entry.displayName }));
         return;
       }
       /*
@@ -1281,7 +1303,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         says so, and it said so and was ignored. Raised by an independent review.
       */
       if (result.value.yanked) {
-        setError(t("workspace.pluginStore.catalogYanked", { plugin: entry.displayName, version }));
+        setActionError(t("workspace.pluginStore.catalogYanked", { plugin: entry.displayName, version }));
         return;
       }
       /*
@@ -1289,7 +1311,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         confirmation, which is the wrong side of the dialog to learn it on.
       */
       if (result.value.assets.length === 0) {
-        setError(t("workspace.pluginStore.catalogNoAsset", { plugin: entry.displayName, version }));
+        setActionError(t("workspace.pluginStore.catalogNoAsset", { plugin: entry.displayName, version }));
         return;
       }
       // Only for a release that ships one archive; see `PluginInstallDetails`.
@@ -1328,7 +1350,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       const path = await pickPluginArchive();
       if (path !== null && generation.current === mine) setPendingSource({ kind: "path", path });
     } catch (reason) {
-      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+      if (generation.current === mine) setActionError(reason instanceof Error ? reason.message : String(reason));
     }
   }
 
@@ -1360,14 +1382,14 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const mine = generation.current;
     const busyKey = target.kind === "directory" ? target.directory : target.pluginId;
     setBusyIds((current) => new Set(current).add(busyKey));
-    setError(undefined);
+    setActionError(undefined);
     try {
       await controller.uninstallMachinePlugin(
         machineId,
         target.kind === "directory" ? { directory: target.directory } : { pluginId: target.pluginId },
       );
     } catch (reason) {
-      if (generation.current === mine) setError(reason instanceof Error ? reason.message : String(reason));
+      if (generation.current === mine) setActionError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (generation.current === mine) {
         setBusyIds((current) => {
@@ -1389,7 +1411,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const requestedFrom = getWorkspaceDialog();
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
-    setError(undefined);
+    setActionError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
     // **Store tabs are project-scoped by design** (#998 §5, owner decision 2026-10-26). The store
     // replaces the project sidebar, so a tool that can serve a project opens for the active project
@@ -1414,10 +1436,10 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
       });
       if (getWorkspaceDialog() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
-      else if (typeof outcome === "object") setError(t(REFUSAL_KEYS[outcome.refused], { plugin: plugin.manifest.name }));
+      else if (typeof outcome === "object") setActionError(t(REFUSAL_KEYS[outcome.refused], { plugin: plugin.manifest.name }));
     } catch (reason) {
       if (getWorkspaceDialog() === requestedFrom) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setActionError(reason instanceof Error ? reason.message : String(reason));
       }
     } finally {
       if (generation.current === mine) {
@@ -1783,13 +1805,21 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
             </div>
           ) : null}
           {offline ? <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.offline", { machine: machineName })}</p> : null}
-          {error || connectionError ? (
+          {loadError || connectionError ? (
             <div className="grid justify-items-start gap-3">
-              <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: connectionError ?? error })}</p>
+              <p role="alert" className="text-xs text-destructive">{t("workspace.pluginStore.loadFailed", { message: connectionError ?? loadError })}</p>
               <Button size="sm" variant="outline" onClick={connectionError ? retryLocal : read}>{t("workspace.pluginStore.retry")}</Button>
             </div>
           ) : null}
-          {plugins === undefined && !offline && error === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
+          {actionError && selected === undefined ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{actionError}</span>
+              <Button size="xs" variant="ghost" onClick={() => setActionError(undefined)}>
+                {t("workspace.pluginStore.dismissError")}
+              </Button>
+            </div>
+          ) : null}
+          {plugins === undefined && !offline && loadError === undefined ? <p role="status" className="text-sm text-muted-foreground">{t("workspace.pluginStore.loading")}</p> : null}
         </header>
 
         {plugins !== undefined ? <>
@@ -2244,6 +2274,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                 && activeSession?.machineId !== machineId ? (
                   <p className="text-xs text-muted-foreground">{t("workspace.pluginStore.openHint", { machine: machineName })}</p>
                 ) : null}
+              {actionError ? (
+                <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">
+                  {actionError}
+                </p>
+              ) : null}
             </div>
 
             <DialogFooter className={cn("mt-auto flex-wrap border-t border-border p-5 [&>button]:h-auto [&>button]:min-h-8 [&>button]:max-w-full [&>button]:whitespace-normal", isEnabled(selected) && "justify-between")}>

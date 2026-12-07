@@ -43,6 +43,7 @@ import {
   type ScopeRoot,
 } from "./pathScope.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { isTauri } from "../../theme/tauriThemes.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { FileActionsToolbar, hasNativeShell, nativeAvailability, type NativeFileActions } from "./fileActions.js";
@@ -733,6 +734,11 @@ export function FileLink({
         })
       : t("session.transcript.fileOpen", { path: absolute });
 
+  const surfaceFailure = (message: string, error?: unknown) => {
+    setFailure(message);
+    reportWorkbenchProblem(message, error ?? message);
+  };
+
   const click = () => {
     setFailure(undefined);
     setOfferRegisterFolder(false);
@@ -748,15 +754,17 @@ export function FileLink({
         /outside|not inside any root|NoPermissions|EACCES/i.test(reason);
       if (outside && isOutsideRefusal) {
         setOfferRegisterFolder(Boolean(host.registerProject));
-        setFailure(
+        surfaceFailure(
           `Outside granted project roots (${containingFolder(absolute)}). Only files touched by the agent or inside a registered project can be opened.`,
+          error,
         );
         return;
       }
-      setFailure(
+      surfaceFailure(
         t("session.transcript.fileOpenFailed", {
           reason,
         }),
+        error,
       );
     });
   };
@@ -773,10 +781,11 @@ export function FileLink({
         click();
       })
       .catch((error: unknown) => {
-        setFailure(
+        surfaceFailure(
           t("session.transcript.fileOpenFailed", {
             reason: error instanceof Error ? error.message : String(error),
           }),
+          error,
         );
       })
       .finally(() => setRegisteringFolder(false));
@@ -830,10 +839,15 @@ export function FileLink({
           data-cadre-register-folder={containingFolder(absolute)}
           disabled={registeringFolder}
           onClick={registerAndOpen}
-          className="ml-1.5 inline-flex items-center rounded border border-border px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted disabled:opacity-50"
+          className="ml-1.5 inline-flex items-center rounded border border-border px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
         >
           {registeringFolder ? "Registering…" : "Register folder as project"}
         </button>
+      ) : null}
+      {failure ? (
+        <span role="alert" className="ml-1.5 text-2xs text-destructive">
+          {failure}
+        </span>
       ) : null}
       {armed ? (
         <span className="absolute bottom-full left-0 z-30 hidden pb-1 group-focus-within/file:block group-hover/file:block">
@@ -841,7 +855,10 @@ export function FileLink({
             path={absolute}
             native={host.native}
             openInCadre={click}
-            onFailure={setFailure}
+            onFailure={(message) => {
+              if (message === undefined) setFailure(undefined);
+              else surfaceFailure(message);
+            }}
             className="flex w-max"
           />
         </span>

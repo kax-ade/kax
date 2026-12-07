@@ -658,7 +658,7 @@ export class PluginFrameController {
     this.options.panel?.resize?.(undefined);
     const notice = document.createElement("div");
     notice.setAttribute("role", "alert");
-    notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:24px;background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-body, system-ui);z-index:1";
+    notice.style.cssText = "position:absolute;inset:0;overflow-y:auto;overflow-wrap:anywhere;padding:1.5rem;background:var(--background);color:var(--foreground);font:0.875rem/1.5 var(--font-body, system-ui);z-index:1";
     notice.textContent = text;
     this.host.style.position = "relative";
     this.host.appendChild(notice);

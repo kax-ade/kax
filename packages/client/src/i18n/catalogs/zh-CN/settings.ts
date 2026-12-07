@@ -234,6 +234,8 @@ export const settings = {
     nodeHint: "2D Asset Studio 等插件服务运行在 Node.js 上。CADRE 使用本机的 Node；若未找到，可指定其他路径或下载一个。",
     nodeNoEngine: "本机上没有守护进程，因此没有可配置的运行时。请先在“守护进程”中启动一个。",
     nodeChecking: "正在询问这台机器会使用哪个 Node.js…",
+    nodeReadFailed: "无法检查 Node.js 运行时：{{message}}",
+    nodeRetry: "重试",
     nodeUsing: "正在使用{{source}} Node v{{version}}：{{path}}",
     nodeResolvedSource: "来自{{source}} Node。",
     nodeSourceConfigured: "已配置的",
@@ -314,6 +316,7 @@ export const settings = {
     noneLeft: "没有其他机器在等待。已批准的机器会在下次登录时取得密钥。",
     loading: "正在检查有没有等待添加的机器...",
     unreachable: "无法列出这个账户的机器：{{detail}}",
+    retry: "重试",
     signedOut: "请先在这个服务器上登录，才能看到等待批准的机器。",
     unnamed: "未命名的机器",
     approveCta: "批准",
@@ -339,6 +342,9 @@ export const settings = {
     handedOff: "你的数据已交给浏览器下载。",
     cancelled: "没有保存任何内容。",
     signedOut: "你在此服务器上的登录已过期。请重新登录后再下载你的数据。",
+  },
+  account: {
+    retry: "重试",
   },
   deleteAccount: {
     openBrowser: "在浏览器中打开账户",

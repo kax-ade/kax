@@ -2185,6 +2185,14 @@ export const session = {
     /** On an entry the agent holds but has not read yet. */
     steering: "Steering",
     explainSteer: "Steering messages reach the agent at its next tool call, without stopping the turn.",
+    showMore: "Show full",
+    showLess: "Show less",
+  },
+  terminal: {
+    nativeZoom: "1:1",
+    fitPane: "Fit to pane",
+    nativeZoomActive: "Viewing at 1:1 — scroll to pan",
+    letterboxedHint: "Scaled to {{percent}}% to fit",
   },
   /**
    * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and
@@ -2221,6 +2229,7 @@ export const session = {
   branch: {
     copy: "Copy",
     copied: "Copied",
+    copyFailed: "Could not copy",
     /** The icon under a message. */
     messageAction: "Branch in new chat",
     /** The same icon under one of your prompts: branching there means "edit and resend". */

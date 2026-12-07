@@ -342,6 +342,7 @@ export const workspace = {
     loading: "正在加载插件…",
     loadFailed: "无法加载插件：{{message}}",
     retry: "重试",
+    dismissError: "关闭",
     empty: "此版本没有内置插件。",
     offline: "{{machine}} 已离线。仍可查看已安装插件，但不能更改。",
     official: "官方",
@@ -513,6 +514,9 @@ export const workspace = {
     remove: "移除",
     addHeading: "添加已在此服务器上的人",
     addNobody: "此服务器上没有可添加的人。请使用“邀请”来邀请新成员。",
+    retry: "重试",
+    directoryLoading: "正在加载用户目录…",
+    directoryFailed: "无法加载可添加的用户目录。",
     addWhoAria: "要添加的成员",
     addWhoPlaceholder: "选择一个人…",
     addRoleAria: "添加时使用的角色",
@@ -536,5 +540,9 @@ export const workspace = {
     manageMembers: "管理成员",
     startSessions: "创建并加入会话",
     readOnly: "仅可查看会话",
+  },
+  copyField: {
+    copy: "复制",
+    copyAria: "复制{{label}}",
   },
 };

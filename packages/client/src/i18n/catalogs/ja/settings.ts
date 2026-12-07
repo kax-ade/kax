@@ -230,6 +230,8 @@ export const settings = {
     nodeHint: "2D Asset StudioなどのプラグインサービスはNode.jsで動作します。CADREはこのマシンのNodeを使用します。見つからない場合は別のものを選ぶか、ダウンロードしてください。",
     nodeNoEngine: "このマシンにはデーモンがないため、ランタイムを設定できません。「デーモン」から起動してください。",
     nodeChecking: "このマシンで使うNode.jsを確認中…",
+    nodeReadFailed: "Node.js ランタイムを確認できませんでした：{{message}}",
+    nodeRetry: "再試行",
     nodeUsing: "{{source}}のNode v{{version}}を使用中：{{path}}",
     nodeResolvedSource: "{{source}}のNodeから解決しました。",
     nodeSourceConfigured: "指定したパス",
@@ -306,6 +308,7 @@ export const settings = {
     noneLeft: "承認待ちのマシンはありません。承認済みのマシンは、次のサインイン時にキーを受け取ります。",
     loading: "追加を待つマシンを確認中…",
     unreachable: "このアカウントのマシン一覧を取得できませんでした：{{detail}}",
+    retry: "再試行",
     signedOut: "このサーバーにサインインすると、承認待ちのマシンを表示できます。",
     unnamed: "名前のないマシン",
     approveCta: "承認",
@@ -327,6 +330,9 @@ export const settings = {
     handedOff: "ダウンロード用にデータをブラウザーへ渡しました。",
     cancelled: "保存しませんでした。",
     signedOut: "このサーバーへのサインインの有効期限が切れました。サインインし直してからダウンロードしてください。"
+  },
+  account: {
+    retry: "再試行",
   },
   deleteAccount: {
     openBrowser: "ブラウザーでアカウントを開く",
