@@ -3018,7 +3018,7 @@ function ModelsGroup({
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addAria", { vendor: label })}
           placeholder={t("machine.providers.models.addPlaceholder")}
-          className="h-8 min-w-0 flex-1 basis-36 text-xs md:text-xs"
+          className="h-8 min-w-0 flex-1 basis-36 font-mono text-xs md:text-xs"
           onChange={(event) => setDraft((d) => ({ ...d, id: event.target.value }))}
         />
         {/*

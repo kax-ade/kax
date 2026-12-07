@@ -95,6 +95,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const serverId = server?.serverId;
   const [members, setMembers] = useState<WorkspaceMemberInfo[]>();
   const [directory, setDirectory] = useState<RelayUserInfo[]>([]);
+  const [directoryState, setDirectoryState] = useState<"idle" | "loading" | "ready" | "failed">("idle");
   const [access, setAccess] = useState<AccessReport>();
   const [addUserId, setAddUserId] = useState("");
   const [addRole, setAddRole] = useState<WorkspaceRole>("member");
@@ -123,6 +124,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   useEffect(() => {
     setAccess(undefined);
     setDirectory([]);
+    setDirectoryState("idle");
   }, [serverId]);
 
   useEffect(() => {
@@ -156,24 +158,35 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
 
   // Only fetched for a manager, because only a manager can act on it - and a read whose every outcome
   // is a list nobody may use is a round trip spent to render nothing.
-  useEffect(() => {
+  const directoryGeneration = useRef(0);
+  const reloadDirectory = useCallback(async () => {
     if (!canManage || !server) return;
-    let live = true;
-    void listUsers(
-      server.relayUrl,
-      { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
-      fetchImpl,
-    )
-      .then((users) => {
-        if (live) setDirectory(users);
-      })
-      // Silent: the picker degrades to "nobody to add", which is the shape of a genuinely empty
-      // directory too, and the member list above it is the part worth keeping on screen.
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
+    const mine = ++directoryGeneration.current;
+    setDirectoryState("loading");
+    try {
+      const users = await listUsers(
+        server.relayUrl,
+        { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+        fetchImpl,
+      );
+      if (mine === directoryGeneration.current) {
+        setDirectory(users);
+        setDirectoryState("ready");
+      }
+    } catch {
+      if (mine === directoryGeneration.current) {
+        setDirectory([]);
+        setDirectoryState("failed");
+      }
+    }
   }, [canManage, server, fetchImpl]);
+
+  useEffect(() => {
+    void reloadDirectory();
+    return () => {
+      directoryGeneration.current += 1;
+    };
+  }, [reloadDirectory]);
 
   /*
    * One read per machine, pivoted by person.
@@ -267,13 +280,20 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
       </div>
 
       {error ? (
-        <p aria-label={t("workspace.members.errorAria")} className="text-xs text-destructive">
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center gap-2">
+          <p aria-label={t("workspace.members.errorAria")} className="text-xs text-destructive">
+            {error}
+          </p>
+          {members === undefined ? (
+            <Button type="button" size="xs" variant="outline" disabled={relayOffline} onClick={() => void reload()}>
+              {t("workspace.members.retry")}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
 
       {members === undefined ? (
-        <p className="text-sm text-muted-foreground">{t("workspace.members.loading")}</p>
+        error ? null : <p className="text-sm text-muted-foreground">{t("workspace.members.loading")}</p>
       ) : members.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("workspace.members.empty")}</p>
       ) : (
@@ -394,7 +414,16 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           }}
         >
           <span className="text-xs font-medium">{t("workspace.members.addHeading")}</span>
-          {addable.length === 0 ? (
+          {directoryState === "loading" ? (
+            <p role="status" className="text-xs text-muted-foreground">{t("workspace.members.directoryLoading")}</p>
+          ) : directoryState === "failed" ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2">
+              <p className="text-xs text-destructive">{t("workspace.members.directoryFailed")}</p>
+              <Button type="button" size="xs" variant="outline" disabled={relayOffline} onClick={() => void reloadDirectory()}>
+                {t("workspace.members.retry")}
+              </Button>
+            </div>
+          ) : addable.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t("workspace.members.addNobody")}</p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">

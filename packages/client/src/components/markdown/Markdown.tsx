@@ -443,6 +443,8 @@ function Image({
   const target = classifyImage(raw, allowLocal && loadImage ? baseUri : undefined);
   const [painted, setPainted] = useState<{ key: string; url: string } | null>(null);
   const [failure, setFailure] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   /**
    * The URL the reader consented to, **not** a boolean.
    *
@@ -462,17 +464,24 @@ function Image({
     if (!mime || !loadImage) return;
     let live = true;
     setFailure(undefined);
+    setLoading(true);
     void loadImage(key)
       .then((bytes) => {
-        if (live) setPainted({ key, url: toDataUrl(bytes, mime) });
+        if (live) {
+          setLoading(false);
+          setPainted({ key, url: toDataUrl(bytes, mime) });
+        }
       })
       .catch((err: unknown) => {
-        if (live) setFailure(err instanceof Error ? err.message : String(err));
+        if (live) {
+          setLoading(false);
+          setFailure(err instanceof Error ? err.message : String(err));
+        }
       });
     return () => {
       live = false;
     };
-  }, [key, mime, loadImage]);
+  }, [key, mime, loadImage, attempt]);
 
   // Only ever the URL the click named. A `src` that changed since is a different destination and
   // needs its own click.
@@ -486,18 +495,25 @@ function Image({
     // repainted or the pane closed.
     const controller = new AbortController();
     setFailure(undefined);
+    setLoading(true);
     void fetchRemoteImage(fetching, controller.signal)
       .then((url) => {
-        if (live) setPainted({ key: fetching, url });
+        if (live) {
+          setLoading(false);
+          setPainted({ key: fetching, url });
+        }
       })
       .catch((err: unknown) => {
-        if (live) setFailure(err instanceof Error ? err.message : String(err));
+        if (live) {
+          setLoading(false);
+          setFailure(err instanceof Error ? err.message : String(err));
+        }
       });
     return () => {
       live = false;
       controller.abort();
     };
-  }, [fetching]);
+  }, [fetching, attempt]);
 
   if (painted && painted.key === key) {
     return (
@@ -522,7 +538,27 @@ function Image({
       />
     );
   }
-  return <ImagePlaceholder label={label} src={reason || undefined} action={failure ? "unavailable" : undefined} />;
+  const canRetry = (target.kind === "local" && Boolean(loadImage)) || (target.kind === "remote" && consented === key);
+  if (failure && canRetry) {
+    return (
+      <ImagePlaceholder
+        label={label}
+        src={reason || undefined}
+        action="unavailable · retry"
+        onActivate={() => {
+          setFailure(undefined);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
+  }
+  return (
+    <ImagePlaceholder
+      label={label}
+      src={reason || undefined}
+      action={loading ? "loading…" : failure ? "unavailable" : undefined}
+    />
+  );
 }
 
 /**

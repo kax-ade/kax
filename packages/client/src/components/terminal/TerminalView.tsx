@@ -275,6 +275,10 @@ export function TerminalView({
   const [size, setSize] = useState<{ cols: number; rows: number } | undefined>(undefined);
   const [truncated, setTruncated] = useState(false);
   const [scale, setScale] = useState(1);
+  const [nativeZoom, setNativeZoom] = useState(false);
+  useEffect(() => {
+    setNativeZoom(false);
+  }, [sessionId]);
   const [sinkError, setSinkError] = useState<string | undefined>(undefined);
   /** A terminal exists and is open. Drives the effects that can only run against a live one. */
   const [ready, setReady] = useState(false);
@@ -579,6 +583,9 @@ export function TerminalView({
   const switchable =
     !isObserver && status === "running" && (state === "alive" ? mode !== undefined : state === "dead") && terminal.supported;
 
+  const effectiveScale = nativeZoom ? 1 : scale;
+  const letterboxed = scale < 1;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {truncated ? (
@@ -599,23 +606,47 @@ export function TerminalView({
         sessionId={sessionId}
         className="bg-destructive/10 px-3 py-1.5 text-xs"
       />
+      {ready && size !== undefined && (letterboxed || nativeZoom) ? (
+        <div className="flex items-center justify-end gap-2 border-b border-divider bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
+          <span>
+            {nativeZoom
+              ? t("session.terminal.nativeZoomActive")
+              : t("session.terminal.letterboxedHint", { percent: Math.round(scale * 100) })}
+          </span>
+          <button
+            type="button"
+            aria-pressed={nativeZoom}
+            data-testid="terminal-zoom-toggle"
+            onClick={() => setNativeZoom((v) => !v)}
+            className={`rounded-sm border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent ${FOCUS_RING}`}
+          >
+            {nativeZoom ? t("session.terminal.fitPane") : t("session.terminal.nativeZoom")}
+          </button>
+        </div>
+      ) : null}
       <div
         ref={frameRef}
         aria-label="terminal"
-        data-terminal-scale={scale}
+        data-terminal-scale={effectiveScale}
         data-terminal-cols={size?.cols}
         data-terminal-rows={size?.rows}
-        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto bg-background"
+        className={`relative flex min-h-0 min-w-0 flex-1 overflow-auto bg-background ${
+          nativeZoom ? "items-start justify-start" : "items-center justify-center"
+        }`}
       >
         {/*
           The transform is the letterbox: it fits the binding's screen to the pane, capped so that a
           very large pane does not magnify it past readability, and the flex centring above puts it in
-          the middle of whatever space it did not fill.
+          the middle of whatever space it did not fill. When 1:1 native zoom is toggled on (#998 §1),
+          the container switches to top-left flow so the whole grid can be panned and read at 1:1.
         */}
         <div
           ref={hostRef}
           className="shrink-0"
-          style={{ transform: `scale(${scale})`, transformOrigin: "center center" }}
+          style={{
+            transform: `scale(${effectiveScale})`,
+            transformOrigin: nativeZoom ? "top left" : "center center",
+          }}
         />
         {/*
           Worded to be true *during* a rebind as well as outside one.
@@ -626,7 +657,7 @@ export function TerminalView({
           just did; "not running in one yet, and this view fills in when it is" is true either way. A
           rebind that is *refused* is not left to this text: it arrives as a named refusal notice above.
         */}
-        {size === undefined && sinkError === undefined ? (
+        {(!ready || size === undefined) && sinkError === undefined ? (
           <p role="status" aria-label="terminal pending" className="absolute inset-0 m-auto h-fit max-h-full max-w-md overflow-y-auto p-6 text-center text-xs text-muted-foreground">
             {!noTerminal
               ? "Waiting for the terminal…"

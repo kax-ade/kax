@@ -49,17 +49,20 @@ export function ShowRecoveryCode({
 }) {
   const t = useT();
   const [copyStatus, setCopyStatus] = useState("");
+  const [copyError, setCopyError] = useState("");
 
   async function copy(): Promise<void> {
+    setCopyStatus("");
+    setCopyError("");
     if (typeof navigator === "undefined" || !navigator.clipboard) {
-      setCopyStatus(t("signin.recoveryStep.copyUnavailable"));
+      setCopyError(t("signin.recoveryStep.copyUnavailable"));
       return;
     }
     try {
       await navigator.clipboard.writeText(recoveryCode);
       setCopyStatus(t("signin.recoveryStep.copied"));
     } catch {
-      setCopyStatus(t("signin.recoveryStep.copyFailed"));
+      setCopyError(t("signin.recoveryStep.copyFailed"));
     }
   }
 
@@ -89,6 +92,9 @@ export function ShowRecoveryCode({
           {t("signin.recoveryStep.acknowledgeCta")}
         </Button>
       </div>
+      {copyError ? (
+        <p role="alert" className="text-xs text-destructive">{copyError}</p>
+      ) : null}
       {copyStatus || saveStatus ? (
         <p className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
       ) : null}
@@ -232,6 +238,7 @@ export function RecoverWithCode({
             <Input
               id="signin-recovery-code"
               aria-label={t("signin.recoveryStep.codeAria")}
+              className="font-mono"
               /* A recovery code is a one-time credential, and this is the field a password manager
                  should offer to fill rather than treat as a new password to save. `characters`
                  stops a phone's keyboard fighting the `toUpperCase` below - without it the first

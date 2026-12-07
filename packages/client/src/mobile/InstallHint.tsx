@@ -23,6 +23,7 @@ export function InstallHint() {
   // The installed app is already installed: offering to add it to the home screen would be nonsense.
   const native = usePlatform().kind === "capacitor";
   const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | undefined>(undefined);
+  const [installError, setInstallError] = useState<string>();
   const [dismissed, setDismissed] = useState(() => {
     try {
       return localStorage.getItem(DISMISSED_KEY) === "1";
@@ -42,7 +43,7 @@ export function InstallHint() {
 
   if (native || dismissed || isStandalone()) return null;
   const ios = isIos();
-  if (!ios && prompt === undefined) return null;
+  if (!ios && prompt === undefined && installError === undefined) return null;
 
   function dismiss(): void {
     setDismissed(true);
@@ -70,14 +71,30 @@ export function InstallHint() {
             </>
           ) : t("mobile.install.androidHint")}
         </div>
+        {installError ? (
+          <p role="alert" className="mt-1 text-xs text-destructive">
+            {installError}
+          </p>
+        ) : null}
       </div>
       {prompt ? (
         <Button
           type="button"
           size="sm"
           onClick={() => {
-            void prompt.prompt();
-            void prompt.userChoice.finally(() => setPrompt(undefined));
+            setInstallError(undefined);
+            const onFail = () => {
+              setPrompt(undefined);
+              setInstallError(t("mobile.install.failed"));
+            };
+            try {
+              const shown = prompt.prompt();
+              void Promise.resolve(shown)
+                .then(() => prompt.userChoice)
+                .then(() => setPrompt(undefined), onFail);
+            } catch {
+              onFail();
+            }
           }}
         >
           {t("mobile.install.install")}

@@ -616,6 +616,28 @@ describe("the mismatch message in another language", () => {
   });
 });
 
+describe("tab keyboard navigation (#998)", () => {
+  it("uses roving tabindex and switches tabs with ArrowRight/ArrowLeft/Home/End", () => {
+    renderStep({ initialMode: "signin" });
+    const signInTab = screen.getByRole("tab", { name: "Sign in" });
+    const registerTab = screen.getByRole("tab", { name: "Create account" });
+
+    expect(signInTab.tabIndex).toBe(0);
+    expect(registerTab.tabIndex).toBe(-1);
+
+    signInTab.focus();
+    fireEvent.keyDown(signInTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(registerTab);
+    expect(registerTab.getAttribute("aria-selected")).toBe("true");
+    expect(registerTab.tabIndex).toBe(0);
+    expect(signInTab.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(registerTab, { key: "Home" });
+    expect(document.activeElement).toBe(signInTab);
+    expect(signInTab.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
 /** `fillRegister`, against the Chinese labels. */
 function fillRegisterZh(): void {
   fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "ada@example.com" } });

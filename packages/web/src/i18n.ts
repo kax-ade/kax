@@ -113,6 +113,7 @@ const en = {
     invalidToken: "This link has already been used or has expired. Ask for a new one.",
     done: "The address is yours. Log in with your new password.",
     logIn: "Log in",
+    requestNewLink: "Request a new link",
   },
   verify: {
     title: "Verify email",
@@ -122,6 +123,7 @@ const en = {
     failed: "verification failed",
     invalidToken: "This confirmation link has already been used or has expired. Log in if your address was confirmed.",
     logIn: "Log in",
+    register: "Register",
   },
   device: {
     title: "Approve device",
@@ -145,6 +147,7 @@ const en = {
     openApp: "Open in CADRE app",
     copyCode: "Copy code",
     copied: "Copied",
+    copyFailed: "Could not copy the invite code. Select and copy it above.",
     failed: "Could not join the workspace.",
     invalidCode: "This invite link is invalid, expired, revoked, or has reached its use limit.",
   },
@@ -284,6 +287,7 @@ const zhCN: typeof en = {
     invalidToken: "此链接已被使用或已过期，请重新申请。",
     done: "该地址已归你所有，请使用新密码登录。",
     logIn: "登录",
+    requestNewLink: "重新申请链接",
   },
   verify: {
     title: "验证邮箱",
@@ -293,6 +297,7 @@ const zhCN: typeof en = {
     failed: "验证失败",
     invalidToken: "此确认链接已被使用或已过期。如果邮箱已确认，请直接登录。",
     logIn: "登录",
+    register: "注册",
   },
   device: {
     title: "批准设备",
@@ -316,6 +321,7 @@ const zhCN: typeof en = {
     openApp: "在 CADRE 应用中打开",
     copyCode: "复制邀请码",
     copied: "已复制",
+    copyFailed: "无法复制邀请码，请直接选中上方邀请码复制。",
     failed: "无法加入工作区。",
     invalidCode: "此邀请链接无效、已过期、已撤销或已达到使用次数上限。",
   },

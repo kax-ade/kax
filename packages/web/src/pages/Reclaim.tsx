@@ -243,7 +243,19 @@ function ReclaimConfirm({ token, navigate }: { token: string; navigate: (path: s
           <p id="reclaim-confirm-problem" className="error" aria-live="polite">
             {mismatch ? t("register.passwordMismatch") : ""}
           </p>
-          {error ? <div className="error" role="alert">{error}</div> : null}
+          {error ? (
+            <>
+              <div className="error" role="alert">{error}</div>
+              <div className="actions">
+                <button type="button" className="secondary" onClick={() => navigate("/reclaim")}>
+                  {t("reclaim.requestNewLink")}
+                </button>
+                <button type="button" className="secondary" onClick={() => navigate("/login")}>
+                  {t("reclaim.backToLogin")}
+                </button>
+              </div>
+            </>
+          ) : null}
           <button type="submit" disabled={busy || !canSubmit}>
             {busy ? t("reclaim.submitting") : t("reclaim.submit")}
           </button>

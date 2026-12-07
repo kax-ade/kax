@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Check, Code2, Copy } from "lucide-react";
+import { AlertCircle, Check, Code2, Copy } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
@@ -32,23 +32,37 @@ export function FenceCopy({ code, language }: { code: string; language: string }
         <Code2 className="size-4 shrink-0 translate-y-px" aria-hidden />
         <span className="truncate leading-4">{language || t("misc.codeBlock.languageCode")}</span>
       </span>
-      <span role="status" className="sr-only">
-        {state === undefined ? "" : t(`misc.codeBlock.${state}`)}
-      </span>
-      <Tooltip label={t("misc.codeBlock.copyAria")}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-8 shrink-0"
-          aria-label={t("misc.codeBlock.copyAria")}
-          data-copy-state={state ?? "idle"}
-          disabled={state === "copying"}
-          onClick={() => void copy()}
-        >
-          {state === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />}
-        </Button>
-      </Tooltip>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {state === "failed" ? (
+          <span role="alert" className="text-xs text-destructive">
+            {t("misc.codeBlock.failed")}
+          </span>
+        ) : (
+          <span role="status" className="sr-only">
+            {state === undefined ? "" : t(`misc.codeBlock.${state}`)}
+          </span>
+        )}
+        <Tooltip label={state === "failed" ? t("misc.codeBlock.failed") : t("misc.codeBlock.copyAria")}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={state === "failed" ? "size-8 shrink-0 text-destructive hover:text-destructive" : "size-8 shrink-0"}
+            aria-label={t("misc.codeBlock.copyAria")}
+            data-copy-state={state ?? "idle"}
+            disabled={state === "copying"}
+            onClick={() => void copy()}
+          >
+            {state === "copied" ? (
+              <Check aria-hidden />
+            ) : state === "failed" ? (
+              <AlertCircle aria-hidden />
+            ) : (
+              <Copy aria-hidden />
+            )}
+          </Button>
+        </Tooltip>
+      </div>
     </div>
   );
 }

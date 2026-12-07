@@ -13,7 +13,7 @@ export function SettingsSectionPicker({ value, label, choices }: {
     if (frame === null || frame === undefined) return;
     const measure = () => {
       const width = frame.getBoundingClientRect().width;
-      setCompact(width > 0 && width <= 480);
+      setCompact(width > 0 && width <= 576);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;

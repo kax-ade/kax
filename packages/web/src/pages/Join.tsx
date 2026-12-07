@@ -22,6 +22,7 @@ export function Join({ code, navigate }: { code: string; navigate: (path: string
   const [joined, setJoined] = useState<{ name: string; role: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const active = useRef(false);
 
   useLayoutEffect(() => {
@@ -64,11 +65,20 @@ export function Join({ code, navigate }: { code: string; navigate: (path: string
 
   async function copyCode(): Promise<void> {
     if (!trimmed) return;
+    setCopyError(null);
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setCopied(false);
+      setCopyError(t("join.copyFailed"));
+      return;
+    }
     try {
       await navigator.clipboard.writeText(trimmed);
       if (active.current) setCopied(true);
     } catch {
-      // Clipboard unavailable (non-secure context or denied); the code itself is already visible.
+      if (active.current) {
+        setCopied(false);
+        setCopyError(t("join.copyFailed"));
+      }
     }
   }
 
@@ -123,6 +133,7 @@ export function Join({ code, navigate }: { code: string; navigate: (path: string
             </div>
             <p className="hint">{t("join.appFallbackHint")}</p>
             <p className="code">{trimmed}</p>
+            {copyError ? <p className="error" role="alert">{copyError}</p> : null}
             <div className="actions">
               <a className="button secondary" href={appLink}>{t("join.openApp")}</a>
               <button type="button" className="secondary" onClick={() => void copyCode()}>
@@ -136,6 +147,7 @@ export function Join({ code, navigate }: { code: string; navigate: (path: string
             <p className="code">{trimmed}</p>
             <BusyStatus busy={busy} text={t("join.joining")} />
             {error ? <div className="error" role="alert">{error}</div> : null}
+            {copyError ? <p className="error" role="alert">{copyError}</p> : null}
             <div className="actions">
               <button type="button" onClick={() => void redeem()} disabled={busy}>
                 {busy ? t("join.joining") : t("join.submit")}

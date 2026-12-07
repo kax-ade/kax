@@ -172,11 +172,15 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest, onReviewIdle,
 } & FixHandlers) {
   const t = useT();
   const platform = usePlatform();
-  const [note, setNote] = useState<string>();
+  const [note, setNote] = useState<{ text: string; kind: "status" | "error" }>();
   const button = (label: string, run: () => void, disabled = false) => (
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="outline" size="sm" className="self-start" disabled={disabled} onClick={run}>{label}</Button>
-      {note === undefined ? null : <span className="text-xs text-muted-foreground" role="status">{note}</span>}
+      {note === undefined ? null : note.kind === "error" ? (
+        <span className="text-xs text-destructive" role="alert">{note.text}</span>
+      ) : (
+        <span className="text-xs text-muted-foreground" role="status">{note.text}</span>
+      )}
     </div>
   );
   switch (fix.kind) {
@@ -200,7 +204,10 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest, onReviewIdle,
       return button(t("workspace.home.checks.fix.openPluginStore"), () => openPluginStore(machine?.machineId));
     case "openInstall":
       return button(t("workspace.home.checks.fix.openInstall"), () => {
-        void platform.openExternal(fix.url).catch((cause: unknown) => setNote(String(cause instanceof Error ? cause.message : cause)));
+        setNote(undefined);
+        void platform.openExternal(fix.url).catch((cause: unknown) =>
+          setNote({ kind: "error", text: String(cause instanceof Error ? cause.message : cause) }),
+        );
       });
     case "reviewIdleWorktrees":
       return machine === undefined ? null : (
@@ -223,10 +230,13 @@ function FixButton({ fix, machine, checking, onRedetect, onRetest, onReviewIdle,
     case "copyCommand":
       return button(t("workspace.home.checks.fix.copyCommand", { command: fix.command }), () => {
         const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-        if (!clipboard?.writeText) { setNote(t("workspace.home.checks.copyUnavailable", { command: fix.command })); return; }
+        if (!clipboard?.writeText) {
+          setNote({ kind: "error", text: t("workspace.home.checks.copyUnavailable", { command: fix.command }) });
+          return;
+        }
         clipboard.writeText(fix.command).then(
-          () => setNote(t("workspace.home.copied")),
-          () => setNote(t("workspace.home.checks.copyUnavailable", { command: fix.command })),
+          () => setNote({ kind: "status", text: t("workspace.home.copied") }),
+          () => setNote({ kind: "error", text: t("workspace.home.checks.copyUnavailable", { command: fix.command }) }),
         );
       });
   }

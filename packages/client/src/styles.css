@@ -1045,7 +1045,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   min-width: 0;
 }
 
-@container (max-width: 480px) {
+@container (max-width: 576px) {
   .settings-rail,
   .settings-breadcrumb {
     display: none;

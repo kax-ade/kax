@@ -1241,6 +1241,14 @@ export const session = {
     defer: "等这一轮结束再发",
     steering: "引导中",
     explainSteer: "引导消息会在智能体下一次调用工具时送达，不会打断这一轮。",
+    showMore: "展开全文",
+    showLess: "收起",
+  },
+  terminal: {
+    nativeZoom: "1:1 视图",
+    fitPane: "适应窗口",
+    nativeZoomActive: "当前为 1:1 视图——滚动可平移",
+    letterboxedHint: "已缩放至 {{percent}}% 以适应窗口",
   },
   enhance: {
     action: "增强提示词（{{shortcut}}）",
@@ -1268,6 +1276,7 @@ export const session = {
   branch: {
     copy: "复制",
     copied: "已复制",
+    copyFailed: "无法复制",
     messageAction: "在新对话中分支",
     messageActionUser: "从这条消息之前分支到新对话，并预填这条消息以便编辑后重新发送",
     headerMenuAria: "更多操作",

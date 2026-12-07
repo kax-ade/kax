@@ -42,5 +42,6 @@ export const mobile = {
     androidHint: "Install the app for a full-screen chat.",
     install: "Install",
     dismiss: "Not now",
+    failed: "Could not open the install prompt.",
   },
 };

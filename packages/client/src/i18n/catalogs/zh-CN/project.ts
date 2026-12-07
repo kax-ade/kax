@@ -14,6 +14,7 @@ export const project = {
     lead: "{{machine}} 上运行过会话、或属于其他项目的文件夹。一个文件夹同时只能属于一个项目，添加到这里会把它移过来。",
     browse: "浏览…",
     added: "已将 {{path}} 添加到 {{project}}。",
+    already: "{{path}} 已经在 {{project}} 中。",
     failed: "无法添加 {{path}}：{{message}}",
   },
   panel: {

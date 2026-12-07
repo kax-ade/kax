@@ -151,7 +151,16 @@ export function SessionImport({ importer, standalone = false }: { importer: Loca
       </p>)}
     </div> : null}
     {importer.result?.added.length ? <p className="text-sm text-ok">{t("settings.quickSetup.imported", { count: importer.result.added.length })}</p> : null}
-    {importer.result?.failed.map((failure) => <p role="alert" key={failure.path} className="break-all text-xs text-destructive">{t("workspace.home.importFailed", failure)}</p>)}
+    {importer.result?.failed.map((failure) => {
+      const [before, after] = t("workspace.home.importFailed", { path: "\0", message: failure.message }).split("\0");
+      return (
+        <p role="alert" key={failure.path} className="break-all text-xs text-destructive">
+          {before}
+          <span className="font-mono">{failure.path}</span>
+          {after}
+        </p>
+      );
+    })}
     {error ? <p role="alert" className="break-all text-xs text-destructive">{error}</p> : null}
     {/*
       The page's import button: pinned to the bottom of the page's scroll area and always drawn --

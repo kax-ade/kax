@@ -11,7 +11,7 @@
  * send. Only your own carry a remove control, which is the same rule the daemon enforces.
  */
 
-import { useMemo, type JSX } from "react";
+import { useEffect, useMemo, useState, type JSX } from "react";
 import type { QueueEntry } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
@@ -74,6 +74,30 @@ export function QueueStrip({
 }): JSX.Element | null {
   const t = useT();
   const mine = useMemo(() => entries.some((entry) => entry.userId === userId), [entries, userId]);
+  // Keyed on both id and text so a leaving entry is pruned and a reused id with different text
+  // starts collapsed.
+  const [expandedByEntry, setExpandedByEntry] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => {
+    setExpandedByEntry((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Map(entries.map((entry) => [entry.id, entry.text]));
+      let changed = false;
+      const next = new Map<string, string>();
+      for (const [id, text] of prev) {
+        if (live.get(id) === text) next.set(id, text);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [entries]);
+  const toggleExpanded = (id: string, text: string) => {
+    setExpandedByEntry((prev) => {
+      const next = new Map(prev);
+      if (next.get(id) === text) next.delete(id);
+      else next.set(id, text);
+      return next;
+    });
+  };
 
   // Nothing waiting is the overwhelmingly common state, and it must render nothing at all rather
   // than an empty container — a strip that reserved height would push the composer down on every
@@ -116,61 +140,90 @@ export function QueueStrip({
         aria-label={t("session.queue.listAria")}
         className={`mt-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-sm scrollbar-monaco ${FOCUS_RING}`}
       >
-        {entries.map((entry) => (
-          <li key={entry.id} className="flex min-h-6 items-center gap-2 text-xs">
-            <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
-            {/*
-              **The attribution, while the message waits — #1110.**
+        {entries.map((entry) => {
+          const preview = clip(entry.text, PREVIEW_LIMIT);
+          const trimmed = entry.text.trim();
+          const truncated = preview !== trimmed || trimmed.includes("\n");
+          const expanded = truncated && expandedByEntry.get(entry.id) === entry.text;
+          return (
+          <li key={entry.id} className="flex flex-col gap-1 text-xs">
+            <div className="flex min-h-6 items-center gap-2">
+              <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
+              {/*
+                **The attribution, while the message waits — #1110.**
 
-              A queued message is the one piece of a turn that is on screen *before* it is a turn, so
-              without this the strip draws a plugin's words under the person's name for as long as the
-              session stays busy. For a plugin's send that is not a window but the ordinary case: the
-              GUI always asks the daemon to queue, so this is what a plugin's message normally looks
-              like first. The stamp is the same client claim the transcript already renders, and the
-              wording is the same string, so a reader sees one attribution rather than two spellings
-              of it — "reported by", because the daemon cannot verify it.
-            */}
-            {entry.replyCommandRunId === undefined ? null : <span className="shrink-0 text-2xs text-muted-foreground">{t("misc.replyCommand.queuedResult")}</span>}
-            {entry.pluginOrigin === undefined ? null : (
-              <span className="min-w-0 max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={entry.pluginOrigin.pluginId}>
-                {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}
-              </span>
-            )}
-            {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped. */}
-            <span className="min-w-0 flex-1 truncate text-foreground">{clip(entry.text, PREVIEW_LIMIT)}</span>
-            {entry.steering === true ? (
-              <span className="shrink-0 rounded-sm border border-border px-1 text-2xs text-muted-foreground">
-                {t("session.queue.steering")}
-              </span>
-            ) : null}
-            {/*
-              **The two steer controls (#1443)**, on your own entries only, while a turn runs and the
-              agent can steer. A waiting message offers 立即引导; one the agent holds unread offers
-              等这一轮结束再发. Neither appears otherwise, so an agent that cannot steer shows the queue
-              as it always did.
-            */}
-            {writable && entry.userId === userId && busy && canSteer && entry.steering !== true && onSteer !== undefined ? (
-              <Button type="button" size="xs" variant="outline" className="shrink-0" onClick={() => onSteer(entry.id)}>
-                {t("session.queue.steerNow")}
-              </Button>
-            ) : null}
-            {writable && entry.userId === userId && entry.steering === true && onDefer !== undefined ? (
-              <Button type="button" size="xs" variant="ghost" className="shrink-0" onClick={() => onDefer(entry.id)}>
-                {t("session.queue.defer")}
-              </Button>
-            ) : null}
-            {writable && entry.userId === userId ? (
-              <Tooltip label={t("session.queue.removeAria")}><button
-                type="button"
-                aria-label={t("session.queue.removeAria")}
-                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-                onClick={() => onRemove(entry.id)}
-              >
-                <X className="h-3 w-3" aria-hidden />
-              </button></Tooltip>
+                A queued message is the one piece of a turn that is on screen *before* it is a turn, so
+                without this the strip draws a plugin's words under the person's name for as long as the
+                session stays busy. For a plugin's send that is not a window but the ordinary case: the
+                GUI always asks the daemon to queue, so this is what a plugin's message normally looks
+                like first. The stamp is the same client claim the transcript already renders, and the
+                wording is the same string, so a reader sees one attribution rather than two spellings
+                of it — "reported by", because the daemon cannot verify it.
+              */}
+              {entry.replyCommandRunId === undefined ? null : <span className="shrink-0 text-2xs text-muted-foreground">{t("misc.replyCommand.queuedResult")}</span>}
+              {entry.pluginOrigin === undefined ? null : (
+                <span className="min-w-0 max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={entry.pluginOrigin.pluginId}>
+                  {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}
+                </span>
+              )}
+              {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped (expandable below). */}
+              {!expanded ? (
+                <span className="min-w-0 flex-1 truncate text-foreground">{preview}</span>
+              ) : (
+                <span className="min-w-0 flex-1" />
+              )}
+              {truncated ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-expanded={expanded}
+                  className="shrink-0 text-muted-foreground"
+                  onClick={() => toggleExpanded(entry.id, entry.text)}
+                >
+                  {expanded ? t("session.queue.showLess") : t("session.queue.showMore")}
+                </Button>
+              ) : null}
+              {entry.steering === true ? (
+                <span className="shrink-0 rounded-sm border border-border px-1 text-2xs text-muted-foreground">
+                  {t("session.queue.steering")}
+                </span>
+              ) : null}
+              {/*
+                **The two steer controls (#1443)**, on your own entries only, while a turn runs and the
+                agent can steer. A waiting message offers 立即引导; one the agent holds unread offers
+                等这一轮结束再发. Neither appears otherwise, so an agent that cannot steer shows the queue
+                as it always did.
+              */}
+              {writable && entry.userId === userId && busy && canSteer && entry.steering !== true && onSteer !== undefined ? (
+                <Button type="button" size="xs" variant="outline" className="shrink-0" onClick={() => onSteer(entry.id)}>
+                  {t("session.queue.steerNow")}
+                </Button>
+              ) : null}
+              {writable && entry.userId === userId && entry.steering === true && onDefer !== undefined ? (
+                <Button type="button" size="xs" variant="ghost" className="shrink-0" onClick={() => onDefer(entry.id)}>
+                  {t("session.queue.defer")}
+                </Button>
+              ) : null}
+              {writable && entry.userId === userId ? (
+                <Tooltip label={t("session.queue.removeAria")}><button
+                  type="button"
+                  aria-label={t("session.queue.removeAria")}
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+                  onClick={() => onRemove(entry.id)}
+                >
+                  <X className="h-3 w-3" aria-hidden />
+                </button></Tooltip>
+              ) : null}
+            </div>
+            {expanded ? (
+              <p className="whitespace-pre-wrap break-words rounded-sm bg-background/60 px-2 py-1 text-xs text-foreground">
+                {entry.text}
+              </p>
             ) : null}
           </li>
-        ))}
+          );
+        })}
       </ul>
       <p className="mt-1 text-xs text-muted-foreground">
         {entries.some((entry) => entry.steering === true) ? t("session.queue.explainSteer") : t("session.queue.explain")}

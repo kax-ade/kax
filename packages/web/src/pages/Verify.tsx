@@ -4,15 +4,17 @@ import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 import { nextPath, peekPendingNext } from "../next.js";
 
+type VerifyOutcome =
+  | { kind: "verifying" }
+  | { kind: "missingToken" }
+  | { kind: "verified" }
+  | { kind: "failed"; message: string };
+
 export function Verify({ token, navigate }: { token: string; navigate: (path: string) => void }): JSX.Element {
   const t = useT();
-  /*
-   * The resolved *text* is held in state, not a key, so it will not re-render into another
-   * language. That is fine here and nowhere else in the app: this page resolves its locale once at
-   * init from `navigator.language` and offers no switcher, so the language cannot change under it.
-   * Storing a key and translating at render would be the right shape if that ever stops being true.
-   */
-  const [status, setStatus] = useState(() => t(token ? "verify.verifying" : "verify.missingToken"));
+  const [outcome, setOutcome] = useState<VerifyOutcome>(() =>
+    token ? { kind: "verifying" } : { kind: "missingToken" },
+  );
   const redemption = useRef<ReturnType<typeof verifyEmail>>();
 
   useEffect(() => {
@@ -22,34 +24,65 @@ export function Verify({ token, navigate }: { token: string; navigate: (path: st
     let active = true;
     void request.then(
       () => {
-        if (active) setStatus(t("verify.verified"));
+        if (active) setOutcome({ kind: "verified" });
       },
       (err: unknown) => {
-        if (active) setStatus(describeFailure(t, err, { generic: "verify.failed", badRequest: "verify.invalidToken" }));
+        if (active) {
+          setOutcome({
+            kind: "failed",
+            message: describeFailure(t, err, { generic: "verify.failed", badRequest: "verify.invalidToken" }),
+          });
+        }
       },
     );
     return () => { active = false; };
   }, [t, token]);
 
+  const goToLogin = () => {
+    const queryNext = nextPath();
+    const target = queryNext !== "/" ? queryNext : peekPendingNext();
+    navigate(target !== "/" ? `/login?next=${encodeURIComponent(target)}` : "/login");
+  };
+
+  const isError = outcome.kind === "failed" || outcome.kind === "missingToken";
+  const statusClass =
+    outcome.kind === "verified" ? "success" : isError ? "error" : "hint";
+  const message =
+    outcome.kind === "verifying"
+      ? t("verify.verifying")
+      : outcome.kind === "missingToken"
+        ? t("verify.missingToken")
+        : outcome.kind === "verified"
+          ? t("verify.verified")
+          : outcome.message;
+
   return (
     <main className="shell">
       <section className="panel">
         <h1>{t("verify.title")}</h1>
-        {/* Polite and always mounted: the text changes from "Verifying..." to the outcome after a
-            round trip, with focus nowhere near it. */}
-        <p role="status" aria-live="polite">{status}</p>
-        <div className="actions">
-          <button
-            type="button"
-            onClick={() => {
-              const queryNext = nextPath();
-              const target = queryNext !== "/" ? queryNext : peekPendingNext();
-              navigate(target !== "/" ? `/login?next=${encodeURIComponent(target)}` : "/login");
-            }}
-          >
-            {t("verify.logIn")}
-          </button>
-        </div>
+        <p
+          className={statusClass}
+          role={isError ? "alert" : "status"}
+          aria-live={isError ? undefined : "polite"}
+        >
+          {message}
+        </p>
+        {outcome.kind === "verifying" ? null : (
+          <div className="actions">
+            <button type="button" onClick={goToLogin}>
+              {t("verify.logIn")}
+            </button>
+            {isError ? (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => navigate("/register")}
+              >
+                {t("verify.register")}
+              </button>
+            ) : null}
+          </div>
+        )}
       </section>
     </main>
   );

@@ -32,6 +32,7 @@ export const mobile = {
     iosHint: "共有をタップし、「ホーム画面に追加」を選んでください。",
     androidHint: "アプリをインストールすると、全画面でチャットできます。",
     install: "インストール",
-    dismiss: "後で"
+    dismiss: "後で",
+    failed: "インストール案内を開けませんでした。",
   }
 };

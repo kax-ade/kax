@@ -73,6 +73,7 @@ export function DeviceApprovals({
 }: DeviceApprovalsProps) {
   const t = useT();
   const [listing, setListing] = useState<Listing>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState("");
   const [problem, setProblem] = useState("");
   /** Ids approved in this session, so a row does not sit there inviting a second approval. */
@@ -118,7 +119,7 @@ export function DeviceApprovals({
     return () => {
       cancelled.current = true;
     };
-  }, [load]);
+  }, [load, attempt]);
 
   if (token === undefined) {
     return <p className="text-xs text-muted-foreground">{t("settings.deviceApprovals.signedOut")}</p>;
@@ -129,9 +130,14 @@ export function DeviceApprovals({
   if (listing.kind === "unreachable") {
     return (
       // Background loading, not a failed action: a status, so opening the page does not interrupt.
-      <p role="status" className="text-xs text-destructive">
-        {t("settings.deviceApprovals.unreachable", { detail: listing.detail })}
-      </p>
+      <div className="grid justify-items-start gap-2">
+        <p role="status" className="text-xs text-destructive">
+          {t("settings.deviceApprovals.unreachable", { detail: listing.detail })}
+        </p>
+        <Button type="button" size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+          {t("settings.deviceApprovals.retry")}
+        </Button>
+      </div>
     );
   }
 

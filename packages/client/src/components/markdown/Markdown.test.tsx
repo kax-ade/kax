@@ -137,17 +137,21 @@ describe("markdown images", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it("says what happened when a local read fails", async () => {
-    const loadImage = vi.fn(async () => {
-      throw new Error("EACCES: outside every root");
-    });
+  it("says what happened when a local read fails and offers retry", async () => {
+    const loadImage = vi
+      .fn(async (_uri: string) => PNG)
+      .mockRejectedValueOnce(new Error("EACCES: outside every root"));
     const { container } = mount("![flow](./flow.png)", { variant: "document", baseUri: DOC, loadImage });
     await waitFor(() =>
-      expect(container.querySelector("[data-markdown-image-action]")?.textContent).toBe("unavailable"),
+      expect(container.querySelector("[data-markdown-image-action]")?.textContent).toBe("unavailable · retry"),
     );
     // The alt text stays on screen; a broken-image glyph would say less than the words it replaced.
-    expect(container.querySelector("[data-markdown-image]")?.textContent).toContain("[image: flow]");
-    expect(container.querySelector("[data-markdown-image]")?.getAttribute("title")).toContain("EACCES");
+    const retryButton = container.querySelector<HTMLButtonElement>("button[data-markdown-image]")!;
+    expect(retryButton.textContent).toContain("[image: flow]");
+    expect(retryButton.getAttribute("title")).toContain("EACCES");
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
+    expect(loadImage).toHaveBeenCalledTimes(2);
   });
 
   it("fetches a remote image only after a click, and names the host first", async () => {

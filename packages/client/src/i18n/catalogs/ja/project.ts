@@ -14,6 +14,7 @@ export const project = {
     lead: "{{machine}}上でセッションを実行したフォルダー、または他のプロジェクトのフォルダーです。フォルダーは同時に1つのプロジェクトにしか所属できないため、ここに追加すると移動します。",
     browse: "参照…",
     added: "{{path}}を{{project}}に追加しました。",
+    already: "{{path}}はすでに{{project}}に含まれています。",
     failed: "{{path}}を追加できませんでした：{{message}}"
   },
   panel: {

@@ -59,6 +59,7 @@ export function DetectedFoldersDialog({
   writable,
   busy,
   notice,
+  error,
   onAdd,
   onClose,
   title,
@@ -83,6 +84,8 @@ export function DetectedFoldersDialog({
   busy: readonly string[];
   /** The page's own outcome line, shown here too because the page is behind this dialog. */
   notice?: string;
+  /** Distinct error line rendered with `role="alert"` and destructive styling (#998 §1). */
+  error?: string;
   onAdd: (path: string) => void;
   onClose: () => void;
 }) {
@@ -178,7 +181,7 @@ export function DetectedFoldersDialog({
                       // reading "last used " with nothing after it.
                       const when = relativeTime(folder.lastActiveAt, now);
                       return (
-                      <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+                      <li key={folder.path} className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
                         <span className="min-w-0 flex-1">
                           {/* `name`, which is also what the Name sort and the filter read, so the
                               three cannot disagree about what a row is called. */}
@@ -207,6 +210,11 @@ export function DetectedFoldersDialog({
             )}
           </div>
 
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
           {notice ? (
             <p role="status" className="text-xs text-muted-foreground">
               {notice}

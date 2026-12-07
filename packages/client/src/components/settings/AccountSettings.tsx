@@ -157,6 +157,7 @@ function ServerRow({
   onDeleted: (server: JoinedServer) => void;
 }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const [secureMode, setSecureMode] = useState(false);
   const [approvingSignIn, setApprovingSignIn] = useState(false);
   const t = useT();
@@ -167,6 +168,7 @@ function ServerRow({
 
   useEffect(() => {
     let cancelled = false;
+    setState({ kind: "loading" });
     async function load(): Promise<void> {
       try {
         const status = await statusImpl(server.relayUrl, server, fetchImpl);
@@ -203,7 +205,7 @@ function ServerRow({
     }
     void load();
     return () => { cancelled = true; };
-  }, [server, fetchImpl, statusImpl, holdsUsk]);
+  }, [server, fetchImpl, statusImpl, holdsUsk, attempt]);
 
   return (
     <div className="grid gap-2 border-b border-border pb-4 last:border-b-0 last:pb-0">
@@ -218,7 +220,13 @@ function ServerRow({
         user most needs to know the password will not be enough.
       */}
       {secureMode ? <SecureModeNote /> : null}
-      <RowBody state={state} server={server} token={token} injected={injected} />
+      <RowBody
+        state={state}
+        server={server}
+        token={token}
+        injected={injected}
+        onRetry={() => setAttempt((n) => n + 1)}
+      />
       <div>
         <Button
           type="button"
@@ -303,21 +311,27 @@ function RowBody({
   server,
   token,
   injected,
+  onRetry,
 }: {
   state: RowState;
   server: JoinedServer;
   /** This membership's own bearer token — see `AvatarControl`, which reads it the same way. */
   token: string | undefined;
   injected: AccountSettingsProps;
+  onRetry: () => void;
 }) {
+  const t = useT();
   switch (state.kind) {
     case "loading":
       return <p className="text-xs text-muted-foreground">Recovery code: checking...</p>;
     case "unreachable":
       return (
-        <div className="grid gap-1">
+        <div className="grid justify-items-start gap-2">
           <p className="text-xs text-muted-foreground">Recovery code: could not be checked</p>
           <p role="alert" className="text-xs text-destructive">{state.detail}</p>
+          <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+            {t("settings.account.retry")}
+          </Button>
         </div>
       );
     case "unprovisioned":

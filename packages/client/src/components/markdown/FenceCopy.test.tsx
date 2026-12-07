@@ -40,12 +40,13 @@ describe("copy a code block", () => {
     expect(writeText).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["absent", "rejected"])("reports a clipboard failure (%s), leaving the source selectable", async (mode) => {
+  it.each(["absent", "rejected"])("reports a clipboard failure (%s) visibly as an alert, leaving the source selectable", async (mode) => {
     if (mode === "absent") Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     else clipboard(async () => { throw new Error("denied"); });
     const { container } = render(<MarkdownContent text={"```\necho hello\n```"} />);
     fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not copy. Select the code and copy it yourself."));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Could not copy. Select the code and copy it yourself."));
+    expect(screen.getByRole("alert").className).not.toContain("sr-only");
     expect(container.querySelector("pre code")?.textContent).toContain("echo hello");
   });
 

@@ -2171,6 +2171,14 @@ export const session = {
     /** On an entry the agent holds but has not read yet. */
     steering: "追加指示",
     explainSteer: "追加指示は、ターンを停止せず、次のツール呼び出し時にエージェントに届きます。",
+    showMore: "全文を表示",
+    showLess: "折りたたむ",
+  },
+  terminal: {
+    nativeZoom: "等倍表示",
+    fitPane: "ペインに合わせる",
+    nativeZoomActive: "等倍（1:1）で表示中 — スクロールして移動できます",
+    letterboxedHint: "ペインに合わせて {{percent}}% に縮小表示中",
   },
   /**
    * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and
@@ -2207,6 +2215,7 @@ export const session = {
   branch: {
     copy: "コピー",
     copied: "コピーしました",
+    copyFailed: "コピーできませんでした",
     /** The icon under a message. */
     messageAction: "新しいチャットに分岐",
     /** The same icon under one of your prompts: branching there means "edit and resend". */
