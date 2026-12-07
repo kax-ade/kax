@@ -625,4 +625,69 @@ describe("round history loading", () => {
     });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1_500 });
   });
+
+  it("ignores a bare synthetic idle state_update from initial mirror attach without refilling the round index", async () => {
+    const { controller, read } = harness(2);
+    const { result: hook, rerender } = renderHook(
+      ({ live }) => useRoundHistory("s", controller, live),
+      { initialProps: { live: [] as SessionEventMsg[] } },
+    );
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(2));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Mirror tailer emits a synthetic undated idle state_update at EOF on cold attach.
+    rerender({
+      live: [{
+        type: "session.event", sessionId: "s", seq: 10, ts: "2026-10-01T10:00:02.000Z",
+        event: { kind: "state_update", data: { state: "idle" } },
+      }],
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 650)); });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the round index when a bare idle state_update completes an in-progress round", async () => {
+    const { controller, rounds, read } = harness(2);
+    rounds[1]!.complete = false;
+    rounds[1]!.outcome = undefined;
+    const { result: hook, rerender } = renderHook(
+      ({ live }) => useRoundHistory("s", controller, live),
+      { initialProps: { live: [] as SessionEventMsg[] } },
+    );
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(2));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // An in-progress round completing with `{ state: "idle" }` (no `stopReason`) MUST trigger refresh.
+    rerender({
+      live: [{
+        type: "session.event", sessionId: "s", seq: 10, ts: "2026-10-01T10:00:02.000Z",
+        event: { kind: "state_update", data: { state: "idle" } },
+      }],
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1_500 });
+  });
+
+  it("keeps a provisional opening preview visible during canonical index timeout recovery", async () => {
+    const { controller, rounds, read } = harness(4);
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s", change: "created",
+      summary: { sessionId: "s", machineId: "local", vendor: "codex", cwd: "/repo",
+        name: "long chat", status: "running", startedAt: ts, lastSeq: 0, state: "occupied" } });
+    controller.readOpeningRounds = vi.fn(async () =>
+      result([{ ...rounds[3]!, id: "opening:3:s" }]));
+    read.mockRejectedValueOnce(new Error("session.rounds s timeout"));
+    read.mockResolvedValueOnce(result(rounds));
+
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AppProvider, { value: { controller, store }, children }),
+    });
+    await waitFor(() => expect(hook.current?.rounds.map(({ key }) => key)).toEqual(["opening:3:s"]));
+    // First canonical read timed out: opening preview MUST remain readable on screen (not blank/fallback).
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(hook.current?.initialLoading).toBe(false);
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(["opening:3:s"]);
+    // Retry succeeds and hands off cleanly to the canonical index.
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(4), { timeout: 2_500 });
+    expect(hook.current?.cached).toBe(false);
+  });
 });

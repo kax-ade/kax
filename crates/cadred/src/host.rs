@@ -1335,8 +1335,10 @@ impl SessionHost for DaemonHost {
             if let ClientCommand::SessionRoundsCmd(cmd) = &command {
                 let cmd = cmd.clone();
                 let history = Arc::clone(history);
+                let opening_guard = history.begin_opening_read(&cmd);
                 let ctx = Arc::clone(ctx);
                 tokio::spawn(async move {
+                    let _opening_guard = opening_guard;
                     ctx.reply(&DaemonEvent::SessionRoundsResult(
                         history.rounds(&cmd).await,
                     ));
@@ -1623,7 +1625,19 @@ impl SessionHost for DaemonHost {
         // The other half of the pair is `cadre_adapter::pty::MAX_QUEUED_SENDS`: a per-session bound
         // is reachable from here, by a local client with several `session.input`s in flight, and only
         // from here.
+        let opening_wait = match (&self.history, &command) {
+            (Some(history), ClientCommand::SessionAttach(attach)) => {
+                Some((Arc::clone(history), attach.session_id.clone()))
+            }
+            _ => None,
+        };
         tokio::spawn(async move {
+            if let Some((history, session_id)) = opening_wait {
+                // Bounded so a stalled disk read can never indefinitely block attach.
+                history
+                    .wait_opening_settled(&session_id, std::time::Duration::from_millis(250))
+                    .await;
+            }
             manager.handle(command, &daemon_ctx).await;
         });
     }

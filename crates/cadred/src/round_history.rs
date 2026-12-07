@@ -1,6 +1,6 @@
 use cadre_adapter::history::{
-    read_round_index_events, read_round_page_forward, read_window, HistoryCursor, HistoryRequest,
-    RoundIndexEvent, HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX,
+    read_opening_window, read_round_index_events, read_round_page_forward, read_window,
+    HistoryCursor, HistoryRequest, RoundIndexEvent, HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX,
 };
 use cadre_daemon_support::turn_attribution::SessionAttributions;
 use cadre_protocol::generated::{
@@ -48,6 +48,8 @@ const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 #[derive(Clone, Debug)]
 pub struct IndexedRound {
     pub summary: SessionRoundSummary,
+    /// Cached JSON-serialized byte length of `summary`, reused by index pagination and cache accounting.
+    pub summary_bytes: usize,
     pub start: u64,
     pub end: u64,
     pub event_seqs: HashSet<i64>,
@@ -132,6 +134,7 @@ fn build_index_from_events(
             rounds.push(IndexedRound {
                 start,
                 end: indexed.record_end,
+                summary_bytes: 0,
                 event_seqs: HashSet::new(),
                 thread_markers: Vec::new(),
                 edit_preview: Some((0, Vec::new())),
@@ -393,6 +396,7 @@ fn build_index_from_events(
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         seqs.hash(&mut hash);
         round.summary.revision = Some(format!("{:x}", hash.finish()));
+        round.summary_bytes = serde_json::to_vec(&round.summary).map_or(usize::MAX, |v| v.len());
     }
     rounds
 }
@@ -414,7 +418,7 @@ pub(crate) fn opening_preview(
     // pass re-read the exact same 500 tool-burst lines and return empty on busy rollouts.
     for (max_bytes, max_lines) in [
         (1024 * 1024, 2_000),
-        (4 * 1024 * 1024, 8_000),
+        (4 * 1024 * 1024, HISTORY_MAX_LINES_MAX),
         (HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX),
     ] {
         let request = HistoryRequest {
@@ -422,7 +426,7 @@ pub(crate) fn opening_preview(
             max_lines,
             ..HistoryRequest::default()
         };
-        let Ok(window) = read_window(path, vendor, &request) else {
+        let Ok(window) = read_opening_window(path, vendor, &request) else {
             break;
         };
         let more = window.has_more;
@@ -499,6 +503,8 @@ pub fn carry_forward_revisions(previous: &[IndexedRound], current: &mut [Indexed
         if let Some(older) = previous.get(&round.summary.id) {
             if round.event_seqs.is_superset(&older.event_seqs) {
                 round.summary.revision.clone_from(&older.summary.revision);
+                round.summary_bytes =
+                    serde_json::to_vec(&round.summary).map_or(usize::MAX, |v| v.len());
             }
         }
     }
@@ -722,8 +728,7 @@ pub fn reply(
         let mut start = end;
         let mut bytes = 0usize;
         while start > end.saturating_sub(page_size) {
-            let size = serde_json::to_vec(&index[start - 1].summary)
-                .map_or(usize::MAX, |summary| summary.len().saturating_add(1));
+            let size = index[start - 1].summary_bytes.saturating_add(1);
             let total = bytes.saturating_add(size);
             if start < end && total > RECENT_INDEX_PREVIEW_BYTES {
                 break;

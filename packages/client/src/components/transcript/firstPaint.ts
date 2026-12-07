@@ -14,9 +14,8 @@ export function useTranscriptFirstPaint(key: string, available: boolean) {
   useLayoutEffect(() => {
     if (!available || visible === opening) return;
     const started = performance.now();
-    let previous: string | undefined;
     let frame = 0;
-    const sample = () => {
+    const measure = (): string | undefined => {
       const viewport = ref.current?.querySelector<HTMLElement>("[data-transcript-viewport]") ?? ref.current;
       const box = viewport?.getBoundingClientRect();
       let hidden = false;
@@ -25,13 +24,22 @@ export function useTranscriptFirstPaint(key: string, available: boolean) {
           if (getComputedStyle(parent).display === "none") { hidden = true; break; }
         }
       }
-      if (!box || hidden) {
+      if (!box || hidden) return undefined;
+      return [box.x, box.y, box.width, box.height,
+        viewport!.scrollHeight, viewport!.scrollWidth, viewport!.scrollTop].join(",");
+    };
+    // Child layout effects (including `TranscriptThread`'s initial bottom-scroll) have already
+    // run before this parent layout effect. Capturing the baseline synchronously lets a steady
+    // transcript reveal on the very first animation frame instead of waiting two frames hidden,
+    // while any reflow or scroll change before that frame still defers until consecutive frames match.
+    let previous: string | undefined = document.fonts?.status !== "loading" ? measure() : undefined;
+    const sample = () => {
+      const layout = measure();
+      if (layout === undefined) {
         previous = undefined;
         frame = requestAnimationFrame(sample);
         return;
       }
-      const layout = box ? [box.x, box.y, box.width, box.height,
-        viewport!.scrollHeight, viewport!.scrollWidth, viewport!.scrollTop].join(",") : "";
       const fontsReady = document.fonts?.status !== "loading";
       // Compare actual geometry and scroll position; merely waiting two frames misses reflow.
       if ((fontsReady && previous === layout) || performance.now() - started >= 250) {

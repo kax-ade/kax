@@ -87,12 +87,27 @@ describe("a conversation's first visible paint", () => {
     await advance(48);
     expect(result.current.visible).toBe(true);
     rerender({ key: "local/b" });
-    await advance(16);
+    expect(result.current.visible).toBe(false);
     rerender({ key: "local/a" });
     expect(result.current.visible).toBe(false);
+    // With a mounted steady container, the post-layout-effect baseline is already captured, so
+    // one unchanged animation frame is enough to reveal without waiting a second hidden frame.
+    await advance(16);
+    expect(result.current.visible).toBe(true);
+  });
+
+  it("defers reveal on a mounted container if layout shifts before the first frame", async () => {
+    const { result, rerender } = renderPaint(({ key }) => useTranscriptFirstPaint(key, true), { initialProps: { key: "local/a" } });
+    await advance(48);
+    expect(result.current.visible).toBe(true);
+    const viewport = result.current.ref.current!;
+    rerender({ key: "local/b" });
+    expect(result.current.visible).toBe(false);
+    // Scroll position shifts after commit before the first rAF: must wait until consecutive frames match.
+    viewport.scrollTop = 120;
     await advance(16);
     expect(result.current.visible).toBe(false);
-    await advance(32);
+    await advance(16);
     expect(result.current.visible).toBe(true);
   });
 
