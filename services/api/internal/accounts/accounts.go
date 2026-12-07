@@ -831,7 +831,10 @@ type DeviceAuthRequest struct {
 	Status          string
 	DeviceKind      string
 	DevicePublicKey sql.NullString
+	RequestedFrom   sql.NullString
+	UserAgent       sql.NullString
 	UserID          sql.NullString
+	CreatedAt       time.Time
 	ExpiresAt       time.Time
 }
 
@@ -857,10 +860,11 @@ type DeviceAuthRequest struct {
 func (s *Session) DeviceAuthRequestByCodeHash(ctx context.Context, codeHash string) (DeviceAuthRequest, error) {
 	var request DeviceAuthRequest
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"
+		`SELECT "id", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "userId", "createdAt", "expiresAt"
 		   FROM public."DeviceAuthRequest" WHERE "deviceCodeHash" = $1 FOR UPDATE`, codeHash,
 	).Scan(&request.ID, &request.Status, &request.DeviceKind,
-		&request.DevicePublicKey, &request.UserID, &request.ExpiresAt)
+		&request.DevicePublicKey, &request.RequestedFrom, &request.UserAgent,
+		&request.UserID, &request.CreatedAt, &request.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The hash is not quoted into the error: it is the lookup key for a live credential.
 		return DeviceAuthRequest{}, fmt.Errorf("%w: no device auth request with that code", ErrNotFound)
@@ -879,6 +883,8 @@ type NewDeviceAuthRequest struct {
 	UserCode        string
 	DeviceKind      string
 	DevicePublicKey string
+	RequestedFrom   string
+	UserAgent       string
 	ExpiresAt       time.Time
 }
 
@@ -907,17 +913,26 @@ func (s *Session) CreateDeviceAuthRequest(ctx context.Context, request NewDevice
 	if request.DevicePublicKey != "" {
 		publicKey = request.DevicePublicKey
 	}
+	var requestedFrom any
+	if request.RequestedFrom != "" {
+		requestedFrom = request.RequestedFrom
+	}
+	var userAgent any
+	if request.UserAgent != "" {
+		userAgent = request.UserAgent
+	}
 	var created DeviceAuthRequest
 	err = s.tx.QueryRowContext(ctx,
 		`INSERT INTO public."DeviceAuthRequest"
-		   ("id", "deviceCodeHash", "userCode", "status", "deviceKind", "devicePublicKey", "expiresAt")
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		   ("id", "deviceCodeHash", "userCode", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "expiresAt")
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT ("userCode") DO NOTHING
-		 RETURNING "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"`,
+		 RETURNING "id", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "userId", "createdAt", "expiresAt"`,
 		id, request.DeviceCodeHash, request.UserCode, DeviceAuthPending, request.DeviceKind,
-		publicKey, request.ExpiresAt.UTC()).
+		publicKey, requestedFrom, userAgent, request.ExpiresAt.UTC()).
 		Scan(&created.ID, &created.Status, &created.DeviceKind,
-			&created.DevicePublicKey, &created.UserID, &created.ExpiresAt)
+			&created.DevicePublicKey, &created.RequestedFrom, &created.UserAgent,
+			&created.UserID, &created.CreatedAt, &created.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DeviceAuthRequest{}, ErrUserCodeTaken
 	}
@@ -941,13 +956,33 @@ var ErrUserCodeTaken = errors.New("accounts: that device auth user code is alrea
 func (s *Session) DeviceAuthRequestByUserCode(ctx context.Context, userCode string) (DeviceAuthRequest, error) {
 	var request DeviceAuthRequest
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"
+		`SELECT "id", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "userId", "createdAt", "expiresAt"
 		   FROM public."DeviceAuthRequest" WHERE "userCode" = $1 FOR UPDATE`, userCode,
 	).Scan(&request.ID, &request.Status, &request.DeviceKind,
-		&request.DevicePublicKey, &request.UserID, &request.ExpiresAt)
+		&request.DevicePublicKey, &request.RequestedFrom, &request.UserAgent,
+		&request.UserID, &request.CreatedAt, &request.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The code is not quoted into the error: it is a live credential, and one an attacker
 		// guesses rather than steals.
+		return DeviceAuthRequest{}, fmt.Errorf("%w: no device auth request with that user code", ErrNotFound)
+	}
+	if err != nil {
+		return DeviceAuthRequest{}, fmt.Errorf("accounts: reading a device auth request: %w", err)
+	}
+	return request, nil
+}
+
+// DeviceAuthRequestByUserCodeReadOnly reads a device-authorization request without taking a row
+// lock, for `POST /auth/device/inspect` so viewing the consent prompt never blocks approval or poll.
+func (s *Session) DeviceAuthRequestByUserCodeReadOnly(ctx context.Context, userCode string) (DeviceAuthRequest, error) {
+	var request DeviceAuthRequest
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "userId", "createdAt", "expiresAt"
+		   FROM public."DeviceAuthRequest" WHERE "userCode" = $1`, userCode,
+	).Scan(&request.ID, &request.Status, &request.DeviceKind,
+		&request.DevicePublicKey, &request.RequestedFrom, &request.UserAgent,
+		&request.UserID, &request.CreatedAt, &request.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
 		return DeviceAuthRequest{}, fmt.Errorf("%w: no device auth request with that user code", ErrNotFound)
 	}
 	if err != nil {

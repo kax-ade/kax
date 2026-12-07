@@ -461,7 +461,10 @@ These are either absent or switched off in this release:
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the
   claim. It is honest about a turn you consented to; it is not a defence against a client that lies.
-- **Mobile.** There is no phone or tablet app.
+- **Mobile.** The phone layout runs as a mobile browser PWA (`/mobile.html`) and as a Capacitor 8
+  iOS/Android app in the repository (foreground-only, no push notifications or background
+  sessions; credentials use iOS Keychain / Android Keystore on the installed app). Signed App Store
+  and Play Store builds are not published yet.
 - **Intel Macs and Linux on ARM.** No build is published for either.
 - **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the
   Gatekeeper and SmartScreen steps and how to verify the checksum.

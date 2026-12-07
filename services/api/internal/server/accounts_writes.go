@@ -22,6 +22,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/password"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
@@ -176,6 +177,7 @@ var (
 type accountWriteHandlers struct {
 	routes   *AccountRoutes
 	reclaims *ReclaimWorkers
+	trust    ratelimit.Trust
 	// log is routes.Logger, or a discard handler when that is nil -- normalised once here, as
 	// every other optional logger in this service is, so no call site needs a nil check.
 	log *slog.Logger
@@ -190,7 +192,7 @@ type accountWriteHandlers struct {
 // both branches -- there is no token to check, so there is nothing to make identical. The two
 // device routes are behind RequireUser on both branches, which is what keeps an anonymous
 // `POST /auth/devices` answering 401 whether or not a writer is configured.
-func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
+func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes, trust ratelimit.Trust) {
 	logger := routes.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -199,7 +201,7 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	if reclaims == nil {
 		reclaims = &ReclaimWorkers{}
 	}
-	handlers := &accountWriteHandlers{routes: routes, log: logger, reclaims: reclaims}
+	handlers := &accountWriteHandlers{routes: routes, log: logger, reclaims: reclaims, trust: trust}
 	guarded := func(pattern string, handler http.HandlerFunc) {
 		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
 	}
@@ -240,6 +242,9 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	// account. An unauthenticated deny would let anyone who learned a user code refuse a login
 	// they have nothing to do with.
 	guarded("POST /auth/device/deny", handlers.deviceDeny)
+	// Guarded like approve/deny and behind CredentialPaths: shows the approving device what is
+	// asking to sign in and from where before consent (#140).
+	guarded("POST /auth/device/inspect", handlers.deviceInspect)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
 	guarded("PUT /auth/devices/{id}/cert", handlers.setDeviceCert)
@@ -275,6 +280,7 @@ var (
 		// User-only: the approver's own id is what the device receives a token for.
 		"POST /auth/device/approve",
 		"POST /auth/device/deny",
+		"POST /auth/device/inspect",
 	}
 )
 
@@ -1162,12 +1168,52 @@ type devicePollResponse struct {
 // besides the rate limiter: nothing ties the approver to whoever started the flow, so a guessed
 // user code is an approved device. See deviceApprove.
 const (
-	deviceAuthTTL       = 10 * time.Minute
-	deviceAuthInterval  = 5
-	deviceAuthAlphabet  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	deviceAuthCodeLen   = 8
-	deviceAuthCodeTries = 5
+	deviceAuthTTL          = 10 * time.Minute
+	deviceAuthInterval     = 5
+	deviceAuthAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	deviceAuthCodeLen      = 8
+	deviceAuthCodeTries    = 5
+	deviceAuthMaxUserAgent = 256
 )
+
+// sanitizeUserAgent strips ASCII control characters and bounds the stored User-Agent header so an
+// untrusted requester cannot inject newlines or megabytes into the approval prompt.
+func sanitizeUserAgent(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var out strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if count >= deviceAuthMaxUserAgent {
+			break
+		}
+		out.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(out.String())
+}
+
+type deviceInspectResponse struct {
+	DeviceKind      string  `json:"deviceKind"`
+	DevicePublicKey *string `json:"devicePublicKey"`
+	RequestedFrom   *string `json:"requestedFrom"`
+	UserAgent       *string `json:"userAgent"`
+	CreatedAt       string  `json:"createdAt"`
+	ExpiresAt       string  `json:"expiresAt"`
+}
+
+func nullStringPtr(value sql.NullString) *string {
+	if !value.Valid || value.String == "" {
+		return nil
+	}
+	v := value.String
+	return &v
+}
 
 // newDeviceAuthUserCode mints one user code.
 //
@@ -1231,6 +1277,8 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 				return err
 			}
 		}
+		requestedFrom := ratelimit.ClientIP(r, h.trust)
+		userAgent := sanitizeUserAgent(r.Header.Get("User-Agent"))
 		for attempt := 0; attempt < deviceAuthCodeTries; attempt++ {
 			userCode, err := newDeviceAuthUserCode()
 			if err != nil {
@@ -1241,6 +1289,8 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 				UserCode:        userCode,
 				DeviceKind:      body.DeviceKind,
 				DevicePublicKey: publicKey,
+				RequestedFrom:   requestedFrom,
+				UserAgent:       userAgent,
 				ExpiresAt:       expiresAt,
 			})
 			if errors.Is(err, accounts.ErrUserCodeTaken) {
@@ -1345,6 +1395,45 @@ func (h *accountWriteHandlers) deviceDeny(w http.ResponseWriter, r *http.Request
 		}
 		return nil
 	}, func() { writeOK(w) })
+}
+
+// deviceInspect is `POST /auth/device/inspect` (#140): lets an already-signed-in client see what
+// device is requesting sign-in and from where before calling approve or deny.
+//
+// Same 400-never-404 rule as approve/deny: unknown, expired, approved, denied and consumed codes
+// all return `400 {"error":"invalid request"}` so the route is never a separate code oracle.
+func (h *accountWriteHandlers) deviceInspect(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody(r, decodeDeviceApproveRequest)
+
+	var response deviceInspectResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		now := time.Now()
+		request, err := session.DeviceAuthRequestByUserCodeReadOnly(ctx, body.UserCode)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteInvalidRequest
+		}
+		if err != nil {
+			return err
+		}
+		if !request.ExpiresAt.After(now) || request.Status != accounts.DeviceAuthPending {
+			return errRouteInvalidRequest
+		}
+		response = deviceInspectResponse{
+			DeviceKind:      request.DeviceKind,
+			DevicePublicKey: nullStringPtr(request.DevicePublicKey),
+			RequestedFrom:   nullStringPtr(request.RequestedFrom),
+			UserAgent:       nullStringPtr(request.UserAgent),
+			CreatedAt:       isoTimestamp(request.CreatedAt),
+			ExpiresAt:       isoTimestamp(request.ExpiresAt),
+		}
+		return nil
+	}, func() {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, response)
+	})
 }
 
 func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request) {

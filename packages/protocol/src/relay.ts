@@ -1336,6 +1336,19 @@ export type DeviceAuthPollResponse = z.infer<typeof DeviceAuthPollResponse>;
 export const DeviceAuthApproveRequest = z.object({ userCode: z.string().min(1) });
 export type DeviceAuthApproveRequest = z.infer<typeof DeviceAuthApproveRequest>;
 
+export const DeviceAuthInspectRequest = z.object({ userCode: z.string().min(1) });
+export type DeviceAuthInspectRequest = z.infer<typeof DeviceAuthInspectRequest>;
+
+export const DeviceAuthInspectResponse = z.object({
+  deviceKind: DeviceKind,
+  devicePublicKey: z.string().min(1).nullable(),
+  requestedFrom: z.string().nullable(),
+  userAgent: z.string().nullable(),
+  createdAt: Timestamp,
+  expiresAt: Timestamp,
+});
+export type DeviceAuthInspectResponse = z.infer<typeof DeviceAuthInspectResponse>;
+
 // ---- recovery key (T1, mechanism A) ----
 export const RecoveryWrapEntry = z.object({
   deviceId: z.string().min(1),

@@ -10,6 +10,7 @@ import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
+import { ApproveSignInDialog } from "../signin/ApproveSignInDialog.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { ResetRecoveryIdentity, type ResetRecoveryIdentityProps } from "./ResetRecoveryIdentity.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
@@ -157,6 +158,8 @@ function ServerRow({
 }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const [secureMode, setSecureMode] = useState(false);
+  const [approvingSignIn, setApprovingSignIn] = useState(false);
+  const t = useT();
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
   // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
   const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
@@ -216,6 +219,24 @@ function ServerRow({
       */}
       {secureMode ? <SecureModeNote /> : null}
       <RowBody state={state} server={server} token={token} injected={injected} />
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setApprovingSignIn(true)}
+        >
+          {t("signin.approve.trigger")}
+        </Button>
+      </div>
+      {approvingSignIn ? (
+        <ApproveSignInDialog
+          server={server}
+          accessToken={token}
+          fetchImpl={fetchImpl}
+          onClose={() => setApprovingSignIn(false)}
+        />
+      ) : null}
       {/*
         Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
         a relay whose status cannot be checked must still let a person leave it.

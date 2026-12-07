@@ -3027,6 +3027,34 @@ pub struct DeviceAuthApproveRequest {
     pub user_code: String,
 }
 
+/// `#/$defs/DeviceAuthInspectRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAuthInspectRequest {
+    #[serde(rename = "userCode")]
+    pub user_code: String,
+}
+
+/// `#/$defs/DeviceAuthInspectResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAuthInspectResponse {
+    #[serde(rename = "createdAt")]
+    pub created_at: Timestamp,
+    #[serde(rename = "deviceKind")]
+    pub device_kind: DeviceKind,
+    #[serde(rename = "devicePublicKey", deserialize_with = "crate::serde_support::required_nullable")]
+    pub device_public_key: Option<String>,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Timestamp,
+    #[serde(rename = "requestedFrom", deserialize_with = "crate::serde_support::required_nullable")]
+    pub requested_from: Option<String>,
+    #[serde(rename = "userAgent", deserialize_with = "crate::serde_support::required_nullable")]
+    pub user_agent: Option<String>,
+}
+
 /// `#/$defs/DeviceAuthPollDenied`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.

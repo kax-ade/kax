@@ -182,6 +182,9 @@ var columnsAddedAfterBaseline = map[string]string{
 	// and an optional description shown in settings and public workspace discovery.
 	"Workspace.visibility":  "migration 00028; private or public discoverability for a workspace (#999 §1)",
 	"Workspace.description": "migration 00028; optional human-readable workspace description (#999 §1)",
+	// Migration 00031 (#140). Request origin metadata shown to the approving device before consent.
+	"DeviceAuthRequest.requestedFrom": "migration 00031; resolved client address from /auth/device/start for phone approval context (#140)",
+	"DeviceAuthRequest.userAgent":     "migration 00031; bounded User-Agent from /auth/device/start for phone approval context (#140)",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most

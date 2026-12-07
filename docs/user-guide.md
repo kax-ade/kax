@@ -72,24 +72,44 @@ the same conversation. Switching to a different base provider still opens a fork
 
 ### On your phone
 
-The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
-from. It works like a chat app: the conversation fills the screen, and the button at the top left
-opens a sidebar holding the **workspace** (tap its name to switch, to sign in to another
-server, or to sign out of the one it names), the **machine** whose chats are listed, a **New chat** row, a search box and the chats on
-that machine. Choosing a chat closes the sidebar. The pen button at the top right starts a new chat
-on the selected machine.
+CADRE ships the same phone chat layout in two ways: as a mobile browser PWA at `/mobile.html` on
+the address your relay serves the client from, and as a Capacitor 8 iOS/Android app in the
+repository (`packages/client/ios` and `packages/client/android`, built with
+`pnpm --filter @cadre/client cap:sync`). Both work like a chat app: the conversation fills the
+screen, and the button at the top left opens a sidebar holding the **workspace** (tap its name to
+switch, to sign in to another server, to approve a sign-in on another device, or to sign out of the
+one it names), the **machine** whose chats are listed, a **New chat** row, a search box and the
+chats on that machine. Choosing a chat closes the sidebar. The pen button at the top right starts a
+new chat on the selected machine.
 
-To put it on your home screen:
+To put the browser layout on your home screen:
 
 - **iPhone or iPad:** open the page in Safari (or, on iOS 16.4 and later, any browser), tap
   **Share**, then **Add to Home Screen**.
 - **Android:** open the page in Chrome and tap **Install** on the bar at the bottom, or choose
   **Add to Home screen** from the browser menu.
 
-Installed, it opens full screen without the browser's toolbars. Like the rest of the browser build
-it reaches machines only through the relay, so sign in to a server first. It is connected only
-while it is open: when you come back to it, it reconnects and catches each open chat up on what it
-missed.
+Both targets reach machines only through the relay, so sign in to a server first. On the installed
+Capacitor app, credentials are kept in the OS Keychain (iOS) or Keystore (Android) and never fall
+back to `localStorage`; the browser PWA keeps credentials in browser storage. Both are
+**foreground-only** in v1: they connect while open, send no push notifications, and reconnect and
+catch each open chat up on what it missed when you return.
+
+#### Approving a desktop sign-in from your phone
+
+On step 1 of the desktop sign-in dialog, choose **Sign in with your phone** to show a QR code
+together with a copyable verification link, an 8-character sign-in code, and a 6-digit device
+verification code. On a phone (or another device) that is already signed in to the same relay:
+
+1. Open the sidebar, tap the **workspace** header, and choose **Approve a sign-in** (on desktop,
+   the same button lives under **Settings → Account**).
+2. Scan the QR code (where supported) or enter/paste the code or link, then tap **Review request**.
+3. Check the requesting device type, the 6-digit device verification code, and where the request
+   came from, then tap **Approve sign-in** or **Deny**.
+
+An expired or denied code stops polling and never restarts silently — choose **Get a new code** on
+the requesting screen to try again. If your account already uses a recovery key, approve the new
+device's encryption key afterwards (or enter your recovery code) so it can read encrypted history.
 
 ### Quick setups
 
