@@ -22,10 +22,11 @@ it("discloses fresh daemon price and account and commits only its token despite 
   expect(f.call.mock.calls[0][2]).toEqual({assetId:quote.assetId,environment:quote.server,viewGeneration:4});
 });
 it("cancel and revocation never submit a purchase",async()=>{
-  for(const mode of ["cancel","abort","revoke"]){
+  for(const mode of ["cancel","abort","revoke","stale-runtime"]){
     const f=fixture();
-    vi.mocked(confirmPluginAction).mockImplementation(async()=>{if(mode==="abort")f.controller.abort();if(mode==="revoke")f.canWrite.mockReturnValue(false);return mode!=="cancel";});
-    await expect(purchaseGearZeroAsset(f.runtime,identity,f.params,f.controller.signal)).resolves.toMatchObject({ok:false,error:{code:mode==="revoke" ? "PERMISSION_CHANGED" : "PURCHASE_CANCELLED"}});
+    let current=true;
+    vi.mocked(confirmPluginAction).mockImplementation(async()=>{if(mode==="abort")f.controller.abort();if(mode==="revoke")f.canWrite.mockReturnValue(false);if(mode==="stale-runtime")current=false;return mode!=="cancel";});
+    await expect(purchaseGearZeroAsset(f.runtime,identity,f.params,f.controller.signal,()=>current)).resolves.toMatchObject({ok:false,error:{code:mode==="revoke"||mode==="stale-runtime" ? "PERMISSION_CHANGED" : "PURCHASE_CANCELLED"}});
     expect(f.call).toHaveBeenCalledTimes(1);
   }
 });

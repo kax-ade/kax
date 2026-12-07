@@ -10,6 +10,8 @@ export const CATALOGUE_TARGETS = {
  design: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.editor', title: 'Game Design' },
  image: { pluginId: 'cadre.asset-studio', contributionId: 'cadre.asset-studio.editor', title: 'Asset Studio' },
  model: { pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', title: '3D Previewer' },
+ tripo: { pluginId: 'cadre.tripo', contributionId: 'cadre.tripo.editor', title: 'Tripo Membership' },
+ gearZero: { pluginId: 'cadre.gear-zero-assets', contributionId: 'cadre.gear-zero-assets.editor', title: 'Asset Library' },
 } as const;
 export type CatalogueTarget = keyof typeof CATALOGUE_TARGETS;
 function record(raw: unknown): Record<string, unknown> {

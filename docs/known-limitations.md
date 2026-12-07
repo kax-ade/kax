@@ -1153,10 +1153,7 @@ Finite chat and build generation allowances, message funding, and automatic spen
 trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
 handled separately.
 
-Tripo Membership sign-in and Gear Zero generation require the local macOS or Windows desktop. When Tripo
-Membership is enabled and the connected account has credits or an unknown balance, a new Gear
-Zero text-model request needs explicit owner approval to use Gear Zero coins. Tripo credits
-and Gear Zero coins are billed separately.
+Tripo Membership sign-in and Gear Zero generation require the local macOS or Windows desktop. Direct Tripo Membership supports `text-model`, `image-model`, `multiview-model`, `rig`, `animate`, `simplify` (`/operation/remesh`), and `retexture` (`/operation/texture_model`). When Tripo Membership is enabled and the connected account has credits or an unknown balance, a new Gear Zero direct-Tripo-eligible model request (`tripo.text`, local `tripo.image`, or four-view local `tripo.multiview`) needs explicit owner approval to use Gear Zero coins. Tripo credits and Gear Zero coins are billed separately. Free-first Toolbox routing probes host availability across ChatGPT/Codex, Blender, offline action library, and Freesound (which currently has no bundled provider plugin and therefore falls back to confirmed Gear Zero coins).
 
 Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
 managed-file overwrite workflow and head/version conflict checks; it does not provide the newer

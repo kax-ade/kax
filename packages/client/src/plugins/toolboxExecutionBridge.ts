@@ -45,14 +45,107 @@ const target = (identity: Identity, route: ToolboxRoute): Identity => ({ ...iden
 const done = (status: string) => ['completed', 'succeeded', 'failed', 'cancelled', 'interrupted', 'needs_attention'].includes(status);
 // Match Rust str::trim, including Unicode whitespace.
 const tripoPrompt = (prompt: string) => prompt.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
-function supportsOwnTripo(request: Draft): boolean {
+const DIRECT_TRIPO_OPERATIONS = new Set(['tripo.text', 'tripo.image', 'tripo.multiview', 'tripo.rig', 'tripo.animate', 'tripo.lowpoly', 'tripo.texture']);
+const AUTO_TRIPO_OPERATIONS = new Set(['tripo.text', 'tripo.image', 'tripo.multiview']);
+const NATIVE_IMAGE_OPERATIONS = new Set(['image-generate', 'image-edit', 'gemini.generate', 'gemini.edit']);
+const TRIPO_RIGS = new Set(['biped', 'quadruped', 'hexapod', 'octopod', 'serpentine', 'aquatic']);
+const TRIPO_ID = /^[A-Za-z0-9._-]{1,128}$/;
+type OwnTripoSpec = {
+    tool: 'text-model' | 'image-model' | 'multiview-model' | 'rig' | 'animate' | 'simplify' | 'retexture';
+    prompt: string;
+    faces: number;
+    keepPrivate: boolean;
+    pictures?: { path: string; expectedSha256: string }[];
+    modelProject?: string;
+    rig?: string;
+    animations?: string[];
+};
+function validTripoAnimation(value: string, rig: string): boolean {
+    const prefix = `preset:${rig}:`;
+    if (!value.startsWith(prefix)) return false;
+    const name = value.slice(prefix.length);
+    if (rig === 'quadruped' || rig === 'hexapod' || rig === 'octopod') return name === 'walk';
+    if (rig === 'serpentine' || rig === 'aquatic') return name === 'march';
+    return false;
+}
+function localMultiviewReferences(request: Draft): { view: string; inputPath: string; expectedInputSha256: string }[] | null {
+    if (!Array.isArray(request.references) || request.references.length !== 4) return null;
+    const byView = new Map<string, { view: string; inputPath: string; expectedInputSha256: string }>();
+    for (const raw of request.references) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const ref = raw as Record<string, unknown>;
+        if (typeof ref.view !== 'string' || typeof ref.inputPath !== 'string' || !ref.inputPath
+            || typeof ref.expectedInputSha256 !== 'string' || ref.inputAssetId || ref.inputId) return null;
+        if (byView.has(ref.view)) return null;
+        byView.set(ref.view, { view: ref.view, inputPath: ref.inputPath, expectedInputSha256: ref.expectedInputSha256 });
+    }
+    const ordered = (['front', 'back', 'left', 'right'] as const).map(view => byView.get(view));
+    return ordered.every((item): item is { view: string; inputPath: string; expectedInputSha256: string } => Boolean(item)) ? ordered : null;
+}
+function isTripoCoinGated(request: Draft): boolean {
+    if (request.operation === 'tripo.text') return true;
+    if (request.operation === 'tripo.image') return Boolean(request.input) && !request.inputAssetId;
+    if (request.operation === 'tripo.multiview') return localMultiviewReferences(request) !== null;
+    return false;
+}
+function buildOwnTripoSpec(request: Draft, s: Scope): OwnTripoSpec | null {
     const prompt = tripoPrompt(request.prompt);
-    const { faces = 5000, keepPrivate = true, ...other } = request.parameters ?? {};
-    return request.operation === 'tripo.text' && !request.input && !request.inputAssetId
-        && !request.sourceAssetId && !request.sourceJobId && !request.references
-        && prompt.length > 0 && [...prompt].length <= 1000 && Object.keys(other).length === 0
-        && typeof faces === 'number' && Number.isInteger(faces) && faces >= 1000 && faces <= 100000
-        && typeof keepPrivate === 'boolean';
+    if ([...prompt].length > 1000) return null;
+    const params = request.parameters ?? {};
+    const faces = params.faces ?? 5000;
+    const keepPrivate = params.keepPrivate ?? true;
+    if (typeof faces !== 'number' || !Number.isInteger(faces) || faces < 1000 || faces > 100000 || typeof keepPrivate !== 'boolean') return null;
+    if (request.inputAssetId || request.sourceAssetId || request.sourceJobId) return null;
+    if (request.operation === 'tripo.text') {
+        const { faces: _f, keepPrivate: _k, ...other } = params;
+        if (request.input || request.references || prompt.length === 0 || Object.keys(other).length > 0) return null;
+        return { tool: 'text-model', prompt: request.prompt, faces, keepPrivate };
+    }
+    if (request.operation === 'tripo.image') {
+        const { faces: _f, keepPrivate: _k, ...other } = params;
+        if (!request.input || !request.inputVersion || request.references || Object.keys(other).length > 0) return null;
+        return { tool: 'image-model', prompt: request.prompt, faces, keepPrivate, pictures: [{ path: path(s, request.input), expectedSha256: request.inputVersion }] };
+    }
+    if (request.operation === 'tripo.multiview') {
+        const { faces: _f, keepPrivate: _k, ...other } = params;
+        const refs = localMultiviewReferences(request);
+        if (request.input || !refs || Object.keys(other).length > 0) return null;
+        return { tool: 'multiview-model', prompt: request.prompt, faces, keepPrivate, pictures: refs.map(ref => ({ path: path(s, ref.inputPath), expectedSha256: ref.expectedInputSha256 })) };
+    }
+    if (request.input || request.references) return null;
+    const modelProject = params.modelProject;
+    if (typeof modelProject !== 'string' || !TRIPO_ID.test(modelProject)) return null;
+    if (request.operation === 'tripo.rig') {
+        const { faces: _f, keepPrivate: _k, modelProject: _m, rig, ...other } = params;
+        if (Object.keys(other).length > 0) return null;
+        if (rig !== undefined && (typeof rig !== 'string' || !TRIPO_RIGS.has(rig))) return null;
+        return { tool: 'rig', prompt: '', faces, keepPrivate, modelProject, ...(rig ? { rig } : {}) };
+    }
+    if (request.operation === 'tripo.animate') {
+        const { faces: _f, keepPrivate: _k, modelProject: _m, rig, animations, ...other } = params;
+        if (Object.keys(other).length > 0 || typeof rig !== 'string' || !TRIPO_RIGS.has(rig)) return null;
+        if (!Array.isArray(animations) || animations.length < 1 || animations.length > 5
+            || animations.some(a => typeof a !== 'string' || !validTripoAnimation(a, rig))) return null;
+        return { tool: 'animate', prompt: '', faces, keepPrivate, modelProject, rig, animations };
+    }
+    if (request.operation === 'tripo.lowpoly') {
+        const { faces: _f, keepPrivate: _k, modelProject: _m, ...other } = params;
+        if (Object.keys(other).length > 0) return null;
+        return { tool: 'simplify', prompt: '', faces, keepPrivate, modelProject };
+    }
+    if (request.operation === 'tripo.texture') {
+        const { faces: _f, keepPrivate: _k, modelProject: _m, ...other } = params;
+        if (Object.keys(other).length > 0) return null;
+        return { tool: 'retexture', prompt: '', faces, keepPrivate, modelProject };
+    }
+    return null;
+}
+function supportsNativeImage(request: Draft): boolean {
+    if (!NATIVE_IMAGE_OPERATIONS.has(request.operation)) return false;
+    if (request.inputAssetId || request.sourceAssetId || request.sourceJobId || request.references) return false;
+    if (Object.keys(request.parameters ?? {}).length > 0) return false;
+    if (request.operation === 'gemini.edit' && !request.input) return false;
+    return true;
 }
 /** Fixed provider routing and actual callback reads; the frame cannot supply job IDs or status. */
 export class ToolboxExecutionActions {
@@ -121,17 +214,61 @@ export class ToolboxExecutionActions {
             const value = candidate as Partial<FreeFirstCandidate>;
             return value.provider === 'gear-zero' ? { ...value, free: false } as FreeFirstCandidate : candidate as FreeFirstCandidate;
         });
-        // ChatGPT availability is a host capability, not a frame hint. Probe the bound
-        // native provider so generic plugin service text cannot create false positives or
-        // false negatives in the free-first decision.
-        if (normalized.some(candidate => candidate && typeof candidate === 'object' && (candidate as FreeFirstCandidate).provider === 'chatgpt')) {
-            let available = false;
-            try {
-                this.check(identity, signal, original, 'native');
-                const ready = await this.call<ObjectValue>(target(identity, 'native'), 'nativeImages.readiness');
-                available = ready.ready === true && typeof ready.accountRevision === 'string';
-            } catch { /* native provider is unavailable on this machine */ }
-            normalized = normalized.map(candidate => candidate && typeof candidate === 'object' && (candidate as FreeFirstCandidate).provider === 'chatgpt' ? { ...candidate as FreeFirstCandidate, available } : candidate);
+        // Provider availability is a host capability, not a frame hint. Probe each free
+        // provider on the bound machine so untrusted frame text cannot forge availability
+        // or cause false positives/negatives in the free-first decision.
+        const probeFreeProvider = async (provider: FreeFirstCandidate['provider']): Promise<boolean> => {
+            if (provider === 'chatgpt') {
+                try {
+                    this.check(identity, signal, original, 'native');
+                    const ready = await this.call<ObjectValue>(target(identity, 'native'), 'nativeImages.readiness');
+                    return ready.ready === true && typeof ready.accountRevision === 'string';
+                } catch {
+                    return false;
+                }
+            }
+            if (provider === 'blender') {
+                try {
+                    this.check(identity, signal, original);
+                    if (!this.support.providerReady?.(identity, 'cadre.3d-previewer', 'cadre.3d-previewer.editor')) return false;
+                    const discovered = await this.call<ObjectValue>({ ...identity, pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` }, 'blender.program.discover');
+                    const selected = discovered.selected as ObjectValue | null | undefined;
+                    const list = Array.isArray(discovered.candidates) ? discovered.candidates as ObjectValue[] : [];
+                    return selected?.available === true || list.some(item => item?.available === true);
+                } catch {
+                    return false;
+                }
+            }
+            if (provider === 'action-library') {
+                try {
+                    this.check(identity, signal, original);
+                    return this.support.providerReady?.(identity, 'cadre.game-design', 'cadre.game-design.assets') === true;
+                } catch {
+                    return false;
+                }
+            }
+            if (provider === 'freesound') {
+                try {
+                    this.check(identity, signal, original);
+                    return this.support.providerReady?.(identity, 'cadre.freesound', 'cadre.freesound.service') === true;
+                } catch {
+                    return false;
+                }
+            }
+            return false;
+        };
+        const probed = new Map<FreeFirstCandidate['provider'], boolean>();
+        for (const provider of ['chatgpt', 'blender', 'action-library', 'freesound'] as const) {
+            if (normalized.some(candidate => candidate && typeof candidate === 'object' && (candidate as FreeFirstCandidate).provider === provider)) {
+                probed.set(provider, await probeFreeProvider(provider));
+            }
+        }
+        if (probed.size > 0) {
+            normalized = normalized.map(candidate => {
+                if (!candidate || typeof candidate !== 'object') return candidate;
+                const value = candidate as FreeFirstCandidate;
+                return probed.has(value.provider) ? { ...value, available: probed.get(value.provider)! } : candidate;
+            });
         }
         const decision = chooseFreeFirst(kind, normalized);
         if ('code' in decision) {
@@ -159,22 +296,28 @@ export class ToolboxExecutionActions {
         try {
             if ((await this.repository.list(key)).some(row => row.requestId === request.id))
                 throw new Error('This saved request was already admitted. Read its retained job; use a new draft for different work.');
-            if (requestedRoute === 'auto' && request.operation !== 'tripo.text')
-                throw new Error('Automatic Tripo selection applies to text models.');
-            const tripoCompatible = request.operation === 'tripo.text' && supportsOwnTripo(request);
+            if (requestedRoute === 'auto' && !AUTO_TRIPO_OPERATIONS.has(request.operation))
+                throw new Error('Automatic Tripo selection applies to text, image, and multiview model operations.');
+            const tripoSpec = buildOwnTripoSpec(request, s);
+            const tripoCompatible = tripoSpec !== null;
             const route: ToolboxRoute = requestedRoute === 'auto'
                 ? tripoCompatible && await this.ownTripoReady(identity, signal, original) ? 'tripo' : 'gear-zero'
                 : requestedRoute;
             this.check(identity, signal, original, route);
             const dispatchId = crypto.randomUUID();
-            if (route === 'tripo' && request.operation!=='tripo.text' || route !== 'gear-zero' && route !== 'tripo' && !['image-generate', 'image-edit', 'sprite-grid'].includes(request.operation) || route === 'native' && request.operation === 'sprite-grid' || route === 'gear-zero' && !/^(gemini|tripo|seedance|elevenlabs)\.[a-z-]+$/.test(request.operation))
+            if (route === 'tripo' && !DIRECT_TRIPO_OPERATIONS.has(request.operation)
+                || route === 'native' && !NATIVE_IMAGE_OPERATIONS.has(request.operation)
+                || route === 'api' && !['image-generate', 'image-edit', 'sprite-grid'].includes(request.operation)
+                || route === 'gear-zero' && !/^(gemini|tripo|seedance|elevenlabs)\.[a-z-]+$/.test(request.operation))
                 throw new Error('This provider does not execute that Toolbox operation.');
-            if (route === 'tripo' && (identity.contextId !== 'local' || !tripoCompatible))
-                throw new Error('Tripo own credits require a local chat, a text model without input assets, and supported text-model options.');
-            if (route !== 'gear-zero' && (request.inputAssetId || request.sourceAssetId || request.sourceJobId || request.references))
+            if (route === 'tripo' && (identity.contextId !== 'local' || !tripoSpec))
+                throw new Error(request.operation === 'tripo.text'
+                    ? 'Tripo own credits require a local chat, a text model without input assets, and supported text-model options.'
+                    : 'Tripo own credits require a local chat and supported Tripo operation inputs/options.');
+            if (route !== 'gear-zero' && (request.inputAssetId || request.sourceAssetId || request.sourceJobId || (route !== 'tripo' && request.references)))
                 throw new Error('Use Gear Zero for these server source identities.');
-            if (route === 'native' && Object.keys(request.parameters ?? {}).length)
-                throw new Error('Native static images do not support these structured parameters. Describe the image in the prompt.');
+            if (route === 'native' && !supportsNativeImage(request))
+                throw new Error('Native static images do not support these structured parameters or missing local inputs. Describe the image in the prompt.');
             if (route === 'api' && request.operation === 'image-generate' && request.input)
                 throw new Error('Choose image-edit to use a local input with the configured image API.');
             const who = target(identity, route), expected = await fingerprint(request);
@@ -203,15 +346,32 @@ export class ToolboxExecutionActions {
                         throw new Error('Native Codex image generation is unavailable.');
                 }
                 else if (route === 'tripo') {
-                    const faces = request.parameters?.faces ?? 5000;
+                    const spec = tripoSpec!;
                     review = await providerCall<ObjectValue>(TRIPO_REVIEW, {
-                        id: dispatchId, prompt: request.prompt, faces, keepPrivate: request.parameters?.keepPrivate ?? true,
+                        id: dispatchId,
+                        tool: spec.tool,
+                        prompt: spec.prompt,
+                        faces: spec.faces,
+                        keepPrivate: spec.keepPrivate,
+                        ...(spec.pictures ? { pictures: spec.pictures.map(pic => ({ path: pic.path })) } : {}),
+                        ...(spec.modelProject ? { modelProject: spec.modelProject } : {}),
+                        ...(spec.rig ? { rig: spec.rig } : {}),
+                        ...(spec.animations ? { animations: spec.animations } : {}),
                     });
                     const account = object(review.account).accountId;
+                    const expectedPrompt = tripoPrompt(spec.prompt);
+                    const reviewTool = review.tool ?? 'text-model';
+                    const reviewedPictures = Array.isArray(review.pictures) ? review.pictures as ObjectValue[] : [];
+                    const picturesMatch = !spec.pictures
+                        ? reviewedPictures.length === 0
+                        : reviewedPictures.length === spec.pictures.length
+                            && spec.pictures.every((pic, idx) => reviewedPictures[idx]?.path === pic.path && reviewedPictures[idx]?.sha256 === pic.expectedSha256);
                     if (typeof account !== 'string' || !account.trim() || account.length > 512
-                        || review.prompt !== tripoPrompt(request.prompt) || review.faces !== faces
+                        || reviewTool !== spec.tool
+                        || review.prompt !== expectedPrompt || review.faces !== spec.faces
                         || review.sessionId !== identity.sessionId || review.root !== source.custody.workspace
-                        || (review.tool ?? 'text-model') !== 'text-model')
+                        || !picturesMatch
+                        || (spec.modelProject && review.modelProject !== undefined && review.modelProject !== spec.modelProject))
                         throw new Error('Invalid native Tripo review for the saved request.');
                     tripoAccountId = account;
                 }
@@ -231,7 +391,15 @@ export class ToolboxExecutionActions {
                     funding = uuid(state.automaticId) ? { automaticId: state.automaticId } : uuid(state.messageId) ? { messageId: state.messageId } : { originalFinite: true };
                 }
                 this.check(identity, signal, original, route);
-                const text = route === 'tripo' ? tripoReviewText(review) : route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from ${funding?.automaticId ? "Settings automatic spending with no total coin limit" : funding?.messageId ? "the finite accepted-message allowance" : "the finite chat allowance"}. Refunds require server confirmation.`;
+                let freeNativeImageReady = false;
+                if (route === 'gear-zero' && (request.operation === 'gemini.generate' || request.operation === 'gemini.edit') && supportsNativeImage(request)) {
+                    try {
+                        this.check(identity, signal, original, 'native');
+                        const ready = await this.call<ObjectValue>(target(identity, 'native'), 'nativeImages.readiness');
+                        freeNativeImageReady = ready.ready === true && typeof ready.accountRevision === 'string';
+                    } catch { /* native Codex image generation unavailable */ }
+                }
+                const text = route === 'tripo' ? tripoReviewText(review) : route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from ${funding?.automaticId ? "Settings automatic spending with no total coin limit" : funding?.messageId ? "the finite accepted-message allowance" : "the finite chat allowance"}. Refunds require server confirmation.${freeNativeImageReady ? " Note: Free native Codex/ChatGPT image generation is currently ready on this machine; confirming spends Gear Zero coins instead." : ""}`;
                 if (!await this.confirm(identity, signal, `${text}\nGame: ${s.expectedGameId}\nPrompt: ${request.prompt}\nLocal input: ${request.input || 'none'}\nServer inputs/options: ${JSON.stringify({ parameters: request.parameters, inputAssetId: request.inputAssetId, sourceAssetId: request.sourceAssetId, sourceJobId: request.sourceJobId, references: request.references })}\nResults stay separate until explicit copy/import.`,false,route==='tripo'))
                     return { cancelled: true };
                 await checkSource();
@@ -245,12 +413,12 @@ export class ToolboxExecutionActions {
                 if (route === 'gear-zero') {
                     await checkGearZeroQuote();
                     submitParams = { ...view, requestId: dispatchId.replaceAll('-', ''), operation: request.operation, prompt: request.prompt, parameters: request.parameters ?? {}, ...(request.input ? { inputPath: path(s, request.input), expectedInputSha256: request.inputVersion } : {}), ...(request.inputAssetId ? { inputAssetId: request.inputAssetId } : {}), ...(request.sourceAssetId ? { sourceAssetId: request.sourceAssetId } : {}), ...(request.sourceJobId ? { sourceJobId: request.sourceJobId } : {}), ...(request.references ? { references: Array.isArray(request.references) ? request.references.map(ref => { const item = object(ref); return item.inputPath ? { ...item, inputPath: path(s, String(item.inputPath)) } : item; }) : request.references } : {}), expectedCoinCost: review.cost, expectedAccountId: review.accountId, expectedFunding: funding, environment: review.server,expectedToolboxCustody:source.custody };
-                    if (request.operation === 'tripo.text' && await this.ownTripoReady(identity, signal, original)) {
+                    if (isTripoCoinGated(request) && await this.ownTripoReady(identity, signal, original)) {
                         if (requestedRoute === 'auto' && tripoCompatible)
                             throw new Error('Tripo is now ready. Review the original request again.');
                         const detail = requestedRoute === 'auto'
                             ? 'This draft uses inputs or options that Tripo Membership does not support. Approve Gear Zero for this exact request.'
-                            : 'Gear Zero was selected for this exact saved text-model request.';
+                            : `Gear Zero was selected for this exact saved ${request.operation} request.`;
                         tripoException = await reviewTripoCoinException(target(identity, 'tripo'), submitParams, 'person_asked',
                             detail, signal,
                             () => { this.check(identity, signal, original, 'tripo'); this.check(identity, signal, original, 'gear-zero'); });
