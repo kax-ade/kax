@@ -193,6 +193,83 @@ pub fn read_window(
     vendor: Vendor,
     req: &HistoryRequest,
 ) -> Result<HistoryWindow, HistoryError> {
+    let (lines, start, floor, modified_ms) = read_window_lines(path, vendor, req)?;
+    let events = match vendor {
+        Vendor::Claude => resolve_claude(&lines, modified_ms),
+        Vendor::Codex => resolve_codex(&lines, modified_ms),
+        Vendor::Gemini => resolve_gemini(&lines, modified_ms),
+    };
+    Ok(HistoryWindow {
+        events,
+        has_more: start > floor,
+        start,
+    })
+}
+
+/// Bounded tail read for [`session.rounds`] opening previews (`recent:opening`).
+///
+/// Uses the same byte/line framing as [`read_window`], but parses each record through
+/// [`CompactIndexValue`] + [`compact_index_record`] so multi-megabyte tool outputs, diffs,
+/// reasoning blobs, and compaction histories are skipped directly in the JSON scanner instead
+/// of allocated and discarded.
+pub fn read_opening_window(
+    path: &Path,
+    vendor: Vendor,
+    req: &HistoryRequest,
+) -> Result<HistoryWindow, HistoryError> {
+    let (lines, start, floor, modified_ms) = read_window_lines(path, vendor, req)?;
+    let events = match vendor {
+        Vendor::Claude => {
+            let compacted: Vec<WindowLine> = lines
+                .into_iter()
+                .filter_map(|line| {
+                    let mut record = serde_json::from_str::<CompactIndexValue>(&line.text)
+                        .ok()?
+                        .0;
+                    compact_index_record(&mut record);
+                    Some(WindowLine {
+                        offset: line.offset,
+                        text: record.to_string(),
+                    })
+                })
+                .collect();
+            resolve_claude(&compacted, modified_ms)
+        }
+        Vendor::Codex | Vendor::Gemini => {
+            let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
+            let mut seq = SeqCursor::default();
+            let mut out = Vec::new();
+            for line in &lines {
+                let Ok(mut record) =
+                    serde_json::from_str::<CompactIndexValue>(&line.text).map(|v| v.0)
+                else {
+                    continue;
+                };
+                compact_index_record(&mut record);
+                let normalized = match vendor {
+                    Vendor::Codex => normalize_codex_rollout_record(&record, &line.text, &opts),
+                    Vendor::Gemini => normalize_antigravity_record(&record, &line.text, &opts),
+                    Vendor::Claude => Vec::new(),
+                };
+                for event in &normalized {
+                    out.push(wire_event(seq.at(line.offset), event, modified_ms));
+                }
+            }
+            out
+        }
+    };
+    Ok(HistoryWindow {
+        events,
+        has_more: start > floor,
+        start,
+    })
+}
+
+fn read_window_lines(
+    path: &Path,
+    vendor: Vendor,
+    req: &HistoryRequest,
+) -> Result<(Vec<WindowLine>, u64, u64, i64), HistoryError> {
     let (mut file, size, floor, modified_ms) = open_history(path, vendor)?;
     let upper = req.before.unwrap_or(size).min(size);
     let max_bytes = req.max_bytes.clamp(1, HISTORY_MAX_BYTES_MAX);
@@ -248,16 +325,7 @@ pub fn read_window(
     // `raw_start` and not `upper` when nothing survived: an empty window has not covered anything,
     // and reporting `upper` as the resume point would page over the same stretch forever.
     let start = lines.first().map_or(raw_start, |line| line.offset);
-    let events = match vendor {
-        Vendor::Claude => resolve_claude(&lines, modified_ms),
-        Vendor::Codex => resolve_codex(&lines, modified_ms),
-        Vendor::Gemini => resolve_gemini(&lines, modified_ms),
-    };
-    Ok(HistoryWindow {
-        events,
-        has_more: start > floor,
-        start,
-    })
+    Ok((lines, start, floor, modified_ms))
 }
 
 fn open_history(
@@ -732,9 +800,75 @@ pub fn read_round_index_events(
 }
 
 /// Streaming JSON-to-`Value` deserializer that skips multi-megabyte discarded transcript fields
-/// (`output`, `encrypted_content`, `signature`, `toolUseResult`, `arguments`) directly in the JSON
-/// scanner via `serde::de::IgnoredAny` without allocating heap strings/trees for them.
+/// (`output`, `aggregated_output`, `encrypted_content`, `signature`, `toolUseResult`, `arguments`,
+/// `guardian_history`, `replacement_history`, `parsed_cmd`, token usage metadata, and string-valued
+/// `input`) directly in the JSON scanner via `serde::de::IgnoredAny` without allocating heap
+/// strings/trees for them.
 struct CompactIndexValue(Value);
+
+/// Skips string-valued `input` (e.g. Codex `custom_tool_call` patch/script bodies) while still
+/// deserializing object-valued `input` (needed by Claude `TodoWrite` promotion).
+struct CompactInputValue(Value);
+
+impl<'de> serde::Deserialize<'de> for CompactInputValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct InputVisitor;
+        impl<'de> serde::de::Visitor<'de> for InputVisitor {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any valid JSON input value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(Value::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Value::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Value::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(Value::String(String::new()))
+            }
+            fn visit_string<E>(self, _v: String) -> Result<Self::Value, E> {
+                Ok(Value::String(String::new()))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Value::Array(Vec::new()))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut obj = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let val = map.next_value::<CompactIndexValue>()?.0;
+                    obj.insert(key, val);
+                }
+                Ok(Value::Object(obj))
+            }
+        }
+        deserializer
+            .deserialize_any(InputVisitor)
+            .map(CompactInputValue)
+    }
+}
 
 impl<'de> serde::Deserialize<'de> for CompactIndexValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -788,13 +922,27 @@ impl<'de> serde::Deserialize<'de> for CompactIndexValue {
                 let mut obj = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "output" | "encrypted_content" | "signature" | "toolUseResult" => {
+                        "output" | "aggregated_output" | "encrypted_content" | "signature"
+                        | "toolUseResult" => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                             obj.insert(key, Value::String(String::new()));
+                        }
+                        "guardian_history"
+                        | "replacement_history"
+                        | "parsed_cmd"
+                        | "internal_chat_message_metadata_passthrough"
+                        | "rate_limits"
+                        | "thread_token_usage"
+                        | "turn_token_usage" => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                         "arguments" => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                             obj.insert(key, Value::String("{}".to_owned()));
+                        }
+                        "input" => {
+                            let val = map.next_value::<CompactInputValue>()?.0;
+                            obj.insert(key, val);
                         }
                         _ => {
                             let val = map.next_value::<CompactIndexValue>()?.0;
@@ -1997,5 +2145,259 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("done claude")
         );
+    }
+
+    #[test]
+    fn opening_window_and_compact_index_skip_heavy_codex_payloads_while_preserving_edits_and_text()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let giant = "Z".repeat(64 * 1024);
+        let path = write(
+            dir.path(),
+            "codex-heavy-opening.jsonl",
+            &[
+                serde_json::json!({
+                    "type": "session_meta",
+                    "timestamp": iso(T),
+                    "payload": { "id": "t-heavy", "cwd": "/repo" }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "event_msg",
+                    "timestamp": iso(T + 1),
+                    "payload": {
+                        "type": "item_completed",
+                        "item": {
+                            "type": "UserMessage",
+                            "id": "u-1",
+                            "content": [{ "type": "input_text", "text": "fix build" }]
+                        }
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "compacted",
+                    "timestamp": iso(T + 2),
+                    "payload": {
+                        "message": "compacted summary",
+                        "guardian_history": [{ "content": giant }],
+                        "replacement_history": [{ "content": giant }]
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "response_item",
+                    "timestamp": iso(T + 3),
+                    "payload": {
+                        "type": "custom_tool_call",
+                        "call_id": "c-1",
+                        "name": "exec",
+                        "input": giant
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "event_msg",
+                    "timestamp": iso(T + 4),
+                    "payload": {
+                        "type": "item_completed",
+                        "item": {
+                            "type": "CommandExecution",
+                            "id": "exec-1",
+                            "command": ["cargo", "test"],
+                            "parsed_cmd": [{ "cmd": giant }],
+                            "status": "completed",
+                            "exit_code": 0,
+                            "aggregated_output": giant
+                        }
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "event_msg",
+                    "timestamp": iso(T + 5),
+                    "payload": {
+                        "type": "item_completed",
+                        "item": {
+                            "type": "FileChange",
+                            "id": "exec-fc-1",
+                            "status": "completed",
+                            "changes": {
+                                "src/lib.rs": { "type": "update", "unified_diff": "+ok\n", "move_path": null }
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "response_item",
+                    "timestamp": iso(T + 6),
+                    "payload": {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": "all green" }]
+                    }
+                })
+                .to_string(),
+            ],
+        );
+
+        let indexed = read_round_index_events(&path, Vendor::Codex).expect("codex index");
+        // Verify FileChange changes survive compact deserialization while heavy aggregated_output & input are skipped.
+        let file_change_result = indexed
+            .iter()
+            .find(|e| {
+                e.event.event.kind == EventKind::ToolResult
+                    && e.event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("changes"))
+                        .is_some()
+            })
+            .expect("FileChange ToolResult preserved");
+        assert!(file_change_result
+            .event
+            .event
+            .data
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("src/lib.rs"));
+        for e in &indexed {
+            let serialized = serde_json::to_string(&e.event).unwrap();
+            assert!(
+                serialized.len() < 4096,
+                "heavy payload leaked into compact index event ({} bytes)",
+                serialized.len()
+            );
+        }
+
+        let opening = read_opening_window(&path, Vendor::Codex, &HistoryRequest::default())
+            .expect("opening window");
+        let full_window =
+            read_window(&path, Vendor::Codex, &HistoryRequest::default()).expect("full window");
+        // Same event count, kinds, and seqs as `read_window` (including CommandExecution call+result).
+        assert_eq!(opening.events.len(), full_window.events.len());
+        for (a, b) in opening.events.iter().zip(full_window.events.iter()) {
+            assert_eq!(a.seq, b.seq);
+            assert_eq!(a.event.kind, b.event.kind);
+        }
+        assert!(opening.events.iter().any(|e| {
+            e.event.kind == EventKind::UserMessage
+                && e.event
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("text"))
+                    .and_then(|v| v.as_str())
+                    == Some("fix build")
+        }));
+        assert!(opening.events.iter().any(|e| {
+            e.event.kind == EventKind::AssistantText
+                && e.event
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("text"))
+                    .and_then(|v| v.as_str())
+                    == Some("all green")
+        }));
+
+        // Claude DAG with rewind branch + heavy signature/toolUseResult: opening window prunes
+        // the abandoned branch and preserves the surviving prompt/answer without megabyte blobs.
+        let claude_path = write(
+            dir.path(),
+            "claude-opening-dag.jsonl",
+            &[
+                serde_json::json!({
+                    "type": "user", "uuid": "u-1", "parentUuid": null, "timestamp": iso(T),
+                    "message": { "role": "user", "content": "first try" }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "assistant", "uuid": "a-abandoned", "parentUuid": "u-1", "timestamp": iso(T + 1),
+                    "message": { "role": "assistant", "content": [{ "type": "text", "text": "abandoned draft" }] }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "user", "uuid": "u-2", "parentUuid": "u-1", "timestamp": iso(T + 2),
+                    "toolUseResult": { "stdout": giant },
+                    "message": { "role": "user", "content": "kept follow-up" }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "assistant", "uuid": "a-kept", "parentUuid": "u-2", "timestamp": iso(T + 3),
+                    "message": {
+                        "role": "assistant", "stop_reason": "end_turn",
+                        "content": [
+                            { "type": "thinking", "thinking": "plan", "signature": giant },
+                            { "type": "text", "text": "surviving answer" }
+                        ]
+                    }
+                })
+                .to_string(),
+            ],
+        );
+        let claude_opening =
+            read_opening_window(&claude_path, Vendor::Claude, &HistoryRequest::default())
+                .expect("claude opening");
+        let claude_texts: Vec<&str> = claude_opening
+            .events
+            .iter()
+            .filter_map(|e| {
+                e.event
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("text"))
+                    .and_then(|v| v.as_str())
+            })
+            .collect();
+        assert!(claude_texts.contains(&"surviving answer"));
+        assert!(!claude_texts.contains(&"abandoned draft"));
+
+        // Gemini / Antigravity transcript: opening window matches prompt + answer + tool pairing.
+        let gemini_path = write(
+            dir.path(),
+            "gemini-opening.jsonl",
+            &[
+                serde_json::json!({
+                    "step_index": 0, "source": "USER", "type": "USER_INPUT", "status": "DONE",
+                    "created_at": iso(T), "content": "<USER_REQUEST>ship it</USER_REQUEST>"
+                })
+                .to_string(),
+                serde_json::json!({
+                    "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                    "created_at": iso(T + 1), "model": "gemini",
+                    "content": "shipped cleanly",
+                    "tool_calls": [{ "name": "run_command", "args": { "cmd": giant } }]
+                })
+                .to_string(),
+                serde_json::json!({
+                    "step_index": 2, "source": "TOOL", "type": "GENERIC", "status": "DONE",
+                    "created_at": iso(T + 2), "content": giant
+                })
+                .to_string(),
+            ],
+        );
+        let gemini_opening =
+            read_opening_window(&gemini_path, Vendor::Gemini, &HistoryRequest::default())
+                .expect("gemini opening");
+        assert!(gemini_opening.events.iter().any(|e| {
+            e.event.kind == EventKind::UserMessage
+                && e.event
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("text"))
+                    .and_then(|v| v.as_str())
+                    == Some("ship it")
+        }));
+        assert!(gemini_opening.events.iter().any(|e| {
+            e.event.kind == EventKind::AssistantText
+                && e.event
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("text"))
+                    .and_then(|v| v.as_str())
+                    == Some("shipped cleanly")
+        }));
     }
 }

@@ -84,11 +84,47 @@ type RoundIndexInflightMap = Arc<
         >,
     >,
 >;
+type OpeningInflightMap =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, (usize, Arc<tokio::sync::Notify>)>>>;
+
+/// RAII guard keeping a session's in-flight `recent:opening` read visible to concurrent
+/// `session.attach` calls until the opening reply has been handed to the outbound transport.
+pub struct OpeningReadGuard {
+    map: OpeningInflightMap,
+    session_id: String,
+}
+
+impl Drop for OpeningReadGuard {
+    fn drop(&mut self) {
+        let notify = {
+            let mut map = self
+                .map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((count, notify)) = map.get_mut(&self.session_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    let notify = Arc::clone(notify);
+                    map.remove(&self.session_id);
+                    Some(notify)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
+    }
+}
 
 pub struct HistoryService {
     rewind_media_authorizer: std::sync::RwLock<Option<Arc<cadre_fs::FsAuthorizer>>>,
     round_indexes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, RoundIndexCache>>>,
     round_index_inflight: RoundIndexInflightMap,
+    opening_inflight: OpeningInflightMap,
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
     index: Arc<MirrorIndex>,
@@ -230,6 +266,7 @@ impl HistoryService {
             rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             round_index_inflight: Arc::default(),
+            opening_inflight: Arc::default(),
             git: GitView::new(),
             index,
             locate,
@@ -307,6 +344,7 @@ impl HistoryService {
             rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             round_index_inflight: Arc::default(),
+            opening_inflight: Arc::default(),
             git,
             index,
             locate,
@@ -460,6 +498,69 @@ impl HistoryService {
             .filter(|cwd| !cwd.is_empty())
     }
 
+    /// Mark a `recent:opening` request in flight until its reply has been enqueued on the
+    /// outbound transport, so an immediately following `session.attach` replay burst does not
+    /// queue hundreds of kilobytes of `session.event` frames ahead of the 3 KiB opening preview.
+    #[must_use]
+    pub fn begin_opening_read(
+        &self,
+        cmd: &cadre_protocol::generated::SessionRoundsCmd,
+    ) -> Option<OpeningReadGuard> {
+        if cmd.round_id.is_some()
+            || cmd.cursor.as_deref() != Some(crate::round_history::OPENING_PREVIEW_CURSOR)
+        {
+            return None;
+        }
+        let mut map = self
+            .opening_inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = map
+            .entry(cmd.session_id.clone())
+            .or_insert_with(|| (0, Arc::new(tokio::sync::Notify::new())));
+        entry.0 = entry.0.saturating_add(1);
+        Some(OpeningReadGuard {
+            map: Arc::clone(&self.opening_inflight),
+            session_id: cmd.session_id.clone(),
+        })
+    }
+
+    /// Wait briefly for an in-flight `recent:opening` reply on `session_id` to enter the outbound
+    /// transport before emitting a `session.attach` replay burst. Returns immediately when no
+    /// opening read is in flight.
+    pub async fn wait_opening_settled(&self, session_id: &str, timeout: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notify = {
+                let map = self
+                    .opening_inflight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.get(session_id).map(|(_, notify)| Arc::clone(notify))
+            };
+            let Some(notify) = notify else {
+                return;
+            };
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let still_inflight = {
+                let map = self
+                    .opening_inflight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.get(session_id)
+                    .is_some_and(|(_, current)| Arc::ptr_eq(current, &notify))
+            };
+            if !still_inflight {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// The index and detail pages share transcript lookup and authorization with history reads.
     pub async fn rounds(
         &self,
@@ -591,15 +692,14 @@ impl HistoryService {
                             }
                             Err(error) => return Err(error),
                         };
-                        let bytes: usize = rounds
-                            .iter()
-                            .map(|round| {
-                                serde_json::to_vec(&round.summary).map_or(0, |value| value.len())
-                                    + round.event_seqs.capacity() * 24
-                                    + serde_json::to_vec(&round.thread_markers)
-                                        .map_or(0, |value| value.len())
-                            })
-                            .sum();
+                        let bytes: usize = rounds.iter().fold(0usize, |acc, round| {
+                            acc.saturating_add(round.summary_bytes)
+                                .saturating_add(round.event_seqs.capacity().saturating_mul(24))
+                                .saturating_add(
+                                    serde_json::to_vec(&round.thread_markers)
+                                        .map_or(0, |value| value.len()),
+                                )
+                        });
                         const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;
                         if bytes > CACHE_MAX_BYTES {
                             return Err("round index exceeds the 128 MiB index limit".to_owned());
@@ -1261,9 +1361,11 @@ impl ForwarderHost for RelayHistoryHost {
                 };
                 let cmd = cmd.clone();
                 let history = Arc::clone(&self.history);
+                let opening_guard = history.begin_opening_read(&cmd);
                 let caller = caller.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let _opening_guard = opening_guard;
                     let result = history.rounds(&cmd).await;
                     caller.reply(DaemonEvent::SessionRoundsResult(result));
                 });
@@ -1442,6 +1544,15 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             let Some(cmd) = history_command(&command) else {
+                if let ClientCommand::SessionAttach(attach) = &command {
+                    // Bounded so a slow disk read cannot stall `RelayForwarder`'s frame loop.
+                    self.history
+                        .wait_opening_settled(
+                            &attach.session_id,
+                            std::time::Duration::from_millis(250),
+                        )
+                        .await;
+                }
                 self.inner.handle(command, caller).await;
                 return;
             };
@@ -3975,5 +4086,146 @@ mod tests {
         };
         assert_eq!(busy_reply.request_id, "r-busy");
         assert_eq!(busy_reply.error.as_deref(), Some(RELAY_READ_BUSY_ERROR));
+    }
+
+    #[tokio::test]
+    async fn attach_wait_defers_until_in_flight_opening_read_guard_drops_and_bounds_wait() {
+        let mgr = manager();
+        let service = HistoryService::new(
+            mgr.clone(),
+            Arc::new(ById(PathBuf::new())),
+            Arc::new(MirrorIndex::default()),
+        );
+
+        // No opening read in flight -> returns immediately.
+        let t0 = tokio::time::Instant::now();
+        service
+            .wait_opening_settled("s-idle", Duration::from_millis(200))
+            .await;
+        assert!(t0.elapsed() < Duration::from_millis(50));
+
+        // Non-opening cursors do not acquire a guard.
+        let recent_cmd = cadre_protocol::generated::SessionRoundsCmd {
+            r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: "r-recent".into(),
+            session_id: "s-1".into(),
+            round_id: None,
+            cursor: Some(cadre_protocol::RECENT_ROUND_INDEX_CURSOR.into()),
+        };
+        assert!(service.begin_opening_read(&recent_cmd).is_none());
+
+        // An in-flight recent:opening guard holds wait_opening_settled until dropped.
+        let opening_cmd = cadre_protocol::generated::SessionRoundsCmd {
+            cursor: Some(crate::round_history::OPENING_PREVIEW_CURSOR.into()),
+            ..recent_cmd
+        };
+        let guard = service
+            .begin_opening_read(&opening_cmd)
+            .expect("opening guard");
+        let svc_wait = Arc::clone(&service);
+        let waiter = tokio::spawn(async move {
+            let start = tokio::time::Instant::now();
+            svc_wait
+                .wait_opening_settled("s-1", Duration::from_millis(500))
+                .await;
+            start.elapsed()
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!waiter.is_finished());
+        drop(guard);
+        let elapsed = waiter.await.expect("waiter completed");
+        assert!(elapsed >= Duration::from_millis(30));
+        assert!(elapsed < Duration::from_millis(300));
+
+        // Wait is strictly bounded even if an opening read stalls.
+        let stuck_guard = service
+            .begin_opening_read(&opening_cmd)
+            .expect("stuck guard");
+        let start = tokio::time::Instant::now();
+        service
+            .wait_opening_settled("s-1", Duration::from_millis(35))
+            .await;
+        assert!(start.elapsed() >= Duration::from_millis(25));
+        assert!(start.elapsed() < Duration::from_millis(200));
+        drop(stuck_guard);
+    }
+
+    #[tokio::test]
+    async fn relay_history_host_enqueues_opening_reply_ahead_of_attach_and_releases_guard_on_error()
+    {
+        let dir = tempdir("opening-attach-order");
+        let path = claude_transcript(&dir, 4);
+        let mgr = manager();
+        mgr.set_default_role("owner", Role::Owner);
+        register(&mgr, "s-mirrored", Some("b1"));
+        let svc = service(&mgr, path);
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(mgr.clone(), "b1")),
+            Arc::clone(&svc),
+            &mgr,
+        );
+        let wire = Arc::new(Wire::default());
+        let caller = wire.relay_caller("owner");
+
+        // Dispatch `recent:opening` immediately followed by `session.attach` on the same session.
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+                machine_id: "m1".into(),
+                request_id: "r-open".into(),
+                session_id: "s-mirrored".into(),
+                round_id: None,
+                cursor: Some(crate::round_history::OPENING_PREVIEW_CURSOR.into()),
+            }),
+            &caller,
+        )
+        .await;
+        host.handle(
+            ClientCommand::SessionAttach(cadre_protocol::generated::SessionAttach {
+                r#type: cadre_protocol::generated::SessionAttach::TYPE.into(),
+                session_id: "s-mirrored".into(),
+                from_seq: 0,
+            }),
+            &caller,
+        )
+        .await;
+        wire.wait_events(2).await;
+
+        let events = wire.events.lock().unwrap().clone();
+        let rounds_pos = events
+            .iter()
+            .position(
+                |e| matches!(e, DaemonEvent::SessionRoundsResult(r) if r.request_id == "r-open"),
+            )
+            .expect("opening rounds reply delivered");
+        let attach_pos = events
+            .iter()
+            .position(|e| matches!(e, DaemonEvent::Presence(_) | DaemonEvent::SessionEvent(_)))
+            .expect("attach reply delivered");
+        assert!(
+            rounds_pos < attach_pos,
+            "recent:opening reply (idx {rounds_pos}) must enter wire ahead of attach response (idx {attach_pos})"
+        );
+
+        // An error/refusal path on `recent:opening` (unknown session) must not leave a leaked guard.
+        let err_wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+                machine_id: "m1".into(),
+                request_id: "r-missing".into(),
+                session_id: "s-missing".into(),
+                round_id: None,
+                cursor: Some(crate::round_history::OPENING_PREVIEW_CURSOR.into()),
+            }),
+            &err_wire.relay_caller("owner"),
+        )
+        .await;
+        let t0 = tokio::time::Instant::now();
+        svc.wait_opening_settled("s-missing", Duration::from_millis(200))
+            .await;
+        assert!(t0.elapsed() < Duration::from_millis(50));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

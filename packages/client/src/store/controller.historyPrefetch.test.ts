@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "./store.js";
 import { emptyContext } from "./context.js";
-import { createController, HISTORY_PREFETCH_DELAY_MS } from "./controller.js";
+import { createController, HISTORY_PREFETCH_DELAY_MS, OPENING_CANONICAL_HEAD_START_MS } from "./controller.js";
 import { HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 
 /**
@@ -347,8 +347,8 @@ describe("cold-open round prefetch and history coordination", () => {
     // Peek returns the resolved opening page synchronously before consumption.
     expect(controller.peekSessionRounds?.("s-1", "recent:opening")?.rounds).toHaveLength(1);
 
-    // Advancing past the 100ms head-start must NOT fire a duplicate canonical recent: RPC.
-    await vi.advanceTimersByTimeAsync(150);
+    // Advancing past the head-start window must NOT fire a duplicate canonical recent: RPC.
+    await vi.advanceTimersByTimeAsync(OPENING_CANONICAL_HEAD_START_MS + 50);
     expect(roundCommands(engine)).toHaveLength(1);
 
     // Consuming readOpeningRounds reuses the prefetched promise instead of sending another wire RPC.
@@ -453,8 +453,70 @@ describe("cold-open round prefetch and history coordination", () => {
       events: [],
       hasMore: false,
     });
-    await vi.advanceTimersByTimeAsync(110);
+    await vi.advanceTimersByTimeAsync(OPENING_CANONICAL_HEAD_START_MS + 10);
     expect(roundCommands(engine).map((c) => c.cursor)).toEqual(["recent:opening", "recent:opening", "recent:"]);
+    controller.dispose?.();
+  });
+
+  it("sends recent:opening ahead of session.attach on openSession and supports gemini sessions", () => {
+    const { engine, store, controller } = harness();
+    store.getState().setConnection("connected");
+    engine.emit({
+      type: "session.list.result",
+      sessions: [{ ...roster("s-g").sessions[0], sessionId: "s-g", vendor: "gemini" }],
+    });
+
+    controller.openSession("s-g");
+    const types = engine.send.mock.calls.map((c) => c[0]?.type);
+    const roundsIdx = types.indexOf("session.rounds");
+    const attachIdx = types.indexOf("session.attach");
+    expect(roundsIdx).toBeGreaterThanOrEqual(0);
+    expect(attachIdx).toBeGreaterThan(roundsIdx);
+    expect(roundCommands(engine)[0]?.cursor).toBe("recent:opening");
+    controller.dispose?.();
+  });
+
+  it("holds background session.history across consecutive round-index pages until the terminal page settles", async () => {
+    const { engine, store, controller, historyCommands } = harness();
+    store.getState().setConnection("connected");
+    engine.emit(roster("s-1"));
+    controller.attach("s-1");
+
+    const page1 = controller.readSessionRounds!("s-1", undefined, "recent:", true);
+    const cmd1 = roundCommands(engine)[0];
+    // First page finishes with hasMore: true (backfill page imminent).
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: cmd1.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 2,
+      rounds: [canonicalSummary("1:s-1")],
+      events: [],
+      hasMore: true,
+      cursor: "recent:1:s-1",
+    });
+    await page1;
+    // Even if the history timer fires during the gap before page 2 is issued, it must yield.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(historyCommands()).toHaveLength(0);
+
+    // Second (terminal) page settles -> background history resumes cleanly.
+    const page2 = controller.readSessionRounds!("s-1", undefined, "recent:1:s-1");
+    const cmd2 = roundCommands(engine)[1];
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: cmd2.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 2,
+      rounds: [canonicalSummary("0:s-1")],
+      events: [],
+      hasMore: false,
+    });
+    await page2;
+    await tick();
+    expect(historyCommands()).toHaveLength(1);
     controller.dispose?.();
   });
 

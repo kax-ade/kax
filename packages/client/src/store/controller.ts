@@ -1519,6 +1519,14 @@ export interface Controller {
  * short enough that a p95 session (8 MiB, about eight pages) is read in a few seconds.
  */
 export const HISTORY_PREFETCH_DELAY_MS = 250;
+/**
+ * How long a cold `recent:opening` request gets before the canonical `recent:` fallback starts on
+ * its own. Large transcripts return a provisional preview in one RTT and kick off `recent:` right
+ * away in `.then()`; short and cached transcripts return canonical rounds directly, so keeping this
+ * above a typical remote RTT avoids firing a redundant `recent:` RPC while the canonical reply is
+ * already in flight.
+ */
+export const OPENING_CANONICAL_HEAD_START_MS = 250;
 
 export interface ControllerOptions {
   /**
@@ -2881,6 +2889,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const prefetchAttempts = new Map<string, number>();
   /** Tracks sessions whose canonical `recent:` read was already claimed by the mounted panel. */
   const canonicalPrefetchClaimed = new Set<string>();
+  /** Short grace window per machine between consecutive round-index pages so background `session.history` does not cut in front of the next page. */
+  const roundIndexPagingUntil = new Map<string, number>();
 
   function cancelCanonicalPrefetchTimer(timerKey: string): void {
     const timer = prefetchTimers.get(timerKey);
@@ -2939,7 +2949,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     prefetchAttempts.set(timerKey, attemptId);
     cancelCanonicalPrefetchTimer(timerKey);
     canonicalPrefetchClaimed.delete(timerKey);
-    if (!hasCachedView && (session.vendor === "codex" || session.vendor === "claude")) {
+    if (!hasCachedView && (session.vendor === "codex" || session.vendor === "claude" || session.vendor === "gemini")) {
       const kickCanonical = () => {
         if (prefetchAttempts.get(timerKey) !== attemptId) return;
         cancelCanonicalPrefetchTimer(timerKey);
@@ -2948,7 +2958,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         if (store.getState().activeSessionId !== sessionId) return;
         void startRoundPrefetch(contextId, sessionId, session.machineId, "recent:");
       };
-      prefetchTimers.set(timerKey, setTimeout(kickCanonical, 100));
+      prefetchTimers.set(timerKey, setTimeout(kickCanonical, OPENING_CANONICAL_HEAD_START_MS));
       void startRoundPrefetch(contextId, sessionId, session.machineId, "recent:opening")
         .then(
           (result) => {
@@ -2996,6 +3006,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     prefetchTimers.clear();
     prefetchAttempts.clear();
     canonicalPrefetchClaimed.clear();
+    roundIndexPagingUntil.clear();
   }
 
   function openSession(sessionId: string) {
@@ -3024,8 +3035,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // frame each) as duplicates - and a duplicate still cost a store publish and a label refresh
     // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
     // there is no transcript yet.
-    attachOnce(sessionId);
+    // Put `recent:opening` onto the wire *before* `session.attach` so the daemon registers the
+    // opening read first and lets its small preview reply enter the outbound transport ahead of
+    // any multi-hundred-kilobyte attach replay burst.
     prefetchOpeningRounds(sessionId);
+    attachOnce(sessionId);
   }
 
   /**
@@ -5876,6 +5890,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "session.rounds.result") {
       if (pendingRounds.get(event.requestId)?.machineId === event.machineId) {
+        const provisionalOpening = event.rounds.some((round) => round.id.startsWith("opening:"));
+        const pagingContinues = event.roundId === undefined && event.error === undefined
+          && (event.hasMore || provisionalOpening);
+        if (pagingContinues) {
+          roundIndexPagingUntil.set(event.machineId, performance.now() + 250);
+        } else if (event.roundId === undefined) {
+          roundIndexPagingUntil.delete(event.machineId);
+        }
         settleVcs(pendingRounds, event);
         if (pendingRounds.size === 0 && historyQueue.length > 0) scheduleHistory();
       }
@@ -7444,7 +7466,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }, historyPrefetchDelayMs);
   }
 
-  const HISTORY_ROUND_YIELD_MAX_MS = 1_500;
+  const HISTORY_ROUND_YIELD_MAX_MS = 5_000;
   let historyDeferredSince: number | undefined;
 
   async function pumpHistory(): Promise<void> {
@@ -7453,8 +7475,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // history pages do not compete with cold-open first paint on bandwidth, daemon worker threads,
     // or JSON parsing — bounded so overlapping round reads cannot starve the history queue.
     const nextSessionId = historyQueue[0];
-    if (nextSessionId !== undefined && pendingRounds.size > 0) {
+    if (nextSessionId !== undefined && (pendingRounds.size > 0 || roundIndexPagingUntil.size > 0)) {
       const nextMachineId = store.getState().sessions.get(nextSessionId)?.machineId;
+      const now = performance.now();
       let competingRoundRead = false;
       for (const pending of pendingRounds.values()) {
         if (nextMachineId === undefined || pending.machineId === nextMachineId) {
@@ -7462,8 +7485,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           break;
         }
       }
+      if (!competingRoundRead && nextMachineId !== undefined) {
+        const until = roundIndexPagingUntil.get(nextMachineId);
+        if (until !== undefined) {
+          if (until > now) competingRoundRead = true;
+          else roundIndexPagingUntil.delete(nextMachineId);
+        }
+      }
       if (competingRoundRead) {
-        const now = performance.now();
         historyDeferredSince ??= now;
         if (now - historyDeferredSince < HISTORY_ROUND_YIELD_MAX_MS) {
           scheduleHistory();

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
-import type { Controller } from "../../store/controller.js";
+import { OPENING_CANONICAL_HEAD_START_MS, type Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText, type RoundStub, type RoundSummary } from "./rounds.js";
 import { useOptionalSessionState, useOptionalStoreApi } from "../../react/context.js";
@@ -421,12 +421,12 @@ export function useRoundHistory(
     // block the canonical read. The provisional view never supplies detail or branch IDs.
     let previewHeadStart: ReturnType<typeof setTimeout> | undefined;
     const alreadyHasCanonical = hasPeekedRounds(controller.peekSessionRounds?.(sessionId, RECENT_INDEX_CURSOR));
-    if (!alreadyHasCanonical && (vendor === "codex" || vendor === "claude") && readOpening !== undefined && !cachedIndex) {
+    if (!alreadyHasCanonical && (vendor === "codex" || vendor === "claude" || vendor === "gemini") && readOpening !== undefined && !cachedIndex) {
       let seededCanonical = false;
       previewHeadStart = setTimeout(() => {
         previewHeadStart = undefined;
         void load();
-      }, 100);
+      }, OPENING_CANONICAL_HEAD_START_MS);
       void readOpening.call(controller, sessionId).then((page) => {
         if (cancelled) return;
         if (isCanonicalOpeningReply(page)) {
@@ -640,11 +640,22 @@ export function useRoundHistory(
       extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
   }, [baseHistory, current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, live, loading, errors, expand, retry]);
+  const latestRoundComplete = fresh?.rounds.at(-1)?.complete === true;
   liveRevisionStateRef.current = {
     followingLatest: fresh !== undefined && !showingCache && (view?.hasLater === false),
-    hasLiveRevision: (view?.liveEvents ?? EMPTY_EVENTS).some((event) =>
-      event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update"
-      || (event.event.kind === "status" && ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))),
+    hasLiveRevision: (view?.liveEvents ?? EMPTY_EVENTS).some((event) => {
+      if (event.event.kind === "user_message" || event.event.kind === "assistant_text") return true;
+      if (event.event.kind === "state_update") {
+        // Ignore a bare daemon-synthetic `{ state: "idle" }` without a `stopReason` emitted when
+        // a mirror tailer materialises on cold attach ONLY when the latest indexed round is already
+        // complete; if the latest round is still in-progress (`complete === false`), a bare idle
+        // transition is a genuine turn completion and must trigger a round-index refresh.
+        const data = event.event.data as { state?: unknown; stopReason?: unknown } | undefined;
+        return !latestRoundComplete || data?.state !== "idle" || typeof data?.stopReason === "string";
+      }
+      return event.event.kind === "status"
+        && ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase));
+    }),
   };
   useEffect(() => {
     if (fresh === undefined || contextId === undefined) return;
