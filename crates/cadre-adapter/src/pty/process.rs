@@ -277,12 +277,42 @@ impl PtyExit {
 #[derive(Debug)]
 pub struct PtyHandle {
     channel: Arc<PtyProcess>,
-    killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
+    killer: Mutex<PtyKiller>,
     exit: tokio::sync::watch::Receiver<Option<PtyExit>>,
     exited: Arc<AtomicBool>,
     reap_gate: Arc<Mutex<()>>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     retain_pid_until_reader: bool,
+}
+
+enum PtyKiller {
+    Portable(Box<dyn portable_pty::ChildKiller + Send + Sync>),
+    #[cfg(windows)]
+    Sandbox(cadre_process::sandbox::ProcessKiller),
+}
+
+impl std::fmt::Debug for PtyKiller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Portable(_) => f.write_str("PtyKiller::Portable"),
+            #[cfg(windows)]
+            Self::Sandbox(_) => f.write_str("PtyKiller::Sandbox"),
+        }
+    }
+}
+
+impl PtyKiller {
+    fn kill(&mut self) {
+        match self {
+            Self::Portable(killer) => {
+                // A dead PTY's kill errors on some platforms, and stopping a session that already
+                // ended is the normal path, not a failure.
+                let _ = killer.kill();
+            }
+            #[cfg(windows)]
+            Self::Sandbox(killer) => killer.kill(),
+        }
+    }
 }
 
 impl PtyHandle {
@@ -352,9 +382,7 @@ impl PtyHandle {
             .killer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A dead PTY's kill errors on some platforms, and stopping a session that already ended is
-        // the normal path, not a failure.
-        let _ = killer.kill();
+        killer.kill();
     }
 
     /// Give the adapter child a chance to clean up before forcing it to exit.
@@ -421,6 +449,9 @@ pub struct PtyProcess {
     exited: Arc<AtomicBool>,
     /// Closing the console must drain even when wait failed and the child is still killable.
     reader_closing: AtomicBool,
+    /// When `true`, writes and resizes are framed over the Windows sandbox broker pipe for the
+    /// in-sandbox ConPTY executor rather than sent directly to a `portable_pty::MasterPty`.
+    framed_input: bool,
     pid: u32,
 }
 
@@ -530,7 +561,13 @@ impl PtyChannel for PtyProcess {
         // bytes in a buffered writer to be delivered by somebody else's later write. The answer is
         // the conjunction, so a flush failure is a failure too — see [`PtyChannel::write`] for what
         // `false` does and does not claim. (Raised by an independent review.)
-        let written = writer.write_all(data);
+        let written = if self.framed_input {
+            let mut framed = Vec::with_capacity(data.len().saturating_add(5));
+            cadre_process::sandbox::encode_pty_data(data, &mut framed);
+            writer.write_all(&framed)
+        } else {
+            writer.write_all(data)
+        };
         let flushed = writer.flush();
         written.is_ok() && flushed.is_ok()
     }
@@ -559,6 +596,21 @@ impl PtyChannel for PtyProcess {
     fn resize(&self, cols: u16, rows: u16) -> bool {
         if self.exited.load(Ordering::SeqCst) {
             return false;
+        }
+        if self.framed_input {
+            let frame = cadre_process::sandbox::encode_pty_resize(cols, rows);
+            let mut writer = self
+                .writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let written = writer.write_all(&frame);
+            let flushed = writer.flush();
+            if written.is_err() || flushed.is_err() {
+                return false;
+            }
+            self.cols.store(cols, Ordering::Relaxed);
+            self.rows.store(rows, Ordering::Relaxed);
+            return true;
         }
         let master = self
             .master
@@ -637,32 +689,43 @@ fn without_first(haystack: &[u8], needle: &[u8]) -> Option<Vec<u8>> {
 /// [`crate::pty::ClaudePtyAdapter::start`] has an approval token live at this point and retires it
 /// on failure.
 pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
-    spawn_pty_inner(options, false)
+    spawn_pty_inner(options, false, None)
 }
 
 /// Reply commands retain the child identity until all terminal output has drained.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn spawn_command_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
-    spawn_pty_inner(options, true)
+    spawn_pty_inner(options, true, None)
+}
+
+/// Reply commands on Windows may explicitly supply the native `cadre` executable path to act as
+/// the sandbox broker (needed by embedders and integration test binaries whose `current_exe()` is
+/// not `cadre.exe`).
+#[cfg(windows)]
+pub(crate) fn spawn_command_pty_with_broker(
+    options: &SpawnPtyOptions,
+    broker: Option<&std::path::Path>,
+) -> Result<PtyHandle, std::io::Error> {
+    spawn_pty_inner(options, true, broker)
 }
 
 fn spawn_pty_inner(
     options: &SpawnPtyOptions,
     retain_pid_until_reader: bool,
+    broker_override: Option<&std::path::Path>,
 ) -> Result<PtyHandle, std::io::Error> {
-    #[cfg(windows)]
-    if cadre_process::sandbox::enabled() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "the Windows sandbox runtime does not preserve PTY terminal handles; use a stdio adapter (SDK or ACP)",
-        ));
-    }
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             refusal,
         ));
     }
+    #[cfg(windows)]
+    if cadre_process::sandbox::enabled() {
+        return spawn_sandboxed_windows_pty(options, retain_pid_until_reader, broker_override);
+    }
+    #[cfg(not(windows))]
+    let _ = broker_override;
     let system = portable_pty::native_pty_system();
     let size = PtySize {
         rows: options.rows,
@@ -676,6 +739,9 @@ fn spawn_pty_inner(
 
     let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
     let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    if let Some(env) = &options.env {
+        policy.allow_managed_homes_from_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
     policy.forward_env = options
         .env
         .as_ref()
@@ -746,6 +812,7 @@ fn spawn_pty_inner(
         paused: Arc::clone(&paused),
         exited: Arc::clone(&exited),
         reader_closing: AtomicBool::new(false),
+        framed_input: false,
         pid,
     });
 
@@ -960,12 +1027,316 @@ fn spawn_pty_inner(
 
     Ok(PtyHandle {
         channel: process,
-        killer: Mutex::new(killer),
+        killer: Mutex::new(PtyKiller::Portable(killer)),
         exit: exit_rx,
         exited,
         reap_gate,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         retain_pid_until_reader,
+    })
+}
+
+/// Minimal Windows environment variables the outer sandbox broker (`node.exe` + `srt-win.exe`)
+/// needs to launch when the caller supplied an explicit `options.env` allowlist. Secrets held by
+/// the daemon are never included here.
+#[cfg(windows)]
+const WINDOWS_BROKER_BOOTSTRAP_ENV: &[&str] = &[
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "PATH",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "COMPUTERNAME",
+    "USERNAME",
+];
+
+#[cfg(windows)]
+fn dispatch_pty_chunk(chunk: &[u8], backlog: &Backlog, listeners: &Listeners) {
+    if chunk.is_empty() {
+        return;
+    }
+    let mut turn = backlog
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(held) = turn.as_mut() {
+        held.extend_from_slice(chunk);
+        if held.len() > BACKLOG_LIMIT {
+            let excess = held.len() - BACKLOG_LIMIT;
+            held.drain(..excess);
+        }
+        return;
+    }
+    let snapshot: Vec<Listener> = listeners
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|(_, f)| Arc::clone(f))
+        .collect();
+    for listener in snapshot {
+        listener(chunk);
+    }
+    drop(turn);
+}
+
+#[cfg(windows)]
+fn spawn_sandboxed_windows_pty(
+    options: &SpawnPtyOptions,
+    watch_parent: bool,
+    broker_override: Option<&std::path::Path>,
+) -> Result<PtyHandle, std::io::Error> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Stdio;
+    use std::sync::atomic::AtomicUsize;
+
+    let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    if let Some(env) = &options.env {
+        policy.allow_managed_homes_from_env(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
+    policy.forward_env = options
+        .env
+        .as_ref()
+        .map(|env| env.keys().cloned().collect())
+        .unwrap_or_default();
+    if !policy
+        .forward_env
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case("TERM"))
+    {
+        policy.forward_env.push("TERM".to_string());
+    }
+
+    let parts = cadre_process::sandbox::command_parts_pty(
+        &options.file,
+        policy,
+        options.cols,
+        options.rows,
+        watch_parent,
+        broker_override,
+    )
+    .map_err(std::io::Error::other)?;
+
+    let mut cmd = cadre_process::command(&parts.program);
+    cmd.creation_flags(0x0800_0000);
+    cmd.args(parts.args);
+    cmd.args(&options.args);
+    if !options.cwd.is_empty() {
+        cmd.current_dir(&options.cwd);
+    }
+    if let Some(env) = &options.env {
+        cmd.env_clear();
+        for (key, value) in std::env::vars_os() {
+            if key.to_str().is_some_and(|name| {
+                WINDOWS_BROKER_BOOTSTRAP_ENV
+                    .iter()
+                    .any(|allowed| name.eq_ignore_ascii_case(allowed))
+            }) {
+                cmd.env(key, value);
+            }
+        }
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+    }
+    let has_term = options
+        .env
+        .as_ref()
+        .is_some_and(|env| env.keys().any(|k| k.eq_ignore_ascii_case("TERM")));
+    if options.term.is_some() || !has_term {
+        cmd.env(
+            "TERM",
+            options
+                .term
+                .clone()
+                .unwrap_or_else(|| "xterm-256color".to_string()),
+        );
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let killer = match cadre_process::sandbox::ProcessKiller::from_child(&child) {
+        Ok(killer) => killer,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        killer.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other(
+            "sandboxed Windows PTY broker stdio could not be captured",
+        ));
+    };
+
+    let listeners: Listeners = Arc::new(Mutex::new(Vec::new()));
+    let backlog: Backlog = Arc::new(Mutex::new(Some(Vec::new())));
+    let paused = Arc::new((Mutex::new(false), Condvar::new()));
+    let exited = Arc::new(AtomicBool::new(false));
+    let writer: Arc<Mutex<Box<dyn std::io::Write + Send>>> = Arc::new(Mutex::new(Box::new(stdin)));
+
+    let process = Arc::new(PtyProcess {
+        master: Mutex::new(None),
+        writer,
+        listeners: Arc::clone(&listeners),
+        next_listener: AtomicU64::new(0),
+        backlog: Arc::clone(&backlog),
+        backlog_open: AtomicBool::new(true),
+        cols: AtomicU16::new(options.cols.max(1)),
+        rows: AtomicU16::new(options.rows.max(1)),
+        paused: Arc::clone(&paused),
+        exited: Arc::clone(&exited),
+        reader_closing: AtomicBool::new(false),
+        framed_input: true,
+        pid,
+    });
+
+    // Forward both ConPTY stdout and broker/runtime stderr into the same PTY byte stream, and
+    // fire `on_reader_end` exactly once after both pipes have drained.
+    let remaining_readers = Arc::new(AtomicUsize::new(2));
+    let first_error: Arc<Mutex<Option<ReaderEnd>>> = Arc::new(Mutex::new(None));
+
+    let spawn_pump = |name: String,
+                      mut reader: Box<dyn std::io::Read + Send>,
+                      listeners: Listeners,
+                      backlog: Backlog,
+                      paused: Arc<(Mutex<bool>, Condvar)>,
+                      remaining: Arc<AtomicUsize>,
+                      first_error: Arc<Mutex<Option<ReaderEnd>>>,
+                      on_reader_end: Option<ReaderEndSink>|
+     -> Result<(), std::io::Error> {
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(move || {
+                let mut buf = [0u8; 8192];
+                let end = loop {
+                    {
+                        let (lock, notify) = &*paused;
+                        let mut is_paused = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while *is_paused {
+                            is_paused = notify
+                                .wait(is_paused)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    }
+                    match reader.read(&mut buf) {
+                        Ok(0) => break ReaderEnd::Eof,
+                        Err(error) => break ReaderEnd::Error(error.to_string()),
+                        Ok(n) => dispatch_pty_chunk(&buf[..n], &backlog, &listeners),
+                    }
+                };
+                if matches!(end, ReaderEnd::Error(_)) {
+                    let mut slot = first_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(end.clone());
+                    }
+                }
+                if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    if let Some(sink) = on_reader_end {
+                        let reported = first_error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                            .unwrap_or(end);
+                        sink.report(reported);
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    };
+
+    if let Err(error) = spawn_pump(
+        format!("cadre-pty-read-{pid}"),
+        Box::new(stdout),
+        Arc::clone(&listeners),
+        Arc::clone(&backlog),
+        Arc::clone(&paused),
+        Arc::clone(&remaining_readers),
+        Arc::clone(&first_error),
+        options.on_reader_end.clone(),
+    )
+    .and_then(|()| {
+        spawn_pump(
+            format!("cadre-pty-err-{pid}"),
+            Box::new(stderr),
+            listeners,
+            backlog,
+            paused,
+            remaining_readers,
+            first_error,
+            options.on_reader_end.clone(),
+        )
+    }) {
+        killer.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+
+    let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
+    let reaped = Arc::clone(&exited);
+    let reap_gate = Arc::new(Mutex::new(()));
+    let command_terminal = watch_parent.then(|| Arc::clone(&process));
+    std::thread::Builder::new()
+        .name(format!("cadre-pty-wait-{pid}"))
+        .spawn(move || {
+            let status = child.wait();
+            if status.is_ok() {
+                reaped.store(true, Ordering::SeqCst);
+            }
+            if let Some(terminal) = &command_terminal {
+                if status.is_err() {
+                    let _ = child.kill();
+                }
+                terminal.resume_for_close();
+            }
+            match status {
+                Ok(status) => {
+                    let code = status
+                        .code()
+                        .and_then(|c| u32::try_from(c).ok())
+                        .unwrap_or(1);
+                    let _ = exit_tx.send(Some(PtyExit::child(code)));
+                }
+                Err(error) => {
+                    let _ = exit_tx.send(Some(PtyExit::unknown(format!(
+                        "waiting on this sandboxed terminal's broker failed ({error}), so this \
+                         exit code is CADRE's stand-in and not the process's"
+                    ))));
+                }
+            }
+        })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    Ok(PtyHandle {
+        channel: process,
+        killer: Mutex::new(PtyKiller::Sandbox(killer)),
+        exit: exit_rx,
+        exited,
+        reap_gate,
     })
 }
 
@@ -975,15 +1346,24 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_sandboxed_windows_pty_refuses_before_allocating_a_terminal() {
+    fn a_sandboxed_windows_pty_fails_closed_when_the_runtime_is_missing() {
         const PROBE: &str = "CADRE_TEST_SANDBOX_PTY";
         if std::env::var_os(PROBE).is_none() {
             use std::os::windows::process::CommandExt as _;
             let mut command = cadre_process::command(std::env::current_exe().unwrap());
             command.creation_flags(0x0800_0000);
-            let output = command.args([
-                "--exact", "pty::process::tests::a_sandboxed_windows_pty_refuses_before_allocating_a_terminal", "--nocapture",
-            ]).env(PROBE, "1").env("CADRE_SANDBOX", "on").output().unwrap();
+            let missing = std::env::temp_dir().join("cadre-missing-sandbox-runtime-cli.js");
+            let output = command
+                .args([
+                    "--exact",
+                    "pty::process::tests::a_sandboxed_windows_pty_fails_closed_when_the_runtime_is_missing",
+                    "--nocapture",
+                ])
+                .env(PROBE, "1")
+                .env("CADRE_SANDBOX", "on")
+                .env("CADRE_SANDBOX_RUNTIME", &missing)
+                .output()
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{}{}",
@@ -992,9 +1372,8 @@ mod tests {
             );
             return;
         }
-        let error = spawn_pty(&echo()).expect_err("sandboxed Windows PTY must refuse");
-        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-        assert!(error.to_string().contains("SDK or ACP"));
+        let error = spawn_pty(&echo()).expect_err("sandboxed Windows PTY must fail closed");
+        assert!(error.to_string().contains("sandbox runtime"), "{error}");
     }
 
     /// The fence, asserted for **both** platforms from whichever one is running the suite: a

@@ -25,16 +25,22 @@ pub const HELPER_ARG: &str = "--cadre-reply-command";
 /// Native helper argv, including the daemon's exact process identity. Its creation time prevents
 /// opening a recycled parent PID if the daemon exits before the supervisor starts.
 pub fn helper_args(program: &str, args: &[String]) -> io::Result<Vec<String>> {
-    // SAFETY: this pseudo-handle denotes the calling process and stays valid throughout the call.
-    let born = creation_time(unsafe { GetCurrentProcess() })?;
+    let (pid, born) = current_process_identity()?;
     let mut out = vec![
         HELPER_ARG.into(),
-        std::process::id().to_string(),
+        pid.to_string(),
         born.to_string(),
         program.into(),
     ];
     out.extend_from_slice(args);
     Ok(out)
+}
+
+/// Return the calling process's `(pid, creation_time)` pair for recycled-PID-safe parent watching.
+pub(crate) fn current_process_identity() -> io::Result<(u32, u64)> {
+    // SAFETY: this pseudo-handle denotes the calling process and stays valid throughout the call.
+    let born = creation_time(unsafe { GetCurrentProcess() })?;
+    Ok((std::process::id(), born))
 }
 
 /// Dispatch before clap and the async runtime. Arguments are native argv, never a shell script
@@ -166,13 +172,24 @@ fn creation_time(process: HANDLE) -> io::Result<u64> {
 
 fn parent_handle(args: &mut impl Iterator<Item = std::ffi::OsString>) -> io::Result<OwnedHandle> {
     let invalid = || io::Error::other("invalid reply command parent identity");
-    let pid: u32 = args
-        .next()
-        .and_then(|a| a.to_str()?.parse().ok())
+    let pid = args.next().ok_or_else(invalid)?;
+    let born = args.next().ok_or_else(invalid)?;
+    open_parent_handle(&pid, &born)
+}
+
+/// Open a non-inheritable handle to a specific parent process verified by creation time.
+pub(crate) fn open_parent_handle(
+    pid: &std::ffi::OsStr,
+    born: &std::ffi::OsStr,
+) -> io::Result<OwnedHandle> {
+    let invalid = || io::Error::other("invalid reply command parent identity");
+    let pid: u32 = pid
+        .to_str()
+        .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)?;
-    let born: u64 = args
-        .next()
-        .and_then(|a| a.to_str()?.parse().ok())
+    let born: u64 = born
+        .to_str()
+        .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)?;
     // SAFETY: OpenProcess returns a noninheritable handle to this exact process object.
     let raw = unsafe {
