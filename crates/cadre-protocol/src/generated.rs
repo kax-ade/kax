@@ -11840,6 +11840,60 @@ pub struct SearchRange {
     pub start: i64,
 }
 
+/// `#/$defs/SelectionMemoryConflictResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionMemoryConflictResponse {
+    pub error: String,
+    pub state: SelectionMemoryState,
+    #[serde(rename = "updatedAt", deserialize_with = "crate::serde_support::required_nullable")]
+    pub updated_at: Option<Timestamp>,
+    pub version: i64,
+}
+
+/// `#/$defs/SelectionMemoryGetResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionMemoryGetResponse {
+    pub state: SelectionMemoryState,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: Timestamp,
+    pub version: i64,
+}
+
+/// `#/$defs/SelectionMemoryPutRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionMemoryPutRequest {
+    #[serde(rename = "baseUpdatedAt", deserialize_with = "crate::serde_support::required_nullable")]
+    pub base_updated_at: Option<Timestamp>,
+    pub state: SelectionMemoryState,
+    pub version: i64,
+}
+
+/// `#/$defs/SelectionMemoryPutResponse`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionMemoryPutResponse {
+    #[serde(rename = "updatedAt")]
+    pub updated_at: Timestamp,
+    pub version: i64,
+}
+
+/// `#/$defs/SelectionMemoryState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SelectionMemoryState {
+    pub machines: std::collections::BTreeMap<String, String>,
+    pub projects: std::collections::BTreeMap<String, String>,
+    pub sessions: std::collections::BTreeMap<String, String>,
+}
+
 /// `#/$defs/SessionActivityState`
 ///
 /// **Open: a peer may send a member this build does not know**, and it is

@@ -85,7 +85,7 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 682 `$defs` are, and which ones you dispatch on.** 682 are the barrel's exported
+**What the 687 `$defs` are, and which ones you dispatch on.** 687 are the barrel's exported
 zod schemas, one `$def` per export name, and that is all of them. (Before the zod 4 migration
 there were 12 more, synthetic `Shared_*` leaves hoisted out of `zod-to-json-schema`'s deep
 `$ref`s. zod 4 inlines a reused leaf, so `hoistDeepRefs` finds nothing to hoist and they are
@@ -111,9 +111,9 @@ to any emitter, so they are spliced back in from `refinements.json`.
 
 ## What the corpus is for, and what its coverage number means
 
-**The corpus decides verdicts for 20 of the 682 `$defs`, in 90 vectors.** Read that as a
+**The corpus decides verdicts for 20 of the 687 `$defs`, in 90 vectors.** Read that as a
 statement about *mechanisms*, not about breadth, because breadth is not what it is for. A
-conformance suite over 682 definitions would be a second copy of the schema, maintained by hand,
+conformance suite over 687 definitions would be a second copy of the schema, maintained by hand,
 and the schema is already checked against itself by the fences below. What the artifact cannot do
 is settle the cases where **two implementations that both satisfy it still answer differently** —
 and those are finite, enumerable, and the only thing a vector buys.
@@ -184,8 +184,8 @@ three runners so a corpus cannot load in one and not another.
 Fourteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
-- **`emit.test.ts`** — census: 682 exported zod schemas found, 682 `$defs` emitted pre-hoist
-  (the committed artifact has 682 too — see above), 0 conversion failures. Catches a schema that
+- **`emit.test.ts`** — census: 687 exported zod schemas found, 687 `$defs` emitted pre-hoist
+  (the committed artifact has 687 too — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -223,7 +223,7 @@ Fourteen test files, each guarding one class of silent loss.
   `expect.rejectedBy` (see "What the corpus is for"): zod *and* the artifact must admit every
   input the corpus says another language refuses, or the divergence is not one.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 682 `$defs` and reproduces all 90 of the 90 verdicts. 69
+  never seen the zod source compiles all 687 `$defs` and reproduces all 90 of the 90 verdicts. 69
   come from the artifact alone; 15 are gap 1's, and run through a hand-port of the
   `stateFromLegacyClass` migration **before** validation, then through a strip and the
   artifact's `default`s, so their asserted `output`/`absent` are checked and not only their
@@ -461,11 +461,11 @@ still a peer rejecting traffic a TypeScript peer accepts, so the honest form of 
 `expect.rejectedBy` exists to keep that second list explicit rather than discovered in production.
 
 Be precise about how strongly the rest is established, because it is weaker than "proven". What
-is actually measured is: the strip fence covers unknown-key semantics across all 682 schemas;
+is actually measured is: the strip fence covers unknown-key semantics across all 687 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus decides verdicts
 for 20 schemas over 9 divergence mechanisms; and `compile.test.ts` plus the Go and Rust runners
-cover loadability of all 682
-`$defs`. Nothing compares all 682 zod parsers against all 682 definitions over arbitrary input,
+cover loadability of all 687
+`$defs`. Nothing compares all 687 zod parsers against all 687 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 

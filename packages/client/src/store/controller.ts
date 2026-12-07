@@ -152,6 +152,7 @@ import {
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
 import { LOCAL_CONTEXT_ID, type RelayUser, type SendFailure, type SessionState, type TakeoverStop } from "./store.js";
+import { createRoamingSelectionSync } from "./roamingSelection.js";
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
@@ -3528,6 +3529,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return credentials;
   }
 
+  // Roam per-user scope selection memory across devices for relay servers (#2064).
+  const roamingSelection = createRoamingSelectionSync({
+    getMemory: () => store.getState().selectionMemory,
+    applyRemote: (serverId, remote, options) => {
+      store.getState().hydrateRelaySelectionMemory(serverId, remote, options);
+    },
+    credentialsFor: (server) => relayCredentialsFor(server),
+    fetchImpl,
+  });
+
   /**
    * The request stamp that orders `GET /org` answers per relay. See {@link refreshOrgTree}, and
    * `machineAccessSeq` for the same rule on the fetch beside it.
@@ -3605,6 +3616,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (disposed || orgTreeSeq.get(server.serverId) !== seq) return;
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
+      // Hydrate roamed scope selection memory once per connected relay server (#2064).
+      void roamingSelection.hydrate(server);
       if (before && selectActiveServer(store.getState())?.serverId === server.serverId) {
         const previous = checkoutLocations(before);
         const current = checkoutLocations(tree);
@@ -6753,6 +6766,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     engine.send(localHello({ userId: state.userId, name: state.name }, loopbackTokens.get(localIdentityUrl)));
   });
 
+  const unsubscribeRoamingSelection = store.subscribe((state, previous) => {
+    if (state.servers !== previous.servers) {
+      const currentIds = new Set(state.servers.map((s) => s.serverId));
+      for (const prev of previous.servers) {
+        if (!currentIds.has(prev.serverId)) roamingSelection.forget(prev.serverId);
+      }
+    }
+    if (state.selectionMemory !== previous.selectionMemory) {
+      const server = selectActiveServer(state);
+      if (server !== undefined) roamingSelection.onSelectionChanged(server);
+    }
+  });
+
   async function connectLocal(): Promise<void> {
     const isCurrent = beginConnectAttempt();
     const { daemonUrl, setConnection } = store.getState();
@@ -8949,6 +8975,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (unconfirmedTimer !== undefined) clearTimeout(unconfirmedTimer);
       unsubscribePlugins();
       unsubscribeLocalName();
+      unsubscribeRoamingSelection();
+      roamingSelection.dispose();
       lastConnect = undefined;
       pendingResume.clear();
       pendingPtyResume.clear();
