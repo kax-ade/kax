@@ -600,6 +600,10 @@ pub(crate) struct State {
     /// read by `register`.
     pub seq_floor: HashMap<String, i64>,
     pub summaries: OrderedMap<SessionSummary>,
+    /// Daemon-harvested file paths touched by vendor tool calls per session (#996 §3), bounded
+    /// per session. Never populated from client-asserted commands — only from vendor `ToolCall`
+    /// events observed by the daemon.
+    pub evidence_files: HashMap<String, std::collections::VecDeque<String>>,
     pub deferred_mirrors: OrderedMap<DeferredMirror>,
     pub live_mirrors: OrderedMap<LiveMirror>,
     /// One gate per mirror being materialised.
@@ -938,6 +942,7 @@ impl State {
             uncertain_stops: std::collections::HashSet::new(),
             seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
+            evidence_files: HashMap::new(),
             deferred_mirrors: OrderedMap::default(),
             live_mirrors: OrderedMap::default(),
             materialising: HashMap::new(),
@@ -2449,12 +2454,45 @@ impl State {
           ACP — so the cost is the load, not the broadcast.
         */
         let pending = session.commands_pending(prompts_revision);
+        if event.kind == EventKind::ToolCall {
+            if let Some(payload) = emitted.event.data.as_ref() {
+                let cwd = self
+                    .summaries
+                    .get(session_id)
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_default();
+                self.record_tool_evidence(session_id, &cwd, payload);
+            }
+        }
         self.on_emitted(session_id, emitted);
         if pending {
             // No disk fallback on this path, and none is needed: `pending` means the agent's
             // revision has moved, and a moved revision is what makes the live list authoritative
             // (see `session_commands`). Reading disk here would also mean reading it under the lock.
             self.emit_session_commands(session_id, &[]);
+        }
+    }
+
+    /// Record daemon-observed file paths from a vendor `ToolCall` payload into this session's
+    /// bounded evidence-grant list (#996 §3).
+    pub fn record_tool_evidence(&mut self, session_id: &str, cwd: &str, data: &Value) {
+        const MAX_PER_SESSION: usize = 512;
+        let extracted = harvest_tool_call_evidence_paths(data, cwd);
+        if extracted.is_empty() {
+            return;
+        }
+        let queue = self
+            .evidence_files
+            .entry(session_id.to_string())
+            .or_default();
+        for path in extracted {
+            if queue.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            if queue.len() >= MAX_PER_SESSION {
+                queue.pop_front();
+            }
+            queue.push_back(path);
         }
     }
 
@@ -4718,6 +4756,88 @@ mod repo_root_tests {
     }
 }
 
+/// Extract file paths referenced by vendor file-tool inputs (`Read`, `Edit`, `Write`, `MultiEdit`,
+/// Extract file paths referenced by recognized file tool calls (`Read`, `Edit`, `Write`,
+/// `MultiEdit`, `NotebookRead`, `NotebookEdit`, `read_file`, `view_file`, `write_file`,
+/// `write_to_file`, `edit_file`, `replace_file_content`, `multi_replace_file_content`,
+/// `fileChange`) for daemon-side evidence grants (#996 §3). Relative paths are resolved against
+/// `session_cwd`. Shell tools and arbitrary/unknown tools are deliberately rejected by allowlist
+/// so an unrecognised tool name cannot mint an out-of-project read grant.
+#[must_use]
+pub fn harvest_tool_call_evidence_paths(data: &Value, session_cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(obj) = data.as_object() else {
+        return out;
+    };
+    let tool_name = obj
+        .get("name")
+        .or_else(|| obj.get("tool"))
+        .or_else(|| obj.get("toolName"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let lower_name = tool_name.to_ascii_lowercase();
+    if !matches!(
+        lower_name.as_str(),
+        "read"
+            | "notebookread"
+            | "edit"
+            | "multiedit"
+            | "notebookedit"
+            | "write"
+            | "filechange"
+            | "read_file"
+            | "view_file"
+            | "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    ) {
+        return out;
+    }
+    let input = obj
+        .get("input")
+        .or_else(|| obj.get("arguments"))
+        .or_else(|| obj.get("args"))
+        .and_then(Value::as_object);
+    let Some(input) = input else {
+        return out;
+    };
+    for key in [
+        "file_path",
+        "filePath",
+        "path",
+        "Path",
+        "target_file",
+        "targetFile",
+        "TargetFile",
+        "notebook_path",
+        "notebookPath",
+    ] {
+        if let Some(raw) = input.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = std::path::Path::new(trimmed);
+            let resolved = if p.is_absolute() {
+                trimmed.to_string()
+            } else if !session_cwd.is_empty() {
+                std::path::Path::new(session_cwd)
+                    .join(p)
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                continue;
+            };
+            if !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod identity_of_tests {
     use super::*;
@@ -4746,5 +4866,34 @@ mod identity_of_tests {
     #[test]
     fn a_local_caller_without_a_hello_is_still_named_by_its_command() {
         assert_eq!(identity_of(&ctx("c-1"), Some("u-owner")).user_id, "u-owner");
+    }
+
+    #[test]
+    fn evidence_harvest_uses_strict_file_tool_allowlist() {
+        assert_eq!(
+            harvest_tool_call_evidence_paths(
+                &serde_json::json!({ "name": "Read", "input": { "file_path": "/tmp/a.txt" } }),
+                "/work",
+            ),
+            vec!["/tmp/a.txt".to_string()],
+        );
+        assert_eq!(
+            harvest_tool_call_evidence_paths(
+                &serde_json::json!({ "name": "read_file", "args": { "Path": "sub/b.rs" } }),
+                "/work",
+            ),
+            vec!["/work/sub/b.rs".to_string()],
+        );
+        // Shell tools and arbitrary/custom MCP tools must never mint out-of-project grants.
+        assert!(harvest_tool_call_evidence_paths(
+            &serde_json::json!({ "name": "Bash", "input": { "path": "/etc/hosts" } }),
+            "/work",
+        )
+        .is_empty());
+        assert!(harvest_tool_call_evidence_paths(
+            &serde_json::json!({ "name": "mcp__custom__inspect", "input": { "file_path": "/etc/hosts" } }),
+            "/work",
+        )
+        .is_empty());
     }
 }

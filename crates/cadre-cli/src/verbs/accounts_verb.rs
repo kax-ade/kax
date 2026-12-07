@@ -49,6 +49,17 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
             user_id.as_deref(),
             *force,
         ),
+        AccountsVerb::Reset {
+            relay_url,
+            user_id,
+            confirm_reset,
+            revoke_this_device,
+        } => crate::verbs::recovery_key_verb::run_reset(
+            relay_url.as_deref(),
+            user_id.as_deref(),
+            *confirm_reset,
+            !*revoke_this_device,
+        ),
         AccountsVerb::List { json, all } => {
             let accounts = cadred::paths::read_accounts(&config_dir);
             let visible: Vec<cadred::paths::Account> = accounts

@@ -401,6 +401,26 @@ pub enum AccountsVerb {
         #[arg(long)]
         force: bool,
     },
+    /// Rung 4 account reset (#996 §4): mint a new recovery root key, revoke all other devices,
+    /// de-register machines, and tombstone unopenable encrypted archives.
+    ///
+    /// Destructive and irreversible for encrypted archives sealed to the lost root. Requires
+    /// `--confirm-reset` to run.
+    Reset {
+        /// Which relay's account, when this machine holds several.
+        #[arg(long = "relay")]
+        relay_url: Option<String>,
+        /// Which user on that relay.
+        #[arg(long = "user")]
+        user_id: Option<String>,
+        /// Required acknowledgement that existing encrypted archives will be permanently tombstoned,
+        /// other devices revoked, and machines de-registered.
+        #[arg(long = "confirm-reset")]
+        confirm_reset: bool,
+        /// Also revoke this device instead of keeping it enrolled under the new root.
+        #[arg(long = "revoke-this-device")]
+        revoke_this_device: bool,
+    },
 }
 
 /// `cadre pair` — retired, and answered rather than deleted.

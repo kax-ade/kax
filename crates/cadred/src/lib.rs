@@ -195,6 +195,7 @@ pub mod bindings;
 pub mod boot;
 pub mod codex_daemon;
 pub mod computer_use;
+pub mod credential_vault;
 pub mod daemon;
 pub mod discovery;
 pub mod environment;

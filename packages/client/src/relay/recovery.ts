@@ -32,6 +32,44 @@ export async function provisionRecovery(
   if (!res.ok) throw await relayFailure("provisioning recovery", res);
 }
 
+/** Rung-4 account reset request (`POST /auth/recovery/reset`, #996 §4). */
+export interface ResetRecoveryRequest {
+  recoveryPublicKey: string;
+  recoveryCodeWrap: string;
+  confirmReset: true;
+  keepCurrentDeviceId?: string;
+  deviceWraps?: RecoveryWrapEntry[];
+}
+
+/** Summary returned by `POST /auth/recovery/reset` (#996 §4). */
+export interface ResetRecoveryResponse {
+  ok: true;
+  revokedDevices: number;
+  deregisteredMachines: number;
+  tombstonedArchives: number;
+}
+
+/**
+ * Execute rung-4 account reset (#996 §4): mint a new recovery root on the relay, revoke all other
+ * devices, de-register owned machines, and tombstone unopenable encrypted archives.
+ */
+export async function resetRecoveryIdentity(
+  relayUrl: string,
+  identity: RelayIdentity,
+  body: ResetRecoveryRequest,
+  rawFetch: typeof fetch = fetch,
+): Promise<ResetRecoveryResponse> {
+  const fetchImpl = reachable(rawFetch);
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/reset`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await relayFailure("resetting recovery identity", res);
+  return (await res.json()) as ResetRecoveryResponse;
+}
+
 export async function getRecoveryStatus(
   relayUrl: string,
   identity: RelayIdentity,

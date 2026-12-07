@@ -676,10 +676,11 @@ func buildAPIServerConfig(d apiServerDeps) server.Config {
 			OrgBusReachable: d.orgPing,
 		},
 		Recovery: &server.RecoveryRoutes{
-			Verifier: d.verifier,
-			Recovery: recovery.NewRepository(reader),
-			Identity: identity.NewRepository(reader),
-			Writes:   d.recoveryWrites,
+			Verifier:  d.verifier,
+			Recovery:  recovery.NewRepository(reader),
+			Identity:  identity.NewRepository(reader),
+			Writes:    d.recoveryWrites,
+			Lifecycle: d.lifecycleStore,
 		},
 		Accounts: &server.AccountRoutes{
 			Clerk:                    d.clerkClient,
