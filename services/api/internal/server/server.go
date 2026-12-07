@@ -131,6 +131,7 @@ var CredentialPaths = []string{
 	"/auth/register",
 	"/auth/device/approve",
 	"/auth/device/deny",
+	"/auth/device/inspect",
 	"/enroll/machine",
 	// The proof-of-work challenge. Not a credential path in the sense the four above are --
 	// nothing here is guessable and nothing expensive runs -- but it is the *doorway* to
@@ -267,7 +268,7 @@ func New(config Config) (http.Handler, error) {
 		registerRecovery(mux, config.Recovery)
 	}
 	if config.Accounts != nil {
-		registerAccounts(mux, config.Accounts)
+		registerAccounts(mux, config.Accounts, config.RateLimit.Trust)
 	}
 	if config.Org != nil {
 		registerOrg(mux, config.Org)

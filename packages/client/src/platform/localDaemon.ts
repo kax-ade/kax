@@ -196,6 +196,8 @@ export interface MachineAddInput {
   /** Defaults to this machine's hostname, which is what the CLI does when it is absent. */
   name?: string;
   authKey?: string;
+  /** Explicit machine-owner consent to enrol into a trusted-relay workspace (#981). */
+  trustRelay?: boolean;
 }
 
 export interface LocalDaemon {
@@ -370,6 +372,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
         workspaceId: input.workspaceId ?? null,
         name: input.name ?? null,
         authKey: input.authKey ?? null,
+        trustRelay: input.trustRelay ?? false,
       });
       const parsed = tryParse(body.trim());
       if (parsed === undefined || typeof parsed !== "object" || parsed === null) {

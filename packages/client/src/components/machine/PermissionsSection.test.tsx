@@ -1,6 +1,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { generateSigningKeyPair } from "@cadre/crypto";
+import type { SignedShareManifest } from "@cadre/protocol";
 import { describe, expect, it, vi } from "vitest";
+import { verifyShareManifest } from "../../crypto/share-manifest.js";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -225,5 +228,78 @@ describe("machine permissions section", () => {
     // into one.
     expect((screen.getByLabelText("permission for the member role") as HTMLSelectElement).disabled).toBe(true);
     expect(screen.getByText("There is nobody else here to give access to.")).toBeTruthy();
+  });
+
+  it("signs and publishes an owner-signed share manifest when changing permissions in a private workspace (#981)", async () => {
+    const ownerRoot = generateSigningKeyPair();
+    const beaRoot = generateSigningKeyPair();
+    const deeRoot = generateSigningKeyPair();
+    const privatePerms = {
+      ...permissions,
+      trustMode: "private" as const,
+      shareManifest: null,
+      users: [
+        { userId: "u-2", displayName: "Bea", workspaceRole: "member", grant: null, effective: "read", upk: beaRoot.publicKey },
+        { userId: "u-3", displayName: "Cal", workspaceRole: "admin", grant: "none", effective: "none" },
+        { userId: "u-4", displayName: "Dee", workspaceRole: null, grant: "read", effective: "read", upk: deeRoot.publicKey },
+      ],
+    };
+    const { fetchImpl, calls } = relay({ permissions: privatePerms });
+    const store = createSessionStore();
+    const ownerServer = {
+      ...server,
+      usk: ownerRoot.secretKey,
+      recoveryPublicKey: ownerRoot.publicKey,
+    };
+    store.getState().addServer(ownerServer);
+    store.getState().ensureContextForServer(ownerServer);
+    store.getState().setActiveScope({ contextId: ownerServer.serverId });
+
+    render(
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <PermissionsSection machineId="m-1" machineName="Studio" fetchImpl={fetchImpl} />
+      </AppProvider>,
+    );
+
+    // Out of sync initially (shared=true with Bea & Dee, no manifest yet) -> offers Sign & apply.
+    const signButton = await screen.findByRole("button", { name: "Sign & apply" });
+    await userEvent.click(signButton);
+
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/machines/m-1/share-manifest"))).toBe(true));
+    const manifestCall = calls.find((c) => c.url.endsWith("/machines/m-1/share-manifest"))!;
+    expect(manifestCall.method).toBe("PUT");
+    const signed = manifestCall.body as SignedShareManifest;
+    expect(signed.manifest.version).toBe(1);
+    expect(signed.manifest.ownerUpk).toBe(ownerRoot.publicKey);
+    expect(signed.manifest.entries).toEqual([
+      { userId: "u-2", role: "observer", upk: beaRoot.publicKey },
+      { userId: "u-4", role: "observer", upk: deeRoot.publicKey },
+    ]);
+    expect(
+      verifyShareManifest(signed, {
+        machineId: "m-1",
+        ownerUserId: "u-1",
+        pinnedOwnerUpk: ownerRoot.publicKey,
+      }),
+    ).toBe("ok");
+  });
+
+  it("warns when a private workspace machine owner does not hold the account root key on this device (#981)", async () => {
+    const beaRoot = generateSigningKeyPair();
+    const { fetchImpl } = relay({
+      permissions: {
+        ...permissions,
+        trustMode: "private",
+        shareManifest: null,
+        users: [
+          { userId: "u-2", displayName: "Bea", workspaceRole: "member", grant: null, effective: "read", upk: beaRoot.publicKey },
+        ],
+      },
+    });
+    renderSection(fetchImpl);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("does not hold your account root key");
+    expect((screen.getByRole("button", { name: "Sign & apply" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

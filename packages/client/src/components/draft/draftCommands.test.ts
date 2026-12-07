@@ -42,6 +42,22 @@ describe("draftIntent", () => {
     }
   });
 
+  it("opens machine sharing for /share and refuses session-only commands", () => {
+    expect(draftIntent({ kind: "surface", surface: "share" }, t)).toEqual({ kind: "share" });
+    expect(draftIntent({ kind: "init", guidance: "" }, t)).toEqual({
+      kind: "problem",
+      message: 'session.commands.refusedOnSend {"name":"init"}',
+    });
+    expect(draftIntent({ kind: "newChat" }, t)).toEqual({
+      kind: "problem",
+      message: 'session.commands.refusedOnSend {"name":"new"}',
+    });
+    expect(draftIntent({ kind: "longContext", enabled: true }, t)).toEqual({
+      kind: "problem",
+      message: 'session.commands.refusedOnSend {"name":"1m"}',
+    });
+  });
+
   it("carries the parser's own refusals through unchanged", () => {
     expect(draftIntent({ kind: "refused", name: "model", refusal: "vendorLacksCapability" }, t))
       .toEqual({ kind: "problem", message: 'session.commands.refusedOnSend {"name":"model"}' });
@@ -66,8 +82,21 @@ describe("draftLocalRefusal", () => {
 });
 
 describe("CADRE_FALLBACK", () => {
-  it("is CADRE's six, none refused", () => {
-    expect(CADRE_FALLBACK.map((c) => c.name)).toEqual(["goal", "loop", "model", "diff", "review", "mcp"]);
+  it("is CADRE's uniform command set, none refused", () => {
+    expect(CADRE_FALLBACK.map((c) => c.name)).toEqual([
+      "goal",
+      "loop",
+      "model",
+      "compact",
+      "init",
+      "new",
+      "status",
+      "1m",
+      "share",
+      "diff",
+      "review",
+      "mcp",
+    ]);
     expect(CADRE_FALLBACK.every((c) => c.source === "cadre" && c.refusal === undefined)).toBe(true);
   });
 });

@@ -600,6 +600,10 @@ pub(crate) struct State {
     /// read by `register`.
     pub seq_floor: HashMap<String, i64>,
     pub summaries: OrderedMap<SessionSummary>,
+    /// Daemon-harvested file paths touched by vendor tool calls per session (#996 §3), bounded
+    /// per session. Never populated from client-asserted commands — only from vendor `ToolCall`
+    /// events observed by the daemon.
+    pub evidence_files: HashMap<String, std::collections::VecDeque<String>>,
     pub deferred_mirrors: OrderedMap<DeferredMirror>,
     pub live_mirrors: OrderedMap<LiveMirror>,
     /// One gate per mirror being materialised.
@@ -938,6 +942,7 @@ impl State {
             uncertain_stops: std::collections::HashSet::new(),
             seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
+            evidence_files: HashMap::new(),
             deferred_mirrors: OrderedMap::default(),
             live_mirrors: OrderedMap::default(),
             materialising: HashMap::new(),
@@ -1397,10 +1402,68 @@ impl State {
             });
         }
         // No probe configured is no signal, so `dead` — see `LivenessProbe`.
-        self.deps
+        if let Some(occ) = self
+            .deps
             .liveness
             .as_ref()
             .and_then(|probe| probe.occupant_of(summary.vendor, &native_id))
+        {
+            return Some(occ);
+        }
+        // A mirrored subagent runs inside its parent's process, which registers only the parent's
+        // session id (#998 §4). Walk parent links (cycle-safe, bounded) so a quiet subagent stays
+        // `occupied` / `running` while its external parent process is live.
+        let mut cursor = summary.parent_session_id.clone();
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(session_id.to_string());
+        for _ in 0..16 {
+            let Some(parent_native) = cursor else {
+                break;
+            };
+            let resolved_parent = self.resolve_native_parent(summary.vendor, &parent_native);
+            if !seen.insert(resolved_parent.clone()) {
+                break;
+            }
+            if self.executes(&resolved_parent) {
+                break;
+            }
+            if let Some(foreign) = self.foreign_pty_running(&parent_native) {
+                return Some(SessionOccupant {
+                    kind: SessionOccupantKind::Process,
+                    pid: Some(foreign.pid),
+                    cwd: Some(foreign.cwd.clone()),
+                    detail: Some(
+                        "a terminal orphaned by an earlier cadred is still running it".to_string(),
+                    ),
+                    proc_start: None,
+                    process_name: None,
+                });
+            }
+            if let Some(occ) = self
+                .deps
+                .liveness
+                .as_ref()
+                .and_then(|probe| probe.occupant_of(summary.vendor, &parent_native))
+            {
+                return Some(occ);
+            }
+            let parent_resume = self.native_id_of(&resolved_parent);
+            if parent_resume != parent_native {
+                if let Some(occ) = self
+                    .deps
+                    .liveness
+                    .as_ref()
+                    .and_then(|probe| probe.occupant_of(summary.vendor, &parent_resume))
+                {
+                    return Some(occ);
+                }
+            }
+            cursor = self
+                .summaries
+                .get(&resolved_parent)
+                .and_then(|parent| parent.parent_session_id.clone());
+        }
+        None
     }
 
     /// A surviving foreign PTY for this native id, re-probed now.
@@ -1450,6 +1513,14 @@ impl State {
         self.tracked_sessions.get(session_id) == Some(&true)
     }
 
+    /// Read Claude's `cleanupPeriodDays` fresh from `<vendor_home>/.claude/settings.json` so
+    /// changes to the user's retention setting are never stale (#998 §3 / #373).
+    fn claude_cleanup_period_days(&self) -> Option<f64> {
+        cadre_daemon_support::conversation::vault::read_claude_cleanup_period_days(
+            &self.deps.vendor_home,
+        )
+    }
+
     /// A summary as it goes on the wire: the stored row plus the two axes derived *now*.
     ///
     /// State is derived and never stored, so it exists only at the boundary. Every
@@ -1465,11 +1536,62 @@ impl State {
         let tracked = self.is_tracked(session_id);
         self.last_broadcast_state
             .insert(session_id.to_string(), state_key(state, occupant.as_ref()));
+        let cleanup_period_days = if state == SessionState::Dead
+            && self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| s.vendor == Vendor::Claude)
+        {
+            self.claude_cleanup_period_days()
+        } else {
+            None
+        };
+        let now_ms = crate::session::parse_ms(&self.now());
+        let native_id = self.native_id_of(session_id);
+        let user_named = Some(
+            self.session_meta
+                .get(session_id)
+                .and_then(|record| record.name.as_ref())
+                .is_some(),
+        );
         let summary = self.summaries.get(session_id)?;
         let mut row = summary.clone();
         row.state = state;
         row.tracked = Some(tracked);
         row.occupant = occupant;
+        row.user_named = user_named;
+        // Durability layer 1 (#998 §3 / #373): warn only when (1) threatened within 7 days,
+        // (2) the local transcript vault does not already hold a copy, and (3) the session is dead
+        // (neither alive nor occupied).
+        row.cleanup_threat = if summary.vendor == Vendor::Claude && state == SessionState::Dead {
+            let vault = self.deps.vault_for_cwd(&summary.cwd);
+            match (vault, now_ms) {
+                (Some(vault), Some(now_ms)) if !vault.has_copy(summary.vendor, &native_id) => {
+                    let modified_str = summary
+                        .modified_at
+                        .as_deref()
+                        .unwrap_or(&summary.started_at);
+                    crate::session::parse_ms(modified_str).and_then(|modified_at_ms| {
+                        let threat = cadre_daemon_support::conversation::vault::cleanup_threat(
+                            cadre_daemon_support::conversation::vault::CleanupInput {
+                                cleanup_period_days,
+                                modified_at_ms,
+                                now_ms,
+                                warn_within_days: None,
+                            },
+                        );
+                        threat.threatened.then_some(
+                            cadre_protocol::generated::SessionCleanupThreat {
+                                days_left: threat.days_left,
+                            },
+                        )
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         // **`mode` is stripped unless the conversation is `alive`**, which makes the rule structural
         // rather than documentary: a mode describes a binding, and a `dead` or `occupied`
         // conversation has none. Leaving the last one on the row would let a client read a stale
@@ -2449,12 +2571,45 @@ impl State {
           ACP — so the cost is the load, not the broadcast.
         */
         let pending = session.commands_pending(prompts_revision);
+        if event.kind == EventKind::ToolCall {
+            if let Some(payload) = emitted.event.data.as_ref() {
+                let cwd = self
+                    .summaries
+                    .get(session_id)
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_default();
+                self.record_tool_evidence(session_id, &cwd, payload);
+            }
+        }
         self.on_emitted(session_id, emitted);
         if pending {
             // No disk fallback on this path, and none is needed: `pending` means the agent's
             // revision has moved, and a moved revision is what makes the live list authoritative
             // (see `session_commands`). Reading disk here would also mean reading it under the lock.
             self.emit_session_commands(session_id, &[]);
+        }
+    }
+
+    /// Record daemon-observed file paths from a vendor `ToolCall` payload into this session's
+    /// bounded evidence-grant list (#996 §3).
+    pub fn record_tool_evidence(&mut self, session_id: &str, cwd: &str, data: &Value) {
+        const MAX_PER_SESSION: usize = 512;
+        let extracted = harvest_tool_call_evidence_paths(data, cwd);
+        if extracted.is_empty() {
+            return;
+        }
+        let queue = self
+            .evidence_files
+            .entry(session_id.to_string())
+            .or_default();
+        for path in extracted {
+            if queue.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            if queue.len() >= MAX_PER_SESSION {
+                queue.pop_front();
+            }
+            queue.push_back(path);
         }
     }
 
@@ -3198,6 +3353,7 @@ impl State {
                 */
                 commands: crate::commands_registry::offered(
                     session.agent.can_set_model(),
+                    session.agent.can_compact(),
                     prompts,
                     vendor,
                 ),
@@ -4432,6 +4588,8 @@ pub(crate) fn discovered_summary_with_repo_root(
         // the row through [`State::apply_session_meta`] before inserting it. `None` rather than
         // `Some(false)` because the protocol omits the field when a session is not done.
         done: None,
+        user_named: None,
+        cleanup_threat: None,
         parent_session_id: None,
         parent_tool_call_id: None,
         subagent_path: None,
@@ -4499,6 +4657,8 @@ pub(crate) fn spawned_summary(
         occupant: None,
         // See [`discovered_summary`]: stamped by [`State::apply_session_meta`], not knowable here.
         done: None,
+        user_named: None,
+        cleanup_threat: None,
         parent_session_id: None,
         parent_tool_call_id: None,
         subagent_path: None,
@@ -4718,6 +4878,88 @@ mod repo_root_tests {
     }
 }
 
+/// Extract file paths referenced by vendor file-tool inputs (`Read`, `Edit`, `Write`, `MultiEdit`,
+/// Extract file paths referenced by recognized file tool calls (`Read`, `Edit`, `Write`,
+/// `MultiEdit`, `NotebookRead`, `NotebookEdit`, `read_file`, `view_file`, `write_file`,
+/// `write_to_file`, `edit_file`, `replace_file_content`, `multi_replace_file_content`,
+/// `fileChange`) for daemon-side evidence grants (#996 §3). Relative paths are resolved against
+/// `session_cwd`. Shell tools and arbitrary/unknown tools are deliberately rejected by allowlist
+/// so an unrecognised tool name cannot mint an out-of-project read grant.
+#[must_use]
+pub fn harvest_tool_call_evidence_paths(data: &Value, session_cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(obj) = data.as_object() else {
+        return out;
+    };
+    let tool_name = obj
+        .get("name")
+        .or_else(|| obj.get("tool"))
+        .or_else(|| obj.get("toolName"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let lower_name = tool_name.to_ascii_lowercase();
+    if !matches!(
+        lower_name.as_str(),
+        "read"
+            | "notebookread"
+            | "edit"
+            | "multiedit"
+            | "notebookedit"
+            | "write"
+            | "filechange"
+            | "read_file"
+            | "view_file"
+            | "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    ) {
+        return out;
+    }
+    let input = obj
+        .get("input")
+        .or_else(|| obj.get("arguments"))
+        .or_else(|| obj.get("args"))
+        .and_then(Value::as_object);
+    let Some(input) = input else {
+        return out;
+    };
+    for key in [
+        "file_path",
+        "filePath",
+        "path",
+        "Path",
+        "target_file",
+        "targetFile",
+        "TargetFile",
+        "notebook_path",
+        "notebookPath",
+    ] {
+        if let Some(raw) = input.get(key).and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = std::path::Path::new(trimmed);
+            let resolved = if p.is_absolute() {
+                trimmed.to_string()
+            } else if !session_cwd.is_empty() {
+                std::path::Path::new(session_cwd)
+                    .join(p)
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                continue;
+            };
+            if !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod identity_of_tests {
     use super::*;
@@ -4746,5 +4988,150 @@ mod identity_of_tests {
     #[test]
     fn a_local_caller_without_a_hello_is_still_named_by_its_command() {
         assert_eq!(identity_of(&ctx("c-1"), Some("u-owner")).user_id, "u-owner");
+    }
+
+    #[test]
+    fn evidence_harvest_uses_strict_file_tool_allowlist() {
+        assert_eq!(
+            harvest_tool_call_evidence_paths(
+                &serde_json::json!({ "name": "Read", "input": { "file_path": "/tmp/a.txt" } }),
+                "/work",
+            ),
+            vec!["/tmp/a.txt".to_string()],
+        );
+        assert_eq!(
+            harvest_tool_call_evidence_paths(
+                &serde_json::json!({ "name": "read_file", "args": { "Path": "sub/b.rs" } }),
+                "/work",
+            ),
+            vec!["/work/sub/b.rs".to_string()],
+        );
+        // Shell tools and arbitrary/custom MCP tools must never mint out-of-project grants.
+        assert!(harvest_tool_call_evidence_paths(
+            &serde_json::json!({ "name": "Bash", "input": { "path": "/etc/hosts" } }),
+            "/work",
+        )
+        .is_empty());
+        assert!(harvest_tool_call_evidence_paths(
+            &serde_json::json!({ "name": "mcp__custom__inspect", "input": { "file_path": "/etc/hosts" } }),
+            "/work",
+        )
+        .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod subagent_liveness_tests {
+    use super::*;
+    use crate::liveness::LivenessProbe;
+
+    struct MapProbe(std::collections::HashMap<(Vendor, String), SessionOccupant>);
+
+    #[async_trait::async_trait]
+    impl LivenessProbe for MapProbe {
+        async fn refresh(&self) -> bool {
+            false
+        }
+        fn occupant_of(&self, vendor: Vendor, native_id: &str) -> Option<SessionOccupant> {
+            self.0.get(&(vendor, native_id.to_string())).cloned()
+        }
+        async fn stop(
+            &self,
+            _vendor: Vendor,
+            _native_id: &str,
+            _occupant: SessionOccupant,
+            _kill: bool,
+        ) -> Option<crate::liveness::StopRefusal> {
+            None
+        }
+    }
+
+    fn process_occupant(pid: u32) -> SessionOccupant {
+        SessionOccupant {
+            kind: SessionOccupantKind::Process,
+            pid: Some(i64::from(pid)),
+            cwd: Some("/work".to_string()),
+            detail: None,
+            proc_start: None,
+            process_name: Some("claude".to_string()),
+        }
+    }
+
+    /// #998 §4: a mirrored subagent runs inside its parent's process (which registers only the
+    /// parent id), so it inherits its parent's occupant and reads `occupied` instead of `dead`.
+    #[test]
+    fn mirrored_subagent_inherits_live_parent_occupant() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            (Vendor::Claude, "parent-1".to_string()),
+            process_occupant(4242),
+        );
+        let mut deps = Deps::new(std::sync::Arc::new(crate::AdapterRegistry::new()));
+        deps.liveness = Some(std::sync::Arc::new(MapProbe(map)));
+        let mut state = State::new(std::sync::Arc::new(deps), std::sync::Weak::new());
+
+        let parent = discovered_summary(
+            "parent-1",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Running,
+        );
+        let mut child = discovered_summary(
+            "agent-child-1",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Running,
+        );
+        child.parent_session_id = Some("parent-1".to_string());
+        state.summaries.insert(parent.session_id.clone(), parent);
+        state.summaries.insert(child.session_id.clone(), child);
+
+        assert_eq!(state.state_of("agent-child-1"), SessionState::Occupied);
+        assert_eq!(
+            state.occupant_of("agent-child-1").and_then(|o| o.pid),
+            Some(4242)
+        );
+    }
+
+    #[test]
+    fn mirrored_subagent_with_dead_parent_or_cycle_reads_dead() {
+        let deps = Deps::new(std::sync::Arc::new(crate::AdapterRegistry::new()));
+        let mut state = State::new(std::sync::Arc::new(deps), std::sync::Weak::new());
+
+        let mut a = discovered_summary(
+            "agent-a",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        a.parent_session_id = Some("agent-b".to_string());
+        let mut b = discovered_summary(
+            "agent-b",
+            "m1",
+            Vendor::Claude,
+            "/work",
+            None,
+            None,
+            "2026-12-07T00:00:00.000Z".into(),
+            SessionStatus::Ended,
+        );
+        b.parent_session_id = Some("agent-a".to_string());
+        state.summaries.insert(a.session_id.clone(), a);
+        state.summaries.insert(b.session_id.clone(), b);
+
+        assert_eq!(state.state_of("agent-a"), SessionState::Dead);
+        assert!(state.occupant_of("agent-a").is_none());
     }
 }

@@ -76,6 +76,7 @@ import type {
   WorkspaceInviteLinkInfo,
   WorkspaceInviteResponse,
   WorkspaceJoinRequestInfo,
+  WorkspaceTrustMode,
   WorkspaceUpdateRequest,
   WorktreeInfo,
   WorkspaceMemberInfo,
@@ -147,6 +148,7 @@ import {
  */
 import { t as translate } from "../i18n/index.js";
 import { localMachineKeyPins } from "../relay/machineKeyPins.js";
+import { localWorkspaceTrustPins } from "../relay/workspaceTrustPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import { closeDraftPane } from "../workbench/openDraft.js";
 import {
@@ -582,6 +584,11 @@ export interface Controller {
    */
   setSessionDone(sessionId: string, done: boolean): boolean;
   /**
+   * Copy a dead session's vendor transcript into the local transcript vault (durability layers 2–3)
+   * so the vendor's cleanup sweep cannot delete it (#998 §3 / #373).
+   */
+  keepTranscriptCopy(sessionId: string): boolean;
+  /**
    * Pause, resume or clear the session's loop.
    *
    * **States the target status** rather than naming an action, for the reason `setSessionDone` does:
@@ -773,6 +780,11 @@ export interface Controller {
    * in flight, or an observer.
    */
   setModel(sessionId: string, model: string): void;
+  /**
+   * Switch model via a T1 `session.rebind { to: { model }, acceptTier: "T1" }` on vendors that
+   * must restart the agent process to change model (Codex, Gemini) (#998 §2).
+   */
+  rebindModel(sessionId: string, model: string): void;
   /**
    * Change how much of the approval gate is off, on a live conversation.
    *
@@ -1396,7 +1408,7 @@ export interface Controller {
    * the person is reading.
    */
   readSessionHistory(sessionId: string, before: string | undefined, maxBytes: number): Promise<SessionHistoryResultMsg>;
-  createWorkspace(name: string): Promise<OrgWorkspaceNode>;
+  createWorkspace(name: string, trustMode?: WorkspaceTrustMode): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
   updateWorkspace?(workspaceId: string, patch: WorkspaceUpdateRequest): Promise<void>;
@@ -2769,6 +2781,40 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * Whether a relay transport for `machineId` may consult `/relay-key` or accept relay-sealed
+   * grants (issue #981). Returns `false` whenever the machine's workspace is `private` OR has been
+   * locally pinned `private` against downgrade.
+   */
+  function allowRelayKeyForMachine(relayUrl: string, serverId: string, machineId: string): boolean {
+    const state = store.getState();
+    const binding = state.daemonBindings?.find((b) => b.machineId === machineId);
+    if (binding?.trustMode === "private") return false;
+
+    const pins = localWorkspaceTrustPins(relayUrl);
+    const workspaces = state.contexts.get(serverId)?.org?.workspaces ?? [];
+    const candidateWorkspaceIds = new Set<string>();
+    if (binding?.workspaceId) candidateWorkspaceIds.add(binding.workspaceId);
+    for (const ws of workspaces) {
+      if (ws.projects.some((p) => p.checkouts.some((c) => c.machineId === machineId))) {
+        candidateWorkspaceIds.add(ws.workspaceId);
+      }
+    }
+    if (state.active.contextId === serverId && state.active.workspaceId) {
+      candidateWorkspaceIds.add(state.active.workspaceId);
+    }
+
+    for (const workspaceId of candidateWorkspaceIds) {
+      if (pins.isPinnedPrivate(workspaceId)) return false;
+      const ws = workspaces.find((w) => w.workspaceId === workspaceId);
+      if (ws?.trustMode === "private") {
+        pins.pinPrivate(workspaceId);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Why a command addressed to this machine cannot arrive, in the reader's language, or nothing.
    *
    * The relay's own wording (`the relay refused the key grants (401)`) is deliberately not passed
@@ -3640,7 +3686,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Read before the fetch lands, so what is compared below is the tree this refresh replaces
       // rather than one a concurrent refresh may have written in the meantime.
       const before = store.getState().contexts.get(server.serverId)?.org;
-      const tree = await fetchOrgTree(server, fetchImpl, relayCredentialsFor(server));
+      const rawTree = await fetchOrgTree(server, fetchImpl, relayCredentialsFor(server));
+      // Issue #981 downgrade protection: pin every `private` workspace locally, and never accept a
+      // relay-claimed downgrade back to `trusted` for a workspace already pinned `private`.
+      const trustPins = localWorkspaceTrustPins(server.relayUrl);
+      const tree: OrgTree = {
+        ...rawTree,
+        workspaces: rawTree.workspaces.map((ws) => {
+          const resolved = trustPins.resolve(ws.workspaceId, ws.trustMode);
+          return resolved.mode === "private" && ws.trustMode !== "private"
+            ? { ...ws, trustMode: "private" as const }
+            : ws;
+        }),
+      };
       // Superseded: a newer refresh of this relay is in flight or has already landed, and it owns
       // the tree, the retry and the notice. `finally` still runs, so the access badge is refreshed
       // either way - it is per-caller and has an ordering rule of its own.
@@ -6990,6 +7048,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        allowRelayKey: allowRelayKeyForMachine(server.relayUrl, server.serverId, machineId),
         ...keyAccess,
         ...machineKeyPinning(server.relayUrl),
         ...relayLog,
@@ -7095,6 +7154,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             bootNonce: loopbackBootNonce(url),
           });
         },
+        allowRelayKey: (machineId) => allowRelayKeyForMachine(server.relayUrl, server.serverId, machineId),
         ...keyAccess,
         ...machineKeyPinning(server.relayUrl),
         ...relayLog,
@@ -7715,6 +7775,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         },
       );
     },
+    keepTranscriptCopy(sessionId) {
+      return send(
+        { type: "session.keepCopy", sessionId, requestId: nextRequestId() },
+        {
+          sessionId,
+          failure: () => ({
+            sessionId,
+            what: translate("spawn.sendFailure.keepCopy"),
+          }),
+        },
+      );
+    },
     // The four automation verbs are closures (`loopSetStatus` and the three beside it) rather than
     // bodies here, because the `created` handler runs a draft's command through the same functions.
     setLoopStatus: loopSetStatus,
@@ -7973,6 +8045,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // A switch that never left is the one failure the transcript cannot report, and it is the
         // dangerous one: the picker would sit on the new model while every following prompt ran on
         // the old, which is the silent-wrong-model shape #149 C6 already cost us once.
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.modelSwitch") }) },
+      );
+    },
+    rebindModel(sessionId, model) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          to: { model },
+          acceptTier: "T1",
+          interrupt: false,
+        },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.modelSwitch") }) },
       );
     },
@@ -8902,9 +8986,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingHistory,
       );
     },
-    async createWorkspace(name) {
+    async createWorkspace(name, trustMode) {
       const server = requireActiveServer();
-      const workspace = await createRelayOrgWorkspace(server, { name }, fetchImpl);
+      const workspace = await createRelayOrgWorkspace(
+        server,
+        trustMode === undefined ? { name } : { name, trustMode },
+        fetchImpl,
+      );
+      if (trustMode === "private" || workspace.trustMode === "private") {
+        localWorkspaceTrustPins(server.relayUrl).pinPrivate(workspace.workspaceId);
+      }
       await refreshOrgTree();
       return workspace;
     },

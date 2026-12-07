@@ -4848,6 +4848,111 @@ impl SessionManager {
         }
     }
 
+    /// `session.keepCopy` — capture a dead session's vendor transcript into the local transcript
+    /// vault (durability layers 2–3) so the vendor's cleanup sweep cannot delete it (#998 §3 / #373).
+    pub(crate) async fn keep_copy(
+        &self,
+        cmd: &cadre_protocol::generated::SessionKeepCopy,
+        ctx: &ReplyContext,
+    ) {
+        let session_id = cmd.session_id.clone();
+        let plan = self.inner.with_state(|state| {
+            let Some((vendor, cwd)) = state
+                .summaries
+                .get(&session_id)
+                .map(|summary| (summary.vendor, summary.cwd.clone()))
+            else {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    &format!("unknown session {session_id}"),
+                    cmd.request_id.as_deref(),
+                );
+                return None;
+            };
+            let who = identity_of(ctx, None);
+            if state.refuse_observer(ctx, &session_id, &who.user_id, cmd.request_id.as_deref()) {
+                return None;
+            }
+            let native_id = state.native_id_of(&session_id);
+            Some((vendor, cwd, native_id))
+        });
+        let Some((vendor, cwd, native_id)) = plan else {
+            return;
+        };
+        let Some(vault) = self.vault_for_cwd(&cwd) else {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "transcript vault is unavailable on this machine",
+                    cmd.request_id.as_deref(),
+                );
+            });
+            return;
+        };
+        if vault.has_copy(vendor, &native_id) {
+            self.inner.with_state(|state| {
+                state.emit_lifecycle(
+                    &session_id,
+                    SessionLifecycleChange::Created,
+                    cmd.request_id.clone(),
+                );
+            });
+            return;
+        }
+        let source_path = if let Some(locate) = self.inner.deps.locate_transcript.as_ref() {
+            locate
+                .locate(vendor, &session_id, Some(&native_id))
+                .await
+                .or_else(|| {
+                    self.inner
+                        .deps
+                        .vendor_transcript_path
+                        .as_ref()
+                        .and_then(|p| p.path_for(vendor, &native_id, &cwd))
+                })
+        } else {
+            self.inner
+                .deps
+                .vendor_transcript_path
+                .as_ref()
+                .and_then(|p| p.path_for(vendor, &native_id, &cwd))
+        };
+        let Some(source_path) = source_path.filter(|p| p.is_file()) else {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "could not locate the vendor transcript to copy",
+                    cmd.request_id.as_deref(),
+                );
+            });
+            return;
+        };
+        match vault.capture(vendor, &native_id, &source_path).await {
+            Ok(_) => {
+                self.inner.with_state(|state| {
+                    state.emit_lifecycle(
+                        &session_id,
+                        SessionLifecycleChange::Created,
+                        cmd.request_id.clone(),
+                    );
+                });
+            }
+            Err(err) => {
+                self.inner.with_state(|state| {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        &format!("failed to copy transcript to vault: {err}"),
+                        cmd.request_id.as_deref(),
+                    );
+                });
+            }
+        }
+    }
+
     // -------------------------------------------------------- session metadata
 
     /// `session.rename` — the name a person typed, remembered.

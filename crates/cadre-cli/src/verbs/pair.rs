@@ -177,6 +177,8 @@ pub struct Membership {
 pub struct EnrolledMachine {
     pub machine_id: String,
     pub workspace_id: String,
+    /// Pinned trust mode recorded on the binding (`"trusted"` or `"private"`, #981).
+    pub trust_mode: String,
     pub config_path: PathBuf,
     pub membership: Option<Membership>,
     /// False when the one-machine invariant found a binding already covering this
@@ -219,7 +221,54 @@ pub struct EnrollMachineOptions {
     ///
     /// An id, never a name: a binding records ids, so a name could not be compared against one.
     pub workspace_id: Option<String>,
+    /// When `true`, sends `requirePrivate: true` so the relay refuses with `409` *before* spending
+    /// `auth_key` if the workspace is `trusted` (issue #981).
+    pub require_private: bool,
     pub http: Arc<dyn HttpTransport>,
+}
+
+/// Sentinel error substring returned by `POST /enroll/machine` when `requirePrivate: true` targets
+/// a `trusted` workspace.
+pub const TRUSTED_CONSENT_REQUIRED_ERROR: &str = "trusted workspace requires consent";
+
+/// Obtain machine-owner consent before enrolling into a `trusted` workspace (issue #981).
+///
+/// - If `trust_relay_flag` is `true`, consent was explicitly passed on the command line (`--trust-relay`).
+/// - Else if `allow_prompt` is `true` and stdin is an interactive terminal, prompts `[y/N]` on stderr.
+/// - Otherwise refuses with a clear sentence naming `--trust-relay`.
+///
+/// # Errors
+///
+/// Returns an error string when consent is not granted.
+pub fn confirm_trusted_relay_consent(
+    workspace_label: &str,
+    trust_relay_flag: bool,
+    allow_prompt: bool,
+) -> Result<(), String> {
+    use std::io::{IsTerminal as _, Write as _};
+    if trust_relay_flag {
+        return Ok(());
+    }
+    if allow_prompt && std::io::stdin().is_terminal() {
+        eprint!(
+            "Workspace {workspace_label} is a trusted-relay workspace. The relay operator can read \
+             and drive sessions on this machine. Continue? [y/N] "
+        );
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|err| format!("reading confirmation: {err}"))?;
+        let trimmed = answer.trim().to_ascii_lowercase();
+        if trimmed == "y" || trimmed == "yes" {
+            return Ok(());
+        }
+        return Err("enrolment cancelled: trusted-relay consent was not granted".to_string());
+    }
+    Err(format!(
+        "workspace {workspace_label} is a trusted-relay workspace (the relay can read and drive \
+         sessions on this machine). Pass --trust-relay to confirm enrolment."
+    ))
 }
 
 /// Enrol this machine with a workspace auth key — `pair.ts:171-217`.
@@ -298,7 +347,7 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
         &relay_url,
         &key_pair.public_key,
         &key_pair.secret_key,
-        Some(PURPOSE_ENROLL_MACHINE),
+        PURPOSE_ENROLL_MACHINE,
     )
     .await
     .ok();
@@ -310,6 +359,9 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
     if let Some(proof) = proof {
         body["proof"] = proof;
     }
+    if options.require_private {
+        body["requirePrivate"] = serde_json::Value::Bool(true);
+    }
     let response = post_json(
         options.http.as_ref(),
         &format!("{relay_url}/enroll/machine"),
@@ -318,6 +370,22 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
     )
     .await?;
     if !response.ok() {
+        if response.status == 409 && response.error_detail() == TRUSTED_CONSENT_REQUIRED_ERROR {
+            let ws_label = response
+                .body
+                .get("workspaceName")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    response
+                        .body
+                        .get("workspaceId")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("this workspace");
+            return Err(format!("{TRUSTED_CONSENT_REQUIRED_ERROR}: {ws_label}"));
+        }
         return Err(format!(
             "enroll failed ({}): {}",
             response.status,
@@ -343,6 +411,16 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let trust_mode = response
+        .body
+        .get("trustMode")
+        .and_then(serde_json::Value::as_str)
+        .filter(|m| *m == "private" || *m == "trusted")
+        .unwrap_or("trusted")
+        .to_string();
+    if options.require_private && trust_mode != "private" {
+        return Err(format!("{TRUSTED_CONSENT_REQUIRED_ERROR}: {workspace_id}"));
+    }
     let membership = match response.body.get("membership") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(Membership {
@@ -401,6 +479,7 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
         workspace_id: workspace_id.clone(),
         account_id: options.account_id.clone(),
         owner_recovery_public_key: owner_root.unwrap_or_default(),
+        trust_mode: trust_mode.clone(),
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
@@ -412,6 +491,7 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
     Ok(EnrolledMachine {
         machine_id,
         workspace_id,
+        trust_mode,
         config_path,
         membership,
         binding_written: true,
@@ -425,10 +505,16 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
 /// the membership half was settled whenever the binding was first written, and re-learning it would
 /// cost a round trip to report something that did not change.
 fn reused(config_dir: &std::path::Path, binding: Binding) -> EnrolledMachine {
+    let trust_mode = if binding.trust_mode.is_empty() {
+        "trusted".to_string()
+    } else {
+        binding.trust_mode.clone()
+    };
     EnrolledMachine {
         config_path: cadred::paths::binding_path(config_dir, &binding.binding_id),
         machine_id: binding.machine_id,
         workspace_id: binding.workspace_id,
+        trust_mode,
         membership: None,
         binding_written: false,
         orphaned_machine_id: None,
@@ -507,18 +593,15 @@ pub fn key_binding_transcript(purpose: &str, public_key: &str, nonce: &str) -> S
     format!("{KEY_BINDING_PREFIX}{purpose}:{public_key}:{nonce}")
 }
 
-/// Proof that this CLI holds the key it binds (#871): a challenge the relay issued for the key,
-/// signed with its secret half. The relay consumes the challenge, so the proof is single-use.
-///
-/// With a `purpose` the signature is over [`key_binding_transcript`] (#995 §2), so it can never
-/// serve as a sign-in signature. `None` signs the bare nonce -- the form a relay that predates #995
-/// verifies, used only for the one retry [`run_device_login`] makes against such a relay.
+/// Proof that this CLI holds the key it binds (#871, #995 §2): a challenge the relay issued for
+/// the key, signed over [`key_binding_transcript`] for `purpose` so it can never serve as a
+/// sign-in signature. The relay consumes the challenge, so the proof is single-use.
 async fn key_proof(
     http: &dyn HttpTransport,
     relay_url: &str,
     public_key: &str,
     secret_key: &str,
-    purpose: Option<&str>,
+    purpose: &str,
 ) -> Result<serde_json::Value, String> {
     let challenge = post_json(
         http,
@@ -543,26 +626,14 @@ async fn key_proof(
             .to_string()
     };
     let (challenge_id, nonce) = (field("challengeId"), field("nonce"));
-    // Refused unless it is the 32 bytes the relay issues: the bare form signs the nonce's bytes as
-    // they are, so a relay that sent a binding transcript would otherwise get a proof for it.
     if !cadre_crypto::is_challenge_nonce(&nonce) {
         return Err("key proof challenge failed: the relay issued a malformed nonce".to_string());
     }
-    let message = match purpose {
-        Some(purpose) => {
-            cadre_crypto::b64_encode(key_binding_transcript(purpose, public_key, &nonce).as_bytes())
-        }
-        None => nonce,
-    };
+    let message =
+        cadre_crypto::b64_encode(key_binding_transcript(purpose, public_key, &nonce).as_bytes());
     let signature = cadre_crypto::sign_detached(&message, secret_key)
         .map_err(|err| format!("key proof challenge failed: {err}"))?;
     Ok(serde_json::json!({ "challengeId": challenge_id, "signature": signature }))
-}
-
-/// Whether a relay refused a binding proof as invalid -- what a relay that predates #995 answers to
-/// the transcript form, and the one answer [`run_device_login`] retries with the bare form.
-fn refused_as_invalid_proof(response: &JsonResponse) -> bool {
-    response.status == 400 && response.error_detail() == "key proof invalid"
 }
 
 /// The relay's device flow — `pair.ts:219-278`.
@@ -576,36 +647,23 @@ fn refused_as_invalid_proof(response: &JsonResponse) -> bool {
 pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogin, String> {
     let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
     let key_pair = cadre_crypto::generate_signing_key_pair();
-    let start_with = |purpose: Option<&'static str>| {
-        let relay_url = relay_url.clone();
-        let key_pair = &key_pair;
-        async move {
-            let proof = key_proof(
-                options.http.as_ref(),
-                &relay_url,
-                &key_pair.public_key,
-                &key_pair.secret_key,
-                purpose,
-            )
-            .await?;
-            post_json(
-                options.http.as_ref(),
-                &format!("{relay_url}/auth/device/start"),
-                None,
-                &serde_json::json!({
-                    "deviceKind": "cli", "devicePublicKey": key_pair.public_key, "proof": proof,
-                }),
-            )
-            .await
-        }
-    };
-    let mut start = start_with(Some(PURPOSE_DEVICE_START)).await?;
-    // #995 §2: a relay that predates the binding transcript refuses it as invalid. Retry once with
-    // the bare form it verifies; signing a bare nonce for it is what sign-in already does. Dropped
-    // at the floor raise in docs/releasing.md.
-    if refused_as_invalid_proof(&start) {
-        start = start_with(None).await?;
-    }
+    let proof = key_proof(
+        options.http.as_ref(),
+        &relay_url,
+        &key_pair.public_key,
+        &key_pair.secret_key,
+        PURPOSE_DEVICE_START,
+    )
+    .await?;
+    let start = post_json(
+        options.http.as_ref(),
+        &format!("{relay_url}/auth/device/start"),
+        None,
+        &serde_json::json!({
+            "deviceKind": "cli", "devicePublicKey": key_pair.public_key, "proof": proof,
+        }),
+    )
+    .await?;
     if !start.ok() {
         return Err(format!(
             "device login start failed ({}): {}",
@@ -910,6 +968,7 @@ mod tests {
             workspace_id: "w-existing".into(),
             account_id: "acc-existing".into(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         };
         cadred::paths::append_binding(&dir, &existing).expect("existing");
 
@@ -926,6 +985,7 @@ mod tests {
             user_token: None,
             account_id: "acc-enroller".into(),
             workspace_id: None,
+            require_private: false,
             http: stub.clone(),
         })
         .await
@@ -1015,6 +1075,7 @@ mod tests {
             user_token: Some("tok".into()),
             account_id: "acc-1".into(),
             workspace_id: None,
+            require_private: false,
             http: stub.clone(),
         })
         .await
@@ -1045,6 +1106,7 @@ mod tests {
             user_token: None,
             account_id: "acc-1".into(),
             workspace_id: None,
+            require_private: false,
             http: stub.clone(),
         })
         .await
@@ -1078,6 +1140,7 @@ mod tests {
             user_token: Some("tok".into()),
             account_id: String::new(),
             workspace_id: None,
+            require_private: false,
             http: stub.clone(),
         })
         .await
@@ -1116,6 +1179,7 @@ mod tests {
             user_token: None,
             account_id: String::new(),
             workspace_id: None,
+            require_private: false,
             http: stub,
         })
         .await
@@ -1149,6 +1213,7 @@ mod tests {
             user_token: None,
             account_id: String::new(),
             workspace_id: None,
+            require_private: false,
             http: Arc::new(Html),
         })
         .await
@@ -1668,52 +1733,42 @@ mod tests {
         );
     }
 
-    /// #995 §2 compatibility: a relay that predates the binding transcript answers
-    /// `key proof invalid`; the device flow retries once with a fresh challenge and the bare form.
+    /// #995 §2 after the 0.3.0 floor raise: `key proof invalid` is never retried with a bare nonce.
     #[tokio::test]
-    async fn the_device_flow_falls_back_to_the_bare_form_for_an_older_relay() {
-        let dir = temp_dir("device-login-older-relay");
-        let stub = Arc::new(StubRelay::sequenced(
-            vec![],
-            vec![
-                (
-                    "/auth/device/start",
-                    vec![
-                        (400, serde_json::json!({ "error": "key proof invalid" })),
-                        (
-                            200,
-                            serde_json::json!({
-                                "deviceCode": "dc", "userCode": "AAAA",
-                                "verificationUrl": "http://test/device", "interval": 0,
-                            }),
-                        ),
-                    ],
-                ),
-                (
-                    "/auth/device/poll",
-                    vec![(200, serde_json::json!({ "status": "ok", "userId": "u1" }))],
-                ),
-            ],
-        ));
-        run_device_login(&DeviceLoginOptions {
+    async fn the_device_flow_does_not_fall_back_to_bare_nonce_on_invalid_proof() {
+        let dir = temp_dir("device-login-no-bare-fallback");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/auth/device/start",
+            400,
+            serde_json::json!({ "error": "key proof invalid" }),
+        )]));
+        let err = run_device_login(&DeviceLoginOptions {
             open_browser: Arc::new(|_: &str| {}),
             poll_limit: 2,
             ..DeviceLoginOptions::new("http://relay.test", dir, stub.clone())
         })
         .await
-        .expect("device login against an older relay");
+        .expect_err("refused");
+        assert!(err.contains("key proof invalid"), "{err}");
         let starts: Vec<_> = stub
             .calls()
             .into_iter()
             .filter(|(url, _, _)| url.ends_with("/auth/device/start"))
             .collect();
-        assert_eq!(starts.len(), 2, "one retry, no more");
-        let public_key = starts[1].1["devicePublicKey"].as_str().expect("key");
+        assert_eq!(
+            starts.len(),
+            1,
+            "no bare-nonce retry after 0.3.0 floor raise"
+        );
+        let public_key = starts[0].1["devicePublicKey"].as_str().expect("key");
+        let sig = starts[0].1["proof"]["signature"].as_str().expect("sig");
+        let transcript = key_binding_transcript(PURPOSE_DEVICE_START, public_key, STUB_NONCE);
         assert!(cadre_crypto::verify_detached(
-            STUB_NONCE,
-            starts[1].1["proof"]["signature"].as_str().expect("sig"),
+            &cadre_crypto::b64_encode(transcript.as_bytes()),
+            sig,
             public_key
         ));
+        assert!(!cadre_crypto::verify_detached(STUB_NONCE, sig, public_key));
     }
 
     /// Any other refusal is not retried.

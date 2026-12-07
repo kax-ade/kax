@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
-import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
+import { providerCan, providerLabel, takeoverRefusal, vendorCanSetModel } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { useCachedTranscript } from "./transcript/cachedTranscript.js";
@@ -21,7 +21,9 @@ import {
 } from "./transcript/Transcript.js";
 import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
 import { SlashCommandMenu } from "./transcript/SlashCommandMenu.js";
-import { parseSlashInput, type SlashIntent } from "./transcript/slashCommands.js";
+import { buildInitPrompt, initTargetFile, parseSlashInput, type SlashIntent } from "./transcript/slashCommands.js";
+import { ModelRebindDialog } from "./transcript/ModelRebindDialog.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 import { useAvailableModels } from "./useAvailableModels.js";
 import { useMentionCandidates } from "./transcript/mentionCandidates.js";
 import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft.js";
@@ -29,6 +31,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { CleanupThreatHint } from "./transcript/CleanupThreatHint.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { ContextControls } from "./transcript/ContextControls.js";
 import { useOpenNewChat } from "./newChat.js";
@@ -1144,16 +1147,18 @@ export function SessionPanel({
    * declined. A view that waited for the round trip would look frozen for the second or two a
    * restart takes.
    */
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilt each render, so `submit`'s useCallback below is too; a handler, so that costs nothing observable
-  const openView = (next: SessionViewKind): void => {
-    // `kind !== "terminal"` is what stops a second restart. The pane switches to the terminal view
-    // at once while the rebind is still in flight, so for the second or two the restart takes the
-    // summary still says `sdk` and `canEnterPty` is still true - and the current entry stays
-    // clickable on purpose (a disabled control leaves the tab order). Without this, an impatient
-    // second click on `Terminal` would tear the agent down and start it again.
-    if (next === "terminal" && kind !== "terminal" && canEnterPty) controller.enterPtyMode(sessionId);
-    onOpenView?.(next);
-  };
+  const openView = useCallback(
+    (next: SessionViewKind): void => {
+      // `kind !== "terminal"` is what stops a second restart. The pane switches to the terminal view
+      // at once while the rebind is still in flight, so for the second or two the restart takes the
+      // summary still says `sdk` and `canEnterPty` is still true - and the current entry stays
+      // clickable on purpose (a disabled control leaves the tab order). Without this, an impatient
+      // second click on `Terminal` would tear the agent down and start it again.
+      if (next === "terminal" && kind !== "terminal" && canEnterPty) controller.enterPtyMode(sessionId);
+      onOpenView?.(next);
+    },
+    [canEnterPty, controller, kind, onOpenView, sessionId],
+  );
 
   /**
    * The permission bar's state, in one pass and memoized on the transcript's identity.
@@ -1229,6 +1234,8 @@ export function SessionPanel({
    * true by the first would make the second open nothing.
    */
   const [modelPickerRequest, setModelPickerRequest] = useState(0);
+  const [statusRequest, setStatusRequest] = useState(0);
+  const [pendingModelRebind, setPendingModelRebind] = useState<{ sessionId: string; id: string; label: string }>();
   // Stable across renders so the runtime adapter (and with it assistant-ui's conversion cache)
   // is not rebuilt on every store update.
   /**
@@ -1293,6 +1300,21 @@ export function SessionPanel({
       const operation = ++composerProblemGeneration.current;
       const refuse = (name: string): void =>
         setComposerProblem(t("session.commands.refusedOnSend", { name }));
+      const requestModelChange = (targetId: string, label?: string): void => {
+        const currentModel = session?.pendingModel ?? session?.model;
+        if (targetId === currentModel) return;
+        const resting = session?.state === "dead";
+        const needsRestart = session !== undefined && !resting && !vendorCanSetModel(session.vendor);
+        if (needsRestart) {
+          if (turnRunning) {
+            setComposerProblem(t("session.transcript.modelBusyWhy"));
+            return;
+          }
+          setPendingModelRebind({ sessionId, id: targetId, label: label ?? targetId });
+          return;
+        }
+        controller.setModel(sessionId, targetId);
+      };
       switch (intent.kind) {
         case "compact":
           void controller.contextControl(sessionId, "compact").then(
@@ -1300,9 +1322,45 @@ export function SessionPanel({
             (error: unknown) => { if (operation === composerProblemGeneration.current) setComposerProblem(error instanceof Error ? error.message : String(error)); },
           );
           return;
-        case "model":
-          controller.setModel(sessionId, intent.id);
+        case "init": {
+          if (session === undefined) return refuse("init");
+          const target = initTargetFile(session.vendor);
+          controller.sendInput(
+            sessionId,
+            buildInitPrompt(session.vendor, intent.guidance, {
+              base: t("session.commands.initPrompt", { file: target }),
+              focusLabel: t("session.commands.initPromptFocus"),
+            }),
+          );
           return;
+        }
+        case "newChat": {
+          if (session === undefined) return refuse("new");
+          openNewChat(session.machineId, session.cwd, undefined, session.vendor);
+          return;
+        }
+        case "longContext": {
+          const currentId = session?.pendingModel ?? session?.model;
+          const row = currentId === undefined
+            ? advertisedModels[0]
+            : advertisedModels.find((m) => m.id === currentId || m.longContextId === currentId);
+          if (row === undefined || row.longContextId === undefined) {
+            setComposerProblem(t("session.commands.longContextUnavailable"));
+            return;
+          }
+          const targetId = intent.enabled ? row.longContextId : row.id;
+          if (targetId === currentId) return;
+          requestModelChange(
+            targetId,
+            intent.enabled ? t("session.transcript.longContextPill", { model: row.label }) : row.label,
+          );
+          return;
+        }
+        case "model": {
+          const match = advertisedModels.find((m) => m.id === intent.id || m.longContextId === intent.id);
+          requestModelChange(intent.id, match?.label ?? intent.id);
+          return;
+        }
         case "openModelPicker":
           // A counter rather than a boolean: two bare `/model`s in a row are two requests, and a
           // flag already true the second time would open nothing.
@@ -1335,6 +1393,14 @@ export function SessionPanel({
             void openMcpPane();
             return;
           }
+          if (intent.surface === "status") {
+            setStatusRequest((n) => n + 1);
+            return;
+          }
+          if (intent.surface === "share") {
+            openWorkspacePage("settings", "machines");
+            return;
+          }
           if (intent.surface === "review") {
             // Guarded above, and re-checked because the type is `string | undefined` and sending
             // `worktree.openReview` with nothing to name is an error nobody asked for.
@@ -1365,7 +1431,18 @@ export function SessionPanel({
     },
     // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
     // render — is not a dependency here and cannot rebuild this on every store notification.
-    [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
+    [
+      controller,
+      sessionId,
+      session,
+      advertisedModels,
+      turnRunning,
+      openNewChat,
+      localRefusal,
+      openView,
+      t,
+      setComposerProblem,
+    ],
   );
 
   const storeApi = useStoreApi();
@@ -2287,6 +2364,12 @@ export function SessionPanel({
           */}
           {/* #1383: once the conversation fills much of the context window, suggest a new one —
               in the same folder on the same machine, which is what "start over" means here. */}
+          <CleanupThreatHint
+            session={session}
+            events={events}
+            writable={!isObserver}
+            onKeepCopy={() => controller.keepTranscriptCopy(sessionId)}
+          />
           <LongConversationHint
             sessionId={sessionId}
             events={events}
@@ -2369,6 +2452,7 @@ export function SessionPanel({
                   sessionId={sessionId}
                   writable={writable}
                   busy={turnRunning}
+                  openRequest={statusRequest}
                 />
                 {messageCoins.control}
                 {/*
@@ -2395,6 +2479,28 @@ export function SessionPanel({
               </>
             }
           />
+          {pendingModelRebind !== undefined && pendingModelRebind.sessionId === sessionId ? (
+            <ModelRebindDialog
+              open={true}
+              vendorName={vendorName}
+              modelLabel={pendingModelRebind.label}
+              onClose={() => setPendingModelRebind(undefined)}
+              onConfirm={() => {
+                const target = pendingModelRebind.id;
+                setPendingModelRebind(undefined);
+                if (session === undefined) return;
+                if (session.state === "dead") {
+                  controller.setModel(sessionId, target);
+                  return;
+                }
+                if (turnRunning) {
+                  setComposerProblem(t("session.transcript.modelBusyWhy"));
+                  return;
+                }
+                controller.rebindModel(sessionId, target);
+              }}
+            />
+          ) : null}
           </>
         )}
         </div>

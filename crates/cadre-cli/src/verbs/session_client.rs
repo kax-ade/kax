@@ -1401,6 +1401,8 @@ mod tests {
             title: None,
             title_pending: None,
             done: None,
+            user_named: None,
+            cleanup_threat: None,
             parent_session_id: None,
             parent_tool_call_id: None,
             subagent_path: None,
@@ -1925,7 +1927,14 @@ mod tests {
         flush().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
+            json!({
+                "type": "client.hello",
+                "userId": "u",
+                "name": "cli",
+                "token": "t-0746",
+                "protocolVersion": cadre_transport::PROTOCOL_VERSION,
+                "supportedContributionKinds": cadre_protocol::plugin_roster::all_contribution_kinds(),
+            })
         );
         assert_eq!(
             client.sent()[1],
@@ -2533,7 +2542,14 @@ mod tests {
         harness.end_with_error().await;
         assert_eq!(
             client.sent()[0],
-            json!({ "type": "client.hello", "userId": "u", "name": "cli", "token": "t-0746" })
+            json!({
+                "type": "client.hello",
+                "userId": "u",
+                "name": "cli",
+                "token": "t-0746",
+                "protocolVersion": cadre_transport::PROTOCOL_VERSION,
+                "supportedContributionKinds": cadre_protocol::plugin_roster::all_contribution_kinds(),
+            })
         );
         assert_eq!(client.sent()[1]["type"], json!("session.spawn"));
     }

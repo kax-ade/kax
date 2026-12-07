@@ -35,19 +35,21 @@ use cadre_protocol::generated::{SlashCommand, SlashCommandRefusal, SlashCommandS
 /// Deliberately absent: `/status` and `/usage`, which would be uniform but have no surface to open
 /// (#592), and `/context`, which claude answers with a measured token breakdown that CADRE cannot
 /// reproduce on codex — a uniform approximation shadowing it would be a downgrade.
-const IMPLEMENTED: &[&str] = &["goal", "loop", "model", "diff", "review", "mcp"];
+const IMPLEMENTED: &[&str] = &[
+    "goal", "loop", "model", "compact", "init", "new", "status", "1m", "share", "diff", "review",
+    "mcp",
+];
 
 /// The advertisement for one session.
 ///
 /// Keyed on the **capability** rather than on the vendor's name, which is the same discipline
 /// `ACP_VENDORS` and `TERMINAL_CAPABLE_VENDORS` follow on the TypeScript side: a fourth vendor, or
-/// an adapter that gains `set_model`, inherits the right answer without this list being edited.
+/// an adapter that gains `compact`, inherits the right answer without this list being edited.
 ///
-/// A vendor that cannot change model in place gets `/model` **with a refusal, not without the
-/// entry**. An absent command teaches a reader nothing; a refused one says the feature exists and
-/// why it is not offered here — the session-liveness design's "reported, not hidden", which this
-/// pane has already learnt the expensive way once.
-pub(crate) fn cadre_commands(can_set_model: bool) -> Vec<SlashCommand> {
+/// `/model` is unified across all vendors via T0 in-place switching when supported or confirmed T1
+/// `session.rebind` otherwise (#998 §2). `/compact` carries a stated `VendorLacksCapability`
+/// refusal when the running session cannot compact context rather than silently vanishing.
+pub(crate) fn cadre_commands(_can_set_model: bool, can_compact: bool) -> Vec<SlashCommand> {
     IMPLEMENTED
         .iter()
         .map(|name| SlashCommand {
@@ -55,7 +57,7 @@ pub(crate) fn cadre_commands(can_set_model: bool) -> Vec<SlashCommand> {
             source: SlashCommandSource::Cadre,
             description: None,
             argument_hint: None,
-            refusal: if *name == "model" && !can_set_model {
+            refusal: if *name == "compact" && !can_compact {
                 Some(SlashCommandRefusal::VendorLacksCapability)
             } else {
                 None
@@ -96,10 +98,11 @@ pub(crate) fn merge(cadre: Vec<SlashCommand>, vendor: Vec<SlashCommand>) -> Vec<
 /// prompt can shadow one of CADRE's, since a prompt's name always holds a `:`.
 pub(crate) fn offered(
     can_set_model: bool,
+    can_compact: bool,
     prompts: Vec<SlashCommand>,
     vendor: Vec<SlashCommand>,
 ) -> Vec<SlashCommand> {
-    let mut ours = cadre_commands(can_set_model);
+    let mut ours = cadre_commands(can_set_model, can_compact);
     ours.extend(prompts);
     merge(ours, vendor)
 }
@@ -136,25 +139,30 @@ mod tests {
     /// only thing that differs between the three vendors today.
     #[test]
     fn every_vendor_is_offered_the_same_commands() {
-        assert_eq!(names(&cadre_commands(true)), names(&cadre_commands(false)));
-        assert_eq!(names(&cadre_commands(true)), IMPLEMENTED.to_vec());
+        assert_eq!(
+            names(&cadre_commands(true, true)),
+            names(&cadre_commands(false, false))
+        );
+        assert_eq!(names(&cadre_commands(true, true)), IMPLEMENTED.to_vec());
     }
 
     #[test]
-    fn model_is_refused_where_the_adapter_cannot_change_it_in_place() {
+    fn model_is_unified_across_vendors_and_compact_gates_on_capability() {
+        assert_eq!(refusal_of(&cadre_commands(false, true), "model"), &None);
+        assert_eq!(refusal_of(&cadre_commands(true, true), "model"), &None);
         assert_eq!(
-            refusal_of(&cadre_commands(false), "model"),
+            refusal_of(&cadre_commands(true, false), "compact"),
             &Some(SlashCommandRefusal::VendorLacksCapability)
         );
-        assert_eq!(refusal_of(&cadre_commands(true), "model"), &None);
+        assert_eq!(refusal_of(&cadre_commands(true, true), "compact"), &None);
     }
 
-    /// The refusal is `/model`'s alone. A blanket one would grey out a menu whose other commands
-    /// work on every vendor by construction.
+    /// The refusal is `/compact`'s alone when the adapter lacks compaction. Everything else works
+    /// across all vendors by construction.
     #[test]
     fn nothing_else_is_ever_refused() {
-        for commands in [cadre_commands(true), cadre_commands(false)] {
-            for command in commands.iter().filter(|c| c.name != "model") {
+        for commands in [cadre_commands(true, true), cadre_commands(false, false)] {
+            for command in commands.iter().filter(|c| c.name != "compact") {
                 assert_eq!(command.refusal, None, "{} was refused", command.name);
             }
         }
@@ -164,7 +172,7 @@ mod tests {
     /// these in would be writing English into a UI that also ships in Chinese.
     #[test]
     fn a_cadre_command_carries_no_prose() {
-        for command in cadre_commands(true) {
+        for command in cadre_commands(true, true) {
             assert_eq!(command.source, SlashCommandSource::Cadre);
             assert_eq!(command.description, None);
             assert_eq!(command.argument_hint, None);
@@ -176,8 +184,13 @@ mod tests {
     #[test]
     fn a_vendor_never_shadows_a_command_cadre_implements() {
         let merged = merge(
-            cadre_commands(true),
-            vec![vendor("goal"), vendor("compact"), vendor("model")],
+            cadre_commands(true, true),
+            vec![
+                vendor("goal"),
+                vendor("compact"),
+                vendor("model"),
+                vendor("init"),
+            ],
         );
         let goal = merged
             .iter()
@@ -190,21 +203,23 @@ mod tests {
         );
         assert_eq!(merged.iter().filter(|c| c.name == "goal").count(), 1);
         assert_eq!(merged.iter().filter(|c| c.name == "model").count(), 1);
+        assert_eq!(merged.iter().filter(|c| c.name == "compact").count(), 1);
+        assert_eq!(merged.iter().filter(|c| c.name == "init").count(), 1);
     }
 
     /// What is *not* CADRE's comes through untouched, prose and all — it is the vendor's to write.
     #[test]
     fn a_vendor_only_command_survives_the_merge() {
         let merged = merge(
-            cadre_commands(true),
-            vec![vendor("compact"), vendor("rewind")],
+            cadre_commands(true, true),
+            vec![vendor("context"), vendor("rewind")],
         );
-        let compact = merged
+        let context = merged
             .iter()
-            .find(|c| c.name == "compact")
+            .find(|c| c.name == "context")
             .expect("advertised");
-        assert_eq!(compact.source, SlashCommandSource::Vendor);
-        assert_eq!(compact.description.as_deref(), Some("the vendor's compact"));
+        assert_eq!(context.source, SlashCommandSource::Vendor);
+        assert_eq!(context.description.as_deref(), Some("the vendor's context"));
     }
 
     /// **Every** CADRE row before **every** vendor row, so a client draws its section heading by
@@ -212,8 +227,8 @@ mod tests {
     #[test]
     fn cadre_comes_first() {
         let merged = merge(
-            cadre_commands(true),
-            vec![vendor("compact"), vendor("rewind")],
+            cadre_commands(true, true),
+            vec![vendor("context"), vendor("rewind")],
         );
         let sources: Vec<&SlashCommandSource> = merged.iter().map(|c| &c.source).collect();
         let boundary = sources
@@ -232,8 +247,8 @@ mod tests {
     #[test]
     fn no_vendor_commands_changes_nothing() {
         assert_eq!(
-            merge(cadre_commands(true), Vec::new()),
-            cadre_commands(true)
+            merge(cadre_commands(true, true), Vec::new()),
+            cadre_commands(true, true)
         );
     }
 
@@ -241,7 +256,7 @@ mod tests {
     /// case would be inventing a rule neither vendor follows.
     #[test]
     fn shadowing_is_by_exact_name() {
-        let merged = merge(cadre_commands(true), vec![vendor("Goal")]);
+        let merged = merge(cadre_commands(true, true), vec![vendor("Goal")]);
         assert!(merged
             .iter()
             .any(|c| c.name == "Goal" && c.source == SlashCommandSource::Vendor));
@@ -250,13 +265,13 @@ mod tests {
             .any(|c| c.name == "goal" && c.source == SlashCommandSource::Cadre));
     }
 
-    /// The two that would be uniform but have nowhere to go, and the one that would be worse
-    /// uniform. Asserted so re-adding one is a decision rather than a slip — see #592.
+    /// Dropped commands stay deliberately absent (#592 / #998 §2): `/context` stays Tier 3, and
+    /// `/usage`, `/cost`, `/mention` have no dedicated uniform command.
     #[test]
-    fn the_deferred_commands_are_not_advertised() {
-        let advertised = cadre_commands(true);
+    fn the_dropped_commands_are_not_advertised() {
+        let advertised = cadre_commands(true, true);
         let names = names(&advertised);
-        for absent in ["status", "usage", "cost", "context", "compact", "new"] {
+        for absent in ["usage", "cost", "context", "mention"] {
             assert!(!names.contains(&absent), "{absent} is advertised");
         }
     }
@@ -274,11 +289,12 @@ mod tests {
         };
         let offered = offered(
             true,
+            true,
             vec![prompt],
-            vec![vendor("asset-studio:sprite"), vendor("compact")],
+            vec![vendor("asset-studio:sprite"), vendor("context")],
         );
         let tail: Vec<&str> = names(&offered)[IMPLEMENTED.len()..].to_vec();
-        assert_eq!(tail, vec!["asset-studio:sprite", "compact"]);
+        assert_eq!(tail, vec!["asset-studio:sprite", "context"]);
         assert!(
             offered[IMPLEMENTED.len()].plugin.is_some(),
             "the prompt, not the vendor's"

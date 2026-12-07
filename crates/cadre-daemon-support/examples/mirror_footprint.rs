@@ -107,6 +107,7 @@ fn source(vendor: Vendor, root: PathBuf) -> MirrorSource<()> {
     MirrorSource {
         vendor,
         roots: vec![root],
+        index_watches: Vec::new(),
         locate: Arc::new(FirstLineLocator { vendor }),
         adapter: Arc::new(NeverStarts),
     }

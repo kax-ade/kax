@@ -321,6 +321,64 @@ impl FsProtectedRoot {
     }
 }
 
+/// The `root_id` on an [`FsDecision::Allowed`] that came from a daemon-harvested
+/// evidence-based per-file grant (#996 §3).
+pub const EVIDENCE_FILE_ROOT_ID: &str = "evidence-file";
+
+/// A single-file grant harvested daemon-side from vendor tool inputs (#996 §3).
+///
+/// Unlike directory roots, a per-file grant authorizes **only that exact canonical file** — never
+/// sibling files or directories — and only for the machine's `owner`. By default `writable` is
+/// `false` so out-of-project files open read-only and `an_owner_still_may_not_write_outside_every_root`
+/// remains invariant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FsFileGrant {
+    pub path: String,
+    pub writable: bool,
+}
+
+impl FsFileGrant {
+    #[must_use]
+    pub fn read_only(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            writable: false,
+        }
+    }
+}
+
+/// Live source of daemon-harvested per-file grants (re-read per request, like [`FsRootsSource`]).
+pub type FsFileGrantsSource = Arc<dyn Fn() -> Vec<FsFileGrant> + Send + Sync>;
+
+/// Filesystem object identity (device + inode on Unix), used to enforce containment and the
+/// protected-root floor on open file handles — closing hard links and check-then-use swaps (#996 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+#[cfg(unix)]
+#[must_use]
+pub fn file_identity_of(meta: &std::fs::Metadata) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub fn file_identity_of(_meta: &std::fs::Metadata) -> Option<FileIdentity> {
+    None
+}
+
+/// Upper bound on files inspected inside protected roots during identity-based floor checks.
+/// If a protected tree exceeds this budget, the check fails CLOSED (treats the handle as
+/// protected) rather than silently allowing an unverified inode.
+const MAX_PROTECTED_IDENTITY_SCAN: usize = 32_768;
+
 /// A path under no root: allowed for an **owner's read** when the daemon asked for that, refused
 /// for everything else.
 ///
@@ -371,6 +429,188 @@ impl FsProtectedRoot {
 /// follow-up issue linked from `docs/superpowers/specs/2026-09-06-clickable-file-mentions-design.md`
 /// §6; until it lands, this function is the whole of the policy and the place to change it.
 impl FsAuthorizer {
+    /// Evidence-based per-file grant check (#996 §3): owner-only, read-only unless `grant.writable`,
+    /// with full `realpath` containment against the exact granted file (never a parent or sibling).
+    async fn evidence_file_grant(
+        &self,
+        role: Role,
+        access: FsAccess,
+        absolute: &str,
+    ) -> Option<FsDecision> {
+        let source = self.file_grants.as_ref()?;
+        if role != Role::Owner {
+            return None;
+        }
+        let fold = |p: &str| match self.flavor {
+            Flavor::Windows => p.to_lowercase(),
+            Flavor::Posix => p.to_string(),
+        };
+        let target_real = if self.resolve_symlinks {
+            self.real_or_ancestor(absolute).await?
+        } else {
+            absolute.to_string()
+        };
+        let target_key = fold(&target_real);
+
+        for grant in (source)() {
+            if access == FsAccess::Write && !grant.writable {
+                continue;
+            }
+            if paths::classify(self.flavor, &grant.path) != PathKind::Absolute {
+                continue;
+            }
+            let lexical_grant = paths::lexical_resolve(self.flavor, &grant.path);
+            let grant_real = if self.resolve_symlinks {
+                let Some(real) = self.real_or_ancestor(&lexical_grant).await else {
+                    continue;
+                };
+                real
+            } else {
+                lexical_grant
+            };
+            if fold(&grant_real) == target_key {
+                return Some(FsDecision::Allowed {
+                    root: FsRootGrant::new(EVIDENCE_FILE_ROOT_ID, FsRootKind::Other, grant_real),
+                    path: absolute.to_string(),
+                });
+            }
+        }
+        None
+    }
+
+    /// Verify an already-opened file handle (or freshly stat'd metadata) by filesystem identity
+    /// `(dev, ino)` (#996 §3).
+    ///
+    /// Closes two gaps that name-only `realpath` checks cannot see:
+    /// 1. **Hard links into a protected root** (e.g., a hard link inside a project pointing to the
+    ///    same inode as `~/.cadre/accounts/<id>.json`).
+    /// 2. **Check-then-use swaps** between `authorize()` and `File::open()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsDenialReason::OutsideRoots`] if the opened object matches a protected inode,
+    /// or [`FsDenialReason::SymlinkEscape`] if the opened handle no longer matches its authorized
+    /// target inside the grant.
+    pub async fn verify_open_file(
+        &self,
+        decision: &FsDecision,
+        open_meta: &std::fs::Metadata,
+    ) -> Result<(), FsDenialReason> {
+        let FsDecision::Allowed { root, path } = decision else {
+            return Err(FsDenialReason::OutsideRoots);
+        };
+        let Some(open_id) = file_identity_of(open_meta) else {
+            return Ok(());
+        };
+
+        // 1. Protected floor by identity: refuse any open handle sharing (dev, ino) with a file
+        //    inside a protected root (outside its exempt subtrees such as `worktrees/`).
+        if !self.protected.is_empty() && self.matches_protected_identity(open_id).await {
+            return Err(FsDenialReason::OutsideRoots);
+        }
+
+        // 2. Check-then-use / alias verification: confirm the handle's (dev, ino) still matches
+        //    the authorized path and that the path still resolves inside its grant (and outside
+        //    every protected root).
+        if self.resolve_symlinks {
+            if !self.protected.is_empty() && self.is_protected(path).await {
+                return Err(FsDenialReason::OutsideRoots);
+            }
+            let Ok(current_meta) = tokio::fs::metadata(path).await else {
+                return Err(FsDenialReason::SymlinkEscape);
+            };
+            if file_identity_of(&current_meta) != Some(open_id) {
+                return Err(FsDenialReason::SymlinkEscape);
+            }
+            if root.id == EVIDENCE_FILE_ROOT_ID {
+                let fold = |p: &str| match self.flavor {
+                    Flavor::Windows => p.to_lowercase(),
+                    Flavor::Posix => p.to_string(),
+                };
+                let (real_root, real_path) = futures::future::join(
+                    self.real_or_ancestor(&root.path),
+                    self.real_or_ancestor(path),
+                )
+                .await;
+                let (Some(real_root), Some(real_path)) = (real_root, real_path) else {
+                    return Err(FsDenialReason::SymlinkEscape);
+                };
+                if fold(&real_root) != fold(&real_path) {
+                    return Err(FsDenialReason::SymlinkEscape);
+                }
+            } else if root.id != UNSCOPED_ROOT_ID && !self.real_contains(root, path).await {
+                return Err(FsDenialReason::SymlinkEscape);
+            }
+        }
+        Ok(())
+    }
+
+    async fn matches_protected_identity(&self, target: FileIdentity) -> bool {
+        let fold = |p: &str| match self.flavor {
+            Flavor::Windows => p.to_lowercase(),
+            Flavor::Posix => p.to_string(),
+        };
+        let mut protected_dirs: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
+        for p in &self.protected {
+            let root = paths::lexical_resolve(self.flavor, &p.path);
+            let real_root = self.real_or_ancestor(&root).await.unwrap_or(root);
+            let mut exempt_roots = Vec::new();
+            for ex in &p.except {
+                let lex = paths::lexical_resolve(self.flavor, ex);
+                let real = self.real_or_ancestor(&lex).await.unwrap_or(lex);
+                exempt_roots.push(fold(&real));
+            }
+            protected_dirs.push((std::path::PathBuf::from(real_root), exempt_roots));
+        }
+        let flavor = self.flavor;
+        tokio::task::spawn_blocking(move || {
+            let fold = |p: &str| match flavor {
+                Flavor::Windows => p.to_lowercase(),
+                Flavor::Posix => p.to_string(),
+            };
+            let mut scanned = 0usize;
+            for (root_dir, exempts) in protected_dirs {
+                let mut stack = vec![root_dir];
+                while let Some(dir) = stack.pop() {
+                    if scanned >= MAX_PROTECTED_IDENTITY_SCAN {
+                        // Fail closed: if we could not scan the entire protected root, refuse
+                        // rather than assuming the opened inode is outside it.
+                        return true;
+                    }
+                    let Ok(entries) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        if scanned >= MAX_PROTECTED_IDENTITY_SCAN {
+                            return true;
+                        }
+                        let path = entry.path();
+                        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                            continue;
+                        };
+                        if meta.file_type().is_symlink() {
+                            continue;
+                        }
+                        let path_str = path.to_string_lossy();
+                        let norm = fold(&paths::lexical_resolve(flavor, &path_str));
+                        if exempts.iter().any(|ex| paths::is_under_root(ex, &norm)) {
+                            continue;
+                        }
+                        scanned += 1;
+                        if meta.is_dir() {
+                            stack.push(path);
+                        } else if file_identity_of(&meta) == Some(target) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     async fn unscoped_read(&self, role: Role, access: FsAccess, absolute: &str) -> FsDecision {
         if !self.unscoped_owner_reads || role != Role::Owner || access != FsAccess::Read {
             return FsDecision::denied(FsDenialReason::OutsideRoots);
@@ -707,6 +947,7 @@ pub struct FsAuthorizer {
     probe: Arc<dyn PathProbe>,
     flavor: Flavor,
     unscoped_owner_reads: bool,
+    file_grants: Option<FsFileGrantsSource>,
     protected: Vec<FsProtectedRoot>,
     /// The machine user's home directory, for [`Self::grants_to`]'s over-broad test. `None` keeps
     /// only the filesystem-root half of that test.
@@ -737,9 +978,20 @@ impl FsAuthorizer {
             probe: Arc::new(HostPathProbe),
             flavor: Flavor::host(),
             unscoped_owner_reads: false,
+            file_grants: None,
             protected: Vec::new(),
             home: None,
         }
+    }
+
+    /// Register daemon-harvested evidence-based per-file grants (#996 §3).
+    ///
+    /// Replaces [`Self::with_unscoped_owner_reads`] with exact, `realpath`-checked per-file grants
+    /// for files the agent itself touched in this session. Owner-only and read-only by default.
+    #[must_use]
+    pub fn with_file_grants(mut self, grants: FsFileGrantsSource) -> Self {
+        self.file_grants = Some(grants);
+        self
     }
 
     /// The machine user's home directory. A grant at it or above it is never a non-owner's root;
@@ -954,6 +1206,9 @@ impl FsAuthorizer {
             break;
         }
         let Some(matched) = matched else {
+            if let Some(decision) = self.evidence_file_grant(role, access, &absolute).await {
+                return decision;
+            }
             return self.unscoped_read(role, access, &absolute).await;
         };
 

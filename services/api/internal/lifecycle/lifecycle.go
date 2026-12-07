@@ -150,6 +150,10 @@ const (
 	// delete will fail" but "the delete will quietly succeed and corrupt the other side".
 	KindWorkspaceProject Kind = "workspace_project"
 	KindProjectCheckout  Kind = "project_checkout"
+	// KindSessionArchive is used by rung-4 account reset (#996 §4) to honestly tombstone
+	// unopenable encrypted archives ("encrypted with a key that no longer exists") while keeping
+	// plaintext routing metadata salvageable.
+	KindSessionArchive Kind = "session_archive"
 )
 
 // IsPrincipal reports whether something with this kind can hold an authorization epoch.
@@ -173,6 +177,7 @@ func (k Kind) IsPrincipal() bool {
 var knownKinds = map[Kind]struct{}{
 	KindUser: {}, KindDevice: {}, KindMachine: {},
 	KindWorkspace: {}, KindWorkspaceProject: {}, KindProjectCheckout: {},
+	KindSessionArchive: {},
 }
 
 // Reason is why an authorization-affecting change happened.
@@ -203,12 +208,16 @@ const (
 	// ReasonDependentsReaped is the reason on the `resource.reaped` event: not a new
 	// authorization decision, just the completion of one already announced.
 	ReasonDependentsReaped Reason = "dependents.reaped"
+	// ReasonRootKeyLost records an archive tombstoned during rung-4 account reset because its
+	// encrypting root key no longer exists (#996 §4).
+	ReasonRootKeyLost Reason = "root_key_lost"
 )
 
 var knownReasons = map[Reason]struct{}{
 	ReasonShareRevoked: {}, ReasonMembershipChanged: {}, ReasonOwnershipTransferred: {},
 	ReasonScopeMoved: {}, ReasonDeleted: {}, ReasonSuspended: {},
 	ReasonCredentialRotated: {}, ReasonDependentsReaped: {}, ReasonDeviceRevoked: {},
+	ReasonRootKeyLost: {},
 }
 
 // MaxIdentifierLength bounds every id and name written to the outbox.
@@ -252,6 +261,9 @@ type Detail struct {
 	// ActorUserID is the principal that caused the change, for audit. Empty when the change
 	// was systemic (an expiry sweep, an admin script).
 	ActorUserID string `json:"actorUserId,omitempty"`
+	// Message carries an honest human-readable explanation on a tombstone (e.g. an archive
+	// tombstoned by rung-4 account reset: "encrypted with a key that no longer exists", #996 §4).
+	Message string `json:"message,omitempty"`
 	// FromScopeID and ToScopeID carry a move: the workspace or project the subject left and
 	// the one it joined. Both empty unless Reason is ReasonScopeMoved or
 	// ReasonOwnershipTransferred.

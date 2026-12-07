@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { generateSigningKeyPair } from "@cadre/crypto";
-import { deviceSas } from "./device-sas.js";
+import { deviceKeyFingerprint, deviceSas } from "./device-sas.js";
 
 /**
  * The comparison code.
@@ -53,5 +53,19 @@ describe("deviceSas", () => {
   // computed from garbage is a code that cannot match, presented as though it could.
   it("throws on a key that is not base64", () => {
     expect(() => deviceSas("u-1", "!!!not-base64!!!")).toThrow();
+  });
+});
+
+describe("deviceKeyFingerprint", () => {
+  it("produces a stable grouped six-digit code independent of userId and distinct from deviceSas", () => {
+    const device = generateSigningKeyPair();
+    const fp = deviceKeyFingerprint(device.publicKey);
+    expect(fp).toMatch(/^\d{3}-\d{3}$/);
+    expect(deviceKeyFingerprint(device.publicKey)).toBe(fp);
+    expect(fp).not.toBe(deviceSas("u-1", device.publicKey));
+  });
+
+  it("throws on invalid base64", () => {
+    expect(() => deviceKeyFingerprint("!!!not-base64!!!")).toThrow();
   });
 });

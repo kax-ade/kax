@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SignInOptions } from "./SignInOptions.js";
 
@@ -54,4 +54,10 @@ it("does not expose a password form when discovery fails", async () => {
   );
   await screen.findByRole("alert");
   expect(screen.queryByLabelText("password")).toBeNull();
+});
+it("offers Sign in with your phone on step 1 and opens the phone sign-in view", async () => {
+  renderPolicy(true, false);
+  const trigger = await screen.findByRole("button", { name: "Sign in with your phone" });
+  fireEvent.click(trigger);
+  await screen.findByTestId("phone-signin-step");
 });

@@ -745,16 +745,21 @@ await openModels(user);
   });
 
   /**
-   * The session-liveness design §7 requires a per-vendor difference to "be reported, not hidden", and
-   * this pane learnt it the expensive way over `Terminal`: offered for Codex exactly as for Claude,
-   * with the boundary explained afterwards by a daemon refusal. Only Claude registers
-   * `can_set_model: true` (`crates/cadred/src/adapters.rs`), so a Codex switch would cost `T1` - a
-   * restart - and `session.setModel` accepts `T0`, so it is refused. The control says so instead.
+   * #998 §2: Codex and Gemini are un-deadened for live model switching via confirmed T1
+   * `session.rebind { to: { model }, acceptTier: "T1" }` rather than a silent switch.
    */
-  it("reports that Codex cannot change model in place rather than dropping the control", () => {
-    setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
+  it("asks confirmation before restarting Codex to switch models via T1 rebind", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
-    expect(screen.getByText("Codex cannot change model without restarting the agent.")).toBeDefined();
+    await openModels(user);
+    await user.click(await screen.findByRole("option", { name: "GPT-5 mini" }));
+    expect(controller.setModel).not.toHaveBeenCalled();
+    expect(controller.rebindModel).not.toHaveBeenCalled();
+    expect(screen.getByTestId("model-rebind-dialog")).toBeDefined();
+    await user.click(screen.getByTestId("model-rebind-confirm"));
+    expect(controller.rebindModel).toHaveBeenCalledWith("s-1", "gpt-5-mini");
+    expect(controller.setModel).not.toHaveBeenCalled();
   });
 });
 

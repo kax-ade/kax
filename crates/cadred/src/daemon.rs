@@ -1511,6 +1511,9 @@ pub(crate) fn forwarder_options(
     // keys only for that workspace, and only when it is trusted (issue #980); empty means a binding
     // written before the field, which never seals to the relay.
     options.workspace_id = Some(binding.workspace_id.clone()).filter(|id| !id.is_empty());
+    // Downgrade protection (#981): pin the workspace trust mode recorded at enrolment so a
+    // `private` binding never seals keys to the relay and enforces owner-signed share manifests.
+    options.trust_mode = binding.parsed_trust_mode();
     // Hold session grants until the archiver settles each session's epoch (#169 §A / #870), and
     // log prominently if a duplicate daemon copy fences this uplink out (#169 §C item 4).
     options.defer_session_grants = true;
@@ -2033,6 +2036,7 @@ mod tests {
             binding_id: "b1".into(),
             account_id: String::new(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         }
     }
 

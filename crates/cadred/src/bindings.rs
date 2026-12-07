@@ -278,6 +278,8 @@ impl BindingUplinks {
                 machine_id: entry.binding.machine_id.clone(),
                 workspace_id: (!entry.binding.workspace_id.is_empty())
                     .then(|| entry.binding.workspace_id.clone()),
+                trust_mode: (!entry.binding.trust_mode.is_empty())
+                    .then(|| entry.binding.parsed_trust_mode()),
                 // Owner-only by construction: `daemon.info` is answered over the loopback socket and
                 // never to a relayed caller, which matters here because the relay is what these
                 // lines are about.
@@ -487,6 +489,9 @@ impl BindingUplinks {
         options.root_pins = Some(Arc::new(cadre_forwarder::FileRootPins::new(
             crate::paths::root_pins_path(&self.config_dir, &binding.binding_id),
         )));
+        options.manifest_versions = Some(Arc::new(cadre_forwarder::FileManifestVersions::new(
+            crate::paths::share_manifest_versions_path(&self.config_dir, &binding.binding_id),
+        )));
         let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
         let state = Arc::new(std::sync::atomic::AtomicU8::new(start_state::STARTING));
         spawn_start(
@@ -693,6 +698,7 @@ mod tests {
             workspace_id: "w-1".to_string(),
             account_id: "acct-1".to_string(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         }
     }
 

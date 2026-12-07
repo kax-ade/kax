@@ -334,6 +334,9 @@ pub struct LoginArgs {
     /// the binding. Needed only when the machine holds several accounts on that relay.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Option<String>,
+    /// Confirm enrolment into a trusted-relay workspace without an interactive prompt (#981).
+    #[arg(long = "trust-relay")]
+    pub trust_relay: bool,
 }
 
 /// `cadre logout [relay-url]`.
@@ -400,6 +403,26 @@ pub enum AccountsVerb {
         /// Overwrite `--out` if it already exists.
         #[arg(long)]
         force: bool,
+    },
+    /// Rung 4 account reset (#996 §4): mint a new recovery root key, revoke all other devices,
+    /// de-register machines, and tombstone unopenable encrypted archives.
+    ///
+    /// Destructive and irreversible for encrypted archives sealed to the lost root. Requires
+    /// `--confirm-reset` to run.
+    Reset {
+        /// Which relay's account, when this machine holds several.
+        #[arg(long = "relay")]
+        relay_url: Option<String>,
+        /// Which user on that relay.
+        #[arg(long = "user")]
+        user_id: Option<String>,
+        /// Required acknowledgement that existing encrypted archives will be permanently tombstoned,
+        /// other devices revoked, and machines de-registered.
+        #[arg(long = "confirm-reset")]
+        confirm_reset: bool,
+        /// Also revoke this device instead of keeping it enrolled under the new root.
+        #[arg(long = "revoke-this-device")]
+        revoke_this_device: bool,
     },
 }
 
@@ -484,11 +507,14 @@ pub struct MachineAddArgs {
     /// or the one account on the named relay.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Option<String>,
+    /// Confirm enrolment into a trusted-relay workspace without an interactive prompt (#981).
+    #[arg(long = "trust-relay")]
+    pub trust_relay: bool,
     #[arg(long)]
     pub json: bool,
 }
 
-/// `cadre workspaces [create <name>]`.
+/// `cadre workspaces [create <name> [--private]]`.
 #[derive(Debug, Args)]
 pub struct WorkspacesArgs {
     /// `[verb, name]`.
@@ -498,6 +524,9 @@ pub struct WorkspacesArgs {
     /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Vec<String>,
+    /// With `create`: create a private (zero-trust, end-to-end encrypted) workspace (#981).
+    #[arg(long)]
+    pub private: bool,
     #[arg(long)]
     pub json: bool,
 }

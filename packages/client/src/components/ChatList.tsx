@@ -1,8 +1,8 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useCallback, useDeferredValue, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Folder, Globe, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, Globe, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus, RotateCcw, X } from "lucide-react";
 import { redactEndpoint, type SessionSummary } from "@cadre/protocol";
 import { VENDOR_LABELS } from "./machine/sections.js";
 import { SessionProviderIcon } from "./ProviderIcon.js";
@@ -16,6 +16,8 @@ import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
 import { openDraftPane } from "../workbench/openDraft.js";
+import { sessionEditorOpen } from "../workbench/panes.js";
+import { BulkDoneDialog } from "./BulkDoneDialog.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
@@ -109,6 +111,19 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     useSidebarTree(now, hideWithoutFolder ? "local" : "all");
   const view = useMachineSessionView(machine?.machineId ?? "");
   const store = useStoreApi();
+  const activeConsentScope = useSessionState((s) => `${s.active.contextId}:${s.active.workspaceId ?? ""}`);
+  const controller = useController();
+  const allSessions = useSessionState((s) => s.sessions);
+  const [bulkDoneOpen, setBulkDoneOpen] = useState(false);
+  const [undoBatch, setUndoBatch] = useState<string[]>([]);
+  const machineId = machine?.machineId;
+  useEffect(() => {
+    setUndoBatch([]);
+  }, [machineId]);
+  const machineSessions = useMemo(() => {
+    const list = [...allSessions.values()];
+    return machine ? list.filter((s) => s.machineId === machine.machineId) : list;
+  }, [allSessions, machine]);
   const setDraft = useSessionState((s) => s.setDraft);
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
@@ -174,6 +189,16 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             <Folder aria-hidden />
             {t("session.chatList.openProjects")}
           </DropdownMenuItem>
+          <DropdownMenuItem
+            data-testid="chat-list-bulk-done"
+            onSelect={() => {
+              projectsMenu.current?.focus();
+              setBulkDoneOpen(true);
+            }}
+          >
+            <Archive aria-hidden />
+            {t("session.bulkDone.menuItem")}
+          </DropdownMenuItem>
           <DropdownMenuCheckboxItem checked={hideWithoutFolder} onCheckedChange={(checked) => {
             setHideWithoutFolder(checked);
             try { localStorage.setItem(HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER, String(checked)); }
@@ -205,6 +230,16 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     </div>
   );
 
+  const openSessionIds = useMemo(() => {
+    const open = new Set<string>();
+    if (!bulkDoneOpen) return open;
+    if (activeSessionId !== undefined) open.add(activeSessionId);
+    for (const s of machineSessions) {
+      if (sessionEditorOpen(s.sessionId)) open.add(s.sessionId);
+    }
+    return open;
+  }, [activeSessionId, machineSessions, bulkDoneOpen]);
+
   return (
     /**
      * `min-w-0`, and it is what makes every `truncate` below work at all.
@@ -221,12 +256,51 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
         headingHost === undefined ? projectsHeading : createPortal(projectsHeading, headingHost)
       ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+        {undoBatch.length > 0 ? (
+          <div
+            role="status"
+            data-testid="bulk-done-undo-banner"
+            className="mx-1 mb-1 flex items-center gap-1.5 rounded-md border border-border bg-accent px-2 py-1.5 text-xs text-muted-foreground"
+          >
+            <span className="min-w-0 flex-1 text-foreground">
+              {undoBatch.length === 1
+                ? t("session.bulkDone.undoBanner_one", { count: 1 })
+                : t("session.bulkDone.undoBanner_other", { count: undoBatch.length })}
+            </span>
+            <button
+              type="button"
+              data-testid="bulk-done-undo"
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-background/60",
+                FOCUS_RING,
+              )}
+              onClick={() => {
+                for (const id of undoBatch) controller.setSessionDone(id, false);
+                setUndoBatch([]);
+              }}
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden />
+              {t("session.bulkDone.undo")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("session.bulkDone.dismiss")}
+              data-testid="bulk-done-undo-dismiss"
+              className={cn("inline-flex shrink-0 items-center rounded p-0.5 hover:bg-background/60", FOCUS_RING)}
+              onClick={() => setUndoBatch([])}
+            >
+              <X className="h-3 w-3" aria-hidden />
+            </button>
+          </div>
+        ) : null}
         {enrolment.pending ? (
           <AddThisMachineCallout
             busy={enrolment.busy}
             error={enrolment.error}
+            needsTrustedConsent={enrolment.needsTrustedConsent}
+            consentScope={activeConsentScope}
             onAdd={async () => {
-              const outcome = await enrolment.enrol();
+              const outcome = await enrolment.enrol({ trustRelay: enrolment.needsTrustedConsent });
               // The error is rendered below and `null` means no attempt was made.
               if (outcome === null || !("machineId" in outcome)) return;
               if (store.getState().drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
@@ -342,6 +416,22 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
           </button>
         ) : null}
       </div>
+      <BulkDoneDialog
+        open={bulkDoneOpen}
+        onOpenChange={setBulkDoneOpen}
+        sessions={machineSessions}
+        transcripts={transcripts}
+        liveEventAt={liveEventAt}
+        openSessionIds={openSessionIds}
+        nowMs={now}
+        onApply={(ids) => {
+          const sent: string[] = [];
+          for (const id of ids) {
+            if (controller.setSessionDone(id, true)) sent.push(id);
+          }
+          if (sent.length > 0) setUndoBatch(sent);
+        }}
+      />
     </section>
   );
 }

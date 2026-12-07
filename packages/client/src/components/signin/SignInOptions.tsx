@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Smartphone } from "lucide-react";
 import {
   AuthConfigResponse,
   type AuthConfigResponse as AuthConfig,
@@ -14,6 +14,7 @@ import { deviceKindFor } from "../../relay/enrolment.js";
 import { withRequestTimeout } from "../../relay/timeout.js";
 import { Button } from "../ui/button.js";
 import { CredentialsStep } from "./CredentialsStep.js";
+import { PhoneSignInStep } from "./PhoneSignInStep.js";
 import { LegalLinks } from "./LegalLinks.js";
 import { legalUrlsFor } from "../../platform/legalUrls.js";
 
@@ -25,6 +26,7 @@ export function SignInOptions(props: Parameters<typeof CredentialsStep>[0]) {
   const [request, setRequest] = useState<BrowserLoginRequest>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [phoneSignIn, setPhoneSignIn] = useState(false);
   const attempt = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -100,6 +102,17 @@ export function SignInOptions(props: Parameters<typeof CredentialsStep>[0]) {
         </Button>
       </div>
     );
+  if (phoneSignIn) {
+    return (
+      <PhoneSignInStep
+        relayUrl={props.relayUrl}
+        deviceKind={deviceKindFor(platform.kind)}
+        fetchImpl={props.fetchImpl}
+        onAuthenticated={props.onAuthenticated}
+        onBack={() => setPhoneSignIn(false)}
+      />
+    );
+  }
   return (
     <div className="grid gap-4">
       {config.clerkEnabled ? (
@@ -142,6 +155,19 @@ export function SignInOptions(props: Parameters<typeof CredentialsStep>[0]) {
       ) : null}
       {config.localLoginEnabled && !busy ? (
         <CredentialsStep {...props} />
+      ) : null}
+      {platform.kind !== "capacitor" && !busy ? (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            attempt.current?.abort();
+            setPhoneSignIn(true);
+          }}
+        >
+          <Smartphone size={16} aria-hidden />
+          {t("signin.phone.trigger")}
+        </Button>
       ) : null}
       {!config.localLoginEnabled ? (
         <LegalLinks

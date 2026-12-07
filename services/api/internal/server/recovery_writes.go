@@ -238,6 +238,45 @@ func decodeProvisionRequest(raw []byte) (provisionRequest, error) {
 	})
 }
 
+type resetRecoveryRequest struct {
+	RecoveryPublicKey   string             `json:"recoveryPublicKey"`
+	RecoveryCodeWrap    string             `json:"recoveryCodeWrap"`
+	ConfirmReset        bool               `json:"confirmReset"`
+	KeepCurrentDeviceID string             `json:"keepCurrentDeviceId,omitempty"`
+	DeviceWraps         []wrapEntryRequest `json:"deviceWraps"`
+}
+
+func (r resetRecoveryRequest) valid() bool {
+	if !r.ConfirmReset || r.RecoveryPublicKey == "" || r.RecoveryCodeWrap == "" {
+		return false
+	}
+	for _, wrap := range r.DeviceWraps {
+		if !wrap.valid() {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeResetRecoveryRequest(raw []byte) (resetRecoveryRequest, error) {
+	return decodeObject(raw, func(r reader) resetRecoveryRequest {
+		confirm := r.optionalBool("confirmReset")
+		keep := r.optionalStr("keepCurrentDeviceId", 1)
+		body := resetRecoveryRequest{
+			RecoveryPublicKey: r.str("recoveryPublicKey"),
+			RecoveryCodeWrap:  r.str("recoveryCodeWrap"),
+			ConfirmReset:      confirm != nil && *confirm,
+		}
+		if keep != nil {
+			body.KeepCurrentDeviceID = *keep
+		}
+		for _, element := range r.optionalArray("deviceWraps") {
+			body.DeviceWraps = append(body.DeviceWraps, readWrapEntry(r.object(element)))
+		}
+		return body
+	})
+}
+
 type codeWrapReplaceRequest struct {
 	RecoveryCodeWrap string `json:"recoveryCodeWrap"`
 }
@@ -789,6 +828,71 @@ func requireWorkspaceAdmin(ctx context.Context, session *recovery.Session, works
 }
 
 // --- the gate and the response mapping --------------------------------------------------------
+
+// validateKeepCurrentDevice ensures that when a caller asks to preserve the current device during
+// rung-4 account reset, the request actually came from a device-bound token for that exact device.
+// An arbitrary device ID or a password-login token (empty DeviceID) is refused.
+func validateKeepCurrentDevice(principal auth.Principal, keepCurrentDeviceID string) error {
+	if keepCurrentDeviceID == "" {
+		return nil
+	}
+	if principal.DeviceID == "" || principal.DeviceID != keepCurrentDeviceID {
+		return errRouteForbidden
+	}
+	return nil
+}
+
+// reset implements `POST /auth/recovery/reset` (rung 4 account reset, #996 §4).
+//
+// Replaces the account's lost root key with a newly minted root, revokes all other devices,
+// de-registers owned machines, bumps the user's authorization epoch, and tombstones existing
+// unopenable archives via `api.resource_tombstone` ("encrypted with a key that no longer exists").
+func (h *recoveryWriteHandlers) reset(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	body, parseErr := decodeBody(r, decodeResetRecoveryRequest)
+	var report recovery.AccountResetReport
+	h.writeThen(w, r, func(w http.ResponseWriter) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                   true,
+			"revokedDevices":       report.RevokedDevices,
+			"deregisteredMachines": report.DeregisteredMachines,
+			"tombstonedArchives":   report.TombstonedArchives,
+		})
+	}, func(ctx context.Context, s *recovery.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		if err := validateKeepCurrentDevice(principal, body.KeepCurrentDeviceID); err != nil {
+			return err
+		}
+		if h.routes.Lifecycle == nil {
+			return recovery.ErrLifecycleRequired
+		}
+		wraps := make([]recovery.DeviceWrapInput, 0, len(body.DeviceWraps))
+		for _, entry := range body.DeviceWraps {
+			wraps = append(wraps, recovery.DeviceWrapInput{
+				DeviceID:        entry.DeviceID,
+				Boxed:           entry.Boxed,
+				Nonce:           entry.Nonce,
+				SenderPublicKey: entry.SenderPublicKey,
+			})
+		}
+		var err error
+		report, err = s.ResetAccountRecovery(
+			ctx,
+			h.routes.Lifecycle,
+			principal.ID,
+			body.RecoveryPublicKey,
+			body.RecoveryCodeWrap,
+			body.KeepCurrentDeviceID,
+			wraps,
+		)
+		if errors.Is(err, recovery.ErrNotFound) {
+			return errRouteNotFound
+		}
+		return err
+	})
+}
 
 // write runs one gated write and maps its outcome to the relay's status code, answering
 // `{ok:true}` on success -- which is what Fastify sends for all six routes it reproduces.

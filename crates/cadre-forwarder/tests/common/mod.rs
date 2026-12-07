@@ -523,6 +523,8 @@ pub struct StubRest {
     pub refuse_bearer: Arc<std::sync::atomic::AtomicBool>,
     /// How many `401`s the bearer routes have answered.
     pub unauthorized: Arc<std::sync::atomic::AtomicUsize>,
+    /// What `GET /machines/:id/share-manifest` serves (`None` answers 404).
+    pub share_manifest: Arc<Mutex<Option<serde_json::Value>>>,
     /// Tokens [`StubRest::expire_tokens`] has expired, whatever their age.
     pub expired: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -561,6 +563,7 @@ impl StubRest {
             verifies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             refuse_bearer: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             unauthorized: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            share_manifest: Arc::new(Mutex::new(None)),
             expired: Arc::new(Mutex::new(std::collections::HashSet::new())),
         })
     }
@@ -782,6 +785,23 @@ impl HttpTransport for StubRest {
                 ],
                 "displayName": "Owner",
             }));
+        }
+        if request.url.ends_with("/share-manifest") {
+            if !self.admits(&request, "the share-manifest read") {
+                return unauthorized();
+            }
+            if let Some(manifest) = self
+                .share_manifest
+                .lock()
+                .expect("share manifest mutex")
+                .clone()
+            {
+                return json(manifest);
+            }
+            return Ok(HttpResponse {
+                status: 404,
+                body: br#"{"error":"no share manifest"}"#.to_vec(),
+            });
         }
         if request.url.ends_with("/relay-key") {
             if !self.admits(&request, "the relay-key read") {
@@ -1155,6 +1175,8 @@ pub fn summary(session_id: &str) -> SessionSummary {
         title_pending: None,
         // Absent means not done: nothing in this crate reads the flag, it only forwards the row.
         done: None,
+        user_named: None,
+        cleanup_threat: None,
         parent_session_id: None,
         parent_tool_call_id: None,
         subagent_path: None,

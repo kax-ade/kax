@@ -7,8 +7,11 @@ does **not** protect against.
 
 ## What is in it
 
-Key names only. None of this is encrypted at rest: it is plain JSON, plain SQLite and
-plain JSONL, readable by anything running as your user account.
+Key names only. Account secrets (`accounts/<id>.json`) use OS credential vault custody by default
+when available (macOS Keychain, Linux Secret Service, Windows CurrentUser DPAPI; see
+[OS credential vault custody](#os-credential-vault-custody) below) with transparent fallback to
+hardened `0600` / Windows ACL JSON on headless hosts. The remaining local files (SQLite metadata,
+transcripts, bindings, provider settings) are plain JSON, SQLite, or JSONL under `0700` / ACL.
 
 | path | what it is | secret? |
 |---|---|---|
@@ -53,7 +56,9 @@ chose. If the export is interrupted, a `<file>.partial-…` copy can be left bes
 that too. The key goes only into the file: nothing is sent to the relay.
 
 To use it, sign in on the new device. When it asks for your recovery code, choose **Use a
-recovery key instead** and paste the whole file, or only its `Recovery key:` line.
+recovery key instead** and paste the whole file, or only its `Recovery key:` line. If no copy of
+your recovery key survives anywhere, see the [Account Recovery & Case C Runbook](./runbooks/account-recovery.md)
+for recovery triage and rung-4 account reset (`cadre account reset --confirm-reset`).
 
 ## What the daemon does about it
 
@@ -101,18 +106,43 @@ access-control list to …`, `removed a temp file left by an exited process: …
 never stops the daemon from starting: it is logged as `state dir hardening: …` and the
 daemon comes up anyway.
 
+## OS credential vault custody
+
+When writing `accounts/<id>.json` (through the desktop app, CLI, or daemon), CADRE moves the four
+secret fields (`secretKey`, `usk`, `recoverySecretKey`, `refreshToken`) out of the JSON file and
+into the OS credential vault (`#996 §2`):
+
+- **macOS:** stored in the user's Keychain under service `dev.cadre.account` (fed over stdin to
+  `security -i`, never passed on process `argv`). The on-disk JSON carries `"secretCustody": "keychain"`
+  and empty/absent secret fields.
+- **Linux:** stored in freedesktop Secret Service via `secret-tool` (fed over stdin). On headless
+  Linux machines with no Secret Service daemon, `CADRE_CREDENTIAL_VAULT=auto` (the default) falls
+  back transparently to `0600` file storage and logs a notice.
+- **Windows:** encrypted with per-user Windows DPAPI (`CurrentUser` scope, fed over stdin) and
+  stored as `"secretCustody": "dpapi:<base64>"`.
+
+Set `CADRE_CREDENTIAL_VAULT=keychain` to fail closed rather than falling back to plaintext on disk,
+or `CADRE_CREDENTIAL_VAULT=file` for headless automation. Existing plaintext account records remain
+readable and migrate into the vault on their next account save (for example, login, token refresh,
+or recovery key update; normal reads do not rewrite the file). Hardware-backed non-exportable keys
+(TPM 2.0 / Secure Enclave) are the next custody tier above software OS vaults and are tracked as
+a future hardware-backed key provider.
+
 ## What that does not protect against
 
 - **Other people with an account on the machine** are what the permissions stop. This is the
   only adversary they address.
-- **The agent can read everything in it.** Claude Code and Codex run as *your* user, and
-  file permissions cannot distinguish them from you. The daemon refuses the directory over
-  its own file API, and it leaves a `CLAUDE.md` in it asking agents to stay out, but an
-  agent with a shell can simply `cat` these files. Running the agent as a separate OS
-  account is [#617](https://github.com/AlayaGear/gear-cadre/issues/617), and until it
-  lands, **assume any agent session on this machine can read your account keys.**
-- **Anyone holding the disk.** Nothing here is encrypted at rest. A lost laptop, a stolen
-  drive or an unencrypted backup gives the reader everything in the table above.
+- **Unsandboxed processes running as your OS user.** On product launches (`CADRE_SANDBOX=on`),
+  `cadre-process::sandbox` launches agent children inside an OS sandbox (Anthropic Sandbox Runtime
+  on macOS/Linux; AppContainer + WFP + ConPTY on Windows) that places `~/.cadre` in `deny_read`,
+  preventing a sandboxed agent from reading `daemon.lock` or `accounts/`. When `CADRE_SANDBOX=off`
+  (explicit diagnostic escape hatch) or for any other unsandboxed process running as your user,
+  file permissions cannot distinguish it from you — it can read `~/.cadre` and access the same
+  software OS keychain/DPAPI context. The daemon still refuses `~/.cadre` over its own `fs.*` API
+  and writes a `CLAUDE.md`/`AGENTS.md` notice inside `~/.cadre`.
+- **Anyone holding the disk.** Full-disk encryption (FileVault, BitLocker, LUKS) is still required
+  to protect transcripts, SQLite metadata, bindings, and any headless fallback files on a lost or
+  stolen machine.
 - **Administrators and root** can read everything, on every platform.
 
 ## How to protect it yourself

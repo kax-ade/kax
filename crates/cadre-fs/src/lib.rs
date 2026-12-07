@@ -49,9 +49,10 @@ pub mod reply;
 pub mod requests;
 
 pub use authorizer::{
-    can_write, is_relay_connection, local_owner_role_resolver, CallerIdentity, FsAccess,
-    FsAuthorizer, FsDecision, FsProtectedRoot, FsRequester, FsRoleResolver, FsRootGrant,
-    FsRootKind, FsRootSources, FsRootsSource, HostPathProbe, PathProbe, RootSource,
+    can_write, file_identity_of, is_relay_connection, local_owner_role_resolver, CallerIdentity,
+    FileIdentity, FsAccess, FsAuthorizer, FsDecision, FsFileGrant, FsFileGrantsSource,
+    FsProtectedRoot, FsRequester, FsRoleResolver, FsRootGrant, FsRootKind, FsRootSources,
+    FsRootsSource, HostPathProbe, PathProbe, RootSource, EVIDENCE_FILE_ROOT_ID,
 };
 pub use error::{denial, errno, flatten, fs_denial, fs_error_from, FsDenialReason};
 pub use manager::{

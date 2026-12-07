@@ -55,7 +55,10 @@ use cadred::paths::Binding;
 use super::invite::{
     list_workspaces, mint_auth_key_for, select_workspace, MintOptions, RelaySession,
 };
-use super::pair::{binding_id_for, run_enroll_machine, EnrollMachineOptions, Membership};
+use super::pair::{
+    binding_id_for, confirm_trusted_relay_consent, run_enroll_machine, EnrollMachineOptions,
+    Membership, TRUSTED_CONSENT_REQUIRED_ERROR,
+};
 
 /// The key this verb mints for itself: least privilege, single use, and short enough that a crash
 /// between the mint and the redemption cannot leave a usable secret on the relay for long.
@@ -72,6 +75,7 @@ const SELF_ENROL_TTL_SECONDS: i64 = 300;
 pub struct MachineAdded {
     pub machine_id: String,
     pub workspace_id: String,
+    pub trust_mode: String,
     pub binding_id: String,
     pub name: String,
     pub membership: Option<Membership>,
@@ -93,6 +97,7 @@ impl MachineAdded {
         serde_json::json!({
             "machineId": self.machine_id,
             "workspaceId": self.workspace_id,
+            "trustMode": self.trust_mode,
             "bindingId": self.binding_id,
             "name": self.name,
             "membership": match &self.membership {
@@ -126,6 +131,10 @@ pub struct AddOptions<'a> {
     pub account_id: String,
     pub user_token: String,
     pub config_dir: PathBuf,
+    /// Explicit machine-owner consent to enrol into a trusted-relay workspace (`--trust-relay`, #981).
+    pub trust_relay: bool,
+    /// Whether an interactive TTY prompt may be used when `trust_relay` is `false`.
+    pub allow_prompt: bool,
     pub http: Arc<dyn HttpTransport>,
 }
 
@@ -142,9 +151,15 @@ fn existing_binding(
 }
 
 fn already(binding: Binding, name: String) -> MachineAdded {
+    let trust_mode = if binding.trust_mode.is_empty() {
+        "trusted".to_string()
+    } else {
+        binding.trust_mode.clone()
+    };
     MachineAdded {
         machine_id: binding.machine_id,
         workspace_id: binding.workspace_id,
+        trust_mode,
         binding_id: binding.binding_id,
         name,
         // Unknown, and not worth a round trip to learn: the membership half was settled whenever
@@ -201,6 +216,13 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
             ) {
                 return Ok(already(binding, options.name.clone()));
             }
+            // Issue #981: obtain explicit machine-owner consent before enrolling into a trusted
+            // workspace (the relay can read and drive sessions there). Checked before minting an
+            // auth key so a cancelled/unconsented enrolment never mints a credential.
+            if workspace.trust_mode != "private" {
+                let label = format!("{} ({})", workspace.name, workspace.workspace_id);
+                confirm_trusted_relay_consent(&label, options.trust_relay, options.allow_prompt)?;
+            }
             target_workspace = Some(workspace.workspace_id.clone());
             // `mint_auth_key_for`, not `mint_auth_key`: the workspace is already resolved, and the
             // resolving variant would fetch `/workspaces` a second time and could read a different
@@ -221,19 +243,44 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         }
     };
 
-    let enrolled = run_enroll_machine(&EnrollMachineOptions {
+    let require_private = options.auth_key.is_some() && !options.trust_relay;
+    let enrolled = match run_enroll_machine(&EnrollMachineOptions {
         relay_url: options.relay_url.clone(),
-        auth_key,
+        auth_key: auth_key.clone(),
         name: options.name.clone(),
         config_dir: options.config_dir.clone(),
         // The whole point: without it the relay puts the machine in the workspace and not the person
         // holding it (#51).
         user_token: Some(options.user_token.clone()),
         account_id: options.account_id.clone(),
-        workspace_id: target_workspace,
+        workspace_id: target_workspace.clone(),
+        require_private,
         http: options.http.clone(),
     })
-    .await?;
+    .await
+    {
+        Ok(enrolled) => enrolled,
+        Err(err) if err.starts_with(TRUSTED_CONSENT_REQUIRED_ERROR) => {
+            let label = err
+                .strip_prefix(TRUSTED_CONSENT_REQUIRED_ERROR)
+                .and_then(|s| s.strip_prefix(": "))
+                .unwrap_or("this workspace");
+            confirm_trusted_relay_consent(label, false, options.allow_prompt)?;
+            run_enroll_machine(&EnrollMachineOptions {
+                relay_url: options.relay_url.clone(),
+                auth_key,
+                name: options.name.clone(),
+                config_dir: options.config_dir.clone(),
+                user_token: Some(options.user_token.clone()),
+                account_id: options.account_id.clone(),
+                workspace_id: target_workspace,
+                require_private: false,
+                http: options.http.clone(),
+            })
+            .await?
+        }
+        Err(err) => return Err(err),
+    };
 
     Ok(MachineAdded {
         // Recomputed rather than read off `config_path`'s stem: `binding_id_for` is the definition,
@@ -248,6 +295,7 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         ),
         machine_id: enrolled.machine_id,
         workspace_id: enrolled.workspace_id,
+        trust_mode: enrolled.trust_mode,
         name: options.name.clone(),
         membership: enrolled.membership,
         binding_written: enrolled.binding_written,
@@ -336,6 +384,8 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
         account_id: user.account_id.clone(),
         user_token: token,
         config_dir,
+        trust_relay: args.trust_relay,
+        allow_prompt: !args.key_stdin && !args.json,
         http,
     })
     .await;
@@ -495,6 +545,8 @@ mod tests {
             account_id: account_id.to_string(),
             user_token: "user-token".to_string(),
             config_dir: dir.to_path_buf(),
+            trust_relay: true,
+            allow_prompt: false,
             http,
         }
     }
@@ -784,5 +836,54 @@ mod tests {
             cadred::paths::read_bindings(&dir).is_empty(),
             "nothing was enrolled"
         );
+    }
+
+    /// Issue #981: enrolling into a trusted workspace without `--trust-relay` (and with no TTY)
+    /// is refused BEFORE minting any auth key, while a `private` workspace needs no `--trust-relay`
+    /// and pins `trust_mode: "private"` on the binding.
+    #[tokio::test]
+    async fn trusted_workspace_requires_consent_while_private_workspace_pins_private() {
+        let dir = temp_dir("trust-consent");
+        let trusted_http = Canned::new(vec![(
+            200,
+            serde_json::json!([{ "workspaceId": "w-trusted", "name": "Acme", "role": "owner", "trustMode": "trusted" }]),
+        )]);
+        let mut opts = options(&dir, trusted_http.clone(), Some("w-trusted"), None);
+        opts.trust_relay = false;
+        let err = add_this_machine(&opts)
+            .await
+            .expect_err("trusted workspace without --trust-relay must fail");
+        assert!(err.contains("--trust-relay"), "names the flag: {err}");
+        assert_eq!(
+            trusted_http.seen.lock().expect("seen").len(),
+            1,
+            "must refuse BEFORE minting any auth key"
+        );
+        assert!(cadred::paths::read_bindings(&dir).is_empty());
+
+        // Now enrol into a private workspace without `--trust-relay` -> succeeds and pins private!
+        let priv_http = Canned::new(vec![
+            (
+                200,
+                serde_json::json!([{ "workspaceId": "w-priv", "name": "Secret", "role": "owner", "trustMode": "private" }]),
+            ),
+            (
+                200,
+                serde_json::json!({ "authKey": "ak-priv", "info": { "id": "k-1", "role": "member", "name": "laptop", "maxUses": 1, "uses": 0, "createdAt": "2026-12-08T00:00:00Z", "createdByUserId": "u-1", "expiresAt": "2026-12-08T01:00:00Z" } }),
+            ),
+            (
+                200,
+                serde_json::json!({ "machineId": "m-priv", "workspaceId": "w-priv", "trustMode": "private" }),
+            ),
+        ]);
+        let mut priv_opts = options(&dir, priv_http, Some("w-priv"), None);
+        priv_opts.trust_relay = false;
+        let added = add_this_machine(&priv_opts)
+            .await
+            .expect("private workspace enrolls without --trust-relay");
+        assert_eq!(added.trust_mode, "private");
+        let bindings = cadred::paths::read_bindings(&dir);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].trust_mode, "private");
     }
 }

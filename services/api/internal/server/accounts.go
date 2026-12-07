@@ -15,6 +15,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
@@ -167,7 +168,7 @@ type AccountRoutes struct {
 }
 
 // registerAccounts mounts the group.
-func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
+func registerAccounts(mux *http.ServeMux, routes *AccountRoutes, trust ratelimit.Trust) {
 	if routes.Verifier == nil || routes.Identity == nil || routes.Issuer == nil ||
 		routes.Epoch == nil || routes.Lifecycle == nil || routes.Challenges == nil {
 		// A programming error at wire-up, not a configuration one: a partially built
@@ -202,7 +203,7 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// Authenticated reads.
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
 
-	registerAccountWrites(mux, routes)
+	registerAccountWrites(mux, routes, trust)
 	registerClerk(mux, routes)
 	// The two profile-picture writes. Their own file, and their own registration, because their
 	// refusal set is different -- 413 for an oversized image is not something the seven account

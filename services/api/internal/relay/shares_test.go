@@ -310,6 +310,9 @@ func (brokenStore) ListWorkspaceMembers(context.Context, string) ([]WorkspaceMem
 func (brokenStore) ListMachinesForUser(context.Context, string) ([]Machine, error) {
 	return nil, errors.New("postgres is unreachable")
 }
+func (brokenStore) ReadShareManifest(context.Context, string) (*SignedShareManifest, error) {
+	return nil, errors.New("postgres is unreachable")
+}
 
 // failingShares is a Store whose workspace-member read fails.
 type failingShares struct {

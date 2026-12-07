@@ -6,14 +6,17 @@
 //! Two controls that look obvious are **unenforceable**, and saying so is what keeps the rest
 //! honest:
 //!
-//! - *"Only a human's connection may open a shell."* The agent runs as the same OS user as
-//!   `cadred`. It can read the environment, the local config and any bearer credential the daemon
-//!   holds, and open its own connection claiming to be the UI. There is no unforgeable distinction
-//!   between the two without OS-level isolation or a privileged local IPC channel, and CADRE has
-//!   neither. A client-supplied "I am a human" field is decoration.
+//! - *"Only a human's connection may open a shell."* On product launches (`CADRE_SANDBOX=on`),
+//!   `cadre-process::sandbox` runs agent children inside an OS sandbox (Anthropic Sandbox Runtime
+//!   on macOS/Linux; AppContainer + WFP + ConPTY on Windows) with `~/.cadre` in `deny_read`, so a
+//!   sandboxed agent cannot read `daemon.lock` or `~/.cadre/accounts/`. When `CADRE_SANDBOX=off`
+//!   (local diagnostic escape hatch) or for unsandboxed processes running as the same OS user, the
+//!   agent shares the OS principal with `cadred` and can read the lock and open its own loopback
+//!   connection claiming to be the UI. A client-supplied "I am a human" field is still decoration;
+//!   this authorizer does not rely on it.
 //! - *"The agent's only route to the machine is a tool call the daemon can gate."* `PreToolUse` is
-//!   a policy integration, not a sandbox: an approved long-running process, an MCP server, or a
-//!   compromised agent binary all act outside any later decision.
+//!   a policy integration, not a sandbox (the OS sandbox in `cadre-process::sandbox` is the
+//!   process boundary; `PreToolUse` gates tool calls on top of it).
 //!
 //! So the honest position: **against a same-user adversary a shell adds no capability** — an owner
 //! who can approve a `Bash` call already has arbitrary code execution on that host. **A shell is a

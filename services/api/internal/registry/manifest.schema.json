@@ -1974,6 +1974,9 @@
           "$ref": "#/$defs/SessionSetDone"
         },
         {
+          "$ref": "#/$defs/SessionKeepCopy"
+        },
+        {
           "$ref": "#/$defs/SessionGoalSet"
         },
         {
@@ -2549,6 +2552,9 @@
           "type": "string",
           "minLength": 1
         },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
+        },
         "trustAlerts": {
           "type": "array",
           "items": {
@@ -3072,6 +3078,65 @@
       ],
       "additionalProperties": true
     },
+    "DeviceAuthInspectRequest": {
+      "type": "object",
+      "properties": {
+        "userCode": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "userCode"
+      ],
+      "additionalProperties": true
+    },
+    "DeviceAuthInspectResponse": {
+      "type": "object",
+      "properties": {
+        "deviceKind": {
+          "$ref": "#/$defs/DeviceKind"
+        },
+        "devicePublicKey": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestedFrom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userAgent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "deviceKind",
+        "devicePublicKey",
+        "requestedFrom",
+        "userAgent",
+        "createdAt",
+        "expiresAt"
+      ],
+      "additionalProperties": true
+    },
     "DeviceAuthPollDenied": {
       "type": "object",
       "properties": {
@@ -3392,6 +3457,9 @@
         },
         "proof": {
           "$ref": "#/$defs/KeyProof"
+        },
+        "requirePrivate": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3438,6 +3506,9 @@
               "type": "null"
             }
           ]
+        },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
         }
       },
       "required": [
@@ -5893,6 +5964,19 @@
           "items": {
             "$ref": "#/$defs/MachineUserPermission"
           }
+        },
+        "trustMode": {
+          "$ref": "#/$defs/WorkspaceTrustMode"
+        },
+        "shareManifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedShareManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7277,6 +7361,10 @@
         },
         "effective": {
           "$ref": "#/$defs/MachinePermission"
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -13385,6 +13473,19 @@
       ],
       "additionalProperties": true
     },
+    "SessionCleanupThreat": {
+      "type": "object",
+      "properties": {
+        "daysLeft": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "daysLeft"
+      ],
+      "additionalProperties": true
+    },
     "SessionCommands": {
       "type": "object",
       "properties": {
@@ -13893,6 +13994,26 @@
         },
         "sessionId": {
           "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionKeepCopy": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session.keepCopy"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
         }
       },
       "required": [
@@ -15281,6 +15402,12 @@
         "done": {
           "type": "boolean"
         },
+        "userNamed": {
+          "type": "boolean"
+        },
+        "cleanupThreat": {
+          "$ref": "#/$defs/SessionCleanupThreat"
+        },
         "parentSessionId": {
           "$ref": "#/$defs/SessionId"
         },
@@ -15469,6 +15596,68 @@
         "text",
         "offset",
         "size"
+      ],
+      "additionalProperties": true
+    },
+    "ShareManifestBody": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "ownerUserId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "ownerUpk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "issuedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShareManifestEntry"
+          }
+        }
+      },
+      "required": [
+        "machineId",
+        "ownerUserId",
+        "ownerUpk",
+        "version",
+        "issuedAt",
+        "entries"
+      ],
+      "additionalProperties": true
+    },
+    "ShareManifestEntry": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        },
+        "role": {
+          "$ref": "#/$defs/ShareRole"
+        },
+        "upk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "upk"
       ],
       "additionalProperties": true
     },
@@ -16053,6 +16242,23 @@
       "required": [
         "kind",
         "sdp"
+      ],
+      "additionalProperties": true
+    },
+    "SignedShareManifest": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/ShareManifestBody"
+        },
+        "sig": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "manifest",
+        "sig"
       ],
       "additionalProperties": true
     },

@@ -230,6 +230,11 @@ pub struct RelayTransportClientOptions {
     pub trusted_relay_workspace_id: Option<String>,
     /// The relay grant key provisioned out of band for `trusted_relay_workspace_id`.
     pub trusted_relay_public_key: Option<String>,
+    /// Whether this client may consult `/relay-key` or accept relay-sealed grants (issue #981).
+    ///
+    /// Set `false` for a `private` (zero-trust) workspace so this client never fetches `/relay-key`
+    /// and never accepts a relay-sealed key grant, whatever the relay later claims.
+    pub allow_relay_key: bool,
     /// Trust-on-first-use pins for a machine with no out-of-band key (issue #876): the first grant
     /// that opens pins its sender, and every later grant must come from that key. A machine's key
     /// never changes under the same id -- enrolment refuses a key that is already enrolled, and a
@@ -301,6 +306,7 @@ impl RelayTransportClientOptions {
             pinned_machine_public_key: None,
             trusted_relay_workspace_id: None,
             trusted_relay_public_key: None,
+            allow_relay_key: true,
             machine_key_pins: None,
             relay_only: false,
             log: None,
@@ -527,6 +533,7 @@ struct Inner {
     pinned: Option<String>,
     trusted_relay_workspace_id: Option<String>,
     trusted_relay_public_key: Option<String>,
+    allow_relay_key: bool,
     /// See [`RelayTransportClientOptions::machine_key_pins`].
     pins: Option<Arc<dyn MachineKeyPinStore>>,
     /// The key relay-held grants are re-sealed with (issue #980), learned beside every grant fetch.
@@ -660,6 +667,7 @@ impl RelayTransportClient {
             .log
             .unwrap_or_else(|| Arc::new(|line: &str| eprintln!("{line}")));
         let drop_log = Arc::clone(&log);
+        let initial_has_pin = options.pinned_machine_public_key.is_some();
         Arc::new(Self {
             inner: Arc::new(Inner {
                 machine_id: options.machine_id,
@@ -667,8 +675,16 @@ impl RelayTransportClient {
                 pinned: options.pinned_machine_public_key,
                 trusted_relay_workspace_id: options.trusted_relay_workspace_id,
                 trusted_relay_public_key: options.trusted_relay_public_key,
+                allow_relay_key: options.allow_relay_key,
                 pins: options.machine_key_pins,
-                relay_key: Mutex::new((0, crate::rest::RelayKeyAnswer::Unknown)),
+                relay_key: Mutex::new((
+                    0,
+                    if !options.allow_relay_key && initial_has_pin {
+                        crate::rest::RelayKeyAnswer::Absent
+                    } else {
+                        crate::rest::RelayKeyAnswer::Unknown
+                    },
+                )),
                 relay_key_generation: std::sync::atomic::AtomicU64::new(0),
                 reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
@@ -1684,22 +1700,43 @@ impl RelayTransportClient {
         };
         // A relay-sealed key is accepted only after an explicit out-of-band trust decision. The
         // `/relay-key` response itself is relay-controlled metadata and cannot override a machine
-        // pin or TOFU state.
-        let relay_sealed = match relay_key {
-            crate::rest::RelayKeyAnswer::Held {
-                public_key,
-                workspace_id,
-                ..
-            } if *public_key == grant.sender_public_key => {
-                if self.inner.trusted_relay_workspace_id.as_deref() != Some(workspace_id)
-                    || self.inner.trusted_relay_public_key.as_deref() != Some(public_key)
-                {
-                    // A known relay key cannot be enrolled as the machine key on first use.
-                    return false;
+        // pin or TOFU state. When `allow_relay_key` is `false` (private workspace, #981), any grant
+        // matching an advertised or configured relay key is unconditionally refused — even before
+        // TOFU pinning.
+        let relay_sealed = if !self.inner.allow_relay_key {
+            let matches_configured = self.inner.trusted_relay_public_key.as_deref()
+                == Some(grant.sender_public_key.as_str());
+            let matches_advertised = matches!(
+                relay_key,
+                crate::rest::RelayKeyAnswer::Held { public_key, .. }
+                    if *public_key == grant.sender_public_key
+            );
+            if matches_configured || matches_advertised {
+                if let Some(pinned) = pinned.as_ref() {
+                    if opened.is_some() && grant.sender_public_key != *pinned {
+                        self.report_pin_mismatch(grant, pinned);
+                    }
                 }
-                true
+                return false;
             }
-            _ => false,
+            false
+        } else {
+            match relay_key {
+                crate::rest::RelayKeyAnswer::Held {
+                    public_key,
+                    workspace_id,
+                    ..
+                } if *public_key == grant.sender_public_key => {
+                    if self.inner.trusted_relay_workspace_id.as_deref() != Some(workspace_id)
+                        || self.inner.trusted_relay_public_key.as_deref() != Some(public_key)
+                    {
+                        // A known relay key cannot be enrolled as the machine key on first use.
+                        return false;
+                    }
+                    true
+                }
+                _ => false,
+            }
         };
         if let Some(pinned) = pinned.as_ref().filter(|_| !relay_sealed) {
             if grant.sender_public_key != *pinned {
@@ -1972,7 +2009,18 @@ impl RelayTransportClient {
         // Read *after* the batch, so the answer that judges it is at least as fresh as it, and the
         // batch is judged against this answer rather than whatever a concurrent fetch stored. The
         // shared field (for live pushes) takes it only if no newer fetch already stored one.
-        let relay_key = self.inner.rest.relay_key_answer().await;
+        let has_pin = self.inner.pinned.is_some()
+            || self
+                .inner
+                .pins
+                .as_ref()
+                .and_then(|pins| pins.get(&self.inner.machine_id))
+                .is_some();
+        let relay_key = if self.inner.allow_relay_key || !has_pin {
+            self.inner.rest.relay_key_answer().await
+        } else {
+            crate::rest::RelayKeyAnswer::Absent
+        };
         {
             let mut held = self
                 .inner

@@ -10,7 +10,9 @@ import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
+import { ApproveSignInDialog } from "../signin/ApproveSignInDialog.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
+import { ResetRecoveryIdentity, type ResetRecoveryIdentityProps } from "./ResetRecoveryIdentity.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
 import { DownloadMyData, type DownloadMyDataProps } from "./DownloadMyData.js";
 import { Button } from "../ui/button.js";
@@ -93,6 +95,8 @@ export type AccountSettingsProps = Pick<
   /** The recovery-key export and whether it is available here — see `ExportRecoveryKey`. */
   exportKeyImpl?: ExportRecoveryKeyProps["exportImpl"];
   exportKeyAvailable?: ExportRecoveryKeyProps["available"];
+  /** Rung-4 recovery identity reset — see `ResetRecoveryIdentity` (#996 §4). */
+  resetImpl?: ResetRecoveryIdentityProps["resetImpl"];
   /** The account deletion request -- see `DeleteAccount`. */
   deleteImpl?: DeleteAccountProps["deleteImpl"];
   /** The data export request and the save -- see `DownloadMyData`. */
@@ -154,6 +158,8 @@ function ServerRow({
 }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
   const [secureMode, setSecureMode] = useState(false);
+  const [approvingSignIn, setApprovingSignIn] = useState(false);
+  const t = useT();
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
   // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
   const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
@@ -213,6 +219,24 @@ function ServerRow({
       */}
       {secureMode ? <SecureModeNote /> : null}
       <RowBody state={state} server={server} token={token} injected={injected} />
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setApprovingSignIn(true)}
+        >
+          {t("signin.approve.trigger")}
+        </Button>
+      </div>
+      {approvingSignIn ? (
+        <ApproveSignInDialog
+          server={server}
+          accessToken={token}
+          fetchImpl={fetchImpl}
+          onClose={() => setApprovingSignIn(false)}
+        />
+      ) : null}
       {/*
         Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
         a relay whose status cannot be checked must still let a person leave it.
@@ -305,23 +329,35 @@ function RowBody({
       );
     case "provisioned-elsewhere":
       return (
-        <div className="grid gap-1">
+        <div className="grid gap-2">
           <p className="text-xs text-muted-foreground">Recovery code: configured, but not on this device</p>
           <p className="text-xs text-muted-foreground">
             This device skipped recovery, so it holds no key to re-wrap. Use a device that has it, or
-            your guardians.
+            your guardians. If no copy of your recovery key survives, you can reset your recovery
+            identity below (existing encrypted archives cannot be recovered).
           </p>
+          <ResetRecoveryIdentity
+            server={server}
+            fetchImpl={injected.fetchImpl}
+            resetImpl={injected.resetImpl}
+          />
         </div>
       );
     case "key-mismatch":
       return (
-        <div className="grid gap-1">
+        <div className="grid gap-2">
           <p className="text-xs text-muted-foreground">Recovery code: configured, with a different key</p>
           <p className="text-xs text-muted-foreground">
             The recovery key stored on this device is not the one this account uses, so regenerating
             here would replace a working code with one that opens nothing. Sign in again on this
-            server, or use a device that holds the right key.
+            server, or use a device that holds the right key. If no copy survives, reset your
+            recovery identity below.
           </p>
+          <ResetRecoveryIdentity
+            server={server}
+            fetchImpl={injected.fetchImpl}
+            resetImpl={injected.resetImpl}
+          />
         </div>
       );
     case "rotatable":
@@ -346,6 +382,11 @@ function RowBody({
               exportImpl={injected.exportKeyImpl}
               available={injected.exportKeyAvailable}
               now={injected.now}
+            />
+            <ResetRecoveryIdentity
+              server={server}
+              fetchImpl={injected.fetchImpl}
+              resetImpl={injected.resetImpl}
             />
           </div>
           {/*

@@ -45,8 +45,9 @@ use cadre_protocol::generated::{
     EventKind, FrameScope, MachineFencedEvent, MachineOwnerResponse, MachineShareInfo,
     MachineShareRevoked, Presence, RegistryMentionState, RegistrySession, RegistrySessionStatus,
     RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange, SessionRotateKeyEvent,
-    SessionStatus, SessionSummary, SignalMessage, UplinkHello, UplinkKeyGrant, UplinkMachineName,
-    UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
+    SessionStatus, SessionSummary, SignalMessage, SignedShareManifest, UplinkHello, UplinkKeyGrant,
+    UplinkMachineName, UplinkMentionState, UplinkPresence, UplinkSessionUpsert, Viewer,
+    WorkspaceTrustMode, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -76,6 +77,10 @@ use crate::grants::{
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
 use crate::root_pins::{MemoryRootPins, RootPinStore};
+use crate::share_manifest::{
+    cap_share_role, verify_share_manifest, AcceptedManifestMark, MemoryManifestVersions,
+    ShareManifestVersionStore, VerifiedShareManifest,
+};
 
 /// The [`RootPinStore`] key the owner's first-use pin is kept under. Not a user id -- a cuid never
 /// starts with `@` -- so no sharee can collide with it. See `admit_owner_devices` for why the owner
@@ -269,6 +274,16 @@ pub struct RelayForwarderOptions {
     /// and the owner's when [`Self::pinned_owner_root`] is `None`. Defaults to memory, which holds for
     /// the life of the process; `cadred` passes a file per binding so a pin survives a restart.
     pub root_pins: Option<Arc<dyn RootPinStore>>,
+    /// Pinned workspace trust mode recorded at enrolment (issue #981).
+    ///
+    /// When [`WorkspaceTrustMode::Private`], this binding **never** seals live or archive keys to
+    /// the relay regardless of what the relay claims later (downgrade protection), and only admits
+    /// sharees present in a valid owner-root-signed share manifest (#941).
+    pub trust_mode: WorkspaceTrustMode,
+    /// Persisted monotonic high-water mark for accepted owner-signed share manifests (issues #941,
+    /// #981). Defaults to process memory; `cadred` passes a per-binding file so rollback protection
+    /// survives daemon restarts.
+    pub manifest_versions: Option<Arc<dyn ShareManifestVersionStore>>,
     /// Structured telemetry sink. Defaults to `eprintln!`.
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
@@ -340,6 +355,8 @@ impl RelayForwarderOptions {
             pinned_owner_root: None,
             workspace_id: None,
             root_pins: None,
+            trust_mode: WorkspaceTrustMode::Trusted,
+            manifest_versions: None,
             log: None,
             relay_client: None,
             peer_factory: None,
@@ -483,6 +500,14 @@ struct Inner {
     pinned_owner_root: Option<String>,
     /// See [`RelayForwarderOptions::workspace_id`].
     workspace_id: Option<String>,
+    /// Pinned trust mode recorded at enrolment (issue #981). Immutable for the life of the binding.
+    trust_mode: WorkspaceTrustMode,
+    /// Persisted high-water mark for accepted share manifest versions (issues #941, #981).
+    manifest_versions: Arc<dyn ShareManifestVersionStore>,
+    /// Currently active verified owner-signed share manifest (used in `private` workspaces).
+    verified_manifest: Mutex<Option<VerifiedShareManifest>>,
+    /// Last manifest rejection reason logged, so an unchanged error is not repeated every poll.
+    last_manifest_error: Mutex<Option<String>>,
     /// The last owner audit this uplink emitted, so an unchanged one is not repeated every minute.
     /// See [`RelayForwarder::audit_owner_devices`].
     last_owner_audit: Mutex<Vec<String>>,
@@ -664,6 +689,12 @@ impl RelayForwarder {
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
                 pinned_owner_root: options.pinned_owner_root,
                 workspace_id: options.workspace_id.filter(|id| !id.is_empty()),
+                trust_mode: options.trust_mode,
+                manifest_versions: options
+                    .manifest_versions
+                    .unwrap_or_else(|| Arc::new(MemoryManifestVersions::new())),
+                verified_manifest: Mutex::new(None),
+                last_manifest_error: Mutex::new(None),
                 last_owner_audit: Mutex::new(Vec::new()),
                 root_pins: options
                     .root_pins
@@ -1523,7 +1554,16 @@ impl RelayForwarder {
                         if self.names_the_owner(&share) {
                             return;
                         }
-                        let (share, refused) = self.admit_share(&share);
+                        let (admitted, refused) = self.admit_share(&share);
+                        let Some(share) = admitted else {
+                            // Private-mode share not authorized by the currently held owner-signed
+                            // manifest: trigger a background refresh in case the new manifest raced
+                            // this push, without admitting anything until it verifies.
+                            let mut empty = share.clone();
+                            empty.devices = Some(Vec::new());
+                            self.defer_sharee(&empty);
+                            return;
+                        };
                         /*
                          * A push the pins refused any part of is **not applied**; the share list
                          * is re-read instead (issue #924).
@@ -1544,6 +1584,24 @@ impl RelayForwarder {
                         }
                         self.note_live_share_change(&share.user_id);
                         self.admit_sharee(&share);
+                    }
+                }
+            }
+            // Issues #941, #981: owner-root-signed share-list manifest pushed live by the relay.
+            // In a private workspace, omitting a previously held sharee from a newer version
+            // immediately cuts them off and rotates every scope key; newly authorized sharees are
+            // picked up via an immediate refresh.
+            "share.manifest" => {
+                if let Ok(signed) = serde_json::from_value::<SignedShareManifest>(data) {
+                    if signed.manifest.machine_id == self.inner.machine_id
+                        && self.inner.trust_mode == WorkspaceTrustMode::Private
+                        && self.apply_share_manifest(signed)
+                    {
+                        self.enforce_manifest_revocations();
+                        let forwarder = self.clone();
+                        tokio::spawn(async move {
+                            forwarder.refresh_grantees().await;
+                        });
                     }
                 }
             }
@@ -2080,6 +2138,23 @@ impl RelayForwarder {
     /// ignored with a line: the relay is trusted only where its workspace is, and the binding's
     /// record of that workspace was written by the operator at enrolment, not by the relay later.
     fn relay_grantee_of(&self, owner: &MachineOwnerResponse) -> Option<GranteeDevice> {
+        // Issue #981 downgrade protection: a binding pinned to a `private` workspace NEVER seals
+        // live or archive keys to the relay, whatever the relay later offers.
+        if self.inner.trust_mode == WorkspaceTrustMode::Private {
+            if owner.relay_grantee.is_some() {
+                let alert =
+                    "Refused relay grant key offer for private workspace (downgrade rejected)"
+                        .to_owned();
+                self.log(
+                    "[cadred:relay] refused the relay's offer to hold this machine's keys: \
+                     binding is pinned to a private workspace (downgrade rejected)",
+                );
+                self.record_alerts("@relay", vec![alert]);
+            } else {
+                self.record_alerts("@relay", Vec::new());
+            }
+            return None;
+        }
         let offer = owner.relay_grantee.as_ref()?;
         if offer.user_id != crate::grants::RELAY_GRANTEE_USER_ID {
             self.log(&format!(
@@ -2224,12 +2299,185 @@ impl RelayForwarder {
         admission.owner
     }
 
-    /// Drop the sharee device keys this machine will not seal to, and log why (issue #924).
+    /// The owner's pinned account root public key, preferring the enrolment pin over first-use.
+    fn pinned_owner_root(&self) -> Option<String> {
+        self.inner
+            .pinned_owner_root
+            .clone()
+            .or_else(|| self.inner.root_pins.get(OWNER_PIN_KEY).map(|pin| pin.root))
+    }
+
+    /// Verify and install an owner-signed share-list manifest for a `private` workspace
+    /// (issues #941, #981). Returns `true` when accepted (or identical to the already-held one).
+    fn apply_share_manifest(&self, signed: SignedShareManifest) -> bool {
+        let Some(owner_upk) = self.pinned_owner_root() else {
+            let reason =
+                "cannot verify share manifest without a pinned owner account root".to_owned();
+            self.record_manifest_error(&reason);
+            return false;
+        };
+        let owner_user_id = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .owner_user_id()
+            .map(str::to_owned);
+        let persisted = self.inner.manifest_versions.get();
+        let mut guard = self
+            .inner
+            .verified_manifest
+            .lock()
+            .expect("verified manifest mutex poisoned");
+        match verify_share_manifest(
+            &signed,
+            &self.inner.machine_id,
+            owner_user_id.as_deref(),
+            &owner_upk,
+            persisted.as_ref(),
+            guard.as_ref(),
+        ) {
+            Ok(verified) => {
+                let mark = AcceptedManifestMark::from_verified(&verified);
+                *guard = Some(verified);
+                drop(guard);
+                self.inner.manifest_versions.record(mark);
+                *self
+                    .inner
+                    .last_manifest_error
+                    .lock()
+                    .expect("manifest error mutex poisoned") = None;
+                self.record_alerts("@manifest", Vec::new());
+                true
+            }
+            Err(err) => {
+                drop(guard);
+                let reason = format!("rejected share manifest: {err}");
+                self.record_manifest_error(&reason);
+                false
+            }
+        }
+    }
+
+    fn record_manifest_error(&self, reason: &str) {
+        let mut last = self
+            .inner
+            .last_manifest_error
+            .lock()
+            .expect("manifest error mutex poisoned");
+        if last.as_deref() != Some(reason) {
+            self.log(&format!("[cadred:relay] {reason}"));
+            *last = Some(reason.to_owned());
+        }
+        self.record_alerts("@manifest", vec![reason.to_owned()]);
+    }
+
+    /// Immediately cut off any currently held sharee not authorized by the active verified manifest
+    /// in a `private` workspace (issues #941, #981).
+    fn enforce_manifest_revocations(&self) {
+        let now = registry_updated_at(UtcDateTime::now());
+        let allowed = {
+            let guard = self
+                .inner
+                .verified_manifest
+                .lock()
+                .expect("verified manifest mutex poisoned");
+            guard
+                .as_ref()
+                .map(|m| m.active_user_ids(&now))
+                .unwrap_or_default()
+        };
+        let current_sharees = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .sharee_user_ids();
+        let dropped: Vec<String> = current_sharees
+            .into_iter()
+            .filter(|uid| !allowed.contains(uid))
+            .collect();
+        for user_id in &dropped {
+            self.note_live_share_change(user_id);
+            self.revoke_sharee(user_id);
+        }
+    }
+
+    /// Drop the sharee device keys this machine will not seal to, and log why (issues #924, #941, #981).
     ///
-    /// The sharee twin of [`Self::admit_owner_devices`], and every path that makes someone a
-    /// grantee goes through it -- the live `share` push and the share list a refresh reads -- so a
-    /// relay-listed device the account did not certify never reaches the grantee map at all.
-    fn admit_share(&self, share: &MachineShareInfo) -> (MachineShareInfo, bool) {
+    /// Returns `(None, true)` in a `private` workspace when the sharee is not authorized by the
+    /// owner-root-signed share manifest (so they receive neither keys nor a role). In a `private`
+    /// workspace, an authorized sharee's devices are verified strictly against the **owner-signed**
+    /// `entry.upk` and their role is capped to `entry.role`.
+    fn admit_share(&self, share: &MachineShareInfo) -> (Option<MachineShareInfo>, bool) {
+        if self.inner.trust_mode == WorkspaceTrustMode::Private {
+            let now = registry_updated_at(UtcDateTime::now());
+            let signed_entry = {
+                let guard = self
+                    .inner
+                    .verified_manifest
+                    .lock()
+                    .expect("verified manifest mutex poisoned");
+                guard
+                    .as_ref()
+                    .and_then(|m| m.active_entry(&share.user_id, &now))
+                    .cloned()
+            };
+            let Some(entry) = signed_entry else {
+                let line = format!(
+                    "[cadred:relay] refused share for {} on private machine {}: not in owner-signed share manifest",
+                    describe_payload_id(&share.user_id),
+                    describe_payload_id(&self.inner.machine_id),
+                );
+                self.record_alerts(
+                    &share.user_id,
+                    vec![format!(
+                        "Refused unverified share for {}: not in owner-signed share manifest",
+                        describe_payload_id(&share.user_id)
+                    )],
+                );
+                let mut audits = self
+                    .inner
+                    .last_share_audits
+                    .lock()
+                    .expect("share audit mutex poisoned");
+                let last = audits.entry(share.user_id.clone()).or_default();
+                let lines = vec![line];
+                if *last != lines {
+                    for l in &lines {
+                        self.log(l);
+                    }
+                    *last = lines;
+                }
+                return (None, true);
+            };
+            let strict_pin = crate::device_cert::PinnedRoot {
+                root: entry.upk.clone(),
+                strict: true,
+            };
+            let mut admission = crate::device_cert::admit_share_devices(
+                Some(&strict_pin),
+                &self.inner.machine_id,
+                share,
+            );
+            admission.share.role = cap_share_role(admission.share.role, entry.role);
+            let refused = !admission.alerts.is_empty();
+            self.record_alerts(&share.user_id, admission.alerts);
+            let mut audits = self
+                .inner
+                .last_share_audits
+                .lock()
+                .expect("share audit mutex poisoned");
+            let last = audits.entry(share.user_id.clone()).or_default();
+            if *last != admission.lines {
+                for line in &admission.lines {
+                    self.log(line);
+                }
+                last.clone_from(&admission.lines);
+            }
+            return (Some(admission.share), refused);
+        }
+
         let pin = self.pin_root(&share.user_id, share.upk.as_deref(), "sharee");
         let admission =
             crate::device_cert::admit_share_devices(pin.as_ref(), &self.inner.machine_id, share);
@@ -2252,7 +2500,7 @@ impl RelayForwarder {
             }
             last.clone_from(&admission.lines);
         }
-        (admission.share, refused)
+        (Some(admission.share), refused)
     }
 
     /// Handle a live push the pins refused part of: prune what it no longer admits, then re-read the
@@ -2440,7 +2688,8 @@ impl RelayForwarder {
             .lock()
             .expect("trust alerts mutex poisoned")
             .retain(|user_id, _| {
-                owner.as_deref() == Some(user_id.as_str())
+                user_id.starts_with('@')
+                    || owner.as_deref() == Some(user_id.as_str())
                     || shares.iter().any(|share| &share.user_id == user_id)
             });
     }
@@ -2638,6 +2887,13 @@ impl RelayForwarder {
         // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than
         // clearing it: a relay that is briefly unreachable must not lock the owner out of their own
         // machine, which is the failure this whole path exists to prevent.
+        // Issues #941, #981: in a `private` workspace, fetch and verify the owner-signed share
+        // manifest BEFORE admitting any sharees from `/shares`.
+        if self.inner.trust_mode == WorkspaceTrustMode::Private {
+            if let Ok(Some(signed)) = self.inner.rest.share_manifest().await {
+                let _ = self.apply_share_manifest(signed);
+            }
+        }
         // Opened *before* the request goes out, so every live event that could race the answer is
         // seen. See `Inner::live_share_changes`.
         let watch = self.begin_share_watch();
@@ -2667,11 +2923,12 @@ impl RelayForwarder {
             return false;
         };
         // Filtered before anything reads it, for the owner's reason above: a device this machine
-        // refuses must not reach the grantee map, or the next rotation would seal to it.
+        // refuses must not reach the grantee map, or the next rotation would seal to it. In a
+        // private workspace, sharees omitted from the owner-signed manifest are dropped whole.
         let shares: Vec<MachineShareInfo> = shares
             .iter()
             .filter(|share| !self.names_the_owner(share))
-            .map(|share| self.admit_share(share).0)
+            .filter_map(|share| self.admit_share(share).0)
             .collect();
         self.forget_alerts_except(&shares);
         let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();

@@ -273,9 +273,11 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
      if (!catalogueTargetIsLive(state, identity)) throw new Error("The bound game connection is unavailable.");
      const roster = machinePlugins(identity.machineId);
      return ([
-       { id: "image", target: "image", title: "2D Asset Studio", description: "Image generation and editing, grid extraction, and video frames." },
-       { id: "model", target: "model", title: "3D Asset Studio", description: "Inspect existing models." },
-       { id: "assets", target: "catalogue", title: "Game Assets", description: "Review requirements, local assets, and imports." },
+       { id: "image", target: "image", title: "2D Asset Studio", description: "Image generation and editing (ChatGPT/Codex & API), grid extraction, and video frames." },
+       { id: "model", target: "model", title: "3D Asset Studio", description: "Blender mesh tools and model inspection." },
+       { id: "assets", target: "catalogue", title: "Game Assets", description: "Review requirements, offline action library, local assets, and imports." },
+       { id: "tripo", target: "tripo", title: "Tripo Membership", description: "Direct own-credit Tripo Studio 3D generation and edits." },
+       { id: "gear-zero", target: "gearZero", title: "Gear Zero Assets", description: "Coin wallet, paid library purchases, and server generation." },
      ] as const).map(service => {
        const target = CATALOGUE_TARGETS[service.target];
        const plugin = roster.find(row => row.manifest.id === target.pluginId);

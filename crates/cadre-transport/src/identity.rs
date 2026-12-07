@@ -3,12 +3,12 @@
 //!
 //! See `docs/superpowers/specs/2026-10-26-daemon-identity-and-key-binding-proofs.md`. In short:
 //!
-//! 1. the client sends `daemon.challenge { nonce }` and then a pre-auth `daemon.info`;
+//! 1. the client sends `daemon.challenge { nonce }` and then a pre-auth `daemon.info` as a fence;
 //! 2. a current daemon answers the challenge first (frames are answered in order) with
 //!    `HMAC-SHA256(token, "cadre-daemon-identity:v1:<port>:<nonce>")`, then the info, redacted;
-//! 3. an older daemon drops the challenge and answers only the info, which then still carries its
-//!    boot nonce -- the **legacy path**, accepted only when that nonce is the one `daemon.lock`
-//!    records.
+//! 3. a listener that drops the challenge and answers only the info is refused immediately without
+//!    waiting for the timeout. (The pre-0.3.0 legacy boot-nonce fallback was removed with the 0.3.0
+//!    floor raise.)
 //!
 //! The helper waits for the `daemon.info.result` in both cases, so it is consumed here and no
 //! caller that subscribes afterwards sees the pre-auth (redacted) copy.
@@ -99,9 +99,6 @@ pub fn new_challenge_nonce() -> String {
 pub enum IdentityVerdict {
     /// It answered the challenge with the token's HMAC.
     Proven,
-    /// It ignored the challenge (a daemon that predates #995) and reported the boot nonce
-    /// `daemon.lock` records. The compatibility window; see the design note.
-    LegacyNonceMatched,
 }
 
 /// Why the token was **not** sent.
@@ -161,9 +158,7 @@ pub async fn verify_daemon_identity(
     })?;
     let nonce = new_challenge_nonce();
 
-    // (proof seen before the info, the info's nonce)
-    type Seen = (Option<String>, String);
-    let (tx, rx) = tokio::sync::oneshot::channel::<Seen>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
     let tx = Arc::new(Mutex::new(Some(tx)));
     let proof: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let expected_nonce = nonce.clone();
@@ -175,10 +170,10 @@ pub async fn verify_daemon_identity(
                 *slot = Some(result.proof.clone());
             }
         }
-        DaemonEvent::DaemonInfoResult(info) => {
+        DaemonEvent::DaemonInfoResult(_) => {
             if let Some(tx) = tx.lock().expect("identity channel").take() {
                 let proof = seen_proof.lock().expect("identity proof slot").clone();
-                let _ = tx.send((proof, info.nonce.clone()));
+                let _ = tx.send(proof);
             }
         }
         _ => {}
@@ -192,9 +187,7 @@ pub async fn verify_daemon_identity(
         r#type: DaemonInfoCmd::TYPE.to_owned(),
     }));
 
-    let Ok(Ok((proof, info_nonce))) =
-        tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await
-    else {
+    let Ok(Ok(proof)) = tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await else {
         return Err(IdentityError::NoAnswer {
             url: url.to_owned(),
         });
@@ -203,24 +196,10 @@ pub async fn verify_daemon_identity(
         url: url.to_owned(),
     };
     match proof {
-        // A listener that answers the challenge is held to it: a wrong proof is never rescued by
-        // the legacy path, or an impostor would answer garbage and fall through to it.
         Some(proof) => identity_proof_matches(&credentials.token, port, &nonce, &proof)
             .then_some(IdentityVerdict::Proven)
             .ok_or_else(refused),
-        None => match &credentials.boot_nonce {
-            Some(expected)
-                if !expected.is_empty()
-                    && info_nonce != cadre_protocol::DAEMON_INFO_REDACTED
-                    && bool::from(subtle::ConstantTimeEq::ct_eq(
-                        expected.as_bytes(),
-                        info_nonce.as_bytes(),
-                    )) =>
-            {
-                Ok(IdentityVerdict::LegacyNonceMatched)
-            }
-            _ => Err(refused()),
-        },
+        None => Err(refused()),
     }
 }
 

@@ -181,6 +181,8 @@ pub struct Workspace {
     pub name: String,
     /// A free string, not a closed enum. See the module docs.
     pub role: String,
+    /// `"trusted"` or `"private"` (defaults to `"trusted"` when absent on older relays, #981).
+    pub trust_mode: String,
     /// The row exactly as it arrived — what `--json` prints.
     pub raw: serde_json::Value,
 }
@@ -193,10 +195,17 @@ impl Workspace {
                 .unwrap_or_default()
                 .to_string()
         };
+        let trust_mode = raw
+            .get("trustMode")
+            .and_then(serde_json::Value::as_str)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("trusted")
+            .to_string();
         Self {
             workspace_id: field("workspaceId"),
             name: field("name"),
             role: field("role"),
+            trust_mode,
             raw,
         }
     }
@@ -273,14 +282,24 @@ pub async fn list_workspaces(session: &RelaySession) -> Result<Vec<Workspace>, S
 ///
 /// [`relay_json`]'s.
 pub async fn create_workspace(session: &RelaySession, name: &str) -> Result<Workspace, String> {
-    let body = relay_json(
-        session,
-        "POST",
-        "/workspaces",
-        Some(serde_json::json!({ "name": name })),
-        None,
-    )
-    .await?;
+    create_workspace_with_trust_mode(session, name, None).await
+}
+
+/// `POST /workspaces` with an optional `trustMode` (`"trusted"` or `"private"`, #981).
+///
+/// # Errors
+///
+/// [`relay_json`]'s.
+pub async fn create_workspace_with_trust_mode(
+    session: &RelaySession,
+    name: &str,
+    trust_mode: Option<&str>,
+) -> Result<Workspace, String> {
+    let mut payload = serde_json::json!({ "name": name });
+    if let Some(mode) = trust_mode {
+        payload["trustMode"] = serde_json::Value::String(mode.to_string());
+    }
+    let body = relay_json(session, "POST", "/workspaces", Some(payload), None).await?;
     Ok(Workspace::from_value(body))
 }
 

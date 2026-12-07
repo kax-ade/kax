@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Loader2, MonitorUp } from "lucide-react";
 import { useT } from "../i18n/index.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
@@ -20,35 +20,30 @@ import { Button } from "./ui/button.js";
 export function AddThisMachineCallout({
   busy,
   error,
+  needsTrustedConsent = false,
+  consentScope,
   onAdd,
 }: {
   /** True while *any* enrolment is in flight — the hook holds one busy latch for the app. */
   busy: boolean;
   /** The CLI's actionable refusal, kept beside and associated with the control that caused it. */
   error: string | null;
+  /** When `true`, requires explicit owner consent before enrolling into a trusted workspace (#981). */
+  needsTrustedConsent?: boolean;
+  /** Workspace/server identity; changing it resets the trusted-relay consent checkbox (#981). */
+  consentScope?: string;
   onAdd: () => Promise<void>;
 }) {
   const t = useT();
   const errorId = useId();
-  /*
-    Local, in addition to `busy`, so a second click cannot start a second enrolment in the window
-    between this click and the shared latch being observed. `addThisMachine` refuses a concurrent call
-    anyway (it returns `null`), but a refusal renders as a failed click, and the honest report of a
-    click already in flight is a disabled button.
-  */
   const [clicked, setClicked] = useState(false);
+  const [trustedConsent, setTrustedConsent] = useState(false);
+  useEffect(() => {
+    setTrustedConsent(false);
+  }, [consentScope]);
   const inFlight = busy || clicked;
-  /*
-    **Refused up front while the relay is unreachable**, and this is the sharpest case in the set.
-
-    Enrolment redeems a workspace auth key against the relay, so it cannot possibly succeed during
-    an outage - and "this machine is not on this server yet" is precisely the prompt an offline
-    reader is most likely to act on, because it looks like the reason nothing works. Left live it
-    spends a round trip and answers with a network error, which reads as a broken product rather
-    than as a network that is down. Raised by an independent review.
-  */
   const relayOffline = useRelayOffline();
-  const blocked = inFlight || relayOffline;
+  const blocked = inFlight || relayOffline || (needsTrustedConsent && !trustedConsent);
 
   return (
     <aside
@@ -64,6 +59,17 @@ export function AddThisMachineCallout({
           </p>
         </div>
       </div>
+      {needsTrustedConsent ? (
+        <label className="flex items-start gap-2 text-2xs leading-4 text-muted-foreground">
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            checked={trustedConsent}
+            onChange={(event) => setTrustedConsent(event.target.checked)}
+          />
+          <span>{t("project.workspaceDialog.trustedConsentLabel")}</span>
+        </label>
+      ) : null}
       <Button
         type="button"
         variant="outline"

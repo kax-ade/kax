@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 /*
@@ -666,4 +667,232 @@ func (s *Session) ClearOrgRecovery(ctx context.Context, workspaceID string) (boo
 		return false, fmt.Errorf("recovery: clearing a workspace's org recovery shares: %w", err)
 	}
 	return true, nil
+}
+
+// DeviceWrapInput is one device wrap submitted alongside a rung-4 account reset.
+type DeviceWrapInput struct {
+	DeviceID        string
+	Boxed           string
+	Nonce           string
+	SenderPublicKey string
+}
+
+// AccountResetReport summarizes what rung-4 account reset changed (#996 §4).
+type AccountResetReport struct {
+	RevokedDevices       int `json:"revokedDevices"`
+	DeregisteredMachines int `json:"deregisteredMachines"`
+	TombstonedArchives   int `json:"tombstonedArchives"`
+}
+
+// ArchiveUnopenableMessage is the honest tombstone detail recorded when an account resets its
+// root key (#996 §4): clients render this rather than a generic decryption failure.
+const ArchiveUnopenableMessage = "encrypted with a key that no longer exists"
+
+// ErrLifecycleRequired is returned by ResetAccountRecovery when no lifecycle store is configured.
+// Failing closed ensures a deployment never claims devices/machines/archives were tombstoned
+// without recording the tombstones and bumping the user's authorization epoch.
+var ErrLifecycleRequired = errors.New("recovery: lifecycle store is required for account reset")
+
+// ResetAccountRecovery implements rung 4 of the account recovery ladder (#996 §4):
+//
+//  1. Locks the User row and replaces its root recoveryPublicKey and recoveryCodeWrap (plus
+//     UserRootWrap rows) with the newly minted root keypair.
+//  2. Clears all previous UserRecoveryWrap and RecoveryShare rows (sealed to the lost root).
+//  3. Revokes all other live devices (keeping keepDeviceID if non-empty and owned by userID),
+//     deletes their refresh tokens and key grants, and tombstones each revoked device.
+//  4. De-registers all machines owned by userID (and their shares/grants/checkouts/sessions/fences)
+//     and tombstones each machine.
+//  5. Honestly tombstones all existing SessionArchive rows owned by userID via resource_tombstone
+//     with reason `root_key_lost` ("encrypted with a key that no longer exists"), preserving the
+//     plaintext routing metadata on the archive row.
+//  6. Bumps the user's authorization epoch so pre-reset tokens cannot survive the reset.
+//  7. Upserts any deviceWraps targeting the caller's remaining live devices.
+func (s *Session) ResetAccountRecovery(
+	ctx context.Context,
+	store *lifecycle.Store,
+	userID, recoveryPublicKey, recoveryCodeWrap, keepDeviceID string,
+	deviceWraps []DeviceWrapInput,
+) (AccountResetReport, error) {
+	var report AccountResetReport
+	if store == nil {
+		return report, ErrLifecycleRequired
+	}
+
+	var found string
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id" FROM public."User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return report, ErrNotFound
+	}
+	if err != nil {
+		return report, fmt.Errorf("recovery: locking user for account reset: %w", err)
+	}
+
+	// Replace root key material and reset root wraps to the new code wrap.
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."User"
+		    SET "recoveryPublicKey" = $2, "recoveryCodeWrap" = $3
+		  WHERE "id" = $1`,
+		userID, recoveryPublicKey, recoveryCodeWrap); err != nil {
+		return report, fmt.Errorf("recovery: replacing user recovery key: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`DELETE FROM public."UserRootWrap" WHERE "userId" = $1`, userID); err != nil {
+		return report, fmt.Errorf("recovery: clearing previous root wraps: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."UserRootWrap" ("userId", kind, wrap) VALUES ($1, 'code', $2)`,
+		userID, recoveryCodeWrap); err != nil {
+		return report, fmt.Errorf("recovery: writing replacement code root wrap: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`DELETE FROM public."UserRecoveryWrap" WHERE "userId" = $1`, userID); err != nil {
+		return report, fmt.Errorf("recovery: clearing previous device wraps: %w", err)
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`DELETE FROM public."RecoveryShare" WHERE "userId" = $1`, userID); err != nil {
+		return report, fmt.Errorf("recovery: clearing previous recovery shares: %w", err)
+	}
+
+	// Revoke all other live devices.
+	revokedIDs, err := s.queryIDList(ctx,
+		`SELECT "id" FROM public."Device"
+		  WHERE "userId" = $1 AND "revokedAt" IS NULL AND ($2 = '' OR "id" <> $2)
+		  ORDER BY "id" FOR UPDATE`,
+		userID, keepDeviceID)
+	if err != nil {
+		return report, fmt.Errorf("recovery: listing devices to revoke: %w", err)
+	}
+	if len(revokedIDs) > 0 {
+		if _, err := s.tx.ExecContext(ctx,
+			`UPDATE public."Device" SET "revokedAt" = now() WHERE "id" = ANY($1::text[])`,
+			revokedIDs); err != nil {
+			return report, fmt.Errorf("recovery: revoking devices: %w", err)
+		}
+		if _, err := s.tx.ExecContext(ctx,
+			`DELETE FROM public."RefreshToken" WHERE "deviceId" = ANY($1::text[])`,
+			revokedIDs); err != nil {
+			return report, fmt.Errorf("recovery: clearing revoked device refresh tokens: %w", err)
+		}
+		if _, err := s.tx.ExecContext(ctx,
+			`DELETE FROM public."KeyGrant" WHERE "granteeDeviceId" = ANY($1::text[])`,
+			revokedIDs); err != nil {
+			return report, fmt.Errorf("recovery: clearing revoked device key grants: %w", err)
+		}
+		for _, devID := range revokedIDs {
+			if _, err := store.Tombstone(ctx, s.tx,
+				lifecycle.Subject{Kind: lifecycle.KindDevice, ID: devID},
+				lifecycle.ReasonDeviceRevoked,
+				lifecycle.Detail{ActorUserID: userID},
+			); err != nil {
+				return report, fmt.Errorf("recovery: tombstoning revoked device %s: %w", devID, err)
+			}
+		}
+		report.RevokedDevices = len(revokedIDs)
+	}
+
+	// De-register all machines owned by this account.
+	machineIDs, err := s.queryIDList(ctx,
+		`SELECT "id" FROM public."Machine" WHERE "ownerUserId" = $1 ORDER BY "id" FOR UPDATE`,
+		userID)
+	if err != nil {
+		return report, fmt.Errorf("recovery: listing machines to deregister: %w", err)
+	}
+	if len(machineIDs) > 0 {
+		for _, stmt := range []struct {
+			what string
+			sql  string
+		}{
+			{"machine key grants", `DELETE FROM public."KeyGrant" WHERE "machineId" = ANY($1::text[])`},
+			{"machine shares", `DELETE FROM public."Share" WHERE "machineId" = ANY($1::text[])`},
+			{"machine checkouts", `DELETE FROM public."ProjectCheckout" WHERE "machineId" = ANY($1::text[])`},
+			{"machine sessions", `DELETE FROM public."Session" WHERE "machineId" = ANY($1::text[])`},
+			{"machine fences", `DELETE FROM public."MachineFence" WHERE "machineId" = ANY($1::text[])`},
+			{"machines", `DELETE FROM public."Machine" WHERE "id" = ANY($1::text[])`},
+		} {
+			if _, err := s.tx.ExecContext(ctx, stmt.sql, machineIDs); err != nil {
+				return report, fmt.Errorf("recovery: deleting %s during account reset: %w", stmt.what, err)
+			}
+		}
+		for _, machineID := range machineIDs {
+			if _, err := store.Tombstone(ctx, s.tx,
+				lifecycle.Subject{Kind: lifecycle.KindMachine, ID: machineID},
+				lifecycle.ReasonDeleted,
+				lifecycle.Detail{ActorUserID: userID},
+			); err != nil {
+				return report, fmt.Errorf("recovery: tombstoning deregistered machine %s: %w", machineID, err)
+			}
+		}
+		report.DeregisteredMachines = len(machineIDs)
+	}
+
+	// Honestly tombstone all existing archives owned by this user so readers see why they cannot
+	// be opened ("encrypted with a key that no longer exists") instead of a generic decrypt error.
+	archiveIDs, err := s.queryIDList(ctx,
+		`SELECT "id" FROM public."SessionArchive" WHERE "ownerUserId" = $1 ORDER BY "id"`,
+		userID)
+	if err != nil {
+		return report, fmt.Errorf("recovery: listing archives to tombstone: %w", err)
+	}
+	for _, archiveID := range archiveIDs {
+		res, err := store.Tombstone(ctx, s.tx,
+			lifecycle.Subject{Kind: lifecycle.KindSessionArchive, ID: archiveID},
+			lifecycle.ReasonRootKeyLost,
+			lifecycle.Detail{
+				ActorUserID: userID,
+				Message:     ArchiveUnopenableMessage,
+			},
+		)
+		if err != nil {
+			return report, fmt.Errorf("recovery: tombstoning archive %s: %w", archiveID, err)
+		}
+		if !res.Already {
+			report.TombstonedArchives++
+		}
+	}
+
+	if _, err := store.BumpEpoch(ctx, s.tx,
+		lifecycle.Subject{Kind: lifecycle.KindUser, ID: userID},
+		lifecycle.ReasonCredentialRotated,
+		lifecycle.Detail{ActorUserID: userID},
+	); err != nil {
+		return report, fmt.Errorf("recovery: bumping user epoch during account reset: %w", err)
+	}
+
+	if len(deviceWraps) > 0 {
+		ownDevices, err := s.OwnDeviceIDs(ctx, userID)
+		if err != nil {
+			return report, err
+		}
+		for _, wrap := range deviceWraps {
+			if !ownDevices[wrap.DeviceID] {
+				continue
+			}
+			if err := s.UpsertUserRecoveryWrap(ctx, userID, wrap.DeviceID, wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey); err != nil {
+				return report, err
+			}
+		}
+	}
+
+	return report, nil
+}
+
+func (s *Session) queryIDList(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }

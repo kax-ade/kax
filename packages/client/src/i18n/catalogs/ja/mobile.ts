@@ -22,6 +22,7 @@ export const mobile = {
     local: "ローカル",
     settings: "設定",
     signIn: "サインイン",
+    approveSignIn: "サインインを承認",
     signOut: "{{host}}からサインアウト",
     searchPlaceholder: "チャットを検索",
     showMore: "さらに表示"

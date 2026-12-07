@@ -2,7 +2,7 @@ import { SessionContextResult } from "./context-controls.js";
 import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
 import { MachineProviderAccountsResult } from "./provider-accounts.js";
 import { z } from "./zod.js";
-import { SessionId, SessionPeerMode, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
+import { SessionId, SessionPeerMode, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId, WorkspaceTrustMode } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
@@ -300,6 +300,12 @@ export const SessionSpawnSource = openEnum([
 ]);
 export type SessionSpawnSource = z.infer<typeof SessionSpawnSource>;
 
+export const SessionCleanupThreat = z.object({
+  /** Days until the vendor's retention sweep is entitled to delete this transcript. Never negative. */
+  daysLeft: z.number().nonnegative(),
+});
+export type SessionCleanupThreatMsg = z.infer<typeof SessionCleanupThreat>;
+
 export const SessionSummary = z.preprocess(withDerivedState, z.object({
   sessionId: SessionId,
   machineId: MachineId,
@@ -503,6 +509,17 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * `docs/superpowers/specs/2026-08-22-session-done-design.md` §1 for why the word differs.
    */
   done: z.boolean().optional(),
+  /**
+   * True when a person explicitly named this conversation (`session.rename`), distinguishing a
+   * user-chosen name from a derived title or folder fallback (#998 §3 / #372).
+   */
+  userNamed: z.boolean().optional(),
+  /**
+   * Durability layer 1 warning (#998 §3 / #373): present only when Claude's retention sweep is
+   * within 7 days, the local transcript vault does not already hold a mirrored copy, and the
+   * session is `dead` (neither `alive` nor `occupied`).
+   */
+  cleanupThreat: SessionCleanupThreat.optional(),
   /**
    * The session this one is a **subagent** of — the agent's own child, not a person's.
    *
@@ -2061,6 +2078,8 @@ export const DaemonBindingInfo = z.object({
   relayUrl: z.string().min(1),
   machineId: MachineId,
   workspaceId: z.string().min(1).optional(),
+  /** Pinned trust mode recorded at enrolment (issue #981). Absent on bindings written before it. */
+  trustMode: WorkspaceTrustMode.optional(),
   /**
    * Keys this binding's uplink refused to seal to, one sentence each (issue #924): a device the
    * relay lists that the account root did not certify, or an account whose root no longer matches

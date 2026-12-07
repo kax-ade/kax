@@ -8963,12 +8963,13 @@ function virtualServerScenario(mode: "light" | "dark"): ReactElement {
   // `workspaceId` - one workspace wearing two icons, both selecting the other.
   let created = 0;
 
-  function addWorkspace(contextId: string, name: string): OrgWorkspaceNode {
+  function addWorkspace(contextId: string, name: string, trustMode?: "trusted" | "private"): OrgWorkspaceNode {
     created += 1;
     const workspace: OrgWorkspaceNode = {
       workspaceId: `workspace-virtual-${created}-${slug(name)}`,
       name,
       role: "owner",
+      trustMode: trustMode ?? "trusted",
       createdAt: new Date().toISOString(),
       projects: [],
     };
@@ -8986,8 +8987,8 @@ function virtualServerScenario(mode: "light" | "dark"): ReactElement {
     },
     // `+` works too: the dialog's create and join both act on the active context, so a preview
     // that let you open it and not use it would stop exactly where the interesting part starts.
-    async createWorkspace(name) {
-      return addWorkspace(store.getState().active.contextId, name);
+    async createWorkspace(name, trustMode) {
+      return addWorkspace(store.getState().active.contextId, name, trustMode);
     },
     async joinWorkspace(code) {
       addWorkspace(store.getState().active.contextId, `Invited (${code})`);

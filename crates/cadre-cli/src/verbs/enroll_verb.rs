@@ -26,8 +26,8 @@ use std::sync::Arc;
 use cadre_protocol::generated::DaemonBindingInfo;
 
 use super::invite::{
-    create_workspace, describe_auth_key_state, list_auth_keys, list_workspaces, mint_auth_key,
-    parse_ttl_seconds, revoke_auth_key, select_workspace, MintOptions, RelaySession,
+    create_workspace_with_trust_mode, describe_auth_key_state, list_auth_keys, list_workspaces,
+    mint_auth_key, parse_ttl_seconds, revoke_auth_key, select_workspace, MintOptions, RelaySession,
     DEFAULT_INVITE_TTL_SECONDS,
 };
 use super::spawn_verb::{report_error, usage_refusal};
@@ -73,6 +73,7 @@ pub enum EnrollmentCommand {
     },
     WorkspacesCreate {
         name: String,
+        private: bool,
         scope: Scope,
     },
 }
@@ -248,6 +249,11 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
     let name = args.positionals.get(1).map(String::as_str);
     let extra = args.positionals.get(2);
     let Some(verb) = verb else {
+        if args.private {
+            return Err(
+                "--private is only valid with `cadre workspaces create <name>`".to_string(),
+            );
+        }
         return Ok(EnrollmentCommand::WorkspacesList {
             scope: Scope {
                 workspace: None,
@@ -261,13 +267,16 @@ pub fn parse_workspaces_args(args: &WorkspacesArgs) -> Result<EnrollmentCommand,
         return Err(format!("unknown workspaces verb: {verb} (expected create)"));
     }
     let (Some(name), None) = (name, extra) else {
-        return Err("usage: cadre workspaces create <name> [--url <relay-url>]".to_string());
+        return Err(
+            "usage: cadre workspaces create <name> [--private] [--url <relay-url>]".to_string(),
+        );
     };
     if args.json {
         return Err("cadre workspaces create has no --json output; use `cadre workspaces --json` to read the result".to_string());
     }
     Ok(EnrollmentCommand::WorkspacesCreate {
         name: name.to_string(),
+        private: args.private,
         scope: Scope {
             workspace: None,
             url,
@@ -304,12 +313,20 @@ pub async fn run_enrollment_command(
     let scope = parsed.scope();
     let workspace = scope.workspace.as_deref();
     match parsed {
-        EnrollmentCommand::WorkspacesCreate { name, .. } => {
-            let created = create_workspace(session, name).await?;
-            out(&format!(
-                "created workspace {} ({}); you are its {}",
-                created.name, created.workspace_id, created.role
-            ));
+        EnrollmentCommand::WorkspacesCreate { name, private, .. } => {
+            let trust_mode = if *private { Some("private") } else { None };
+            let created = create_workspace_with_trust_mode(session, name, trust_mode).await?;
+            if created.trust_mode == "private" {
+                out(&format!(
+                    "created private workspace {} ({}); you are its {}",
+                    created.name, created.workspace_id, created.role
+                ));
+            } else {
+                out(&format!(
+                    "created workspace {} ({}); you are its {}",
+                    created.name, created.workspace_id, created.role
+                ));
+            }
             out(&format!(
                 "mint an enrollment key for it with: cadre invite --workspace {}",
                 created.workspace_id
@@ -572,6 +589,7 @@ pub fn configured_binding_infos(bindings: &[cadred::paths::Binding]) -> Vec<Daem
             } else {
                 Some(binding.workspace_id.clone())
             },
+            trust_mode: (!binding.trust_mode.is_empty()).then(|| binding.parsed_trust_mode()),
             // Configured, not carried: only a running uplink has refused anything.
             trust_alerts: None,
             relay_refresh_error: None,
@@ -608,6 +626,7 @@ mod tests {
             workspace_id: workspace.to_string(),
             account_id: String::new(),
             owner_recovery_public_key: String::new(),
+            trust_mode: String::new(),
         }
     }
 
@@ -733,6 +752,7 @@ mod tests {
             positionals: positionals.iter().map(|s| (*s).to_string()).collect(),
             url: Vec::new(),
             account: Vec::new(),
+            private: false,
             json: false,
         }
     }
@@ -1000,17 +1020,30 @@ mod tests {
             parse_workspaces_args(&workspaces_args(&["create", "Dev"])).expect("create"),
             EnrollmentCommand::WorkspacesCreate {
                 name: "Dev".into(),
+                private: false,
+                scope: Scope::default()
+            }
+        );
+        assert_eq!(
+            parse_workspaces_args(&WorkspacesArgs {
+                private: true,
+                ..workspaces_args(&["create", "Secret"])
+            })
+            .expect("create private"),
+            EnrollmentCommand::WorkspacesCreate {
+                name: "Secret".into(),
+                private: true,
                 scope: Scope::default()
             }
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["create"])).expect_err("no name"),
-            "usage: cadre workspaces create <name> [--url <relay-url>]"
+            "usage: cadre workspaces create <name> [--private] [--url <relay-url>]"
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["create", "Dev", "extra"]))
                 .expect_err("extra"),
-            "usage: cadre workspaces create <name> [--url <relay-url>]"
+            "usage: cadre workspaces create <name> [--private] [--url <relay-url>]"
         );
         assert_eq!(
             parse_workspaces_args(&workspaces_args(&["list"])).expect_err("list"),
@@ -1319,6 +1352,7 @@ mod tests {
             lines(
                 &EnrollmentCommand::WorkspacesCreate {
                     name: "Dev".into(),
+                    private: false,
                     scope: Scope::default()
                 },
                 &session

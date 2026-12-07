@@ -28,6 +28,9 @@ test("an empty workspace offers enrollment outside the machine roster", async ({
   await gotoScenario(page, "sidebar-this-machine");
 
   await expect(page.getByText("Work from this machine")).toBeVisible();
+  // Trusted workspaces require explicit machine-owner consent before enabling enrolment (#981).
+  await expect(page.getByLabel(ADD)).toBeDisabled();
+  await page.getByRole("checkbox").check();
   await expect(page.getByLabel(ADD)).toBeEnabled();
   await expect(page.getByRole("heading", { level: 3, name: "This machine" })).toHaveCount(0);
   /*

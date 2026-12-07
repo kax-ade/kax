@@ -461,7 +461,10 @@ These are either absent or switched off in this release:
   Treat the label as a **report by the sending client**, not as provenance the engine verified: a
   plugin acts over your own signed-in connection, so nothing on the engine's side can check the
   claim. It is honest about a turn you consented to; it is not a defence against a client that lies.
-- **Mobile.** There is no phone or tablet app.
+- **Mobile.** The phone layout runs as a mobile browser PWA (`/mobile.html`) and as a Capacitor 8
+  iOS/Android app in the repository (foreground-only, no push notifications or background
+  sessions; credentials use iOS Keychain / Android Keystore on the installed app). Signed App Store
+  and Play Store builds are not published yet.
 - **Intel Macs and Linux on ARM.** No build is published for either.
 - **Code signing.** The installers are unsigned. See [install.md](./install.md#3-install) for the
   Gatekeeper and SmartScreen steps and how to verify the checksum.
@@ -706,7 +709,10 @@ system, so a raw `cadre://join?code=…&relay=…` link is pasted into the app's
 copied from the browser `/join` page). Single-use invite codes expire after 15 minutes by default;
 reusable invite links can be created with optional expiry and use limits and revoked at any time.
 Public workspace discovery and join requests are disabled on a relay unless its operator enables
-`CADRE_API_ALLOW_PUBLIC_WORKSPACES`.
+`CADRE_API_ALLOW_PUBLIC_WORKSPACES`, and **Private (end-to-end encrypted)** workspaces can never
+be made public. In a private workspace, changing machine permissions requires a device holding the
+machine owner's account root key to sign the share list, and each sharee must have provisioned
+their account root key before the machine will seal keys to them.
 
 ## Conversations started outside CADRE: when they show as running
 
@@ -718,14 +724,16 @@ CADRE picks up conversations you start elsewhere and shows them in the list:
 One of these shows as **running** (green dot) for as long as a live Claude or Codex process holds
 it, however long it has been quiet. It shows as **ended** only when nothing holds it and it has not
 been written for **five minutes**. If a process picks up an ended conversation again, the dot turns
-green again within a few seconds, before anything is written.
+green again within a few seconds, before anything is written. Mirrored subagent conversations
+inherit their parent process's liveness so quiet subagents stay **running** while their parent is
+live.
 
-Two cases still fall back to the five-minute rule, because CADRE cannot see a process holding them:
+One case still falls back to the five-minute rule when CADRE cannot see a process holding it:
 
-- **Subagent conversations.** A subagent runs inside its parent's process, and only the parent
-  registers, so a quiet subagent conversation reads as ended after five minutes.
 - **Claude Desktop, if its conversations do not register.** The CLI mode the app uses does register
-  as running, but the app itself has not been measured yet. Tracked in
+  as running, and CADRE reads Claude Desktop's session title index (`claude-code-sessions`) as well
+  as Codex Desktop's `session_index.jsonl` and `state_5.sqlite` `threads.name` (filtering deleted
+  `transcriptUnavailable: true` entries from surfacing as live). Tracked in
   [#571](https://github.com/DASHUIBOJI/gear-cadre/issues/571).
 
 Before this rule, a conversation left open and quiet read as ended for about a fifth of the time it
@@ -1151,10 +1159,7 @@ Finite chat and build generation allowances, message funding, and automatic spen
 trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
 handled separately.
 
-Tripo Membership sign-in and Gear Zero generation require the local macOS or Windows desktop. When Tripo
-Membership is enabled and the connected account has credits or an unknown balance, a new Gear
-Zero text-model request needs explicit owner approval to use Gear Zero coins. Tripo credits
-and Gear Zero coins are billed separately.
+Tripo Membership sign-in and Gear Zero generation require the local macOS or Windows desktop. Direct Tripo Membership supports `text-model`, `image-model`, `multiview-model`, `rig`, `animate`, `simplify` (`/operation/remesh`), and `retexture` (`/operation/texture_model`). When Tripo Membership is enabled and the connected account has credits or an unknown balance, a new Gear Zero direct-Tripo-eligible model request (`tripo.text`, local `tripo.image`, or four-view local `tripo.multiview`) needs explicit owner approval to use Gear Zero coins. Tripo credits and Gear Zero coins are billed separately. Free-first Toolbox routing probes host availability across ChatGPT/Codex, Blender, offline action library, and Freesound (which currently has no bundled provider plugin and therefore falls back to confirmed Gear Zero coins).
 
 Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
 managed-file overwrite workflow and head/version conflict checks; it does not provide the newer

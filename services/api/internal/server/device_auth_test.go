@@ -267,3 +267,133 @@ func TestDeviceDenyRefusesTheWrongPrincipalKind(t *testing.T) {
 		t.Fatalf("the two refusals differ: %s vs %s", anonymous.Body.String(), machine.Body.String())
 	}
 }
+
+func TestDeviceInspectReturnsRequestContextForPendingCode(t *testing.T) {
+	h := deviceAuthHarness(t, "device_inspect")
+	dbtest.SeedUser(t, h.dsn, "u_approver", "Approver", "approver@example.test")
+
+	rawUA := "CadreDesktop/0.3\r\n" + strings.Repeat("x", 300)
+	req := httptest.NewRequest(http.MethodPost, "/auth/device/start",
+		strings.NewReader(`{"deviceKind":"desktop","devicePublicKey":"desktop-device-key"}`))
+	req.RemoteAddr = "203.0.113.42:54321"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", rawUA)
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start answered %d: %s", rec.Code, rec.Body.String())
+	}
+	started := decodeJSON[deviceStartResponse](t, rec)
+
+	token := h.userToken(t, "u_approver")
+	inspected := h.post(t, "/auth/device/inspect", token, map[string]string{"userCode": started.UserCode})
+	if inspected.Code != http.StatusOK {
+		t.Fatalf("inspect answered %d: %s", inspected.Code, inspected.Body.String())
+	}
+	if got := inspected.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	body := decodeJSON[deviceInspectResponse](t, inspected)
+	if body.DeviceKind != "desktop" {
+		t.Errorf("deviceKind = %q, want desktop", body.DeviceKind)
+	}
+	if body.DevicePublicKey == nil || *body.DevicePublicKey != "desktop-device-key" {
+		t.Errorf("devicePublicKey = %v, want desktop-device-key", body.DevicePublicKey)
+	}
+	if body.RequestedFrom == nil || *body.RequestedFrom != "203.0.113.42" {
+		t.Errorf("requestedFrom = %v, want 203.0.113.42", body.RequestedFrom)
+	}
+	if body.UserAgent == nil {
+		t.Fatalf("userAgent is nil, want sanitized value")
+	}
+	if strings.ContainsAny(*body.UserAgent, "\r\n") {
+		t.Errorf("userAgent still contains control chars: %q", *body.UserAgent)
+	}
+	if len([]rune(*body.UserAgent)) != deviceAuthMaxUserAgent {
+		t.Errorf("userAgent length = %d, want %d", len([]rune(*body.UserAgent)), deviceAuthMaxUserAgent)
+	}
+	if body.CreatedAt == "" || body.ExpiresAt == "" {
+		t.Errorf("expected non-empty timestamps, got createdAt=%q expiresAt=%q", body.CreatedAt, body.ExpiresAt)
+	}
+
+	// Inspecting must not decide or consume the request: poll is still pending and approve succeeds.
+	polled := decodeJSON[pollBody](t, h.post(t, "/auth/device/poll", "", map[string]string{"deviceCode": started.DeviceCode}))
+	if polled.Status != "authorization_pending" {
+		t.Fatalf("poll after inspect returned %q, want authorization_pending", polled.Status)
+	}
+	if approved := h.post(t, "/auth/device/approve", token, map[string]string{"userCode": started.UserCode}); approved.Code != http.StatusOK {
+		t.Fatalf("approve after inspect answered %d: %s", approved.Code, approved.Body.String())
+	}
+}
+
+func TestDeviceInspectRefusesTheWrongPrincipalKind(t *testing.T) {
+	h := deviceAuthHarness(t, "device_inspect_kind")
+	started := decodeJSON[deviceStartResponse](t,
+		h.post(t, "/auth/device/start", "", map[string]string{"deviceKind": "desktop"}))
+	body := map[string]string{"userCode": started.UserCode}
+
+	anonymous := h.post(t, "/auth/device/inspect", "", body)
+	machine := h.post(t, "/auth/device/inspect", h.machineTokenFor(t, "m-1"), body)
+	for name, recorder := range map[string]*httptest.ResponseRecorder{
+		"an anonymous inspect": anonymous, "a machine token": machine,
+	} {
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("%s answered %d, want 401: %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	if anonymous.Body.String() != machine.Body.String() {
+		t.Fatalf("the two refusals differ: %s vs %s", anonymous.Body.String(), machine.Body.String())
+	}
+}
+
+func TestDeviceInspectAnswersOneStatusForEveryBadCode(t *testing.T) {
+	h := deviceAuthHarness(t, "device_inspect_bad")
+	token := h.userToken(t, "u_approver")
+	dbtest.SeedUser(t, h.dsn, "u_approver", "Approver", "approver@example.test")
+
+	dbtest.SeedDeviceAuthRequest(t, h.dsn, "r_expired", hashBearerToken("dc-expired"), "EXPIRED1",
+		"pending", "cli", "", "", time.Now().Add(-time.Minute))
+	dbtest.SeedDeviceAuthRequest(t, h.dsn, "r_approved", hashBearerToken("dc-approved"), "APPROVED",
+		"approved", "cli", "", "", time.Now().Add(time.Hour))
+	dbtest.SeedDeviceAuthRequest(t, h.dsn, "r_denied", hashBearerToken("dc-denied"), "DENIED12",
+		"denied", "cli", "", "", time.Now().Add(time.Hour))
+
+	first := ""
+	for _, code := range []string{"NOSUCHCD", "EXPIRED1", "APPROVED", "DENIED12"} {
+		got := h.post(t, "/auth/device/inspect", token, map[string]string{"userCode": code})
+		if got.Code != http.StatusBadRequest {
+			t.Fatalf("%q answered %d, want 400: %s", code, got.Code, got.Body.String())
+		}
+		if first == "" {
+			first = got.Body.String()
+			continue
+		}
+		if got.Body.String() != first {
+			t.Fatalf("%q answered %s where an unknown code answered %s -- the states are distinguishable",
+				code, got.Body.String(), first)
+		}
+	}
+}
+
+func TestDeviceInspectIsInCredentialPaths(t *testing.T) {
+	for _, path := range CredentialPaths {
+		if path == "/auth/device/inspect" {
+			return
+		}
+	}
+	t.Fatal("/auth/device/inspect is not in CredentialPaths")
+}
+
+func TestSanitizeUserAgent(t *testing.T) {
+	if got := sanitizeUserAgent("  \r\n\t "); got != "" {
+		t.Fatalf("blank user-agent = %q, want empty", got)
+	}
+	got := sanitizeUserAgent("Cadre/0.3\r\n\x00\x7f (Windows)")
+	if got != "Cadre/0.3 (Windows)" {
+		t.Fatalf("sanitized user-agent = %q, want %q", got, "Cadre/0.3 (Windows)")
+	}
+	long := strings.Repeat("a", deviceAuthMaxUserAgent+50)
+	if len([]rune(sanitizeUserAgent(long))) != deviceAuthMaxUserAgent {
+		t.Fatalf("long user-agent not capped at %d runes", deviceAuthMaxUserAgent)
+	}
+}

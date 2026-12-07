@@ -341,7 +341,11 @@ fn found<'a>(
 struct VendorLocator {
     vendor: Vendor,
     title_index: Option<std::path::PathBuf>,
-    indexed: tokio::sync::Mutex<Option<CachedTitleIndex>>,
+    codex_state_db: Option<std::path::PathBuf>,
+    claude_desktop_dir: Option<std::path::PathBuf>,
+    indexed: tokio::sync::Mutex<Option<CachedCodexJsonl>>,
+    codex_sqlite: tokio::sync::Mutex<Option<CachedCodexSqlite>>,
+    claude_desktop: tokio::sync::Mutex<cadre_daemon_support::app_titles::ClaudeDesktopIndexCache>,
     antigravity_data_dirs: Vec<std::path::PathBuf>,
     antigravity_dbs:
         tokio::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedAntigravityDb>>,
@@ -350,13 +354,20 @@ struct VendorLocator {
 }
 
 type TitleIndex = Arc<std::collections::HashMap<String, String>>;
+type CodexRecords =
+    Arc<std::collections::HashMap<String, cadre_daemon_support::app_titles::CodexTitleRecord>>;
 type AntigravitySummaryMap =
     Arc<std::collections::HashMap<String, cadre_daemon_support::antigravity::AntigravitySummary>>;
 type AntigravityHistoryIds = Arc<std::collections::HashSet<String>>;
 
-struct CachedTitleIndex {
+struct CachedCodexJsonl {
     stamp: (std::time::SystemTime, u64),
-    titles: TitleIndex,
+    records: CodexRecords,
+}
+
+struct CachedCodexSqlite {
+    stamp: cadre_daemon_support::app_titles::SqliteWalStamp,
+    records: CodexRecords,
 }
 
 struct CachedAntigravityDb {
@@ -507,38 +518,91 @@ impl VendorLocator {
                 .map(|entry| Arc::clone(&entry.summaries))
         }
     }
-}
+    async fn codex_jsonl_titles(&self) -> Option<CodexRecords> {
+        use tokio::io::AsyncReadExt as _;
 
-fn parse_codex_title_index(text: &str) -> TitleIndex {
-    #[derive(serde::Deserialize)]
-    struct Entry {
-        id: String,
-        thread_name: String,
+        const BUDGET: u64 = 16 * 1024 * 1024;
+        let path = self.title_index.as_ref()?;
+        let mut cached = self.indexed.lock().await;
+        let read = async {
+            let file = tokio::fs::File::open(path).await.ok()?;
+            let metadata = file.metadata().await.ok()?;
+            let stamp = (metadata.modified().ok()?, metadata.len());
+            if let Some(hit) = cached.as_ref().filter(|index| index.stamp == stamp) {
+                return Some(Arc::clone(&hit.records));
+            }
+            if metadata.len() > BUDGET {
+                return None;
+            }
+            let mut text = String::new();
+            file.take(BUDGET + 1).read_to_string(&mut text).await.ok()?;
+            if text.len() as u64 > BUDGET {
+                return None;
+            }
+            let records = Arc::new(cadre_daemon_support::app_titles::parse_codex_session_index(
+                &text,
+            ));
+            *cached = Some(CachedCodexJsonl {
+                stamp,
+                records: Arc::clone(&records),
+            });
+            Some(records)
+        };
+        read.await
+            .or_else(|| cached.as_ref().map(|index| Arc::clone(&index.records)))
     }
-    Arc::new(
-        text.lines()
-            .filter_map(|line| {
-                let entry =
-                    serde_json::from_str::<Entry>(line.trim_start_matches('\u{feff}')).ok()?;
-                let title = entry.thread_name.trim();
-                (!entry.id.is_empty() && !title.is_empty()).then(|| (entry.id, title.to_owned()))
-            })
-            .collect(),
-    )
+
+    async fn codex_sqlite_titles(&self) -> Option<CodexRecords> {
+        let db_path = self.codex_state_db.as_ref()?;
+        let stamp = cadre_daemon_support::app_titles::sqlite_wal_stamp(db_path)?;
+        {
+            let guard = self.codex_sqlite.lock().await;
+            if let Some(hit) = guard.as_ref().filter(|entry| entry.stamp == stamp) {
+                return Some(Arc::clone(&hit.records));
+            }
+        }
+        let read_path = db_path.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            cadre_daemon_support::app_titles::read_codex_state_titles(&read_path)
+        })
+        .await
+        .ok()
+        .flatten();
+        let mut guard = self.codex_sqlite.lock().await;
+        if let Some(map) = loaded {
+            let records = Arc::new(map);
+            *guard = Some(CachedCodexSqlite {
+                stamp,
+                records: Arc::clone(&records),
+            });
+            Some(records)
+        } else {
+            guard.as_ref().map(|entry| Arc::clone(&entry.records))
+        }
+    }
+
+    async fn claude_desktop_snapshot(
+        &self,
+    ) -> Option<cadre_daemon_support::app_titles::ClaudeDesktopSnapshot> {
+        let root = self.claude_desktop_dir.as_ref()?.clone();
+        let mut guard = self.claude_desktop.lock().await;
+        // Incremental per-file stat + parse of changed `local_*.json` files only.
+        cadre_daemon_support::app_titles::read_claude_desktop_index(&root, &mut guard)
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn codex_desktop_title_uses_the_last_valid_index_record() {
-    let titles = parse_codex_title_index(concat!(
+    let titles = cadre_daemon_support::app_titles::parse_codex_session_index(concat!(
         "{\"id\":\"one\",\"thread_name\":\"First desktop title\"}\n",
         "{\"id\":\"two\",\"thread_name\":\"Another chat\"}\n",
         "{\"id\":\"one\",\"thread_name\":\"Renamed in desktop\"}\n",
         "{\"id\":\"one\",\"thread_name\":\" \"}\n",
         "{\"id\":\"one\",\"thread_name\":",
     ));
-    assert_eq!(titles["one"], "Renamed in desktop");
-    assert_eq!(titles["two"], "Another chat");
+    assert_eq!(titles["one"].title, "Renamed in desktop");
+    assert_eq!(titles["two"].title, "Another chat");
 }
 
 #[async_trait::async_trait]
@@ -616,50 +680,53 @@ impl MirrorLocator for VendorLocator {
     }
 
     async fn indexed_titles(&self) -> Option<TitleIndex> {
-        if self.vendor == Vendor::Gemini {
-            let mut titles = std::collections::HashMap::new();
-            for data_dir in &self.antigravity_data_dirs {
-                if let Some(summaries) = self.antigravity_summaries_for(data_dir).await {
-                    for (id, row) in summaries.iter() {
-                        let title = row.title.trim();
-                        if !title.is_empty() {
-                            titles.entry(id.clone()).or_insert_with(|| title.to_owned());
+        match self.vendor {
+            Vendor::Gemini => {
+                let mut titles = std::collections::HashMap::new();
+                for data_dir in &self.antigravity_data_dirs {
+                    if let Some(summaries) = self.antigravity_summaries_for(data_dir).await {
+                        for (id, row) in summaries.iter() {
+                            let title = row.title.trim();
+                            if !title.is_empty() {
+                                titles.entry(id.clone()).or_insert_with(|| title.to_owned());
+                            }
                         }
                     }
                 }
+                (!titles.is_empty()).then(|| Arc::new(titles))
             }
-            return (!titles.is_empty()).then(|| Arc::new(titles));
+            Vendor::Codex => {
+                let sqlite = self.codex_sqlite_titles().await;
+                let jsonl = self.codex_jsonl_titles().await;
+                if sqlite.is_none() && jsonl.is_none() {
+                    return None;
+                }
+                let merged = cadre_daemon_support::app_titles::merge_codex_titles(
+                    sqlite.as_deref(),
+                    jsonl.as_deref(),
+                );
+                (!merged.is_empty()).then(|| Arc::new(merged))
+            }
+            Vendor::Claude => {
+                let snap = self.claude_desktop_snapshot().await?;
+                (!snap.titles.is_empty()).then(|| Arc::new(snap.titles))
+            }
         }
+    }
 
-        use tokio::io::AsyncReadExt as _;
+    async fn unavailable_sessions(&self) -> Option<Arc<std::collections::HashSet<String>>> {
+        if self.vendor != Vendor::Claude {
+            return None;
+        }
+        let snap = self.claude_desktop_snapshot().await?;
+        (!snap.unavailable.is_empty()).then(|| Arc::new(snap.unavailable))
+    }
 
-        const BUDGET: u64 = 16 * 1024 * 1024;
-        let path = self.title_index.as_ref()?;
-        let mut cached = self.indexed.lock().await;
-        let read = async {
-            let file = tokio::fs::File::open(path).await.ok()?;
-            let metadata = file.metadata().await.ok()?;
-            let stamp = (metadata.modified().ok()?, metadata.len());
-            if let Some(hit) = cached.as_ref().filter(|index| index.stamp == stamp) {
-                return Some(Arc::clone(&hit.titles));
-            }
-            if metadata.len() > BUDGET {
-                return None;
-            }
-            let mut text = String::new();
-            file.take(BUDGET + 1).read_to_string(&mut text).await.ok()?;
-            if text.len() as u64 > BUDGET {
-                return None;
-            }
-            let titles = parse_codex_title_index(&text);
-            *cached = Some(CachedTitleIndex {
-                stamp,
-                titles: Arc::clone(&titles),
-            });
-            Some(titles)
-        };
-        read.await
-            .or_else(|| cached.as_ref().map(|index| Arc::clone(&index.titles)))
+    async fn invalidate_index_cache(&self) {
+        *self.indexed.lock().await = None;
+        *self.codex_sqlite.lock().await = None;
+        self.claude_desktop.lock().await.clear();
+        self.antigravity_dbs.lock().await.clear();
     }
 }
 
@@ -706,14 +773,31 @@ fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
 }
 
 fn source_with_roots(vendor: Vendor, roots: Vec<std::path::PathBuf>) -> MirrorSource<Tail> {
-    let title_index = if vendor == Vendor::Codex {
-        roots
-            .first()
-            .and_then(|root| root.parent())
-            .map(|home| home.join("session_index.jsonl"))
+    let claude_desktop_dir = if vendor == Vendor::Claude {
+        cadre_daemon_support::app_titles::default_claude_desktop_sessions_dir()
     } else {
         None
     };
+    source_with_options(vendor, roots, claude_desktop_dir)
+}
+
+fn source_with_options(
+    vendor: Vendor,
+    roots: Vec<std::path::PathBuf>,
+    claude_desktop_dir: Option<std::path::PathBuf>,
+) -> MirrorSource<Tail> {
+    let codex_home = if vendor == Vendor::Codex {
+        roots
+            .first()
+            .and_then(|root| root.parent())
+            .map(Path::to_path_buf)
+    } else {
+        None
+    };
+    let title_index = codex_home
+        .as_ref()
+        .map(|home| home.join("session_index.jsonl"));
+    let codex_state_db = codex_home.as_ref().map(|home| home.join("state_5.sqlite"));
     let antigravity_data_dirs = if vendor == Vendor::Gemini {
         roots
             .iter()
@@ -722,13 +806,51 @@ fn source_with_roots(vendor: Vendor, roots: Vec<std::path::PathBuf>) -> MirrorSo
     } else {
         Vec::new()
     };
+    let mut index_watches = Vec::new();
+    if let Some(home) = codex_home {
+        index_watches.push(cadre_daemon_support::mirror::IndexWatch {
+            root: home,
+            recursive: false,
+            matches: Arc::new(cadre_daemon_support::app_titles::is_codex_title_index_file),
+        });
+    }
+    if let Some(ref claude_dir) = claude_desktop_dir {
+        index_watches.push(cadre_daemon_support::mirror::IndexWatch {
+            root: claude_dir.clone(),
+            recursive: true,
+            matches: Arc::new(cadre_daemon_support::app_titles::is_claude_desktop_session_file),
+        });
+    }
+    for data_dir in &antigravity_data_dirs {
+        index_watches.push(cadre_daemon_support::mirror::IndexWatch {
+            root: data_dir.clone(),
+            recursive: false,
+            matches: Arc::new(|path: &Path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        matches!(
+                            name,
+                            "conversation_summaries.db" | "conversation_summaries.db-wal"
+                        )
+                    })
+            }),
+        });
+    }
     MirrorSource {
         vendor,
         roots,
+        index_watches,
         locate: Arc::new(VendorLocator {
             vendor,
             title_index,
+            codex_state_db,
+            claude_desktop_dir,
             indexed: tokio::sync::Mutex::new(None),
+            codex_sqlite: tokio::sync::Mutex::new(None),
+            claude_desktop: tokio::sync::Mutex::new(
+                cadre_daemon_support::app_titles::ClaudeDesktopIndexCache::default(),
+            ),
             antigravity_data_dirs,
             antigravity_dbs: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             antigravity_histories: tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2195,5 +2317,168 @@ mod scope_tests {
         assert_eq!(list[0].vendor, super::Vendor::Gemini);
         assert_eq!(list[0].cwd, "D:\\cadre");
         assert_eq!(list[0].name, "Mirror this Antigravity session");
+    }
+
+    #[tokio::test]
+    async fn claude_desktop_app_title_overrides_prompt_and_unavailable_ends_live_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects").join("proj-a");
+        let desktop_idx = dir
+            .path()
+            .join("claude-desktop")
+            .join("acct-1")
+            .join("org-1");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::create_dir_all(&desktop_idx).unwrap();
+
+        let live_id = "11111111-1111-4111-8111-111111111111";
+        let deleted_id = "22222222-2222-4222-8222-222222222222";
+        for (id, prompt) in [
+            (live_id, "Prompt derived fallback title"),
+            (deleted_id, "Deleted conversation prompt"),
+        ] {
+            let line = serde_json::json!({
+                "type": "user",
+                "uuid": format!("u-{id}"),
+                "sessionId": id,
+                "cwd": "D:\\cadre",
+                "message": { "role": "user", "content": prompt }
+            });
+            std::fs::write(projects.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        std::fs::write(
+            desktop_idx.join("local_aaaa.json"),
+            serde_json::json!({
+                "sessionId": "local_aaaa",
+                "cliSessionId": live_id,
+                "title": "Renamed in Claude Desktop",
+                "titleSource": "user",
+                "cwd": "D:\\cadre",
+                "lastActivityAt": 1_800_000_000_000i64
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            desktop_idx.join("local_bbbb.json"),
+            serde_json::json!({
+                "sessionId": "local_bbbb",
+                "cliSessionId": deleted_id,
+                "title": "Should not be live",
+                "titleSource": "auto",
+                "transcriptUnavailable": true,
+                "cwd": "D:\\cadre",
+                "lastActivityAt": 1_800_000_000_000i64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let deps = cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        let manager = super::SessionManager::new(deps);
+        let discovery = super::MirrorDiscovery::new(super::MirrorDiscoveryOptions {
+            manager: Arc::new(super::ManagerMirrors(manager.clone())),
+            sources: vec![super::source_with_options(
+                super::Vendor::Claude,
+                vec![dir.path().join("projects")],
+                Some(dir.path().join("claude-desktop")),
+            )],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            route: None,
+            tuning: cadre_daemon_support::mirror::MirrorTuning::default(),
+            now_ms: None,
+        });
+
+        discovery.scan_once().await;
+
+        let list = manager.list_session_summaries();
+        let live = list
+            .iter()
+            .find(|s| s.session_id == live_id)
+            .expect("live session");
+        assert_eq!(live.name, "Renamed in Claude Desktop");
+        assert_eq!(
+            live.status,
+            cadre_protocol::generated::SessionStatus::Running
+        );
+
+        let deleted = list
+            .iter()
+            .find(|s| s.session_id == deleted_id)
+            .expect("deleted session");
+        assert_eq!(
+            deleted.status,
+            cadre_protocol::generated::SessionStatus::Ended,
+            "a session marked transcriptUnavailable: true must not surface as live"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_state_sqlite_threads_name_overrides_prompt_derived_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_home = dir.path().join(".codex");
+        let sessions_dir = codex_home
+            .join("sessions")
+            .join("2026")
+            .join("12")
+            .join("07");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let thread_id = "019c0000-0000-7000-8000-000000000001";
+        let meta = serde_json::json!({
+            "timestamp": "2026-12-07T00:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+                "id": thread_id,
+                "cwd": "D:\\cadre",
+                "originator": "Codex Desktop",
+                "source": "vscode"
+            }
+        });
+        let turn = serde_json::json!({
+            "timestamp": "2026-12-07T00:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "message": "Raw prompt text that should lose to state_5.sqlite"
+            }
+        });
+        std::fs::write(
+            sessions_dir.join(format!("rollout-2026-12-07T00-00-00-{thread_id}.jsonl")),
+            format!("{meta}\n{turn}\n"),
+        )
+        .unwrap();
+        cadre_daemon_support::app_titles::seed_codex_state_titles_for_test(
+            &codex_home.join("state_5.sqlite"),
+            &[(thread_id, Some("Codex SQLite App Title"), 1_800_000_000_000)],
+        )
+        .unwrap();
+
+        let deps = cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        let manager = super::SessionManager::new(deps);
+        let discovery = super::MirrorDiscovery::new(super::MirrorDiscoveryOptions {
+            manager: Arc::new(super::ManagerMirrors(manager.clone())),
+            sources: vec![super::source_with_roots(
+                super::Vendor::Codex,
+                vec![codex_home.join("sessions")],
+            )],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            route: None,
+            tuning: cadre_daemon_support::mirror::MirrorTuning::default(),
+            now_ms: None,
+        });
+
+        discovery.scan_once().await;
+
+        let list = manager.list_session_summaries();
+        let row = list
+            .iter()
+            .find(|s| s.session_id == thread_id)
+            .expect("codex thread");
+        assert_eq!(row.name, "Codex SQLite App Title");
     }
 }

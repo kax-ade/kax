@@ -8,7 +8,6 @@
  *
  * Browser-safe: WebCrypto (`crypto.subtle`) only, which the Tauri webview and Node both provide.
  */
-import { DAEMON_INFO_REDACTED } from "@cadre/protocol";
 import { base64Decode, base64Encode } from "./binary-frame.js";
 
 /** The transcript's domain prefix. Pinned against the Rust (`IDENTITY_TRANSCRIPT_PREFIX`). */
@@ -18,8 +17,9 @@ export const IDENTITY_TRANSCRIPT_PREFIX = "cadre-daemon-identity:v1:";
 export const IDENTITY_TIMEOUT_MS = 5_000;
 
 /**
- * What a local client holds for this machine's daemon: the token, and the boot nonce `daemon.lock`
- * records (consulted only for an older daemon that cannot answer the challenge).
+ * What a local client holds for this machine's daemon: the loopback token from `daemon.lock`.
+ * `bootNonce` is retained as an optional field for compatibility with existing lock readers,
+ * but is no longer accepted as proof of daemon identity after the 0.3.0 floor raise (#995 §1).
  */
 export interface LoopbackCredentials {
   token: string;
@@ -27,7 +27,7 @@ export interface LoopbackCredentials {
 }
 
 /** How the listener was accepted as the daemon. */
-export type IdentityVerdict = "proven" | "legacy-nonce-matched";
+export type IdentityVerdict = "proven";
 
 /** `cadre-daemon-identity:v1:<port>:<nonce>`. */
 export function identityTranscript(port: number, nonce: string): string {
@@ -82,36 +82,22 @@ export function newChallengeNonce(): string {
   return base64Encode(bytes);
 }
 
-/** Constant-time string equality, for the boot nonce on the legacy path. */
-function sameString(a: string, b: string): boolean {
-  const left = new TextEncoder().encode(a);
-  const right = new TextEncoder().encode(b);
-  let diff = left.length ^ right.length;
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
-  return diff === 0;
-}
-
 /**
  * Decide from what the listener answered whether it is the daemon `credentials` belong to.
  *
  * `proof` is the `daemon.challenge.result` that arrived **before** the pre-auth `daemon.info.result`
- * (undefined when none did), and `infoNonce` that info's `nonce`. A listener that answered the
- * challenge is held to it: a wrong proof is never rescued by the legacy path, or an impostor would
- * answer garbage and fall through to it.
+ * (undefined when none did). After the 0.3.0 floor raise (#995 §1), only a valid HMAC proof over
+ * the challenge transcript is accepted; a listener that ignores the challenge is refused even if
+ * its pre-auth info reports a matching boot nonce.
  */
 export async function judgeIdentity(
   credentials: LoopbackCredentials,
   port: number,
   nonce: string,
   proof: string | undefined,
-  infoNonce: string,
 ): Promise<IdentityVerdict | undefined> {
-  if (proof !== undefined) {
-    return (await identityProofMatches(credentials.token, port, nonce, proof)) ? "proven" : undefined;
-  }
-  const expected = credentials.bootNonce;
-  if (expected && infoNonce !== DAEMON_INFO_REDACTED && sameString(expected, infoNonce)) return "legacy-nonce-matched";
-  return undefined;
+  if (proof === undefined) return undefined;
+  return (await identityProofMatches(credentials.token, port, nonce, proof)) ? "proven" : undefined;
 }
 
 /** The refusal a dial reports when the listener did not prove itself. The token was not sent. */

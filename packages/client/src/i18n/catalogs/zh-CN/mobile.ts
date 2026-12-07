@@ -22,6 +22,7 @@ export const mobile = {
     local: "本机",
     settings: "设置",
     signIn: "登录",
+    approveSignIn: "批准登录",
     signOut: "退出 {{host}}",
     searchPlaceholder: "搜索对话",
     showMore: "显示更多",

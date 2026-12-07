@@ -337,11 +337,12 @@ export class TransportClient {
   /**
    * The daemon identity check (#995 §1), then the hello and the held commands.
    *
-   * Sends `daemon.challenge` and a pre-auth `daemon.info`, and waits for whichever answer comes
-   * first. A current daemon answers the challenge first (frames are answered in order) and is held
-   * to its HMAC; an older one drops the challenge and answers only the info, which is accepted when
-   * it reports the boot nonce `daemon.lock` records. Anything else rejects, and the token is never
-   * written to the socket.
+   * Sends `daemon.challenge` and a pre-auth `daemon.info` as a fence: a current daemon answers the
+   * challenge first (frames are answered in order) with a valid HMAC over the transcript, then the
+   * redacted info; an older daemon or impostor that drops the challenge answers only the info and
+   * is refused immediately without waiting for the timeout. The legacy boot-nonce fallback was
+   * removed with the 0.3.0 floor raise. Anything without a valid proof rejects, and the token is
+   * never written to the socket.
    */
   private async verifyThenFlush(socket: ClientSocket, hello: ClientCommandMsg | undefined, token: string): Promise<void> {
     const port = loopbackPort(this.url);
@@ -349,7 +350,7 @@ export class TransportClient {
     const nonce = newChallengeNonce();
     this.verifying = true;
     let proof: string | undefined;
-    const answered = new Promise<string>((resolveInfo, rejectInfo) => {
+    const answered = new Promise<void>((resolveInfo, rejectInfo) => {
       const timer = setTimeout(() => rejectInfo(noIdentityAnswer(this.url)), this.identityTimeoutMs);
       this.identityAbort = () => {
         clearTimeout(timer);
@@ -367,7 +368,7 @@ export class TransportClient {
           clearTimeout(timer);
           this.identityWait = undefined;
           this.identityAbort = undefined;
-          resolveInfo(event.nonce);
+          resolveInfo();
           return true;
         }
         return false;
@@ -375,8 +376,8 @@ export class TransportClient {
     });
     socket.send(encodeFrame({ type: "daemon.challenge", nonce }));
     socket.send(encodeFrame({ type: "daemon.info" }));
-    const infoNonce = await answered;
-    const verdict = await judgeIdentity({ token, bootNonce: this.bootNonce?.() }, port, nonce, proof, infoNonce);
+    await answered;
+    const verdict = await judgeIdentity({ token, bootNonce: this.bootNonce?.() }, port, nonce, proof);
     // `verifying` is cleared by a close or error that landed while the HMAC was being checked.
     if (verdict === undefined || this.socket !== socket || !this.verifying) throw notTheDaemon(this.url);
     this.verifying = false;

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useT } from "../../i18n/index.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
@@ -40,6 +41,11 @@ export function MachinesSection() {
   // Not translated: this is the name the machine is registered under on the relay, which every
   // member reads whatever their locale - data, not chrome.
   const enrolment = useEnrolThisMachine({ label: "This machine" });
+  const activeConsentScope = useSessionState((s) => `${s.active.contextId}:${s.active.workspaceId ?? ""}`);
+  const [trustedConsent, setTrustedConsent] = useState(false);
+  useEffect(() => {
+    setTrustedConsent(false);
+  }, [activeConsentScope]);
   const thisMachineId = useThisMachineId();
 
   if (!server) {
@@ -71,8 +77,8 @@ export function MachinesSection() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={enrolment.busy}
-              onClick={() => void enrolment.enrol()}
+              disabled={enrolment.busy || (enrolment.needsTrustedConsent && !trustedConsent)}
+              onClick={() => void enrolment.enrol({ trustRelay: enrolment.needsTrustedConsent })}
             >
               {enrolment.busy ? t("workspace.machines.adding") : t("workspace.machines.addThis")}
             </Button>
@@ -82,6 +88,17 @@ export function MachinesSection() {
           </Button>
         </div>
       </div>
+      {enrolment.pending && enrolment.needsTrustedConsent ? (
+        <label className="flex items-start gap-2 rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            checked={trustedConsent}
+            onChange={(event) => setTrustedConsent(event.target.checked)}
+          />
+          <span>{t("project.workspaceDialog.trustedConsentLabel")}</span>
+        </label>
+      ) : null}
       {enrolment.error !== null ? (
         <p role="alert" className="text-xs text-destructive">
           {/* The CLI's own sentence: it names the owner-or-admin gate, which is what tells a member to

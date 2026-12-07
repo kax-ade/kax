@@ -143,6 +143,7 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::QuestionAnswer(_)
         | ClientCommand::SessionRename(_)
         | ClientCommand::SessionSetDone(_)
+        | ClientCommand::SessionKeepCopy(_)
         | ClientCommand::SessionLoopSet(_)
         | ClientCommand::SessionLoopSetStatus(_)
         | ClientCommand::SessionTakeover(_)
@@ -188,6 +189,7 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
         ClientCommand::QuestionAnswer(c) => &c.session_id,
         ClientCommand::SessionRename(c) => &c.session_id,
         ClientCommand::SessionSetDone(c) => &c.session_id,
+        ClientCommand::SessionKeepCopy(c) => &c.session_id,
         ClientCommand::SessionLoopSet(c) => &c.session_id,
         ClientCommand::SessionLoopSetStatus(c) => &c.session_id,
         ClientCommand::SessionTakeover(c) => &c.session_id,
@@ -478,6 +480,16 @@ pub trait SpawnTargetResolver: Send + Sync {
 }
 
 impl Deps {
+    pub(crate) fn vault_for_cwd(
+        &self,
+        cwd: &str,
+    ) -> Option<Arc<cadre_daemon_support::conversation::TranscriptVault>> {
+        if let Some(resolver) = &self.vault_resolver {
+            return Some(resolver(cwd));
+        }
+        self.vault.clone()
+    }
+
     /// Defaults matching `SessionManagerDeps`.
     #[must_use]
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
@@ -1288,8 +1300,10 @@ impl SessionManager {
                     .as_ref()
                     .map(|prompts| prompts.commands())
                     .unwrap_or_default();
+                // `commands.list` is sessionless (draft pricing); `Adapter` does not know live
+                // `can_compact()` before spawn, and drafts refuse `/compact` as session-only.
                 let commands =
-                    crate::commands_registry::offered(can_set_model, prompts, vendor_rows);
+                    crate::commands_registry::offered(can_set_model, true, prompts, vendor_rows);
                 self.inner.with_state(|state| {
                     state.reply(
                         ctx,
@@ -1321,6 +1335,7 @@ impl SessionManager {
             // for why persisting it is what makes the gate mandatory rather than tidy.
             ClientCommand::SessionRename(cmd) => self.rename(&cmd, ctx).await,
             ClientCommand::SessionSetDone(cmd) => self.set_done(&cmd, ctx).await,
+            ClientCommand::SessionKeepCopy(cmd) => self.keep_copy(&cmd, ctx).await,
             // Standing automation. Synchronous, unlike their neighbours: both are a gate plus a
             // state mutation, and the one thing they *cause* — a turn — happens later on a timer.
             ClientCommand::SessionLoopSet(cmd) => self.loop_set(&cmd, ctx),
@@ -1555,6 +1570,31 @@ impl SessionManager {
                 .map(|s| (s.session_id.clone(), s.cwd.clone(), s.name.clone()))
                 .collect()
         })
+    }
+
+    /// Snapshot all daemon-harvested out-of-project file paths touched by agent tool calls across
+    /// active/known sessions (#996 §3). Never populated from client input.
+    #[must_use]
+    pub fn evidence_file_paths(&self) -> Vec<String> {
+        self.inner.with_state(|state| {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for paths in state.evidence_files.values() {
+                for p in paths {
+                    if seen.insert(p.clone()) {
+                        out.push(p.clone());
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Record daemon-observed file paths from a vendor `ToolCall` event payload (#996 §3).
+    pub fn record_tool_evidence(&self, session_id: &str, cwd: &str, data: &serde_json::Value) {
+        self.inner.with_state(|state| {
+            state.record_tool_evidence(session_id, cwd, data);
+        });
     }
 
     /// Direct O(1) lookup of a session's parent id (for `session.taskOutput` authorization) without

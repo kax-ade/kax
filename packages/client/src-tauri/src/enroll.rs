@@ -44,6 +44,8 @@ pub struct MachineAddInput {
     pub workspace_id: Option<String>,
     pub name: Option<String>,
     pub auth_key: Option<String>,
+    /// Explicit machine-owner consent to enrol into a trusted-relay workspace (#981).
+    pub trust_relay: bool,
 }
 
 /// Build the argv, refusing any webview value that could be read as a flag.
@@ -68,6 +70,9 @@ fn add_args(input: &MachineAddInput) -> Result<Vec<String>, String> {
     if input.auth_key.is_some() {
         // The flag says a key is coming; the key itself goes on stdin and never appears here.
         args.push("--key-stdin".to_string());
+    }
+    if input.trust_relay {
+        args.push("--trust-relay".to_string());
     }
     args.push("--json".to_string());
     Ok(args)
@@ -122,6 +127,7 @@ mod tests {
             workspace_id: Some("w-1".to_string()),
             name: Some("dee-laptop".to_string()),
             auth_key: None,
+            trust_relay: false,
         })
         .unwrap();
         assert_eq!(
@@ -137,6 +143,18 @@ mod tests {
                 "--json",
             ]
         );
+    }
+
+    #[test]
+    fn trust_relay_true_emits_the_flag() {
+        let args = add_args(&MachineAddInput {
+            relay_url: "https://relay.test".to_string(),
+            workspace_id: Some("w-1".to_string()),
+            trust_relay: true,
+            ..MachineAddInput::default()
+        })
+        .unwrap();
+        assert!(args.contains(&"--trust-relay".to_string()), "{args:?}");
     }
 
     /// The whole point of the member path: the flag is on argv, the secret is not. If a key ever shows

@@ -61,6 +61,11 @@ export interface FileLinkHost {
    * desktop of the machine's to open anything on. See `fileActions.tsx`.
    */
   readonly native?: NativeFileActions | undefined;
+  /**
+   * Register the containing folder as a project when an out-of-project read is refused (#996 §3).
+   * Only wired when the caller's role is permitted to add projects on this machine (`owner`).
+   */
+  registerProject?(machineId: string, folder: string): Promise<void>;
 }
 
 const FileLinkContext = createContext<FileLinkHost | undefined>(undefined);
@@ -182,8 +187,29 @@ export function FileLinkProvider({
     };
   }, [availability, controller, machineId, machineName, sessionId, t]);
 
+  const canRegisterProject = useOptionalSessionState(
+    (state) => {
+      if (machineId === "") return false;
+      if (machineId === selectLocalMachineId(state)) return true;
+      const machine = state.machines.get(machineId);
+      const activeUserId = state.contexts.get(state.active.contextId)?.identity?.userId;
+      return (
+        machine !== undefined &&
+        activeUserId !== undefined &&
+        machine.ownerUserId === activeUserId
+      );
+    },
+    false,
+  );
+
   const derived = useMemo<FileLinkHost | undefined>(() => {
     if (machineId === "") return undefined;
+    const registerProject =
+      canRegisterProject && controller !== undefined && typeof controller.addProject === "function"
+        ? async (mId: string, folder: string) => {
+            await controller.addProject(mId, folder);
+          }
+        : undefined;
     return {
       machineId,
       machineName: machineName === "" ? machineId : machineName,
@@ -196,8 +222,9 @@ export function FileLinkProvider({
       open: openFilePath_,
       stat: fileExists_,
       ...(native === undefined ? {} : { native }),
+      ...(registerProject === undefined ? {} : { registerProject }),
     };
-  }, [machineId, machineName, cwd, pathStyle, rootsKey, home, native]);
+  }, [machineId, machineName, cwd, pathStyle, rootsKey, home, native, canRegisterProject, controller]);
 
   return (
     <FileLinkContext.Provider value={host ?? derived}>{children}</FileLinkContext.Provider>
@@ -586,6 +613,8 @@ export function FileLink({
     return seen === undefined ? undefined : { key, path: seen.path };
   });
   const [failure, setFailure] = useState<string | undefined>();
+  const [offerRegisterFolder, setOfferRegisterFolder] = useState(false);
+  const [registeringFolder, setRegisteringFolder] = useState(false);
   /*
     The toolbar is mounted the first time the link is hovered or focused, and then kept: a
     transcript names hundreds of paths, and four buttons each that nobody pointed at would be most
@@ -706,17 +735,51 @@ export function FileLink({
 
   const click = () => {
     setFailure(undefined);
+    setOfferRegisterFolder(false);
     const position =
       target.line === undefined
         ? undefined
         : { line: target.line, ...(target.column === undefined ? {} : { column: target.column }) };
     void host.open(host.machineId, absolute, position).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      const denied = (error as { denied?: unknown } | undefined)?.denied;
+      const isOutsideRefusal =
+        denied === "outside-roots" ||
+        /outside|not inside any root|NoPermissions|EACCES/i.test(reason);
+      if (outside && isOutsideRefusal) {
+        setOfferRegisterFolder(Boolean(host.registerProject));
+        setFailure(
+          `Outside granted project roots (${containingFolder(absolute)}). Only files touched by the agent or inside a registered project can be opened.`,
+        );
+        return;
+      }
       setFailure(
         t("session.transcript.fileOpenFailed", {
-          reason: error instanceof Error ? error.message : String(error),
+          reason,
         }),
       );
     });
+  };
+
+  const registerAndOpen = () => {
+    if (!host.registerProject || registeringFolder) return;
+    setRegisteringFolder(true);
+    const folder = containingFolder(absolute);
+    void host
+      .registerProject(host.machineId, folder)
+      .then(() => {
+        setOfferRegisterFolder(false);
+        setFailure(undefined);
+        click();
+      })
+      .catch((error: unknown) => {
+        setFailure(
+          t("session.transcript.fileOpenFailed", {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      })
+      .finally(() => setRegisteringFolder(false));
   };
 
   /*
@@ -761,6 +824,17 @@ export function FileLink({
         </span>
       ) : null}
     </button>
+      {offerRegisterFolder && host.registerProject ? (
+        <button
+          type="button"
+          data-cadre-register-folder={containingFolder(absolute)}
+          disabled={registeringFolder}
+          onClick={registerAndOpen}
+          className="ml-1.5 inline-flex items-center rounded border border-border px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted disabled:opacity-50"
+        >
+          {registeringFolder ? "Registering…" : "Register folder as project"}
+        </button>
+      ) : null}
       {armed ? (
         <span className="absolute bottom-full left-0 z-30 hidden pb-1 group-focus-within/file:block group-hover/file:block">
           <FileActionsToolbar

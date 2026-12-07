@@ -52,42 +52,26 @@ describe("withKeyBindingProof", () => {
     expect(verifyDetached(NONCE, proof.signature, PUBLIC)).toBe(false);
   });
 
-  it("retries once with the bare form when an older relay answers key proof invalid", async () => {
-    const invalid = () => new Response(JSON.stringify({ error: "key proof invalid" }), { status: 400 });
-    const { calls, fetchImpl } = relay([invalid, () => new Response("{}", { status: 200 })]);
-    const res = await withKeyBindingProof("https://r", keys, "device-register", fetchImpl, send(fetchImpl));
-    expect(res.status).toBe(200);
-    const posts = calls.filter((c) => !c.url.endsWith("/auth/challenge"));
-    expect(posts).toHaveLength(2);
-    const retry = posts[1]!.body.proof as { challengeId: string; signature: string };
-    expect(retry.challengeId).toBe("ch-2");
-    expect(verifyDetached(NONCE, retry.signature, PUBLIC)).toBe(true);
-  });
-
-  it("does not retry on any other refusal, and retries at most once", async () => {
-    for (const error of ["key proof required", "device key in use"]) {
+  it("does not retry with a bare-nonce proof on any refusal after the 0.3.0 floor raise", async () => {
+    for (const error of ["key proof invalid", "key proof required", "device key in use"]) {
       const { calls, fetchImpl } = relay([() => new Response(JSON.stringify({ error }), { status: 400 })]);
       const res = await withKeyBindingProof("https://r", keys, "device-register", fetchImpl, send(fetchImpl));
       expect(res.status).toBe(400);
       expect(calls.filter((c) => !c.url.endsWith("/auth/challenge"))).toHaveLength(1);
     }
-    const invalid = () => new Response(JSON.stringify({ error: "key proof invalid" }), { status: 400 });
-    const { calls, fetchImpl } = relay([invalid, invalid]);
-    const res = await withKeyBindingProof("https://r", keys, "device-register", fetchImpl, send(fetchImpl));
-    expect(res.status).toBe(400);
-    expect(calls.filter((c) => !c.url.endsWith("/auth/challenge"))).toHaveLength(2);
   });
 
-  it("relayKeyProof without a purpose still signs the bare nonce", async () => {
+  it("relayKeyProof always signs the domain-separated transcript for its purpose", async () => {
     const { fetchImpl } = relay([]);
-    const proof = await relayKeyProof("https://r", PUBLIC, SECRET, fetchImpl);
-    expect(verifyDetached(NONCE, proof.signature, PUBLIC)).toBe(true);
+    const proof = await relayKeyProof("https://r", PUBLIC, SECRET, fetchImpl, "device-register");
+    expect(verifyDetached(utf8b64(keyBindingTranscript("device-register", PUBLIC, NONCE)), proof.signature, PUBLIC)).toBe(true);
+    expect(verifyDetached(NONCE, proof.signature, PUBLIC)).toBe(false);
   });
 });
 
-// Review of #995 §2: a bare-nonce signature signs the nonce's bytes as they are, so a relay that sent
-// the bytes of a binding transcript as its "nonce" would get a binding proof out of a sign-in or out
-// of the bare-nonce retry. Only the 32 random bytes a relay issues are ever signed.
+// Review of #995 §2: a bare-nonce sign-in signs the nonce's bytes as they are, so a relay that sent
+// the bytes of a binding transcript as its "nonce" would get a binding proof out of a sign-in. Only
+// the 32 random bytes a relay issues are ever signed.
 describe("relayChallengeNonce", () => {
   const forged = utf8b64(keyBindingTranscript("device-start", PUBLIC, NONCE));
 
@@ -98,21 +82,10 @@ describe("relayChallengeNonce", () => {
     }
   });
 
-  it("keeps the bare-nonce retry from signing a forged transcript", async () => {
-    let challenges = 0;
-    const signatures: string[] = [];
-    const fetchImpl = (async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/auth/challenge")) {
-        challenges += 1;
-        return new Response(JSON.stringify({ challengeId: `ch-${challenges}`, nonce: challenges === 1 ? NONCE : forged }), { status: 200 });
-      }
-      const body = JSON.parse(String(init?.body)) as { proof: { signature: string } };
-      signatures.push(body.proof.signature);
-      return new Response(JSON.stringify({ error: "key proof invalid" }), { status: 400 });
-    }) as unknown as typeof fetch;
+  it("keeps a key-binding proof from signing a forged nonce", async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ challengeId: "ch-1", nonce: forged }), { status: 200 })) as unknown as typeof fetch;
     await expect(withKeyBindingProof("https://r", keys, "device-register", fetchImpl, send(fetchImpl)))
       .rejects.toThrow(/malformed challenge nonce/);
-    expect(signatures).toHaveLength(1);
   });
 
   it("keeps a sign-in from signing a forged transcript", async () => {

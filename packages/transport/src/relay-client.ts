@@ -136,6 +136,13 @@ export interface RelayTransportClientOptions {
    * refused either way; this is the seam that lets the app say so rather than fall silent.
    */
   onMachineKeyChanged?: (change: MachineKeyChange) => void;
+  /**
+   * Whether this client may consult `GET /machines/{id}/relay-key` or accept relay-sealed grants
+   * (issue #981). Defaults to `true` for trusted workspaces; set `false` for `private` (or
+   * downgrade-pinned) workspaces so the client never calls `/relay-key` and never accepts a grant
+   * sealed by the relay.
+   */
+  allowRelayKey?: boolean;
 }
 
 /** What `GET /machines/{id}/relay-key` answered. See `RelayTransportClient.relayKey`. */
@@ -197,17 +204,13 @@ export function keyBindingTranscript(purpose: KeyBindingPurpose, publicKey: stri
 }
 
 /**
- * Prove possession of a keypair to the relay (#871): a challenge issued for the key, signed with its
- * secret half. Sent as `proof` when a device key is bound to an account, so no account can register
- * a key it does not hold. The relay consumes the challenge, so a proof is single-use.
- *
- * With a `purpose` the signature is over {@link keyBindingTranscript} (#995 §2), so it can never
- * serve as a sign-in signature. Without one it is over the bare nonce -- the form a relay that
- * predates #995 verifies, and the one {@link withKeyBindingProof} falls back to for it.
+ * Prove possession of a keypair to the relay (#871, #995 §2): a challenge issued for the key,
+ * signed over {@link keyBindingTranscript} for `purpose` so the signature can never serve as a
+ * sign-in signature. The relay consumes the challenge, so a proof is single-use.
  */
 export async function relayKeyProof(
   relayUrl: string, publicKey: string, secretKey: string, fetchImpl: typeof fetch = fetch,
-  purpose?: KeyBindingPurpose,
+  purpose: KeyBindingPurpose,
 ): Promise<{ challengeId: string; signature: string }> {
   const challengeRes = await fetchImpl(`${relayUrl}/auth/challenge`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -216,31 +219,19 @@ export async function relayKeyProof(
   if (!challengeRes.ok) throw new Error(`relay challenge failed: ${challengeRes.status}`);
   const { challengeId, nonce } = (await challengeRes.json()) as { challengeId: string; nonce: string };
   relayChallengeNonce(nonce);
-  const message = purpose === undefined
-    ? nonce
-    : base64Encode(new TextEncoder().encode(keyBindingTranscript(purpose, publicKey, nonce)));
+  const message = base64Encode(new TextEncoder().encode(keyBindingTranscript(purpose, publicKey, nonce)));
   return { challengeId, signature: signDetached(message, secretKey) };
 }
 
 /**
- * Send a request that binds `publicKey`, carrying a key-binding proof for `purpose` (#995 §2).
- *
- * A relay that predates #995 verifies only the bare-nonce form, so it refuses the transcript with
- * `key proof invalid`. On exactly that answer this retries **once**, with a fresh challenge and the
- * bare form. That weakens nothing here: signing a bare nonce for this relay is what sign-in already
- * does, and the separation is the relay's to enforce. Dropped at the floor raise in
- * `docs/releasing.md`.
+ * Send a request that binds `publicKey`, carrying a domain-separated key-binding proof for
+ * `purpose` (#995 §2). The pre-0.3.0 bare-nonce retry was removed with the 0.3.0 floor raise.
  */
 export async function withKeyBindingProof(
   relayUrl: string, keys: { publicKey: string; secretKey: string }, purpose: KeyBindingPurpose,
   fetchImpl: typeof fetch, send: (proof: { challengeId: string; signature: string }) => Promise<Response>,
 ): Promise<Response> {
-  const first = await send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl, purpose));
-  if (first.status !== 400) return first;
-  const body: unknown = await first.clone().json().catch(() => undefined);
-  const error = body !== null && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
-  if (error !== "key proof invalid") return first;
-  return send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl));
+  return send(await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl, purpose));
 }
 
 export { RelayCredentialRefusedError, type RelayCredentialRefusal };
@@ -1369,10 +1360,15 @@ export class RelayTransportClient implements SessionTransport {
     const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
     const shared = this.sharedKeyForSender(grant.senderPublicKey);
     const key = shared === null ? null : boxOpenAfter({ ciphertext: grant.boxedKey, nonce: grant.nonce }, shared);
-    // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the machine
-    // key, never reported as a key change. The relay is trusted with this workspace by policy, and
-    // `/relay-key` named this sender for this machine to an authenticated caller.
-    const relaySealed = relayKey.state === "held" && grant.senderPublicKey === relayKey.publicKey;
+    // A key the relay re-sealed (issue #980): accepted only when `allowRelayKey !== false`
+    // (trusted workspaces). In a private workspace (#981), relay-sealed grants are NEVER accepted
+    // — even on first use before a machine pin exists — and must never be TOFU-pinned.
+    const matchesRelayKey = relayKey.state === "held" && grant.senderPublicKey === relayKey.publicKey;
+    if (this.options.allowRelayKey === false && matchesRelayKey) {
+      if (pinned !== undefined && key !== null) this.reportPinMismatch(grant, pinned);
+      return false;
+    }
+    const relaySealed = this.options.allowRelayKey !== false && matchesRelayKey;
     if (pinned !== undefined && grant.senderPublicKey !== pinned && !relaySealed) {
       // A row that does not open was never addressed to this identity -- the fork dialog's own
       // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped as
@@ -1453,6 +1449,12 @@ export class RelayTransportClient implements SessionTransport {
    * say -- is `unknown`.
    */
   private async fetchRelayKey(): Promise<RelayKeyAnswer> {
+    // Once a machine key is pinned in a private workspace, never consult `/relay-key`: every
+    // grant must match the pin directly. When unpinned (first use), still probe `/relay-key` so
+    // an advertised relay key on a downgraded workspace is refused rather than TOFU-pinned (#981).
+    const hasPin = this.options.pinnedMachinePublicKey !== undefined
+      || this.options.machineKeyPins?.get(this.options.machineId) !== undefined;
+    if (this.options.allowRelayKey === false && hasPin) return { state: "absent" };
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       const res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(this.options.machineId)}/relay-key`, {

@@ -8,7 +8,7 @@ export const GEAR_ZERO_PURCHASE_CONFIRM = "cadre-plugin-bridge.gearZero.purchase
 type Quote = { token: string; cost: number; coins: number; server: string; accountId: string; accountName?: string; assetId: string };
 type Envelope<T> = { ok: true; value: T } | { ok: false; error: unknown };
 /** The frame supplies an asset ID; all spending disclosure comes from a fresh daemon quote. */
-export async function purchaseGearZeroAsset(runtime: PluginHostRuntime, identity: PluginMachineBridgeIdentity, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+export async function purchaseGearZeroAsset(runtime: PluginHostRuntime, identity: PluginMachineBridgeIdentity, params: Record<string, unknown>, signal: AbortSignal, isCurrent?: () => boolean): Promise<unknown> {
   const review = await runtime.call(identity, GEAR_ZERO_PURCHASE_QUOTE, { assetId: params.assetId, environment: params.environment, viewGeneration: params.viewGeneration }) as Envelope<Quote>;
   if (!review.ok) return review;
   const quote = review.value;
@@ -21,6 +21,6 @@ export async function purchaseGearZeroAsset(runtime: PluginHostRuntime, identity
     params: { text: `${quote.cost === 0 ? "Confirm current ownership" : `Spend exactly ${quote.cost} Gear Zero coins`}\nAsset: ${quote.assetId}\nAccount: ${name} (${quote.accountId})\nEnvironment: ${quote.server}\nBalance read: ${quote.coins} coins\nThis buys account ownership only. Import is separate. A later download failure does not refund a purchase. An uncertain reply will not be automatically retried.` },
   }, { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectPurchase" }, signal);
   if (!allowed || signal.aborted) return {ok:false,error:{code:"PURCHASE_CANCELLED",message:"Purchase cancelled. Nothing was submitted."}};
-  if (!runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)) return {ok:false,error:{code:"PERMISSION_CHANGED",message:"Purchase permission changed. Nothing was submitted."}};
+  if ((isCurrent && !isCurrent()) || !runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)) return {ok:false,error:{code:"PERMISSION_CHANGED",message:"Purchase permission changed. Nothing was submitted."}};
   return runtime.call(identity, GEAR_ZERO_PURCHASE_CONFIRM, { token: quote.token, environment: params.environment, viewGeneration: params.viewGeneration });
 }
