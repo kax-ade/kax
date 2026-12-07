@@ -1861,6 +1861,50 @@ export const OrgTree = z.object({
 });
 export type OrgTree = z.infer<typeof OrgTree>;
 
+/**
+ * Per-user, relay-relative scope selection memory roamed across a user's devices (#2064).
+ *
+ * Keys are stripped of the client's local `contextId` (`serverId`) before upload:
+ * - `projects`: `workspaceId` -> `ProjectEntry.key`
+ * - `machines`: `workspaceId` -> `machineId`
+ * - `sessions`: `${workspaceId}\n${projectKey}` -> `sessionId`
+ * Local scopes (`contextId === "local"`) never enter this payload.
+ */
+export const SelectionMemoryState = z.object({
+  projects: z.record(z.string(), z.string()),
+  machines: z.record(z.string(), z.string()),
+  sessions: z.record(z.string(), z.string()),
+});
+export type SelectionMemoryState = z.infer<typeof SelectionMemoryState>;
+
+export const SelectionMemoryGetResponse = z.object({
+  version: z.number().int().positive(),
+  state: SelectionMemoryState,
+  updatedAt: Timestamp,
+});
+export type SelectionMemoryGetResponse = z.infer<typeof SelectionMemoryGetResponse>;
+
+export const SelectionMemoryPutRequest = z.object({
+  version: z.number().int().positive(),
+  state: SelectionMemoryState,
+  baseUpdatedAt: Timestamp.nullable(),
+});
+export type SelectionMemoryPutRequest = z.infer<typeof SelectionMemoryPutRequest>;
+
+export const SelectionMemoryPutResponse = z.object({
+  version: z.number().int().positive(),
+  updatedAt: Timestamp,
+});
+export type SelectionMemoryPutResponse = z.infer<typeof SelectionMemoryPutResponse>;
+
+export const SelectionMemoryConflictResponse = z.object({
+  error: z.string(),
+  version: z.number().int().positive(),
+  state: SelectionMemoryState,
+  updatedAt: Timestamp.nullable(),
+});
+export type SelectionMemoryConflictResponse = z.infer<typeof SelectionMemoryConflictResponse>;
+
 export const CheckoutCreateRequest = z.object({
   machineId: MachineId,
   path: z.string().min(1),

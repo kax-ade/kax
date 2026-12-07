@@ -126,6 +126,8 @@ var addedAfterBaseline = map[string]string{
 	// per-redemption audit rows, separate from single-use short-TTL `WorkspaceInvite`.
 	"WorkspaceInviteLink":           "migration 00029; multi-use workspace invite links (#999 §2)",
 	"WorkspaceInviteLinkRedemption": "migration 00029; per-user redemption log for multi-use invite links (#999 §2)",
+	// Migration 00030 (#2064). Per-user roaming scope selection memory with lineage concurrency.
+	"UserSelectionMemory": "migration 00030; per-user roaming scope selection memory (#2064)",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the

@@ -195,6 +195,8 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"ListWorkspaceJoinRequests":     true,
 		// Multi-use workspace invite links (#999 §2).
 		"ListWorkspaceInviteLinks": true,
+		// Per-user roaming scope selection memory (#2064).
+		"GetUserSelectionMemory": true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",
