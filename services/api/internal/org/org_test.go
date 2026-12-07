@@ -197,6 +197,8 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"ListWorkspaceInviteLinks": true,
 		// Per-user roaming scope selection memory (#2064).
 		"GetUserSelectionMemory": true,
+		// Archive storage health contradiction check (#169 §D Q6).
+		"CountWorkspacesWithArchivesEnabled": true,
 	}
 	forbiddenPrefixes := []string{
 		"Insert", "Create", "Update", "Delete", "Upsert", "Save", "Set", "Write",

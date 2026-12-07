@@ -169,6 +169,7 @@ impl RecordingArchiveClient {
             parent_session_id: None,
             session_id: session_id.to_string(),
             status: ArchiveStatusSchema::Active,
+            archive_mode: None,
             total_bytes: 0.0,
             updated_at: 0.0,
             vendor,
@@ -285,7 +286,9 @@ impl ArchiveClientLike for RecordingArchiveClient {
             object_key: format!("projection/{}", body.revision),
             #[allow(clippy::cast_precision_loss)]
             key_id: body.expected_key_id.unwrap_or(0) as f64,
+            encoding: None,
             put_url: format!("https://objects.test/projection/{}", body.revision),
+            put_headers: None,
             ttl_seconds: 300.0,
         })
     }

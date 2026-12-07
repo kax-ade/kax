@@ -30,7 +30,24 @@ type SessionArchiveStatus string
 const (
 	ArchiveActive   SessionArchiveStatus = "active"
 	ArchiveComplete SessionArchiveStatus = "complete"
+	ArchivePartial  SessionArchiveStatus = "partial"
 	ArchiveFailed   SessionArchiveStatus = "failed"
+)
+
+// ArchiveMode is the workspace storage mode inside relay mode (#169 §0).
+type ArchiveMode string
+
+const (
+	ArchiveModeRaw       ArchiveMode = "raw"
+	ArchiveModeEncrypted ArchiveMode = "encrypted"
+)
+
+// ArchiveChunkEncoding is the per-chunk / per-projection encoding marker bound at registration (#169 §4.1).
+type ArchiveChunkEncoding string
+
+const (
+	EncodingRaw    ArchiveChunkEncoding = "raw"
+	EncodingSealed ArchiveChunkEncoding = "sealed"
 )
 
 // ArchiveVendor is which agent produced the transcript.
@@ -87,21 +104,29 @@ type ArchiveChunk struct {
 	ArchiveID string
 	Index     int
 	KeyID     int
-	// ObjectKey is the address the ciphertext was uploaded to. **Read back, never recomputed.**
+	// ObjectKey is the address the payload was uploaded to. **Read back, never recomputed.**
 	// Recomputing it would break every chunk written under a different key shape -- which is
 	// exactly what the epoch segment introduced -- so a chunk uploaded before that change stays
 	// readable because its row still names where it went.
 	ObjectKey string
+	// FenceEpoch is the admitting writer lease epoch persisted at registration (#156 1c.1) and
+	// checked in-transaction on confirm. Nil for pre-F1 / fail-open registrations.
+	FenceEpoch *int
+	// Encoding is `raw` or `sealed`, bound at registration (#169 §4.1) and the sole authority on
+	// how a reader decodes this chunk.
+	Encoding ArchiveChunkEncoding
+	// SHA256 is the lowercase hex digest of the stored object bytes (#169 §4.6).
+	SHA256    string
 	Nonce     string
 	Size      int
 	Confirmed bool
 	CreatedAt int64
 }
 
-// ArchiveProjection is a `public."ArchiveProjection"` row: one sealed revision of the archive's
+// ArchiveProjection is a `public."ArchiveProjection"` row: one revision of the archive's
 // portable CADRE transcript (`packages/protocol/src/portable-history.ts`).
 //
-// Addressed, sealed and epoch-stamped exactly as an ArchiveChunk is, and kept out of that table on
+// Addressed, encoded and epoch-stamped exactly as an ArchiveChunk is, and kept out of that table on
 // purpose: the chunk rows are the vendor's transcript reassembled by concatenation, and a projection
 // among them would corrupt every reader that predates it. See migration 00022.
 type ArchiveProjection struct {
@@ -109,9 +134,12 @@ type ArchiveProjection struct {
 	Revision  int
 	KeyID     int
 	// ObjectKey is read back, never recomputed, for the reason ArchiveChunk.ObjectKey is.
-	ObjectKey string
-	Nonce     string
-	Size      int
+	ObjectKey  string
+	FenceEpoch *int
+	Encoding   ArchiveChunkEncoding
+	SHA256     string
+	Nonce      string
+	Size       int
 	// CoversBytes is how much of the vendor transcript the daemon had archived when it built this
 	// revision. Migration 00022 explains why it is stored: it is what lets a reader tell a **stale**
 	// projection -- a resumed session whose own seal failed -- from a current one, and fall back to
@@ -123,10 +151,12 @@ type ArchiveProjection struct {
 
 // RegisterProjectionInput claims one revision's slot.
 type RegisterProjectionInput struct {
-	ArchiveID string
-	Revision  int
-	KeyID     int
-	ObjectKey string
+	ArchiveID  string
+	Revision   int
+	KeyID      int
+	ObjectKey  string
+	FenceEpoch *int
+	Encoding   ArchiveChunkEncoding
 	// CoversBytes is the raw transcript the projection was built from, as the daemon reported it.
 	CoversBytes int64
 	// ExpectedKeyID makes the claim conditional on the archive's epoch, transactionally, as
@@ -134,13 +164,16 @@ type RegisterProjectionInput struct {
 	ExpectedKeyID *int
 }
 
-// ConfirmProjectionInput is one revision's sealed-and-uploaded report.
+// ConfirmProjectionInput is one revision's uploaded report.
 type ConfirmProjectionInput struct {
 	ArchiveID     string
 	Revision      int
 	Nonce         string
 	Size          int
 	ExpectedKeyID *int
+	FenceEpoch    *int
+	Encoding      ArchiveChunkEncoding
+	SHA256        string
 }
 
 // latestConfirmedProjection is the newest confirmed revision, or false when there is none.
@@ -170,7 +203,9 @@ type ArchiveKeyWrap struct {
 type WorkspaceArchiveSettings struct {
 	WorkspaceID          string
 	ArchiveEnabled       bool
+	ArchiveMode          ArchiveMode
 	ArchiveRetentionDays int
+	ArchiveQuotaBytes    int64
 	RecoveryMode         string
 	// OrgRecoveryPublicKey is nil when the workspace has none.
 	OrgRecoveryPublicKey *string
@@ -191,22 +226,68 @@ type CreateArchiveInput struct {
 
 // RegisterChunkInput is one chunk slot claim.
 type RegisterChunkInput struct {
-	ArchiveID string
-	Index     int
-	KeyID     int
-	ObjectKey string
+	ArchiveID  string
+	Index      int
+	KeyID      int
+	ObjectKey  string
+	FenceEpoch *int
+	Encoding   ArchiveChunkEncoding
 	// ExpectedKeyID, when set, makes the write conditional on the archive still being at that
 	// epoch **inside one serializable transaction**. See RegisterArchiveChunk.
 	ExpectedKeyID *int
 }
 
-// ConfirmChunkInput is one chunk's sealed-and-uploaded report.
+// ConfirmChunkInput is one chunk's uploaded report.
 type ConfirmChunkInput struct {
 	ArchiveID     string
 	Index         int
 	Nonce         string
 	Size          int
 	ExpectedKeyID *int
+	FenceEpoch    *int
+	Encoding      ArchiveChunkEncoding
+	SHA256        string
+}
+
+// ArchiveAuditEvent is one row of `public."ArchiveAuditEvent"` (#169 decision 2 / §D Q3).
+type ArchiveAuditEvent struct {
+	ID          string
+	WorkspaceID string
+	ArchiveID   *string
+	SessionID   string
+	ActorUserID string
+	Action      string
+	Encoding    string
+	ChunkCount  int
+	TTLSeconds  int
+	CreatedAt   int64
+}
+
+// archiveEncodingFlags summarises which chunk encodings exist in a SessionArchive.
+type archiveEncodingFlags struct {
+	HasRaw    bool
+	HasSealed bool
+}
+
+// Optional extended capabilities implemented by PostgresArchiveStore so ArchiveRoutes can record
+// audit rows, check workspace quotas, list workspace archives, delete archives, and seal active
+// archives on machine decommission without forcing every minimal unit-test ArchiveStore fake to
+// implement all five.
+type archiveAuditWriter interface {
+	RecordArchiveAuditEvent(ctx context.Context, event ArchiveAuditEvent) error
+}
+
+type archiveWorkspaceStore interface {
+	WorkspaceArchiveBytes(ctx context.Context, workspaceID string) (int64, error)
+	ListWorkspaceArchivesWithEncodings(ctx context.Context, workspaceID string) ([]SessionArchive, map[string]archiveEncodingFlags, error)
+}
+
+type archiveDeleter interface {
+	DeleteSessionArchiveByID(ctx context.Context, archiveID string) (bool, error)
+}
+
+type archiveMachineSealer interface {
+	SealActiveMachineArchives(ctx context.Context, machineID string) (int, error)
 }
 
 // UpsertKeyWrapInput is one deposited wrap.
@@ -319,6 +400,9 @@ type archiveDeps struct {
 	Emitter archiveEmitter
 	// Storage is nil for a relay with no object store, which is a supported deployment.
 	Storage ArchiveStorage
+	// ObjectDeleter is the separate deletion seam used only by owner-authorized DELETE /archives/{id}
+	// (#169 §B Q6), kept off ArchiveStorage so the route-facing storage interface never acquires Delete.
+	ObjectDeleter ArchiveObjectDeleter
 	// GrantKey is the relay's grant identity (issue #980); nil means no archive key is ever
 	// deposited for, or served from, the relay.
 	GrantKey *GrantKey

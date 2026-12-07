@@ -923,6 +923,25 @@ export const session = {
     failureDecryptFailed:
       "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
     failureFetchFailed: "The archive's encrypted chunks could not be downloaded from the relay.",
+    failureMachineKeyMismatch:
+      "The archive's signing key does not match the pinned key for this machine. Refusing to open.",
+    failureDigestMismatch:
+      "An archive chunk failed its SHA-256 integrity check. The object may have been modified or corrupted.",
+    modeRawBanner:
+      "Plaintext archive — stored unencrypted on the relay. The server operator and workspace owner can read this transcript.",
+    modeMixedBanner:
+      "Mixed archive — earlier chunks were stored unencrypted before encryption was enabled. The server operator and workspace owner can read those earlier chunks.",
+    modeEncryptedBadge: "End-to-end encrypted archive",
+    statusPartialBanner:
+      "Partial archive — this session stopped archiving before completion (for example, its originating machine was decommissioned or removed).",
+    deleteArchive: "Delete archive",
+    deleteArchiveConfirmTitle: "Delete this archived session?",
+    deleteArchiveConfirmBody:
+      "This permanently deletes the archive record and all stored transcript chunks from the relay. This cannot be undone.",
+    deleteArchiveConfirmCta: "Delete permanently",
+    deleteArchiveCancel: "Cancel",
+    deletingArchive: "Deleting…",
+    forkArchive: "Fork session",
     failureNoReader:
       "This archive is intact and retained, but CADRE has no reader for {{vendor}} transcripts here "
       + "- and it carries no portable CADRE transcript to render instead. It is never opened through "

@@ -73,19 +73,22 @@ import (
 // a client cannot tell which answered and must not have to.
 
 var (
-	archiveBadRequest    = errorBody{Error: "bad request"}
-	archiveForbidden     = errorBody{Error: "forbidden"}
-	archiveNotFound      = errorBody{Error: "not found"}
-	archiveDisabled      = errorBody{Error: "archive disabled for workspace"}
-	archiveKeyEpoch      = errorBody{Error: "key epoch changed", Code: "key_epoch_changed"}
-	archiveIdentityFence = errorBody{Error: "identity fenced", Code: "identity_fenced"}
-	archiveNoLease       = errorBody{Error: "writer lease not established", Code: "lease_not_established"}
-	archiveChunkSealed   = errorBody{Error: "chunk already confirmed", Code: "chunk_already_confirmed"}
-	archiveProjSealed    = errorBody{Error: "projection already confirmed", Code: "projection_already_confirmed"}
-	archiveNoRecovery    = errorBody{Error: "session owner has no recovery key"}
-	archiveNoStorage     = errorBody{Error: "archive storage not configured"}
-	archiveForkCollision = errorBody{Error: "newSessionId already in use"}
-	archiveForkOffsite   = errorBody{Error: "target machine not in archive workspace"}
+	archiveBadRequest       = errorBody{Error: "bad request"}
+	archiveForbidden        = errorBody{Error: "forbidden"}
+	archiveNotFound         = errorBody{Error: "not found"}
+	archiveDisabled         = errorBody{Error: "archive disabled for workspace"}
+	archiveKeyEpoch         = errorBody{Error: "key epoch changed", Code: "key_epoch_changed"}
+	archiveFenceMismatch    = errorBody{Error: "fence epoch mismatch", Code: "fence_epoch_mismatch"}
+	archiveEncodingMismatch = errorBody{Error: "encoding mismatch", Code: "encoding_mismatch"}
+	archiveQuotaExceeded    = errorBody{Error: "workspace archive storage quota exceeded", Code: "archive_quota_exceeded"}
+	archiveIdentityFence    = errorBody{Error: "identity fenced", Code: "identity_fenced"}
+	archiveNoLease          = errorBody{Error: "writer lease not established", Code: "lease_not_established"}
+	archiveChunkSealed      = errorBody{Error: "chunk already confirmed", Code: "chunk_already_confirmed"}
+	archiveProjSealed       = errorBody{Error: "projection already confirmed", Code: "projection_already_confirmed"}
+	archiveNoRecovery       = errorBody{Error: "session owner has no recovery key"}
+	archiveNoStorage        = errorBody{Error: "archive storage not configured"}
+	archiveForkCollision    = errorBody{Error: "newSessionId already in use"}
+	archiveForkOffsite      = errorBody{Error: "target machine not in archive workspace"}
 )
 
 type errorBody struct {
@@ -107,6 +110,7 @@ type archiveInfo struct {
 	MachineID              *string `json:"machineId,omitempty"`
 	Vendor                 string  `json:"vendor"`
 	Status                 string  `json:"status"`
+	ArchiveMode            string  `json:"archiveMode,omitempty"`
 	CurrentKeyID           int     `json:"currentKeyId"`
 	ChunkCount             int     `json:"chunkCount"`
 	TotalBytes             int64   `json:"totalBytes"`
@@ -122,11 +126,13 @@ type archiveInfo struct {
 }
 
 type chunkRegisterResponse struct {
-	Index      int    `json:"index"`
-	ObjectKey  string `json:"objectKey"`
-	KeyID      int    `json:"keyId"`
-	PutURL     string `json:"putUrl"`
-	TTLSeconds int    `json:"ttlSeconds"`
+	Index      int               `json:"index"`
+	ObjectKey  string            `json:"objectKey"`
+	KeyID      int               `json:"keyId"`
+	Encoding   string            `json:"encoding,omitempty"`
+	PutURL     string            `json:"putUrl"`
+	PutHeaders map[string]string `json:"putHeaders,omitempty"`
+	TTLSeconds int               `json:"ttlSeconds"`
 }
 
 type chunkInfo struct {
@@ -135,14 +141,18 @@ type chunkInfo struct {
 	Nonce     string `json:"nonce"`
 	Size      int    `json:"size"`
 	Confirmed bool   `json:"confirmed"`
+	Encoding  string `json:"encoding,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
 }
 
 type archiveChunkEntry struct {
-	Index  int    `json:"index"`
-	KeyID  int    `json:"keyId"`
-	Nonce  string `json:"nonce"`
-	Size   int    `json:"size"`
-	GetURL string `json:"getUrl"`
+	Index    int    `json:"index"`
+	KeyID    int    `json:"keyId"`
+	Nonce    string `json:"nonce"`
+	Size     int    `json:"size"`
+	Encoding string `json:"encoding,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	GetURL   string `json:"getUrl"`
 }
 
 type archiveContentsResponse struct {
@@ -163,6 +173,8 @@ type archiveProjectionEntry struct {
 	KeyID    int    `json:"keyId"`
 	Nonce    string `json:"nonce"`
 	Size     int    `json:"size"`
+	Encoding string `json:"encoding,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
 	// CoversBytes is the raw history the projection was built from, omitted when the daemon did not
 	// say -- which a reader must distinguish from "it covers nothing".
 	CoversBytes *int64 `json:"coversBytes,omitempty"`
@@ -171,11 +183,13 @@ type archiveProjectionEntry struct {
 
 // projectionRegisterResponse is `ProjectionRegisterResponse`.
 type projectionRegisterResponse struct {
-	Revision   int    `json:"revision"`
-	ObjectKey  string `json:"objectKey"`
-	KeyID      int    `json:"keyId"`
-	PutURL     string `json:"putUrl"`
-	TTLSeconds int    `json:"ttlSeconds"`
+	Revision   int               `json:"revision"`
+	ObjectKey  string            `json:"objectKey"`
+	KeyID      int               `json:"keyId"`
+	Encoding   string            `json:"encoding,omitempty"`
+	PutURL     string            `json:"putUrl"`
+	PutHeaders map[string]string `json:"putHeaders,omitempty"`
+	TTLSeconds int               `json:"ttlSeconds"`
 }
 
 // projectionInfo is the confirm route's answer, `ChunkInfo`'s shape with a revision for an index.
@@ -185,6 +199,37 @@ type projectionInfo struct {
 	Nonce     string `json:"nonce"`
 	Size      int    `json:"size"`
 	Confirmed bool   `json:"confirmed"`
+	Encoding  string `json:"encoding,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+}
+
+type archiveDeleteResponse struct {
+	Deleted        bool   `json:"deleted"`
+	SessionID      string `json:"sessionId"`
+	DeletedObjects int    `json:"deletedObjects"`
+}
+
+type workspaceArchiveSummary struct {
+	ID              string  `json:"id"`
+	SessionID       string  `json:"sessionId"`
+	WorkspaceID     string  `json:"workspaceId"`
+	OwnerUserID     string  `json:"ownerUserId"`
+	MachineID       *string `json:"machineId,omitempty"`
+	Vendor          string  `json:"vendor"`
+	Status          string  `json:"status"`
+	ChunkCount      int     `json:"chunkCount"`
+	TotalBytes      int64   `json:"totalBytes"`
+	HasRawChunks    bool    `json:"hasRawChunks"`
+	HasSealedChunks bool    `json:"hasSealedChunks"`
+	ParentSessionID *string `json:"parentSessionId,omitempty"`
+	CreatedAt       int64   `json:"createdAt"`
+	UpdatedAt       int64   `json:"updatedAt"`
+}
+
+type workspaceArchivesResponse struct {
+	Archives   []workspaceArchiveSummary `json:"archives"`
+	TotalBytes int64                     `json:"totalBytes"`
+	QuotaBytes int64                     `json:"quotaBytes"`
 }
 
 type sessionForkEvent struct {
@@ -245,6 +290,9 @@ type ArchiveConfig struct {
 	// seven of the nine routes and answers the two that mint URLs with 409
 	// `archive storage not configured`, exactly as `deps.archive === undefined` does.
 	Storage ArchiveStorage
+	// ObjectDeleter is the separate deletion seam for owner-authorized `DELETE /archives/{sessionId}`
+	// (#169 §B Q6), kept off ArchiveStorage so route-facing storage stays non-destructive.
+	ObjectDeleter ArchiveObjectDeleter
 	// GrantKey is the relay's grant identity (issue #980). With it, archive keys in a trusted
 	// workspace may be deposited for the relay (`recipient: "relay"`) and are re-sealed to
 	// authorised readers on `/contents`. Nil is the default and keeps both off.
@@ -283,7 +331,7 @@ func NewArchiveRoutes(config ArchiveConfig) (*ArchiveRoutes, error) {
 	return &ArchiveRoutes{deps: &archiveDeps{
 		Store: config.Store, Fence: config.Fence, Archives: config.Archives,
 		Verifier: config.Verifier, Emitter: config.Emitter, Storage: config.Storage,
-		GrantKey: config.GrantKey, Logger: logger, NowFunc: now,
+		ObjectDeleter: config.ObjectDeleter, GrantKey: config.GrantKey, Logger: logger, NowFunc: now,
 	}}, nil
 }
 
@@ -310,6 +358,7 @@ func (a *ArchiveRoutes) register(mux *http.ServeMux) {
 	mux.Handle("POST /archives", gate(a.createArchive))
 	mux.Handle("GET /archives/{sessionId}", gate(a.readArchive))
 	mux.Handle("PATCH /archives/{sessionId}", gate(a.patchArchive))
+	mux.Handle("DELETE /archives/{sessionId}", gate(a.deleteArchive))
 	mux.Handle("POST /archives/{sessionId}/fork", gate(a.forkArchive))
 	mux.Handle("POST /archives/{sessionId}/rotate-key", gate(a.rotateKey))
 	mux.Handle("POST /archives/{sessionId}/keywraps", gate(a.putKeyWrap))
@@ -318,6 +367,8 @@ func (a *ArchiveRoutes) register(mux *http.ServeMux) {
 	mux.Handle("PUT /archives/{sessionId}/chunks/{index}", gate(a.confirmChunk))
 	mux.Handle("POST /archives/{sessionId}/projections", a.requireStorage(gate(a.registerProjection)))
 	mux.Handle("PUT /archives/{sessionId}/projections/{revision}", gate(a.confirmProjection))
+	mux.Handle("GET /workspaces/{workspaceId}/archives", gate(a.listWorkspaceArchives))
+	mux.Handle("POST /machines/{id}/decommission", gate(a.decommissionMachine))
 }
 
 // requireStorage answers 409 when this deployment has no object store.
@@ -391,16 +442,32 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 
-	// An owner with no recovery key could never open this archive again, so it is refused before
-	// anything is written rather than after the first chunk lands.
-	ownerKey, err := a.deps.Archives.FindUserRecoveryPublicKey(ctx, input.OwnerUserID)
-	if errors.Is(err, ErrNotFound) {
-		writeArchiveJSON(w, http.StatusPreconditionFailed, archiveNoRecovery)
-		return
+	// In encrypted mode, an owner with no recovery key could never open this archive again, so it
+	// is refused before anything is written rather than after the first chunk lands. In raw mode
+	// (#169 §0), recovery needs no key material, so owner recovery key is optional.
+	archiveMode := settings.ArchiveMode
+	if archiveMode == "" {
+		archiveMode = ArchiveModeEncrypted
 	}
-	if err != nil {
-		a.storeFailure(w, err, "read the owner's recovery key")
-		return
+	var ownerKey *string
+	if archiveMode == ArchiveModeRaw {
+		key, err := a.ownerRecoveryKey(ctx, input.OwnerUserID)
+		if err != nil {
+			a.storeFailure(w, err, "read the owner's recovery key")
+			return
+		}
+		ownerKey = key
+	} else {
+		key, err := a.deps.Archives.FindUserRecoveryPublicKey(ctx, input.OwnerUserID)
+		if errors.Is(err, ErrNotFound) {
+			writeArchiveJSON(w, http.StatusPreconditionFailed, archiveNoRecovery)
+			return
+		}
+		if err != nil {
+			a.storeFailure(w, err, "read the owner's recovery key")
+			return
+		}
+		ownerKey = &key
 	}
 
 	row, err := a.deps.Archives.CreateSessionArchive(ctx, input)
@@ -456,7 +523,17 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
 		return
 	}
-	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(row, &ownerKey, settings.OrgRecoveryPublicKey))
+	info := toArchiveInfo(row, ownerKey, settings.OrgRecoveryPublicKey)
+	info.ArchiveMode = string(archiveMode)
+	a.recordAudit(ctx, ArchiveAuditEvent{
+		WorkspaceID: row.WorkspaceID,
+		ArchiveID:   pointer(row.ID),
+		SessionID:   row.SessionID,
+		ActorUserID: principal.ID,
+		Action:      "archive.create",
+		Encoding:    string(archiveMode),
+	})
+	writeArchiveJSON(w, http.StatusOK, info)
 }
 
 // createAdmits applies findArchive's machine gate to an archive that does not exist yet, and fixes
@@ -588,6 +665,156 @@ func (a *ArchiveRoutes) patchArchive(w http.ResponseWriter, r *http.Request, pri
 		return
 	}
 	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(updated, ownerKey, settings.OrgRecoveryPublicKey))
+}
+
+// ---- DELETE /archives/{sessionId} (#169 §B Q6) ----
+
+// deleteArchive destroys one archive and its backing objects. Allowed even when the workspace has
+// flipped back to `distributed` (`archiveEnabled == false`), because `relay -> distributed`
+// freezes archives read-only until explicitly deleted. Workspace owner only (#169 §B Q6).
+func (a *ArchiveRoutes) deleteArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	row, ok := a.findArchive(w, ctx, principal.ID, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID})
+	if !ok {
+		return
+	}
+	if role != RoleOwner {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	deleter, ok := a.deps.Archives.(archiveDeleter)
+	if !ok {
+		writeArchiveJSON(w, http.StatusNotImplemented, errorBody{Error: "archive delete not supported"})
+		return
+	}
+	chunks, err := a.deps.Archives.ListArchiveChunks(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "list chunks before deleting an archive")
+		return
+	}
+	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "list projections before deleting an archive")
+		return
+	}
+	// Objects-first deletion (matching ArchiveGC): never delete the DB row if object cleanup is
+	// unavailable or fails, so we never silently orphan bucket objects behind a missing manifest.
+	deletedObjects := 0
+	if (len(chunks) > 0 || len(projections) > 0) && a.deps.ObjectDeleter == nil {
+		writeArchiveJSON(w, http.StatusServiceUnavailable, errorBody{Error: "archive object deletion is not configured"})
+		return
+	}
+	if a.deps.ObjectDeleter != nil {
+		for _, chunk := range chunks {
+			if err := a.deps.ObjectDeleter.DeleteObject(ctx, chunk.ObjectKey); err != nil {
+				a.storeFailure(w, err, "delete archive chunk object")
+				return
+			}
+			deletedObjects++
+		}
+		for _, proj := range projections {
+			if err := a.deps.ObjectDeleter.DeleteObject(ctx, proj.ObjectKey); err != nil {
+				a.storeFailure(w, err, "delete archive projection object")
+				return
+			}
+			deletedObjects++
+		}
+	}
+	deleted, err := deleter.DeleteSessionArchiveByID(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "delete an archive row")
+		return
+	}
+	if !deleted {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	a.recordAudit(ctx, ArchiveAuditEvent{
+		WorkspaceID: row.WorkspaceID,
+		ArchiveID:   pointer(row.ID),
+		SessionID:   row.SessionID,
+		ActorUserID: principal.ID,
+		Action:      "archive.delete",
+		ChunkCount:  len(chunks),
+	})
+	writeArchiveJSON(w, http.StatusOK, archiveDeleteResponse{
+		Deleted:        true,
+		SessionID:      row.SessionID,
+		DeletedObjects: deletedObjects,
+	})
+}
+
+// ---- GET /workspaces/{workspaceId}/archives ----
+
+func (a *ArchiveRoutes) listWorkspaceArchives(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	workspaceID := r.PathValue("workspaceId")
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: workspaceID})
+	if !ok {
+		return
+	}
+	if !CanRead(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	wsStore, ok := a.deps.Archives.(archiveWorkspaceStore)
+	if !ok {
+		writeArchiveJSON(w, http.StatusOK, workspaceArchivesResponse{Archives: []workspaceArchiveSummary{}})
+		return
+	}
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, workspaceID)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read workspace archive settings")
+		return
+	}
+	rows, flags, err := wsStore.ListWorkspaceArchivesWithEncodings(ctx, workspaceID)
+	if err != nil {
+		a.storeFailure(w, err, "list workspace archives")
+		return
+	}
+	out := make([]workspaceArchiveSummary, 0, len(rows))
+	var totalBytes int64
+	for _, row := range rows {
+		totalBytes += row.TotalBytes
+		admitted, ok := a.archiveMachineAdmits(w, ctx, principal.ID, row)
+		if !ok {
+			return
+		}
+		if !admitted {
+			continue
+		}
+		enc := flags[row.ID]
+		out = append(out, workspaceArchiveSummary{
+			ID:              row.ID,
+			SessionID:       row.SessionID,
+			WorkspaceID:     row.WorkspaceID,
+			OwnerUserID:     row.OwnerUserID,
+			MachineID:       row.MachineID,
+			Vendor:          string(row.Vendor),
+			Status:          string(row.Status),
+			ChunkCount:      row.ChunkCount,
+			TotalBytes:      row.TotalBytes,
+			HasRawChunks:    enc.HasRaw,
+			HasSealedChunks: enc.HasSealed,
+			ParentSessionID: row.ParentSessionID,
+			CreatedAt:       row.CreatedAt,
+			UpdatedAt:       row.UpdatedAt,
+		})
+	}
+	writeArchiveJSON(w, http.StatusOK, workspaceArchivesResponse{
+		Archives:   out,
+		TotalBytes: totalBytes,
+		QuotaBytes: settings.ArchiveQuotaBytes,
+	})
 }
 
 // ---- POST /archives/{sessionId}/fork ----
@@ -790,7 +1017,7 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
+	row, settings, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -808,11 +1035,19 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 	if !ok {
 		return
 	}
+	// Per-workspace storage quota (#169 §D Q8).
+	if !a.withinWorkspaceQuota(w, ctx, row.WorkspaceID, settings.ArchiveQuotaBytes, 0) {
+		return
+	}
 
 	keyID := row.CurrentKeyID
 	if expectedKeyID != nil && *expectedKeyID != keyID {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
 		return
+	}
+	encoding := EncodingSealed
+	if settings.ArchiveMode == ArchiveModeRaw {
+		encoding = EncodingRaw
 	}
 	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
 		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
@@ -820,7 +1055,8 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 	})
 
 	chunk, err := a.deps.Archives.RegisterArchiveChunk(ctx, RegisterChunkInput{
-		ArchiveID: row.ID, Index: index, KeyID: keyID, ObjectKey: objectKey, ExpectedKeyID: expectedKeyID,
+		ArchiveID: row.ID, Index: index, KeyID: keyID, ObjectKey: objectKey,
+		FenceEpoch: admitted.FenceEpoch, Encoding: encoding, ExpectedKeyID: expectedKeyID,
 	})
 	if errors.Is(err, ErrArchiveKeyEpochChanged) {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
@@ -845,9 +1081,18 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 		a.storeFailure(w, err, "presign a chunk upload")
 		return
 	}
+	var putHeaders map[string]string
+	if sse, ok := a.deps.Storage.(archiveSSEHeaders); ok {
+		putHeaders = sse.PutHeaders()
+	}
+	respEncoding := chunk.Encoding
+	if respEncoding == "" {
+		respEncoding = encoding
+	}
 	writeArchiveJSON(w, http.StatusOK, chunkRegisterResponse{
 		Index: chunk.Index, ObjectKey: chunk.ObjectKey, KeyID: chunk.KeyID,
-		PutURL: putURL, TTLSeconds: a.deps.Storage.URLTTLSeconds(),
+		Encoding: string(respEncoding), PutURL: putURL, PutHeaders: putHeaders,
+		TTLSeconds: a.deps.Storage.URLTTLSeconds(),
 	})
 }
 
@@ -869,12 +1114,12 @@ func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, pri
 	if !ok {
 		return
 	}
-	nonce, size, expectedKeyID, lease, ok := decodeChunkConfirm(members)
+	confirm, ok := decodeChunkConfirm(members)
 	if !ok {
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
+	row, _, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -886,12 +1131,20 @@ func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, pri
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
-	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict); !ok {
+	admitted, ok := a.refuseWithoutLease(w, ctx, row, confirm.Lease, leaseStrict)
+	if !ok {
 		return
+	}
+	if settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID); err == nil && settings.ArchiveQuotaBytes > 0 {
+		if !a.withinWorkspaceQuota(w, ctx, row.WorkspaceID, settings.ArchiveQuotaBytes, int64(confirm.Size)) {
+			return
+		}
 	}
 
 	chunk, err := a.deps.Archives.ConfirmArchiveChunk(ctx, ConfirmChunkInput{
-		ArchiveID: row.ID, Index: index, Nonce: nonce, Size: size, ExpectedKeyID: expectedKeyID,
+		ArchiveID: row.ID, Index: index, Nonce: confirm.Nonce, Size: confirm.Size,
+		ExpectedKeyID: confirm.ExpectedKeyID, FenceEpoch: admitted.FenceEpoch,
+		Encoding: confirm.Encoding, SHA256: confirm.SHA256,
 	})
 	if errors.Is(err, ErrNotFound) {
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
@@ -903,13 +1156,24 @@ func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, pri
 	}
 	// The slot was re-stamped by a later writer, so this confirmation belongs to ciphertext that is
 	// no longer referenced.
-	if expectedKeyID != nil && chunk.KeyID != *expectedKeyID {
+	if confirm.ExpectedKeyID != nil && chunk.KeyID != *confirm.ExpectedKeyID {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	// #156 1c.1: refuse when the slot's admitting fence epoch disagrees with this writer's lease.
+	if admitted.FenceEpoch != nil && (chunk.FenceEpoch == nil || *chunk.FenceEpoch != *admitted.FenceEpoch) {
+		writeArchiveJSON(w, http.StatusConflict, archiveFenceMismatch)
+		return
+	}
+	// #169 §4.1: refuse when the daemon-asserted encoding disagrees with what registration bound.
+	if chunk.Encoding != "" && chunk.Encoding != confirm.Encoding {
+		writeArchiveJSON(w, http.StatusConflict, archiveEncodingMismatch)
 		return
 	}
 	writeArchiveJSON(w, http.StatusOK, chunkInfo{
 		Index: chunk.Index, KeyID: chunk.KeyID, Nonce: chunk.Nonce,
 		Size: chunk.Size, Confirmed: chunk.Confirmed,
+		Encoding: string(chunk.Encoding), SHA256: chunk.SHA256,
 	})
 }
 
@@ -1015,44 +1279,96 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		}
 	}
 
+	// Presigned-GET discipline (#169 decision 2 / §D Q3): `/contents` returns bearer URLs (and in
+	// raw mode, bearer URLs for plaintext transcripts), so never allow intermediary/browser caches
+	// to store the response or the fetched objects.
+	w.Header().Set("Cache-Control", "no-store")
+
+	effectiveTTL := a.deps.Storage.URLTTLSeconds()
+	hasRaw := false
+	hasSealed := false
+	presignRead := func(objectKey string, encoding ArchiveChunkEncoding) (string, error) {
+		if encoding == EncodingRaw {
+			hasRaw = true
+		} else {
+			hasSealed = true
+		}
+		if rp, ok := a.deps.Storage.(archiveRawPresigner); ok {
+			ttl := a.deps.Storage.URLTTLSeconds()
+			if encoding == EncodingRaw {
+				ttl = rp.RawURLTTLSeconds()
+			}
+			signed, usedTTL, err := rp.PresignGetWithOptions(objectKey, PresignGetOptions{
+				TTLSeconds:           ttl,
+				ResponseCacheControl: "private, no-store",
+			})
+			if err != nil {
+				return "", err
+			}
+			if usedTTL > 0 && usedTTL < effectiveTTL {
+				effectiveTTL = usedTTL
+			}
+			return signed, nil
+		}
+		return a.deps.Storage.PresignGet(objectKey)
+	}
+
 	presigned := make([]archiveChunkEntry, 0, len(chunks))
+	sealedChunks := make([]ArchiveChunk, 0, len(chunks))
 	for _, chunk := range chunks {
-		getURL, err := a.deps.Storage.PresignGet(chunk.ObjectKey)
+		enc := chunk.Encoding
+		if enc == "" {
+			enc = EncodingSealed
+		}
+		getURL, err := presignRead(chunk.ObjectKey, enc)
 		if err != nil {
 			a.storeFailure(w, err, "presign a chunk download")
 			return
 		}
 		presigned = append(presigned, archiveChunkEntry{
-			Index: chunk.Index, KeyID: chunk.KeyID, Nonce: chunk.Nonce, Size: chunk.Size, GetURL: getURL,
+			Index: chunk.Index, KeyID: chunk.KeyID, Nonce: chunk.Nonce, Size: chunk.Size,
+			Encoding: string(enc), SHA256: chunk.SHA256, GetURL: getURL,
 		})
+		if enc != EncodingRaw {
+			sealedChunks = append(sealedChunks, chunk)
+		}
 	}
 
-	keyIDs := distinctKeyIDs(chunks)
+	keyIDs := distinctKeyIDs(sealedChunks)
 
 	// The newest confirmed portable transcript, presigned from its stored key like a chunk. Its
-	// epoch joins the set the unwraps are gathered for, or a projection sealed after a rotation
-	// whose chunks all predate it would be handed out with no key that opens it.
+	// epoch joins the set the unwraps are gathered for when sealed, or a projection sealed after a
+	// rotation whose chunks all predate it would be handed out with no key that opens it.
 	projections, err := a.deps.Archives.ListArchiveProjections(ctx, row.ID)
 	if err != nil {
 		a.storeFailure(w, err, "list an archive's projections")
 		return
 	}
 	var projection *archiveProjectionEntry
+	var projectionEncoding ArchiveChunkEncoding
 	if latest, ok := latestConfirmedProjection(projections); ok {
-		getURL, err := a.deps.Storage.PresignGet(latest.ObjectKey)
+		enc := latest.Encoding
+		if enc == "" {
+			enc = EncodingSealed
+		}
+		projectionEncoding = enc
+		getURL, err := presignRead(latest.ObjectKey, enc)
 		if err != nil {
 			a.storeFailure(w, err, "presign a projection download")
 			return
 		}
 		projection = &archiveProjectionEntry{
 			Revision: latest.Revision, KeyID: latest.KeyID, Nonce: latest.Nonce,
-			Size: latest.Size, CoversBytes: projectionCovers(latest), GetURL: getURL,
+			Size: latest.Size, Encoding: string(enc), SHA256: latest.SHA256,
+			CoversBytes: projectionCovers(latest), GetURL: getURL,
 		}
-		// Every epoch from 0 to the projection's own joins the set: the gate below requires a key
-		// for each of them, so the unwraps for each have to be gathered or a caller who holds them
-		// all would be refused.
-		for epoch := 0; epoch <= latest.KeyID; epoch++ {
-			keyIDs = withKeyID(keyIDs, epoch)
+		if enc != EncodingRaw {
+			// Every epoch from 0 to the projection's own joins the set: the gate below requires a key
+			// for each of them, so the unwraps for each have to be gathered or a caller who holds them
+			// all would be refused.
+			for epoch := 0; epoch <= latest.KeyID; epoch++ {
+				keyIDs = withKeyID(keyIDs, epoch)
+			}
 		}
 	}
 
@@ -1186,7 +1502,8 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	// projection's own**: a run whose chunks never confirmed still put its history into the
 	// projection, so the confirmed chunks alone would not name every epoch it holds. A caller
 	// refused here gets the chunks, each behind its own epoch, which is exactly what its keys cover.
-	if projection != nil && (callerChoseGrants || !unwrapsCoverEpochs(unwraps, projectionEpochs(projection.KeyID))) {
+	if projection != nil && projectionEncoding != EncodingRaw &&
+		(callerChoseGrants || !unwrapsCoverEpochs(unwraps, projectionEpochs(projection.KeyID))) {
 		projection = nil
 	}
 
@@ -1195,9 +1512,36 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		a.storeFailure(w, err, "read an archive's recovery material")
 		return
 	}
+	auditEncoding := "sealed"
+	switch {
+	case hasRaw && hasSealed:
+		auditEncoding = "mixed"
+	case hasRaw:
+		auditEncoding = "raw"
+	}
+	auditEvent := ArchiveAuditEvent{
+		WorkspaceID: row.WorkspaceID,
+		ArchiveID:   pointer(row.ID),
+		SessionID:   row.SessionID,
+		ActorUserID: principal.ID,
+		Action:      "contents.mint",
+		Encoding:    auditEncoding,
+		ChunkCount:  len(presigned),
+		TTLSeconds:  effectiveTTL,
+	}
+	// Raw presigned GETs are bearer credentials for plaintext transcripts (#169 decision 2):
+	// fail closed if recording the audit row fails so an un-audited raw mint is never served.
+	if hasRaw {
+		if err := a.recordAuditStrict(ctx, auditEvent); err != nil {
+			a.storeFailure(w, err, "record raw archive access audit event")
+			return
+		}
+	} else {
+		a.recordAudit(ctx, auditEvent)
+	}
 	writeArchiveJSON(w, http.StatusOK, archiveContentsResponse{
 		Archive: info, Chunks: presigned, Unwraps: unwraps,
-		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(), Projection: projection,
+		URLTTLSeconds: effectiveTTL, Projection: projection,
 	})
 }
 
@@ -1221,7 +1565,7 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
+	row, settings, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -1237,11 +1581,18 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	if !a.withinWorkspaceQuota(w, ctx, row.WorkspaceID, settings.ArchiveQuotaBytes, 0) {
+		return
+	}
 
 	keyID := row.CurrentKeyID
 	if expectedKeyID != nil && *expectedKeyID != keyID {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
 		return
+	}
+	encoding := EncodingSealed
+	if settings.ArchiveMode == ArchiveModeRaw {
+		encoding = EncodingRaw
 	}
 	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
 		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
@@ -1256,6 +1607,7 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 	}
 	projection, err := a.deps.Archives.RegisterArchiveProjection(ctx, RegisterProjectionInput{
 		ArchiveID: row.ID, Revision: revision, KeyID: keyID, ObjectKey: objectKey,
+		FenceEpoch: admitted.FenceEpoch, Encoding: encoding,
 		CoversBytes: coversBytesInt, ExpectedKeyID: expectedKeyID,
 	})
 	if errors.Is(err, ErrArchiveKeyEpochChanged) {
@@ -1276,9 +1628,18 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 		a.storeFailure(w, err, "presign a projection upload")
 		return
 	}
+	var putHeaders map[string]string
+	if sse, ok := a.deps.Storage.(archiveSSEHeaders); ok {
+		putHeaders = sse.PutHeaders()
+	}
+	respEncoding := projection.Encoding
+	if respEncoding == "" {
+		respEncoding = encoding
+	}
 	writeArchiveJSON(w, http.StatusOK, projectionRegisterResponse{
 		Revision: projection.Revision, ObjectKey: projection.ObjectKey, KeyID: projection.KeyID,
-		PutURL: putURL, TTLSeconds: a.deps.Storage.URLTTLSeconds(),
+		Encoding: string(respEncoding), PutURL: putURL, PutHeaders: putHeaders,
+		TTLSeconds: a.deps.Storage.URLTTLSeconds(),
 	})
 }
 
@@ -1297,12 +1658,12 @@ func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// `ProjectionConfirmRequest` is `ChunkConfirmRequest`'s shape exactly.
-	nonce, size, expectedKeyID, lease, ok := decodeChunkConfirm(members)
+	confirm, ok := decodeChunkConfirm(members)
 	if !ok {
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
+	row, _, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -1314,11 +1675,19 @@ func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
-	if _, ok := a.refuseWithoutLease(w, ctx, row, lease, leaseStrict); !ok {
+	admitted, ok := a.refuseWithoutLease(w, ctx, row, confirm.Lease, leaseStrict)
+	if !ok {
 		return
 	}
+	if settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID); err == nil && settings.ArchiveQuotaBytes > 0 {
+		if !a.withinWorkspaceQuota(w, ctx, row.WorkspaceID, settings.ArchiveQuotaBytes, int64(confirm.Size)) {
+			return
+		}
+	}
 	projection, err := a.deps.Archives.ConfirmArchiveProjection(ctx, ConfirmProjectionInput{
-		ArchiveID: row.ID, Revision: revision, Nonce: nonce, Size: size, ExpectedKeyID: expectedKeyID,
+		ArchiveID: row.ID, Revision: revision, Nonce: confirm.Nonce, Size: confirm.Size,
+		ExpectedKeyID: confirm.ExpectedKeyID, FenceEpoch: admitted.FenceEpoch,
+		Encoding: confirm.Encoding, SHA256: confirm.SHA256,
 	})
 	if errors.Is(err, ErrNotFound) {
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
@@ -1328,13 +1697,22 @@ func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request
 		a.storeFailure(w, err, "confirm a projection")
 		return
 	}
-	if expectedKeyID != nil && projection.KeyID != *expectedKeyID {
+	if confirm.ExpectedKeyID != nil && projection.KeyID != *confirm.ExpectedKeyID {
 		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	if admitted.FenceEpoch != nil && (projection.FenceEpoch == nil || *projection.FenceEpoch != *admitted.FenceEpoch) {
+		writeArchiveJSON(w, http.StatusConflict, archiveFenceMismatch)
+		return
+	}
+	if projection.Encoding != "" && projection.Encoding != confirm.Encoding {
+		writeArchiveJSON(w, http.StatusConflict, archiveEncodingMismatch)
 		return
 	}
 	writeArchiveJSON(w, http.StatusOK, projectionInfo{
 		Revision: projection.Revision, KeyID: projection.KeyID, Nonce: projection.Nonce,
 		Size: projection.Size, Confirmed: projection.Confirmed,
+		Encoding: string(projection.Encoding), SHA256: projection.SHA256,
 	})
 }
 
@@ -1613,27 +1991,159 @@ func (a *ArchiveRoutes) resolveArchiveRole(w http.ResponseWriter, ctx context.Co
 
 // findActiveArchive is findArchive plus the two gates the chunk routes share: archiving must be on
 // for the workspace, and the archive must still be accepting writes.
-func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Context, principalID, sessionID string) (SessionArchive, bool) {
+func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Context, principalID, sessionID string) (SessionArchive, WorkspaceArchiveSettings, bool) {
 	row, ok := a.findArchive(w, ctx, principalID, sessionID)
 	if !ok {
-		return SessionArchive{}, false
+		return SessionArchive{}, WorkspaceArchiveSettings{}, false
 	}
 	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
 	if errors.Is(err, ErrNotFound) || (err == nil && !settings.ArchiveEnabled) {
 		writeArchiveJSON(w, http.StatusForbidden, archiveDisabled)
-		return SessionArchive{}, false
+		return SessionArchive{}, WorkspaceArchiveSettings{}, false
 	}
 	if err != nil {
 		a.storeFailure(w, err, "read a workspace's archive settings")
-		return SessionArchive{}, false
+		return SessionArchive{}, WorkspaceArchiveSettings{}, false
 	}
 	if row.Status != ArchiveActive {
 		// 409 with the *bad request* body, which is what routes.ts sends. Odd-looking and kept:
 		// a client branching on the body must read the same thing from both relays.
 		writeArchiveJSON(w, http.StatusConflict, archiveBadRequest)
-		return SessionArchive{}, false
+		return SessionArchive{}, WorkspaceArchiveSettings{}, false
 	}
-	return row, true
+	return row, settings, true
+}
+
+// withinWorkspaceQuota enforces `Workspace.archiveQuotaBytes` (#169 §D Q8). Zero means unlimited.
+// When `delta > 0` (at confirmation time, where size is known), refuses if `used + delta > quota`.
+func (a *ArchiveRoutes) withinWorkspaceQuota(w http.ResponseWriter, ctx context.Context, workspaceID string, quotaBytes int64, delta int64) bool {
+	if quotaBytes <= 0 {
+		return true
+	}
+	wsStore, ok := a.deps.Archives.(archiveWorkspaceStore)
+	if !ok {
+		return true
+	}
+	used, err := wsStore.WorkspaceArchiveBytes(ctx, workspaceID)
+	if err != nil {
+		a.storeFailure(w, err, "read workspace archive usage")
+		return false
+	}
+	if (delta == 0 && used >= quotaBytes) || (delta > 0 && used+delta > quotaBytes) {
+		writeArchiveJSON(w, http.StatusRequestEntityTooLarge, archiveQuotaExceeded)
+		return false
+	}
+	return true
+}
+
+// recordAudit writes one ArchiveAuditEvent when the store supports auditing. Errors are logged
+// rather than failing the request so a non-critical audit hiccup does not mask an already-completed
+// delete, except on raw contents minting where audit failure is logged loudly.
+func (a *ArchiveRoutes) recordAudit(ctx context.Context, event ArchiveAuditEvent) {
+	if err := a.recordAuditStrict(ctx, event); err != nil {
+		a.deps.Logger.Warn("relay: failed to write archive audit event",
+			"action", event.Action, "sessionId", event.SessionID, "error", err)
+	}
+}
+
+func (a *ArchiveRoutes) recordAuditStrict(ctx context.Context, event ArchiveAuditEvent) error {
+	writer, ok := a.deps.Archives.(archiveAuditWriter)
+	if !ok {
+		return nil
+	}
+	return writer.RecordArchiveAuditEvent(ctx, event)
+}
+
+type machineDecommissionResponse struct {
+	MachineID      string `json:"machineId"`
+	SealedArchives int    `json:"sealedArchives"`
+	FenceEpoch     int    `json:"fenceEpoch"`
+}
+
+// decommissionMachine marks a machine as gone (#169 §B Q4): advances its writer fence so no
+// lingering daemon can continue appending, disconnects any live uplink, and seals its `active`
+// archives to `partial`. Allowed for the machine's owner or a workspace manager (`CanManage`).
+func (a *ArchiveRoutes) decommissionMachine(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	machineID := r.PathValue("id")
+	machine, err := a.deps.Store.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read machine to decommission")
+		return
+	}
+	authorized := machine.OwnerUserID == principal.ID
+	if !authorized && machine.WorkspaceID != "" {
+		role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: machine.WorkspaceID})
+		if !ok {
+			return
+		}
+		authorized = CanManage(role)
+	}
+	if !authorized {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+
+	nextEpoch := 1
+	fences, err := a.deps.Fence.ReadMachineFences(ctx, []string{machineID})
+	if err != nil {
+		a.storeFailure(w, err, "read machine fence before decommission")
+		return
+	}
+	if current, ok := fences[machineID]; ok && current.FenceEpoch >= 1 {
+		nextEpoch = current.FenceEpoch + 1
+	}
+	if claimer, ok := a.deps.Fence.(interface {
+		ClaimMachineFence(ctx context.Context, input FenceClaimInput) (*FenceClaimResult, error)
+	}); ok {
+		claim, err := claimer.ClaimMachineFence(ctx, FenceClaimInput{
+			MachineID:  machineID,
+			FenceEpoch: nextEpoch,
+			WriterID:   "decommissioned-" + strconv.FormatInt(a.deps.now().UTC().UnixMilli(), 10),
+			Now:        a.deps.now(),
+		})
+		if err != nil {
+			a.storeFailure(w, err, "advance machine fence on decommission")
+			return
+		}
+		if claim != nil && claim.Fence.FenceEpoch > nextEpoch {
+			nextEpoch = claim.Fence.FenceEpoch
+		}
+	}
+	if fencer, ok := a.deps.Emitter.(interface {
+		fenceOtherUplinks(machineID, exceptConnID string, event machineFencedEvent) int
+	}); ok {
+		fencer.fenceOtherUplinks(machineID, "", machineFencedEvent{
+			Type: "machine.fenced", MachineID: machineID, Reason: "machine-decommissioned",
+			FenceEpoch: nextEpoch,
+		})
+	}
+
+	sealedCount := 0
+	if sealer, ok := a.deps.Archives.(archiveMachineSealer); ok {
+		n, err := sealer.SealActiveMachineArchives(ctx, machineID)
+		if err != nil {
+			a.storeFailure(w, err, "seal active archives for decommissioned machine")
+			return
+		}
+		sealedCount = n
+	}
+	a.recordAudit(ctx, ArchiveAuditEvent{
+		WorkspaceID: machine.WorkspaceID,
+		SessionID:   machineID,
+		ActorUserID: principal.ID,
+		Action:      "machine.decommission",
+		ChunkCount:  sealedCount,
+	})
+	writeArchiveJSON(w, http.StatusOK, machineDecommissionResponse{
+		MachineID:      machineID,
+		SealedArchives: sealedCount,
+		FenceEpoch:     nextEpoch,
+	})
 }
 
 // resolveRole answers the lattice, or 500 when it could not be read.
@@ -1679,10 +2189,12 @@ func (a *ArchiveRoutes) ownerRecoveryKey(ctx context.Context, userID string) (*s
 // anything else is an error, for the reason above.
 func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) (archiveInfo, error) {
 	var orgKey *string
+	var archiveMode ArchiveMode
 	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
 	switch {
 	case err == nil:
 		orgKey = settings.OrgRecoveryPublicKey
+		archiveMode = settings.ArchiveMode
 	case !errors.Is(err, ErrNotFound):
 		return archiveInfo{}, err
 	}
@@ -1691,6 +2203,9 @@ func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) (archi
 		return archiveInfo{}, err
 	}
 	info := toArchiveInfo(row, ownerKey, orgKey)
+	if archiveMode != "" {
+		info.ArchiveMode = string(archiveMode)
+	}
 	// A resuming daemon seals the revision after this one, so the read routes have to say which
 	// is newest. An error is an error rather than "none": answering "none" would have the daemon
 	// register a revision that is already confirmed.

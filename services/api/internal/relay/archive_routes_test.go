@@ -51,6 +51,8 @@ type memoryArchives struct {
 	projs      map[string]map[int]ArchiveProjection
 	wraps      map[string]ArchiveKeyWrap
 	grants     map[string][]KeyGrant
+	audit      []ArchiveAuditEvent
+	auditErr   error
 	nextID     int
 	// recoveryErr, when set, makes the recovery-key read fail rather than answer "there is none".
 	// The two must not produce the same response; see TestAnArchiveStoreFailureIsNotAVerdict.
@@ -161,18 +163,25 @@ func (m *memoryArchives) RegisterArchiveChunk(_ context.Context, input RegisterC
 		slots = map[int]ArchiveChunk{}
 		m.chunks[input.ArchiveID] = slots
 	}
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	if existing, ok := slots[input.Index]; ok {
 		if existing.Confirmed {
 			return existing, nil
 		}
 		existing.KeyID = input.KeyID
 		existing.ObjectKey = input.ObjectKey
+		existing.FenceEpoch = input.FenceEpoch
+		existing.Encoding = encoding
 		slots[input.Index] = existing
 		return existing, nil
 	}
 	chunk := ArchiveChunk{
 		ArchiveID: input.ArchiveID, Index: input.Index,
 		KeyID: input.KeyID, ObjectKey: input.ObjectKey,
+		FenceEpoch: input.FenceEpoch, Encoding: encoding,
 	}
 	slots[input.Index] = chunk
 	return chunk, nil
@@ -195,11 +204,26 @@ func (m *memoryArchives) ConfirmArchiveChunk(_ context.Context, input ConfirmChu
 	if !ok {
 		return ArchiveChunk{}, fmt.Errorf("%w: chunk %d", ErrNotFound, input.Index)
 	}
-	if !chunk.Confirmed && (input.ExpectedKeyID == nil || chunk.KeyID == *input.ExpectedKeyID) {
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
+	fenceMatch := input.FenceEpoch == nil || (chunk.FenceEpoch != nil && *chunk.FenceEpoch == *input.FenceEpoch)
+	encodingMatch := chunk.Encoding == "" || chunk.Encoding == encoding
+	if !chunk.Confirmed && (input.ExpectedKeyID == nil || chunk.KeyID == *input.ExpectedKeyID) && fenceMatch && encodingMatch {
 		chunk.Nonce = input.Nonce
 		chunk.Size = input.Size
+		chunk.SHA256 = input.SHA256
 		chunk.Confirmed = true
 		slots[input.Index] = chunk
+		for sid, a := range m.archives {
+			if a.ID == input.ArchiveID {
+				a.ChunkCount++
+				a.TotalBytes += int64(input.Size)
+				m.archives[sid] = a
+				break
+			}
+		}
 	}
 	return chunk, nil
 }
@@ -234,19 +258,26 @@ func (m *memoryArchives) RegisterArchiveProjection(_ context.Context, input Regi
 		slots = map[int]ArchiveProjection{}
 		m.projs[input.ArchiveID] = slots
 	}
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
 	if existing, ok := slots[input.Revision]; ok {
 		if existing.Confirmed {
 			return existing, nil
 		}
 		existing.KeyID = input.KeyID
 		existing.ObjectKey = input.ObjectKey
+		existing.FenceEpoch = input.FenceEpoch
+		existing.Encoding = encoding
 		existing.CoversBytes = input.CoversBytes
 		slots[input.Revision] = existing
 		return existing, nil
 	}
 	projection := ArchiveProjection{
 		ArchiveID: input.ArchiveID, Revision: input.Revision,
-		KeyID: input.KeyID, ObjectKey: input.ObjectKey, CoversBytes: input.CoversBytes,
+		KeyID: input.KeyID, ObjectKey: input.ObjectKey,
+		FenceEpoch: input.FenceEpoch, Encoding: encoding, CoversBytes: input.CoversBytes,
 	}
 	slots[input.Revision] = projection
 	return projection, nil
@@ -260,13 +291,96 @@ func (m *memoryArchives) ConfirmArchiveProjection(_ context.Context, input Confi
 	if !ok {
 		return ArchiveProjection{}, fmt.Errorf("%w: projection %d", ErrNotFound, input.Revision)
 	}
-	if !projection.Confirmed && (input.ExpectedKeyID == nil || projection.KeyID == *input.ExpectedKeyID) {
+	encoding := input.Encoding
+	if encoding == "" {
+		encoding = EncodingSealed
+	}
+	fenceMatch := input.FenceEpoch == nil || (projection.FenceEpoch != nil && *projection.FenceEpoch == *input.FenceEpoch)
+	encodingMatch := projection.Encoding == "" || projection.Encoding == encoding
+	if !projection.Confirmed && (input.ExpectedKeyID == nil || projection.KeyID == *input.ExpectedKeyID) && fenceMatch && encodingMatch {
 		projection.Nonce = input.Nonce
 		projection.Size = input.Size
+		projection.SHA256 = input.SHA256
 		projection.Confirmed = true
 		slots[input.Revision] = projection
 	}
 	return projection, nil
+}
+
+func (m *memoryArchives) RecordArchiveAuditEvent(_ context.Context, event ArchiveAuditEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.auditErr != nil {
+		return m.auditErr
+	}
+	m.audit = append(m.audit, event)
+	return nil
+}
+
+func (m *memoryArchives) WorkspaceArchiveBytes(_ context.Context, workspaceID string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var total int64
+	for _, a := range m.archives {
+		if a.WorkspaceID == workspaceID {
+			total += a.TotalBytes
+		}
+	}
+	return total, nil
+}
+
+func (m *memoryArchives) ListWorkspaceArchivesWithEncodings(_ context.Context, workspaceID string) ([]SessionArchive, map[string]archiveEncodingFlags, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []SessionArchive
+	flags := map[string]archiveEncodingFlags{}
+	for _, a := range m.archives {
+		if a.WorkspaceID != workspaceID {
+			continue
+		}
+		out = append(out, a)
+		var f archiveEncodingFlags
+		for _, c := range m.chunks[a.ID] {
+			if !c.Confirmed {
+				continue
+			}
+			if c.Encoding == EncodingRaw {
+				f.HasRaw = true
+			} else {
+				f.HasSealed = true
+			}
+		}
+		flags[a.ID] = f
+	}
+	return out, flags, nil
+}
+
+func (m *memoryArchives) DeleteSessionArchiveByID(_ context.Context, archiveID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for sid, a := range m.archives {
+		if a.ID == archiveID {
+			delete(m.archives, sid)
+			delete(m.chunks, archiveID)
+			delete(m.projs, archiveID)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *memoryArchives) SealActiveMachineArchives(_ context.Context, machineID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for sid, a := range m.archives {
+		if a.MachineID != nil && *a.MachineID == machineID && a.Status == ArchiveActive {
+			a.Status = ArchivePartial
+			m.archives[sid] = a
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *memoryArchives) ListArchiveProjections(_ context.Context, archiveID string) ([]ArchiveProjection, error) {

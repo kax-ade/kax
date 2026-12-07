@@ -80,6 +80,7 @@ pub struct CadredArchiveEnv {
     config_dir: PathBuf,
     http: Arc<dyn HttpTransport>,
     uplinks: Arc<OnceLock<Weak<BindingUplinks>>>,
+    org_pins: Arc<crate::org_recovery_pins::OrgRecoveryPinStore>,
     clients: Mutex<HashMap<ClientCacheKey, Arc<dyn ArchiveClientLike>>>,
     fallback_client: Arc<dyn ArchiveClientLike>,
 }
@@ -91,6 +92,9 @@ impl CadredArchiveEnv {
         http: Arc<dyn HttpTransport>,
         uplinks: Arc<OnceLock<Weak<BindingUplinks>>>,
     ) -> Self {
+        let org_pins = Arc::new(crate::org_recovery_pins::OrgRecoveryPinStore::open(
+            config_dir.clone(),
+        ));
         let fallback_client: Arc<dyn ArchiveClientLike> =
             Arc::new(ArchiveClient::new(ArchiveClientOptions {
                 base_url: "http://127.0.0.1:0".to_owned(),
@@ -102,6 +106,7 @@ impl CadredArchiveEnv {
             config_dir,
             http,
             uplinks,
+            org_pins,
             clients: Mutex::new(HashMap::new()),
             fallback_client,
         }
@@ -204,7 +209,33 @@ impl ArchiveEnvironment for CadredArchiveEnv {
         let owner = (!binding.owner_recovery_public_key.is_empty())
             .then_some(binding.owner_recovery_public_key)
             .or_else(|| account.recovery_public_key.filter(|s| !s.is_empty()));
-        TrustedRecoveryKeys { owner, org: None }
+        let org = (!binding.workspace_id.is_empty())
+            .then(|| self.org_pins.pinned_for(&binding.workspace_id))
+            .flatten();
+        TrustedRecoveryKeys { owner, org }
+    }
+
+    fn org_key_tofu_for(
+        &self,
+        machine_id: &str,
+        binding_id: Option<&str>,
+    ) -> Option<cadre_archive::OrgKeyTofuFn> {
+        let (binding, _) = self.resolve(machine_id, binding_id)?;
+        let expected_ws = binding.workspace_id;
+        if expected_ws.is_empty() {
+            return None;
+        }
+        let pins = Arc::clone(&self.org_pins);
+        Some(Arc::new(move |workspace_id: &str, advertised: &str| {
+            if workspace_id != expected_ws {
+                return false;
+            }
+            matches!(
+                pins.verify_or_pin(workspace_id, advertised),
+                crate::org_recovery_pins::OrgPinVerdict::PinnedFirstUse
+                    | crate::org_recovery_pins::OrgPinVerdict::Matched
+            )
+        }))
     }
 
     fn relay_grantee_for(

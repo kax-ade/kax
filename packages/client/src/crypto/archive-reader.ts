@@ -8,6 +8,7 @@ import {
 } from "@cadre/crypto";
 import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
 import type { ArchiveChunkEntry, ArchiveContentsResponse, ArchiveProjectionEntry } from "@cadre/protocol";
+import type { MachineKeyPinStore } from "@cadre/transport/client";
 import { readPortableTranscript, type PortableTranscriptInfo } from "./portable-transcript.js";
 
 /**
@@ -94,6 +95,23 @@ export interface DecryptInputs {
   maxBytes?: number;
   /** Optional fetch override for tests. */
   fetchImpl?: typeof fetch;
+  /**
+   * Shared TOFU machine key pin store (#927 / #876). When provided, every machine-issued unwrap
+   * (`grant` and `owner`, excluding verified #980 relay-resealed grants) is checked against the
+   * producing machine's pinned public key.
+   */
+  machineKeyPins?: MachineKeyPinStore;
+  /**
+   * Producing machine ID from caller context outside the `/contents` response (#927). When
+   * supplied, a missing or disagreeing `contents.archive.machineId` is refused with
+   * `machine-key-mismatch`.
+   */
+  expectedMachineId?: string;
+  /**
+   * Optional relay grant public key (#980) for verifying relay-resealed `grant` unwraps without
+   * pinning the relay key as the machine key.
+   */
+  relayGrantPublicKey?: string;
 }
 
 export interface ArchiveReadResult {
@@ -157,7 +175,14 @@ export interface ArchiveReadResult {
  * raw reader here. The archive is retained and intact; it is just not displayable by this page, and
  * it is never guessed at through another vendor's parser.
  */
-export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret" | "no-reader";
+export type ArchiveReadFailure =
+  | "no-key"
+  | "decrypt-failed"
+  | "fetch-failed"
+  | "no-unwrap-secret"
+  | "no-reader"
+  | "machine-key-mismatch"
+  | "digest-mismatch";
 
 export class ArchiveReadError extends Error {
   constructor(
@@ -201,11 +226,14 @@ interface WindowState {
  * or paid for — which is the whole point on a 308 MB session.
  */
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
+  assertExpectedMachineId(contents, inputs);
   const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
   const ceiling = boundedBytes(inputs.maxBytes, MAX_ARCHIVE_PLAINTEXT_BYTES);
+  const needsKeys = archiveNeedsKeys(contents, chunks);
   // Eagerly, but leniently: see `unwrapArchiveSessionKeys`. Before any fetch, so an archive that was
-  // never shared with this caller says so without downloading anything.
-  const keys = unwrapArchiveSessionKeys(contents, inputs);
+  // never shared with this caller says so without downloading anything. Pure-raw archives (#169)
+  // need no unwrap keys at all.
+  const keys = needsKeys ? unwrapArchiveSessionKeys(contents, inputs) : new Map<number, string>();
   const fetchImpl = inputs.fetchImpl ?? fetch;
   const declaredTotalBytes = chunkOffsets(chunks)[chunks.length]!;
 
@@ -246,6 +274,75 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
     fetchImpl,
   };
   return loadOlder(ctx, { cut: chunks.length, parts: [], bytes: 0 });
+}
+
+/** Whether any chunk or eligible projection in `contents` requires a symmetric decryption key. */
+export function isPureRawArchive(contents: ArchiveContentsResponse): boolean {
+  const chunksRaw = contents.chunks.length > 0
+    ? contents.chunks.every((c) => c.encoding === "raw")
+    : contents.archive.archiveMode === "raw";
+  const projRaw = contents.projection === undefined || contents.projection.encoding === "raw";
+  return chunksRaw && projRaw;
+}
+
+function archiveNeedsKeys(contents: ArchiveContentsResponse, chunks: readonly ArchiveChunkEntry[]): boolean {
+  if (chunks.length === 0) {
+    if (contents.archive.archiveMode === "raw") {
+      return contents.projection !== undefined && contents.projection.encoding !== "raw";
+    }
+    return true;
+  }
+  const hasSealedChunk = chunks.some((c) => c.encoding !== "raw");
+  const hasSealedProj = contents.projection !== undefined && contents.projection.encoding !== "raw";
+  return hasSealedChunk || hasSealedProj;
+}
+
+/**
+ * Verify a machine's public key against the shared TOFU pin store (#927 / #881).
+ * Pins on first observation; throws `ArchiveReadError("machine-key-mismatch", ...)` on mismatch.
+ */
+export function verifyMachineKeyPin(
+  pins: MachineKeyPinStore,
+  machineId: string | undefined,
+  publicKey: string,
+  contextLabel = "machine",
+): void {
+  if (!machineId) {
+    throw new ArchiveReadError("machine-key-mismatch", `${contextLabel} has no machineId to verify key pin`);
+  }
+  if (!publicKey) {
+    throw new ArchiveReadError("machine-key-mismatch", `${contextLabel} for ${machineId} has no public key to verify`);
+  }
+  const pinned = pins.trust(machineId, publicKey);
+  if (pinned !== publicKey) {
+    throw new ArchiveReadError(
+      "machine-key-mismatch",
+      `${contextLabel} key for ${machineId} does not match locally pinned key`,
+    );
+  }
+}
+
+function assertExpectedMachineId(contents: ArchiveContentsResponse, inputs: DecryptInputs): void {
+  if (inputs.expectedMachineId === undefined) return;
+  if (!contents.archive.machineId) {
+    throw new ArchiveReadError(
+      "machine-key-mismatch",
+      `archive ${contents.archive.sessionId} omitted machineId (expected ${inputs.expectedMachineId})`,
+    );
+  }
+  if (contents.archive.machineId !== inputs.expectedMachineId) {
+    throw new ArchiveReadError(
+      "machine-key-mismatch",
+      `archive ${contents.archive.sessionId} reports machineId ${contents.archive.machineId}, expected ${inputs.expectedMachineId}`,
+    );
+  }
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -311,10 +408,11 @@ async function readProjection(
   fetchImpl: typeof fetch,
   ceiling: number,
 ): Promise<{ events: NormalizedEvent[]; info: PortableTranscriptInfo; document?: string } | undefined> {
-  const sessionKey = keys.get(entry.keyId);
-  if (sessionKey === undefined || !(entry.size <= ceiling)) return undefined;
+  const isRaw = entry.encoding === "raw";
+  const sessionKey = isRaw ? undefined : keys.get(entry.keyId);
+  if ((!isRaw && sessionKey === undefined) || !(entry.size <= ceiling)) return undefined;
   const encodedCeiling = base64Bytes(ceiling);
-  const cipherCeiling = encodedCeiling + 16;
+  const wireCeiling = isRaw ? ceiling : encodedCeiling + 16;
   let res: Response;
   try {
     res = await fetchImpl(entry.getUrl);
@@ -324,12 +422,18 @@ async function readProjection(
   if (!res.ok) return undefined;
   try {
     const declared = res.headers.get("content-length");
-    if (declared !== null && !(Number(declared) <= cipherCeiling)) return undefined;
-    const cipherBytes = new Uint8Array(await res.arrayBuffer());
-    // Sealed as `secretbox(b64(plaintext))`, so the box is the base64 text of the document: three
-    // bytes of ciphertext per four of plaintext plus the tag, and never less than the plaintext.
-    if (!(cipherBytes.byteLength <= cipherCeiling)) return undefined;
-    const plaintextB64 = secretboxOpen({ nonce: entry.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
+    if (declared !== null && !(Number(declared) <= wireCeiling)) return undefined;
+    const rawBytes = new Uint8Array(await res.arrayBuffer());
+    if (!(rawBytes.byteLength <= wireCeiling)) return undefined;
+    if (isRaw && (!entry.sha256 || entry.sha256.length === 0)) return undefined;
+    if (entry.sha256 && entry.sha256.length > 0) {
+      const actual = await sha256Hex(rawBytes);
+      if (actual !== entry.sha256) return undefined;
+    }
+    if (isRaw) {
+      return readPortableTranscript(bytesToUtf8(rawBytes));
+    }
+    const plaintextB64 = secretboxOpen({ nonce: entry.nonce, ciphertext: b64(rawBytes) }, sessionKey!);
     if (plaintextB64 === null) return undefined;
     if (!(plaintextB64.length <= encodedCeiling)) return undefined;
     const plaintext = b64decode(plaintextB64);
@@ -425,12 +529,32 @@ async function fetchChunk(ctx: WindowContext, chunk: ArchiveChunkEntry): Promise
     throw new ArchiveReadError("fetch-failed", `chunk ${chunk.keyId}:${chunk.index} returned ${res.status}`);
   }
   try {
+    const rawBytes = new Uint8Array(await res.arrayBuffer());
+    // Verify per-chunk SHA-256 integrity digest (#169 §4.6). Raw chunks have no AEAD tag, so a
+    // missing or empty digest must fail closed.
+    if (chunk.encoding === "raw" && (!chunk.sha256 || chunk.sha256.length === 0)) {
+      throw new ArchiveReadError(
+        "digest-mismatch",
+        `raw chunk ${chunk.keyId}:${chunk.index} is missing required SHA-256 digest`,
+      );
+    }
+    if (chunk.sha256 && chunk.sha256.length > 0) {
+      const actual = await sha256Hex(rawBytes);
+      if (actual !== chunk.sha256) {
+        throw new ArchiveReadError(
+          "digest-mismatch",
+          `chunk ${chunk.keyId}:${chunk.index} SHA-256 mismatch (expected ${chunk.sha256}, got ${actual})`,
+        );
+      }
+    }
+    if (chunk.encoding === "raw") {
+      return rawBytes;
+    }
     const sessionKey = ctx.keys.get(chunk.keyId);
     if (sessionKey === undefined) {
       throw new ArchiveReadError("no-key", `no unwrap material for keyId ${chunk.keyId}`);
     }
-    const cipherBytes = new Uint8Array(await res.arrayBuffer());
-    const plaintextB64 = secretboxOpen({ nonce: chunk.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
+    const plaintextB64 = secretboxOpen({ nonce: chunk.nonce, ciphertext: b64(rawBytes) }, sessionKey);
     if (plaintextB64 === null) {
       throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} decryption failed`);
     }
@@ -610,15 +734,19 @@ export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, input
  * break-glass button on exactly that reason.
  */
 export function unwrapArchiveSessionKeys(contents: ArchiveContentsResponse, inputs: DecryptInputs): Map<number, string> {
+  assertExpectedMachineId(contents, inputs);
   if (contents.unwraps.length === 0) throw new ArchiveReadError("no-key", "no unwrap material for this caller");
+  const machineId = inputs.expectedMachineId ?? contents.archive.machineId;
   const keys = new Map<number, string>();
   let failure: ArchiveReadError | undefined;
   for (const unwrap of contents.unwraps) {
     if (keys.has(unwrap.keyId)) continue;
     try {
-      keys.set(unwrap.keyId, unwrapSessionKey(unwrap, inputs));
+      keys.set(unwrap.keyId, unwrapSessionKey(unwrap, inputs, machineId));
     } catch (err) {
       if (!(err instanceof ArchiveReadError)) throw err;
+      // A machine key pin mismatch is a security refusal, never silently downgraded.
+      if (err.reason === "machine-key-mismatch") throw err;
       failure = moreActionable(failure, err);
     }
   }
@@ -629,11 +757,17 @@ export function unwrapArchiveSessionKeys(contents: ArchiveContentsResponse, inpu
 /** Of two unwrap failures, the one a person can still do something about. */
 function moreActionable(current: ArchiveReadError | undefined, next: ArchiveReadError): ArchiveReadError {
   if (current === undefined) return next;
+  if (current.reason === "machine-key-mismatch") return current;
+  if (next.reason === "machine-key-mismatch") return next;
   if (current.reason === "no-unwrap-secret") return current;
   return next.reason === "no-unwrap-secret" ? next : current;
 }
 
-function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], inputs: DecryptInputs): string {
+function unwrapSessionKey(
+  unwrap: ArchiveContentsResponse["unwraps"][number],
+  inputs: DecryptInputs,
+  machineId?: string,
+): string {
   const senderPub = convertPublicKey(unwrap.senderPublicKey);
   if (senderPub === null) throw new ArchiveReadError("decrypt-failed", "invalid sender public key");
 
@@ -649,6 +783,19 @@ function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], in
         ? "org unwrap requires orgSecretKeyB64"
         : "grant unwrap requires deviceSecretKeyB64";
     throw new ArchiveReadError("no-unwrap-secret", required);
+  }
+
+  // #927: Verify every machine-issued unwrap (`grant`, and `owner` when sealed by the machine)
+  // against the shared TOFU pin store before unboxing. Verified #980 relay-resealed grants are
+  // compared against `relayGrantPublicKey` rather than pinned as the machine key.
+  if (inputs.machineKeyPins !== undefined && (unwrap.kind === "grant" || unwrap.kind === "owner")) {
+    const isRelayReseal =
+      unwrap.kind === "grant" &&
+      inputs.relayGrantPublicKey !== undefined &&
+      unwrap.senderPublicKey === inputs.relayGrantPublicKey;
+    if (!isRelayReseal) {
+      verifyMachineKeyPin(inputs.machineKeyPins, machineId, unwrap.senderPublicKey, `archive ${unwrap.kind} unwrap`);
+    }
   }
 
   let recipientSec: string;

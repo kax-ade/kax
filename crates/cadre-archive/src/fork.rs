@@ -30,10 +30,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use cadre_crypto::{
     b64_decode, b64_encode, box_open, convert_public_key, convert_secret_key, secretbox_open,
-    Sealed,
+    sha256_hex, Sealed,
 };
 use cadre_protocol::generated::{
-    ArchiveContentsResponse, ArchiveUnwrapMaterial, ArchiveVendorSchema, SessionForkEvent,
+    ArchiveChunkEncodingSchema, ArchiveContentsResponse, ArchiveUnwrapMaterial,
+    ArchiveVendorSchema, SessionForkEvent,
 };
 use futures::stream::{self, StreamExt};
 use time::UtcDateTime;
@@ -88,16 +89,21 @@ struct PlannedChunk {
     key_id: i64,
     index: i64,
     url: String,
+    encoding: ArchiveChunkEncodingSchema,
+    sha256: Option<String>,
     nonce: String,
-    session_key: String,
+    session_key: Option<String>,
 }
 
-/// Fetch one chunk and open it, yielding the plaintext delta.
+/// Fetch one chunk, verify its SHA-256 digest when recorded (#169 §4.6), and decode or open it,
+/// yielding the plaintext delta.
 async fn fetch_chunk(transport: &dyn HttpTransport, planned: PlannedChunk) -> Result<Vec<u8>> {
     let PlannedChunk {
         key_id,
         index,
         url,
+        encoding,
+        sha256,
         nonce,
         session_key,
     } = planned;
@@ -115,6 +121,26 @@ async fn fetch_chunk(transport: &dyn HttpTransport, planned: PlannedChunk) -> Re
             response.status
         )));
     }
+    let expected_digest = sha256.as_deref().filter(|s| !s.is_empty());
+    if encoding == ArchiveChunkEncodingSchema::Raw && expected_digest.is_none() {
+        return Err(ArchiveError::message(format!(
+            "raw chunk {key_id}:{index} is missing required sha256 digest"
+        )));
+    }
+    if let Some(expected) = expected_digest {
+        let actual = sha256_hex(&response.body);
+        if actual != expected {
+            return Err(ArchiveError::message(format!(
+                "chunk {key_id}:{index} digest mismatch: expected {expected}, got {actual}"
+            )));
+        }
+    }
+    if encoding == ArchiveChunkEncodingSchema::Raw {
+        return Ok(response.body);
+    }
+    let session_key = session_key.ok_or_else(|| {
+        ArchiveError::message(format!("chunk {key_id}:{index} has no grant unwrap"))
+    })?;
     // The plaintext inside the box is the base64 *text* of the delta — see
     // `SessionArchiver::flush_inner`. Two decodes, therefore, not one.
     let plaintext_b64 = secretbox_open(
@@ -153,40 +179,6 @@ pub async fn download_and_decrypt(
     machine_secret_key_b64: &str,
     transport: &dyn HttpTransport,
 ) -> Result<Vec<u8>> {
-    // Only `grant` material. `owner`/`org` unwraps exist for human recovery and are sealed to
-    // keys this daemon does not hold, so including them would turn "not ours to open" into a
-    // decryption failure.
-    let grants: Vec<_> = contents
-        .unwraps
-        .iter()
-        .filter_map(|unwrap| match unwrap {
-            ArchiveUnwrapMaterial::ArchiveUnwrapGrant(grant) => Some(grant),
-            _ => None,
-        })
-        .collect();
-    if grants.is_empty() {
-        return Err(ArchiveError::message("daemon fork requires a grant unwrap"));
-    }
-
-    let recipient_sec = convert_secret_key(machine_secret_key_b64)
-        .map_err(|_| ArchiveError::message("invalid machine secret key"))?;
-
-    let mut session_keys: HashMap<i64, String> = HashMap::new();
-    for grant in grants {
-        let sender_pub = convert_public_key(&grant.sender_public_key)
-            .ok_or_else(|| ArchiveError::message("invalid sender public key"))?;
-        let session_key = box_open(
-            &Sealed {
-                ciphertext: grant.boxed.clone(),
-                nonce: grant.nonce.clone(),
-            },
-            &sender_pub,
-            &recipient_sec,
-        )
-        .ok_or_else(|| ArchiveError::message("grant unwrap failed"))?;
-        session_keys.insert(key_of(grant.key_id), session_key);
-    }
-
     let mut sorted: Vec<_> = contents.chunks.iter().collect();
     sorted.sort_by(|a, b| {
         key_of(a.key_id)
@@ -194,31 +186,76 @@ pub async fn download_and_decrypt(
             .then_with(|| key_of(a.index).cmp(&key_of(b.index)))
     });
 
+    let is_pure_raw = (!sorted.is_empty()
+        && sorted
+            .iter()
+            .all(|c| c.encoding == Some(ArchiveChunkEncodingSchema::Raw)))
+        || (sorted.is_empty()
+            && contents.archive.archive_mode
+                == Some(cadre_protocol::generated::ArchiveModeSchema::Raw));
+    let needs_unwraps = !is_pure_raw;
+
+    let mut session_keys: HashMap<i64, String> = HashMap::new();
+    if needs_unwraps {
+        // Only `grant` material. `owner`/`org` unwraps exist for human recovery and are sealed to
+        // keys this daemon does not hold, so including them would turn "not ours to open" into a
+        // decryption failure.
+        let grants: Vec<_> = contents
+            .unwraps
+            .iter()
+            .filter_map(|unwrap| match unwrap {
+                ArchiveUnwrapMaterial::ArchiveUnwrapGrant(grant) => Some(grant),
+                _ => None,
+            })
+            .collect();
+        if grants.is_empty() {
+            return Err(ArchiveError::message("daemon fork requires a grant unwrap"));
+        }
+
+        let recipient_sec = convert_secret_key(machine_secret_key_b64)
+            .map_err(|_| ArchiveError::message("invalid machine secret key"))?;
+
+        for grant in grants {
+            let sender_pub = convert_public_key(&grant.sender_public_key)
+                .ok_or_else(|| ArchiveError::message("invalid sender public key"))?;
+            let session_key = box_open(
+                &Sealed {
+                    ciphertext: grant.boxed.clone(),
+                    nonce: grant.nonce.clone(),
+                },
+                &sender_pub,
+                &recipient_sec,
+            )
+            .ok_or_else(|| ArchiveError::message("grant unwrap failed"))?;
+            session_keys.insert(key_of(grant.key_id), session_key);
+        }
+    }
+
     // Every chunk's key is resolved **before** any network I/O, and that changes which error a
     // doomed archive reports.
-    //
-    // The sequential loop resolved each key immediately before fetching that chunk, so a chunk 0
-    // whose object returns 500 reported `chunk 0:0 returned 500` even when chunk 1 had no grant at
-    // all. Planning first reports the missing grant instead, and sends no requests. Both are fatal
-    // and neither restores anything, so this is a choice rather than a regression — and it is the
-    // better of the two: a missing grant is a structural fact about the archive that no retry can
-    // change, whereas which of N concurrent fetches fails first is not reproducible. Raised by an
-    // independent review, which was right that the precedence moved.
     let mut planned = Vec::with_capacity(sorted.len());
     for chunk in sorted {
         let key_id = key_of(chunk.key_id);
         let index = key_of(chunk.index);
-        let Some(session_key) = session_keys.get(&key_id) else {
-            return Err(ArchiveError::message(format!(
-                "chunk {key_id}:{index} has no grant unwrap"
-            )));
+        let encoding = chunk.encoding.unwrap_or(ArchiveChunkEncodingSchema::Sealed);
+        let session_key = if encoding == ArchiveChunkEncodingSchema::Raw {
+            None
+        } else {
+            let Some(k) = session_keys.get(&key_id) else {
+                return Err(ArchiveError::message(format!(
+                    "chunk {key_id}:{index} has no grant unwrap"
+                )));
+            };
+            Some(k.clone())
         };
         planned.push(PlannedChunk {
             key_id,
             index,
             url: chunk.get_url.clone(),
+            encoding,
+            sha256: chunk.sha256.clone(),
             nonce: chunk.nonce.clone(),
-            session_key: session_key.clone(),
+            session_key,
         });
     }
 

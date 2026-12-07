@@ -115,7 +115,7 @@ describe("WorkspaceSettingsPage layout", () => {
   it("separates local and remote sections and opens on General", () => {
     mount(seed("owner"));
 
-    expect(railRows()).toEqual(["Chat list", "Connection", "General", "Invite", "Machines", "Members"]);
+    expect(railRows()).toEqual(["Chat list", "Connection", "General", "Invite", "Machines", "Archives", "Members"]);
     expect(marked()).toBe("General");
     expect(screen.getByText("Local settings")).toBeDefined();
     expect(screen.getByText("Remote settings")).toBeDefined();
@@ -169,7 +169,7 @@ describe("WorkspaceSettingsPage layout", () => {
     await changeLocale("zh-CN");
     mount(seed("owner"));
 
-    expect(railRows()).toEqual(["聊天列表", "连接", "常规", "邀请", "机器", "成员"]);
+    expect(railRows()).toEqual(["聊天列表", "连接", "常规", "邀请", "机器", "归档", "成员"]);
     expect(screen.getByRole("navigation", { name: "工作区设置分区" })).toBeDefined();
     expect(screen.getByRole("heading", { level: 2, name: "常规" })).toBeDefined();
     expect(screen.queryByText("General")).toBeNull();

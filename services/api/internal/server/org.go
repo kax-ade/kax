@@ -238,6 +238,7 @@ func registerOrg(mux *http.ServeMux, routes *OrgRoutes) {
 	// Still behind RequireUser (#999 §1 decision 2): never anonymous.
 	guarded("GET /workspaces/public", handlers.listPublicWorkspaces)
 	guarded("GET /workspaces/{id}", handlers.getWorkspace)
+	guarded("GET /workspaces/{id}/archive-settings", handlers.getArchiveSettings)
 	guarded("GET /workspaces/{id}/members", handlers.listWorkspaceMembers)
 	guarded("GET /workspaces/{id}/projects", handlers.listWorkspaceProjects)
 	guarded("GET /workspaces/{id}/auth-keys", handlers.listAuthKeys)
@@ -570,6 +571,36 @@ func (h *orgHandlers) getWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toWorkspaceInfo(workspace, role))
+}
+
+// getArchiveSettings serves `GET /workspaces/{id}/archive-settings` (#169 §5 decision 4).
+// Any member with `canRead` on the workspace may read its archive mode and retention/quota
+// posture so clients can honestly disclose whether sessions are distributed, raw, or encrypted.
+// Unauthorized callers and missing workspace IDs receive the same concealing 401 as `getWorkspace`.
+func (h *orgHandlers) getArchiveSettings(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	workspaceID := r.PathValue("id")
+
+	role, err := org.EffectiveRole(r.Context(), h.routes.Org, principal.ID,
+		org.RoleScope{WorkspaceID: workspaceID})
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	if !org.CanRead(role) {
+		conceal(w)
+		return
+	}
+	workspace, err := h.routes.Org.FindWorkspace(r.Context(), workspaceID)
+	if errors.Is(err, org.ErrNotFound) {
+		conceal(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, toArchiveSettings(workspace, h.routes.ArchiveConfigured))
 }
 
 // listWorkspaceMembers reproduces `GET /workspaces/{id}/members` (app.ts:946): `canRead`.

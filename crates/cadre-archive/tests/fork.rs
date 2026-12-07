@@ -67,6 +67,7 @@ fn contents(
             owner_user_id: "u-1".to_owned(),
             vendor: ArchiveVendorSchema::Claude,
             status: ArchiveStatusSchema::Complete,
+            archive_mode: None,
             current_key_id,
             chunk_count: chunks.len() as f64,
             total_bytes: 0.0,
@@ -103,6 +104,8 @@ fn chunk(index: f64, key_id: f64, nonce: String, size: f64, get_url: &str) -> Ar
     ArchiveChunkEntry {
         index,
         key_id,
+        encoding: None,
+        sha256: None,
         nonce,
         size,
         get_url: get_url.to_owned(),
@@ -744,5 +747,109 @@ async fn chunk_fetches_overlap_and_still_concatenate_in_order() {
         transport.peak(),
         CHUNKS,
         "every chunk fetch should have been in flight at once; a sequential reader peaks at 1"
+    );
+}
+
+#[tokio::test]
+async fn downloads_pure_raw_archive_without_unwrap_material_and_verifies_sha256() {
+    use cadre_protocol::generated::{ArchiveChunkEncodingSchema, ArchiveModeSchema};
+
+    let machine = generate_signing_key_pair();
+    let line = b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"raw fork\"}]}}\n";
+    let digest = cadre_crypto::sha256_hex(line);
+    let url = "https://archive.test/raw-0";
+
+    let mut archive = contents(
+        vec![ArchiveChunkEntry {
+            index: 0.0,
+            key_id: 0.0,
+            encoding: Some(ArchiveChunkEncodingSchema::Raw),
+            sha256: Some(digest),
+            nonce: String::new(),
+            size: line.len() as f64,
+            get_url: url.to_owned(),
+        }],
+        vec![],
+        0.0,
+    );
+    archive.archive.archive_mode = Some(ArchiveModeSchema::Raw);
+
+    let transport = MapTransport::new();
+    transport.put(url, 200, line.to_vec());
+
+    let out = download_and_decrypt(&archive, &machine.secret_key, transport.as_ref())
+        .await
+        .expect("raw fork download should succeed without unwrap material");
+    assert_eq!(out, line);
+}
+
+#[tokio::test]
+async fn rejects_tampered_chunk_with_sha256_mismatch() {
+    use cadre_protocol::generated::{ArchiveChunkEncodingSchema, ArchiveModeSchema};
+
+    let machine = generate_signing_key_pair();
+    let expected = b"{\"ok\":true}\n";
+    let tampered = b"{\"ok\":false}\n";
+    let url = "https://archive.test/raw-tampered";
+
+    let mut archive = contents(
+        vec![ArchiveChunkEntry {
+            index: 0.0,
+            key_id: 0.0,
+            encoding: Some(ArchiveChunkEncodingSchema::Raw),
+            sha256: Some(cadre_crypto::sha256_hex(expected)),
+            nonce: String::new(),
+            size: expected.len() as f64,
+            get_url: url.to_owned(),
+        }],
+        vec![],
+        0.0,
+    );
+    archive.archive.archive_mode = Some(ArchiveModeSchema::Raw);
+
+    let transport = MapTransport::new();
+    transport.put(url, 200, tampered.to_vec());
+
+    let err = download_and_decrypt(&archive, &machine.secret_key, transport.as_ref())
+        .await
+        .expect_err("tampered chunk must fail SHA-256 verification");
+    assert!(
+        err.to_string().contains("digest mismatch"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn refuses_raw_chunk_missing_sha256_digest() {
+    use cadre_protocol::generated::{ArchiveChunkEncodingSchema, ArchiveModeSchema};
+
+    let machine = generate_signing_key_pair();
+    let line = b"{\"ok\":true}\n";
+    let url = "https://archive.test/raw-nodigest";
+
+    let mut archive = contents(
+        vec![ArchiveChunkEntry {
+            index: 0.0,
+            key_id: 0.0,
+            encoding: Some(ArchiveChunkEncodingSchema::Raw),
+            sha256: None,
+            nonce: String::new(),
+            size: line.len() as f64,
+            get_url: url.to_owned(),
+        }],
+        vec![],
+        0.0,
+    );
+    archive.archive.archive_mode = Some(ArchiveModeSchema::Raw);
+
+    let transport = MapTransport::new();
+    transport.put(url, 200, line.to_vec());
+
+    let err = download_and_decrypt(&archive, &machine.secret_key, transport.as_ref())
+        .await
+        .expect_err("raw chunk without sha256 must fail closed");
+    assert!(
+        err.to_string().contains("missing required sha256 digest"),
+        "unexpected error: {err}"
     );
 }

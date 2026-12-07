@@ -98,7 +98,7 @@ test("workspace settings has a rail of its sections, ending in Members", async (
 
   const settings = settingsPage(page);
   const rail = settings.getByRole("navigation", { name: "workspace settings sections" });
-  await expect(rail.getByRole("button")).toHaveText(["Chat list", "Connection", "General", "Invite", "Machines", "Members"]);
+  await expect(rail.getByRole("button")).toHaveText(["Chat list", "Connection", "General", "Invite", "Machines", "Archives", "Members"]);
   // Lands on the first, and shows only that one: the rail is what chooses.
   await expect(rail.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
   await expect(settings.locator("[data-workspace-section]")).toHaveCount(1);

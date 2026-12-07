@@ -227,6 +227,20 @@ impl BindingUplinks {
         self.len() == 0
     }
 
+    /// Republish a rotated session key across every live relay uplink (#870 / #169 §A).
+    pub async fn republish_session_key(&self, session_id: &str, key: Option<&str>) {
+        let forwarders: Vec<Arc<cadre_forwarder::RelayForwarder>> = self
+            .active
+            .lock()
+            .expect("uplinks mutex poisoned")
+            .values()
+            .map(|entry| Arc::clone(&entry.forwarder))
+            .collect();
+        for forwarder in forwarders {
+            forwarder.republish_session_key(session_id, key).await;
+        }
+    }
+
     /// How many uplinks whose first connection failed have since been retried.
     ///
     /// Counted because `RelayClient` only reconnects a connection it once established, so a first

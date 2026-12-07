@@ -81,6 +81,16 @@ func TestTheChunkObjectKeyCarriesTheFenceEpoch(t *testing.T) {
 		t.Errorf("the legacy shape collided with epoch 1")
 	}
 
+	// #156 1c.3: sentinel fence row (fenceEpoch == 0) stamps `e0-`, distinct from nil (no fence
+	// row) and from claimed epochs (`e1-`, `e2-`, ...).
+	sentinel := at(pointer(0))
+	if sentinel != "ws/ws-1/sess/s-1/0-e0-0.bin" {
+		t.Errorf("sentinel fence row (epoch 0) addressed %q, want ws/ws-1/sess/s-1/0-e0-0.bin", sentinel)
+	}
+	if sentinel == legacy || sentinel == first {
+		t.Errorf("sentinel shape %q collided with legacy or epoch 1", sentinel)
+	}
+
 	// The key epoch and the chunk index are still in the address: a rotation and the next chunk
 	// each get their own object, as they did before the fence epoch existed.
 	rotated := chunkObjectKey(ChunkObjectKeyInput{
@@ -88,6 +98,77 @@ func TestTheChunkObjectKeyCarriesTheFenceEpoch(t *testing.T) {
 	})
 	if rotated != "ws/ws-1/sess/s-1/3-e2-7.bin" {
 		t.Errorf("a rotated archive's seventh chunk addressed %q", rotated)
+	}
+}
+
+func TestArchiveS3RawTTLAndSSEHeaders(t *testing.T) {
+	storage, err := NewS3ArchiveStorage(ArchiveS3Config{
+		Endpoint:         "http://127.0.0.1:9000",
+		PublicEndpoint:   "https://relay.example.com",
+		Region:           "us-east-1",
+		AccessKeyID:      "AKIAIOSFODNN7EXAMPLE",
+		SecretAccessKey:  "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		Bucket:           "cadre-archives",
+		URLTTLSeconds:    300,
+		RawURLTTLSeconds: 45,
+		SSEAlgorithm:     "AES256",
+		Now:              fixedClock("2026-08-15T10:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("NewS3ArchiveStorage: %v", err)
+	}
+	if storage.RawURLTTLSeconds() != 45 {
+		t.Fatalf("RawURLTTLSeconds = %d, want 45", storage.RawURLTTLSeconds())
+	}
+	headers := storage.PutHeaders()
+	if headers["x-amz-server-side-encryption"] != "AES256" {
+		t.Fatalf("PutHeaders missing SSE header: %#v", headers)
+	}
+	putURL, err := storage.PresignPut("ws/ws-1/sess/s-1/0-e1-0.bin")
+	if err != nil {
+		t.Fatalf("PresignPut: %v", err)
+	}
+	parsedPut, err := url.Parse(putURL)
+	if err != nil {
+		t.Fatalf("parse putURL: %v", err)
+	}
+	if parsedPut.Host != "relay.example.com" {
+		t.Errorf("PutURL host = %q, want relay.example.com", parsedPut.Host)
+	}
+	if got := parsedPut.Query().Get("X-Amz-SignedHeaders"); got != "host;x-amz-server-side-encryption" {
+		t.Errorf("X-Amz-SignedHeaders = %q, want host;x-amz-server-side-encryption", got)
+	}
+	getURL, usedTTL, err := storage.PresignGetWithOptions("ws/ws-1/sess/s-1/0-e1-0.bin", PresignGetOptions{
+		TTLSeconds:           storage.RawURLTTLSeconds(),
+		ResponseCacheControl: "private, no-store",
+	})
+	if err != nil {
+		t.Fatalf("PresignGetWithOptions: %v", err)
+	}
+	if usedTTL != 45 {
+		t.Errorf("usedTTL = %d, want 45", usedTTL)
+	}
+	parsedGet, err := url.Parse(getURL)
+	if err != nil {
+		t.Fatalf("parse getURL: %v", err)
+	}
+	if got := parsedGet.Query().Get("X-Amz-Expires"); got != "45" {
+		t.Errorf("X-Amz-Expires = %q, want 45", got)
+	}
+	if got := parsedGet.Query().Get("response-cache-control"); got != "private, no-store" {
+		t.Errorf("response-cache-control = %q, want private, no-store", got)
+	}
+	// Reject raw TTL exceeding the lowered ceiling (300s).
+	if _, err := NewS3ArchiveStorage(ArchiveS3Config{
+		Endpoint:         "http://127.0.0.1:9000",
+		Region:           "us-east-1",
+		AccessKeyID:      "AKIAIOSFODNN7EXAMPLE",
+		SecretAccessKey:  "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		Bucket:           "cadre-archives",
+		URLTTLSeconds:    600,
+		RawURLTTLSeconds: 301,
+	}); err == nil {
+		t.Error("expected raw TTL > 300s to be rejected")
 	}
 }
 

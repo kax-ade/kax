@@ -472,6 +472,7 @@ export const workspace = {
     invite: "邀请",
     connection: "连接",
     machines: "机器",
+    archives: "归档",
     members: "成员",
   },
   machines: {

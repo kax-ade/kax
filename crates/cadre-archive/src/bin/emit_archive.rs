@@ -72,6 +72,7 @@ impl FakeRelay {
             owner_user_id: "U".to_owned(),
             vendor: ArchiveVendorSchema::Claude,
             status: ArchiveStatusSchema::Active,
+            archive_mode: None,
             current_key_id: state.current_key_id as f64,
             chunk_count: state.chunk_count as f64,
             total_bytes: state.total_bytes as f64,
@@ -133,8 +134,10 @@ impl ArchiveClientLike for FakeRelay {
         Ok(ChunkRegisterResponse {
             index: body.index as f64,
             key_id: state.current_key_id as f64,
+            encoding: None,
             object_key: format!("o/{}", body.index),
             put_url: format!("https://objects.test/{}", body.index),
+            put_headers: None,
             ttl_seconds: 300.0,
         })
     }

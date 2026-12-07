@@ -483,6 +483,11 @@ pub async fn run_enroll_machine(options: &EnrollMachineOptions) -> Result<Enroll
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
+    if let Ok(mut identity) =
+        cadred::daemon_identity::DaemonIdentity::load_or_create(&options.config_dir)
+    {
+        let _ = identity.record_alias(&options.config_dir, &binding.relay_url, &binding.machine_id);
+    }
     Ok(EnrolledMachine {
         machine_id,
         workspace_id,

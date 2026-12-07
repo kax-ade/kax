@@ -800,6 +800,7 @@ export const workspace = {
     invite: "Invite",
     connection: "Connection",
     machines: "Machines",
+    archives: "Archives",
     /** The roster, which was a page of its own before it became the rail's last row. */
     members: "Members",
   },

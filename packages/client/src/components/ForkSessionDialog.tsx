@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { GitFork, X } from "lucide-react";
-import { relayAuthenticate } from "@cadre/transport/client";
+import { relayAuthenticate, type MachineKeyPinStore } from "@cadre/transport/client";
 import { boxSeal, convertPublicKey, convertSecretKey } from "@cadre/crypto";
 import type { ArchiveForkRequest, KeyGrant } from "@cadre/protocol";
-import { unwrapArchiveSessionKey, type DecryptInputs } from "../crypto/archive-reader.js";
-import { forkArchive, getArchiveContents, postKeyGrant } from "../relay/archive.js";
+import {
+  ArchiveReadError,
+  isPureRawArchive,
+  unwrapArchiveSessionKey,
+  verifyMachineKeyPin,
+  type DecryptInputs,
+} from "../crypto/archive-reader.js";
+import { forkArchive, getArchiveContents, getMachineRelayKey, postKeyGrant } from "../relay/archive.js";
+import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
@@ -31,6 +38,10 @@ export interface ForkSessionDialogProps {
   onForked?: (newSessionId: string) => void;
   fetchImpl?: typeof fetch;
   newSessionId?: () => string;
+  /** Producing machine ID from caller context outside `/contents`, verified against the response (#927). */
+  expectedMachineId?: string;
+  /** Injectable TOFU pin store; production defaults to `localMachineKeyPins(server.relayUrl)`. */
+  machineKeyPins?: MachineKeyPinStore;
 }
 
 type ForkServer = JoinedServer & { accessToken?: string };
@@ -43,6 +54,8 @@ export function ForkSessionDialog({
   onForked,
   fetchImpl = fetch,
   newSessionId: makeNewSessionId = defaultNewSessionId,
+  expectedMachineId,
+  machineKeyPins,
 }: ForkSessionDialogProps) {
   const t = useT();
   const server = useSessionState(selectForkServer);
@@ -82,22 +95,41 @@ export function ForkSessionDialog({
         fetchImpl,
       );
       const contents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
-      const sessionKey = unwrapArchiveSessionKey(contents, localKeyInputs(server));
-      const targetPublicKey = convertPublicKey(targetMachine.publicKey);
-      if (targetPublicKey === null) throw new Error("invalid target machine key");
-      const senderSecretKey = convertSecretKey(server.secretKey);
+      const pins = machineKeyPins ?? localMachineKeyPins(server.relayUrl);
       const newId = makeNewSessionId();
-      const sealed = boxSeal(sessionKey, targetPublicKey, senderSecretKey);
-      const grant: KeyGrant = {
-        scope: "session",
-        machineId: targetMachine.machineId,
-        sessionId: newId,
-        granteeUserId: server.userId,
-        boxedKey: sealed.ciphertext,
-        nonce: sealed.nonce,
-        senderPublicKey: server.publicKey,
-      };
-      await postKeyGrant(server.relayUrl, token, grant, fetchImpl);
+      if (!isPureRawArchive(contents)) {
+        const relayGrantPublicKey = contents.archive.machineId
+          ? await getMachineRelayKey(server.relayUrl, token, contents.archive.machineId, fetchImpl)
+          : undefined;
+        const sessionKey = unwrapArchiveSessionKey(contents, {
+          ...localKeyInputs(server),
+          machineKeyPins: pins,
+          ...(relayGrantPublicKey !== undefined ? { relayGrantPublicKey } : {}),
+          ...(expectedMachineId !== undefined ? { expectedMachineId } : {}),
+        });
+        // #881 / #927: Authenticate target machine's public key against the local TOFU pin store
+        // before sealing the plaintext session key to it.
+        verifyMachineKeyPin(pins, targetMachine.machineId, targetMachine.publicKey, "fork target machine");
+        const targetPublicKey = convertPublicKey(targetMachine.publicKey);
+        if (targetPublicKey === null) throw new Error("invalid target machine key");
+        const senderSecretKey = convertSecretKey(server.secretKey);
+        const sealed = boxSeal(sessionKey, targetPublicKey, senderSecretKey);
+        const grant: KeyGrant = {
+          scope: "session",
+          machineId: targetMachine.machineId,
+          sessionId: newId,
+          granteeUserId: server.userId,
+          boxedKey: sealed.ciphertext,
+          nonce: sealed.nonce,
+          senderPublicKey: server.publicKey,
+        };
+        await postKeyGrant(server.relayUrl, token, grant, fetchImpl);
+      } else if (expectedMachineId !== undefined && contents.archive.machineId !== expectedMachineId) {
+        throw new ArchiveReadError(
+          "machine-key-mismatch",
+          `archive ${contents.archive.sessionId} reports machineId ${contents.archive.machineId ?? "(missing)"}, expected ${expectedMachineId}`,
+        );
+      }
       const trimmedCwd = cwdInput.trim();
       const forkBody: ArchiveForkRequest = {
         targetMachineId: targetMachine.machineId,

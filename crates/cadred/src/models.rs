@@ -1632,6 +1632,10 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
         self.inner.refresh_archive_relay_wraps(rotate);
     }
 
+    fn rotate_archive_session_key(&self, session_id: &str) {
+        self.inner.rotate_archive_session_key(session_id);
+    }
+
     fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
         self.inner.seed_mentions(session_id, pending);
     }

@@ -62,9 +62,9 @@ type ChunkObjectKeyInput struct {
 
 // ArchiveStorage is the object store as the archive routes see it.
 //
-// Deliberately narrower than `s3.ts`'s interface: `deleteObject` and `validate` are absent because
-// their only callers are the GC sweep and the startup bucket probe, and neither is in this slice.
-// See archive_routes.go's note on gc.ts.
+// Deliberately narrower than `s3.ts`'s interface: `deleteObject`, `listObjects` and `getObject`
+// are absent on purpose (#169 §D Q7), so nothing reachable through this seam can read or destroy
+// bucket payloads.
 type ArchiveStorage interface {
 	// PresignPut mints a URL a writer may PUT one object to, valid for URLTTLSeconds.
 	PresignPut(objectKey string) (string, error)
@@ -74,6 +74,29 @@ type ArchiveStorage interface {
 	URLTTLSeconds() int
 	// ObjectKeyFor builds the canonical address of a chunk.
 	ObjectKeyFor(in ChunkObjectKeyInput) string
+}
+
+// PresignGetOptions customizes a presigned GET minted for `/archives/{id}/contents` (#169 §D Q3).
+type PresignGetOptions struct {
+	// TTLSeconds overrides the storage's default TTL when > 0 (used to enforce the lowered raw
+	// presigned-GET ceiling).
+	TTLSeconds int
+	// ResponseCacheControl sets S3's `response-cache-control` query override when non-empty.
+	ResponseCacheControl string
+}
+
+// archiveRawPresigner is an optional capability implemented by S3ArchiveStorage to mint GET URLs
+// with a lowered raw TTL ceiling and `response-cache-control` without widening ArchiveStorage for
+// every test mock.
+type archiveRawPresigner interface {
+	PresignGetWithOptions(objectKey string, opts PresignGetOptions) (string, int, error)
+	RawURLTTLSeconds() int
+}
+
+// archiveSSEHeaders is an optional capability implemented by S3ArchiveStorage when SSE-S3 or
+// SSE-KMS headers are signed into presigned PUTs (#169 §D Q2).
+type archiveSSEHeaders interface {
+	PutHeaders() map[string]string
 }
 
 // chunkObjectKey is the one place a chunk's object key is spelled.
@@ -125,6 +148,15 @@ type ArchiveS3Config struct {
 	SecretAccessKey string
 	Bucket          string
 	URLTTLSeconds   int
+	// RawURLTTLSeconds is the presigned GET TTL for `raw` (plaintext) archive chunks (#169
+	// decision 2). Capped at maxRawPresignTTLSeconds (300s). Zero defaults to
+	// min(URLTTLSeconds, DefaultArchiveRawURLTTL).
+	RawURLTTLSeconds int
+	// SSEAlgorithm enables server-side encryption headers on presigned PUTs (`AES256` or
+	// `aws:kms`, #169 §D Q2). Empty disables SSE headers (e.g. for Garage in local compose).
+	SSEAlgorithm string
+	// SSEKMSKeyID optionally names the KMS key when SSEAlgorithm == "aws:kms".
+	SSEKMSKeyID string
 	// Now defaults to time.Now. A signature is a function of the minute it was made in, so a test
 	// that cannot fix the clock can only assert that a URL "looks signed".
 	Now func() time.Time
@@ -174,6 +206,21 @@ func NewS3ArchiveStorage(cfg ArchiveS3Config) (*S3ArchiveStorage, error) {
 		// configuration error: it is minted, handed out, and fails at the peer.
 		return nil, errors.New("relay: an archive URL TTL may not exceed " +
 			strconv.Itoa(maxPresignTTLSeconds) + " seconds (SigV4's ceiling)")
+	case cfg.RawURLTTLSeconds < 0:
+		return nil, errors.New("relay: a raw archive URL TTL must be positive")
+	case cfg.RawURLTTLSeconds > maxRawPresignTTLSeconds:
+		return nil, errors.New("relay: a raw archive URL TTL may not exceed " +
+			strconv.Itoa(maxRawPresignTTLSeconds) + " seconds")
+	case cfg.SSEAlgorithm != "" && cfg.SSEAlgorithm != "AES256" && cfg.SSEAlgorithm != "aws:kms":
+		return nil, errors.New("relay: unsupported archive SSE algorithm (expected AES256 or aws:kms)")
+	case cfg.SSEKMSKeyID != "" && cfg.SSEAlgorithm != "aws:kms":
+		return nil, errors.New("relay: archive SSE KMS key id requires SSE algorithm aws:kms")
+	}
+	if cfg.RawURLTTLSeconds == 0 {
+		cfg.RawURLTTLSeconds = DefaultArchiveRawURLTTL
+		if cfg.URLTTLSeconds < cfg.RawURLTTLSeconds {
+			cfg.RawURLTTLSeconds = cfg.URLTTLSeconds
+		}
 	}
 
 	endpoint := cfg.Endpoint
@@ -271,13 +318,37 @@ func CanonicalAuthority(u *url.URL) string {
 // maxPresignTTLSeconds is SigV4's own ceiling on `X-Amz-Expires`: seven days.
 const maxPresignTTLSeconds = 7 * 24 * 60 * 60
 
+// DefaultArchiveRawURLTTL and maxRawPresignTTLSeconds enforce #169's lowered presigned-GET TTL
+// ceiling for plaintext (`raw`) chunks, which are bearer credentials for readable transcripts.
+const (
+	DefaultArchiveRawURLTTL = 60
+	maxRawPresignTTLSeconds = 300
+)
+
 func (s *S3ArchiveStorage) URLTTLSeconds() int { return s.cfg.URLTTLSeconds }
+
+func (s *S3ArchiveStorage) RawURLTTLSeconds() int { return s.cfg.RawURLTTLSeconds }
+
+// PutHeaders returns the extra HTTP headers a daemon must attach when uploading via PresignPut
+// (such as SSE-S3 / SSE-KMS headers). Returns nil when SSE is not configured.
+func (s *S3ArchiveStorage) PutHeaders() map[string]string {
+	if s.cfg.SSEAlgorithm == "" {
+		return nil
+	}
+	headers := map[string]string{
+		"x-amz-server-side-encryption": s.cfg.SSEAlgorithm,
+	}
+	if s.cfg.SSEKMSKeyID != "" {
+		headers["x-amz-server-side-encryption-aws-kms-key-id"] = s.cfg.SSEKMSKeyID
+	}
+	return headers
+}
 
 func (s *S3ArchiveStorage) ObjectKeyFor(in ChunkObjectKeyInput) string { return chunkObjectKey(in) }
 
 // PresignPut mints a PUT URL for a client to follow, signed for the public endpoint.
 func (s *S3ArchiveStorage) PresignPut(objectKey string) (string, error) {
-	return s.presign(s.public, "PUT", objectKey)
+	return s.presignWithHeaders(s.public, "PUT", objectKey, s.cfg.URLTTLSeconds, nil, s.PutHeaders())
 }
 
 // PresignGet mints a GET URL for a client to follow, signed for the public endpoint.
@@ -285,12 +356,62 @@ func (s *S3ArchiveStorage) PresignGet(objectKey string) (string, error) {
 	return s.presign(s.public, "GET", objectKey)
 }
 
+// PresignGetWithOptions mints a GET URL with an explicit TTL override and optional
+// `response-cache-control` query parameter (#169 §D Q3).
+func (s *S3ArchiveStorage) PresignGetWithOptions(objectKey string, opts PresignGetOptions) (string, int, error) {
+	if objectKey == "" {
+		return "", 0, errors.New("relay: refusing to presign an empty object key")
+	}
+	ttl := opts.TTLSeconds
+	if ttl <= 0 {
+		ttl = s.cfg.URLTTLSeconds
+	}
+	if ttl > maxPresignTTLSeconds {
+		return "", 0, errors.New("relay: presigned GET TTL exceeds SigV4 ceiling")
+	}
+	var extra map[string]string
+	if opts.ResponseCacheControl != "" {
+		extra = map[string]string{"response-cache-control": opts.ResponseCacheControl}
+	}
+	signed, err := s.presignPathWithOptions(
+		s.public, "GET", "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey),
+		ttl, extra, nil,
+	)
+	if err != nil {
+		return "", 0, err
+	}
+	return signed, ttl, nil
+}
+
+// ProbeBucket checks reachability and credentials against the configured archive bucket using a
+// signed HEAD request (HeadBucket), which does not require `s3:ListBucket` permission.
+func (s *S3ArchiveStorage) ProbeBucket(ctx context.Context) error {
+	target, err := s.presignPathWithOptions(s.internal, http.MethodHead, "/"+uriEncodePath(s.cfg.Bucket), 60, nil, nil)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+	if err != nil {
+		return fmt.Errorf("relay: building bucket health probe: %w", err)
+	}
+	res, err := deleteClient.Do(req)
+	if err != nil {
+		return errors.New("relay: archive bucket health probe failed: object store unreachable")
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	return fmt.Errorf("relay: archive bucket health probe returned HTTP %d", res.StatusCode)
+}
+
 // PresignPutInternal mints a PUT URL this process sends itself, signed for the internal endpoint.
 //
 // The registry writes archives it has validated through this, so its own write never leaves the
 // compose network for the public edge -- or depends on that edge being routed at all.
 func (s *S3ArchiveStorage) PresignPutInternal(objectKey string) (string, error) {
-	return s.presign(s.internal, "PUT", objectKey)
+	return s.presignWithHeaders(s.internal, "PUT", objectKey, s.cfg.URLTTLSeconds, nil, s.PutHeaders())
 }
 
 // archiveDeleteTimeout bounds one object deletion.
@@ -538,6 +659,13 @@ func (s *S3ArchiveStorage) presign(origin s3Origin, method, objectKey string) (s
 	return s.presignPath(origin, method, "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey), nil)
 }
 
+func (s *S3ArchiveStorage) presignWithHeaders(origin s3Origin, method, objectKey string, ttl int, extra, headers map[string]string) (string, error) {
+	if objectKey == "" {
+		return "", errors.New("relay: refusing to presign an empty object key")
+	}
+	return s.presignPathWithOptions(origin, method, "/"+uriEncodePath(s.cfg.Bucket)+"/"+uriEncodePath(objectKey), ttl, extra, headers)
+}
+
 // presignPath is presign's engine: one already-encoded path under the endpoint, plus any query
 // parameters that must be inside the signature.
 //
@@ -546,6 +674,15 @@ func (s *S3ArchiveStorage) presign(origin s3Origin, method, objectKey string) (s
 // built, so a listing parameter is signed exactly like a credential is -- SigV4 sorts the whole
 // query by encoded name, and a parameter left outside would be sent but not signed.
 func (s *S3ArchiveStorage) presignPath(origin s3Origin, method, encodedPath string, extra map[string]string) (string, error) {
+	return s.presignPathWithOptions(origin, method, encodedPath, s.cfg.URLTTLSeconds, extra, nil)
+}
+
+func (s *S3ArchiveStorage) presignPathWithOptions(
+	origin s3Origin,
+	method, encodedPath string,
+	ttl int,
+	extra, extraHeaders map[string]string,
+) (string, error) {
 	now := s.cfg.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
@@ -553,12 +690,35 @@ func (s *S3ArchiveStorage) presignPath(origin s3Origin, method, encodedPath stri
 
 	canonicalURI := origin.basePath + encodedPath
 
+	// Build sorted canonical headers (`host` plus any extra signed headers such as SSE).
+	headerMap := map[string]string{"host": origin.host}
+	for name, value := range extraHeaders {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" || lower == "host" {
+			continue
+		}
+		headerMap[lower] = strings.TrimSpace(value)
+	}
+	headerNames := make([]string, 0, len(headerMap))
+	for name := range headerMap {
+		headerNames = append(headerNames, name)
+	}
+	sort.Strings(headerNames)
+	var canonicalHeaders strings.Builder
+	for _, name := range headerNames {
+		canonicalHeaders.WriteString(name)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(headerMap[name])
+		canonicalHeaders.WriteByte('\n')
+	}
+	signedHeaders := strings.Join(headerNames, ";")
+
 	query := map[string]string{
 		"X-Amz-Algorithm":     "AWS4-HMAC-SHA256",
 		"X-Amz-Credential":    s.cfg.AccessKeyID + "/" + scope,
 		"X-Amz-Date":          amzDate,
-		"X-Amz-Expires":       strconv.Itoa(s.cfg.URLTTLSeconds),
-		"X-Amz-SignedHeaders": "host",
+		"X-Amz-Expires":       strconv.Itoa(ttl),
+		"X-Amz-SignedHeaders": signedHeaders,
 	}
 	for name, value := range extra {
 		if strings.HasPrefix(name, "X-Amz-") {
@@ -574,8 +734,8 @@ func (s *S3ArchiveStorage) presignPath(origin s3Origin, method, encodedPath stri
 		method,
 		canonicalURI,
 		canonicalQuery,
-		"host:" + origin.host + "\n",
-		"host",
+		canonicalHeaders.String(),
+		signedHeaders,
 		"UNSIGNED-PAYLOAD",
 	}, "\n")
 

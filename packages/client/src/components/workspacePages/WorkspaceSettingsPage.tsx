@@ -5,6 +5,7 @@ import {
   canManageWorkspace,
   useActiveWorkspace,
 } from "../use-active-workspace.js";
+import { ArchiveSettingsSection } from "../workspace/ArchiveSettingsSection.js";
 import { ConnectionSection } from "../workspace/ConnectionSection.js";
 import { GeneralSection } from "../workspace/GeneralSection.js";
 import { InviteSection } from "../workspace/InviteSection.js";
@@ -26,11 +27,12 @@ const LABELS: Record<WorkspaceSettingsSection, MessageKey> = {
   invite: "workspace.section.invite",
   connection: "workspace.section.connection",
   machines: "workspace.section.machines",
+  archives: "workspace.section.archives",
   members: "workspace.section.members",
 };
 
 const LOCAL_SECTIONS = ["view", "connection"] as const;
-const REMOTE_SECTIONS = ["general", "invite", "machines", "members"] as const;
+const REMOTE_SECTIONS = ["general", "invite", "machines", "archives", "members"] as const;
 
 /**
  * The section a request lands on: the one asked for when this context offers it, else the first.
@@ -129,6 +131,14 @@ export function WorkspaceSettingsPage({
             {current === "invite" ? <InviteSection key={workspace.workspaceId ?? "no-workspace"} workspace={workspace} canManage={canManage} /> : null}
             {current === "connection" ? <ConnectionSection /> : null}
             {current === "machines" ? <MachinesSection /> : null}
+            {current === "archives" ? (
+              <ArchiveSettingsSection
+                key={workspace.workspaceId ?? "no-workspace"}
+                workspace={workspace}
+                canManage={canManage}
+                fetchImpl={fetchImpl}
+              />
+            ) : null}
             {current === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}
           </div>
         </section>

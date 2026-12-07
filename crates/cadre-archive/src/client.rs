@@ -312,8 +312,19 @@ impl ArchiveClientLike for ArchiveClient {
         operation_id: Option<&str>,
         lease: Option<&WriterLease>,
     ) -> Result<ArchiveRotateKeyResponse> {
+        self.rotate_key_epoch_with_reason(session_id, "resume", operation_id, lease)
+            .await
+    }
+
+    async fn rotate_key_epoch_with_reason(
+        &self,
+        session_id: &str,
+        reason: &str,
+        operation_id: Option<&str>,
+        lease: Option<&WriterLease>,
+    ) -> Result<ArchiveRotateKeyResponse> {
         let body = ArchiveRotateKeyRequest {
-            reason: Some("resume".to_owned()),
+            reason: Some(reason.to_owned()),
             operation_id: operation_id.map(ToOwned::to_owned),
             fence_epoch: lease.map(|l| l.fence_epoch),
             writer_id: lease.map(|l| l.writer_id.clone()),
@@ -378,18 +389,34 @@ impl ArchiveClientLike for ArchiveClient {
     }
 
     async fn put_object(&self, put_url: &str, ciphertext: &[u8]) -> Result<()> {
+        self.put_object_with_headers(put_url, ciphertext, None)
+            .await
+    }
+
+    async fn put_object_with_headers(
+        &self,
+        put_url: &str,
+        payload: &[u8],
+        extra_headers: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<()> {
         // Presigned, so it carries its own credentials: attaching the relay bearer token here
         // would leak it to the object store, and the 401 retry would be meaningless anyway.
+        let mut headers = vec![(
+            "content-type".to_owned(),
+            "application/octet-stream".to_owned(),
+        )];
+        if let Some(extra) = extra_headers {
+            for (name, value) in extra {
+                headers.push((name.clone(), value.clone()));
+            }
+        }
         let r = self
             .transport
             .send(HttpRequest {
                 method: "PUT",
                 url: put_url.to_owned(),
-                headers: vec![(
-                    "content-type".to_owned(),
-                    "application/octet-stream".to_owned(),
-                )],
-                body: Some(ciphertext.to_vec()),
+                headers,
+                body: Some(payload.to_vec()),
             })
             .await?;
         if !r.ok() {

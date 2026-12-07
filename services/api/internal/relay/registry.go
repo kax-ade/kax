@@ -976,6 +976,15 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, routes *machineS
 		}
 	}
 
+	// Update `Machine.lastSeenAt` whenever an uplink successfully checks in (#169 §B Q4).
+	if toucher, ok := s.registry.(interface {
+		TouchMachine(ctx context.Context, machineID string, now time.Time) error
+	}); ok {
+		if err := toucher.TouchMachine(ctx, machineID, time.Now()); err != nil {
+			s.log.Warn("relay: failed to update Machine.lastSeenAt", "machine", machineID, "error", err)
+		}
+	}
+
 	// Both halves of the advertisement, and `adapters` only when the hello carried it. Writing
 	// `[]` in its place would turn "this daemon predates mode advertisement" into "this daemon can
 	// run nothing" for every client on the far side of the relay.

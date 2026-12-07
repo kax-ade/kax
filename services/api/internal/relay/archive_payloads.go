@@ -84,7 +84,7 @@ func decodeStatusPatch(members map[string]json.RawMessage) (SessionArchiveStatus
 		return "", presentedLease{}, false
 	}
 	switch SessionArchiveStatus(status) {
-	case ArchiveActive, ArchiveComplete, ArchiveFailed:
+	case ArchiveActive, ArchiveComplete, ArchivePartial, ArchiveFailed:
 	default:
 		return "", presentedLease{}, false
 	}
@@ -152,32 +152,98 @@ func decodeChunkRegister(members map[string]json.RawMessage) (index int, expecte
 	return parsed, expectedKeyID, lease, true
 }
 
-// decodeChunkConfirm decodes `ChunkConfirmRequest`.
+// decodedChunkConfirm is `ChunkConfirmRequest` / `ProjectionConfirmRequest`.
+type decodedChunkConfirm struct {
+	Nonce         string
+	Size          int
+	ExpectedKeyID *int
+	Encoding      ArchiveChunkEncoding
+	SHA256        string
+	Lease         presentedLease
+}
+
+// isHexSHA256 reports whether s is a 64-character lowercase hex SHA-256 digest.
+func isHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// decodeChunkConfirm decodes `ChunkConfirmRequest` (and `ProjectionConfirmRequest`).
 //
 // `size` is `.int().positive()`: a zero-byte chunk is refused, because a confirmation is what
-// advances `totalBytes` and a chunk with no ciphertext in it has nothing to decrypt.
-func decodeChunkConfirm(members map[string]json.RawMessage) (nonce string, size int, expectedKeyID *int, lease presentedLease, ok bool) {
-	nonce, ok = requiredString(members, "nonce", 1)
+// advances `totalBytes`. `encoding` defaults to `sealed` when omitted by older daemons; `sealed`
+// requires a non-empty `nonce`, while `raw` requires `nonce == ""` and a 64-char hex `sha256`.
+func decodeChunkConfirm(members map[string]json.RawMessage) (decodedChunkConfirm, bool) {
+	nonce, ok := requiredString(members, "nonce", 0)
 	if !ok {
-		return "", 0, nil, presentedLease{}, false
+		return decodedChunkConfirm{}, false
 	}
 	raw, present := members["size"]
 	if !present {
-		return "", 0, nil, presentedLease{}, false
+		return decodedChunkConfirm{}, false
 	}
-	size, ok = nonNegativeIntValue(raw)
+	size, ok := nonNegativeIntValue(raw)
 	if !ok || size < 1 {
-		return "", 0, nil, presentedLease{}, false
+		return decodedChunkConfirm{}, false
 	}
-	expectedKeyID, ok = optionalNonNegativeInt(members, "expectedKeyId")
+	expectedKeyID, ok := optionalNonNegativeInt(members, "expectedKeyId")
 	if !ok {
-		return "", 0, nil, presentedLease{}, false
+		return decodedChunkConfirm{}, false
 	}
-	lease, ok = writerLeaseFields(members)
+	encodingStr, ok := optionalString(members, "encoding", 1)
 	if !ok {
-		return "", 0, nil, presentedLease{}, false
+		return decodedChunkConfirm{}, false
 	}
-	return nonce, size, expectedKeyID, lease, true
+	encoding := EncodingSealed
+	if encodingStr != nil {
+		switch ArchiveChunkEncoding(*encodingStr) {
+		case EncodingRaw, EncodingSealed:
+			encoding = ArchiveChunkEncoding(*encodingStr)
+		default:
+			return decodedChunkConfirm{}, false
+		}
+	}
+	shaStr, ok := optionalString(members, "sha256", 1)
+	if !ok {
+		return decodedChunkConfirm{}, false
+	}
+	sha := ""
+	if shaStr != nil {
+		if !isHexSHA256(*shaStr) {
+			return decodedChunkConfirm{}, false
+		}
+		sha = *shaStr
+	}
+	// Enforce the encoding-specific invariants (#169 §4.5, §4.6):
+	// - sealed chunks MUST carry a non-empty nonce.
+	// - raw chunks MUST carry an empty nonce and a valid SHA-256 digest.
+	if encoding == EncodingRaw {
+		if nonce != "" || sha == "" {
+			return decodedChunkConfirm{}, false
+		}
+	} else if nonce == "" {
+		return decodedChunkConfirm{}, false
+	}
+	lease, ok := writerLeaseFields(members)
+	if !ok {
+		return decodedChunkConfirm{}, false
+	}
+	return decodedChunkConfirm{
+		Nonce:         nonce,
+		Size:          size,
+		ExpectedKeyID: expectedKeyID,
+		Encoding:      encoding,
+		SHA256:        sha,
+		Lease:         lease,
+	}, true
 }
 
 // decodeProjectionRegister decodes `ProjectionRegisterRequest`.

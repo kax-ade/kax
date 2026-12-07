@@ -62,6 +62,7 @@ cadre-adapter = { path = "../cadre-adapter" }
 # standalone Rust provider plugin binaries so core `cadred` no longer links vendor drivers.
 cadre-provider-host = { path = "../cadre-provider-host" }
 cadre-archive = { path = "../cadre-archive" }
+cadre-crypto = { path = "../cadre-crypto" }
 cadre-daemon = { path = "../cadre-daemon" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }
 cadre-forwarder = { path = "../cadre-forwarder" }
@@ -160,9 +161,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
 cadre-test-ports = { path = "../cadre-test-ports" }
-# `src/relay_forwarding.rs` reuses `cadre-daemon`'s archive test doubles, whose fake relay names a
-# genuine ed25519 owner root (a placeholder would make every wrap assertion pass vacuously).
-cadre-crypto = { path = "../cadre-crypto" }
 tokio = { workspace = true, features = ["test-util"] }
 # `src/fs.rs`'s relay tests build a `BinaryFrameMessage` by hand, whose payload is the `Bytes` the
 # transport slices out of its receive buffer. A dev-dependency only: this crate never constructs one

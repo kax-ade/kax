@@ -97,6 +97,7 @@
 
 pub mod codec;
 pub mod convert;
+pub mod hkdf;
 pub mod recovery;
 pub mod sealed_box;
 pub mod secretbox;
@@ -108,6 +109,7 @@ pub mod vectors;
 
 pub use codec::{b64_decode, b64_encode};
 pub use convert::{convert_public_key, convert_secret_key};
+pub use hkdf::{derive_relay_machine_id, hex_encode, hkdf_sha256, hmac_sha256, sha256_hex};
 pub use recovery::{
     derive_recovery_key, generate_recovery_code, open_with_recovery_code, recovery_code_from_bytes,
     seal_with_recovery_code, seal_with_recovery_code_parts, RecoveryCodeWrap,

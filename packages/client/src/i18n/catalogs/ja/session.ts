@@ -916,6 +916,25 @@ export const session = {
     failureDecryptFailed:
       "アーカイブの内容を復号できませんでした。チャンクが破損しているか、このバージョンでは読めない形式で書き込まれています。",
     failureFetchFailed: "アーカイブの暗号化チャンクをリレーからダウンロードできませんでした。",
+    failureMachineKeyMismatch:
+      "アーカイブの署名鍵が、このマシンにピン留めされた鍵と一致しません。安全のため開くのを中止しました。",
+    failureDigestMismatch:
+      "アーカイブのチャンクが SHA-256 整合性検証に失敗しました。データが改ざんまたは破損している可能性があります。",
+    modeRawBanner:
+      "平文アーカイブ — リレー上に暗号化されずに保存されています。サーバー運営者とワークスペース所有者はこの会話ログを閲覧できます。",
+    modeMixedBanner:
+      "混在アーカイブ — 暗号化が有効になる前のチャンクは平文で保存されています。サーバー運営者とワークスペース所有者はその部分を閲覧できます。",
+    modeEncryptedBadge: "エンドツーエンド暗号化アーカイブ",
+    statusPartialBanner:
+      "不完全なアーカイブ — このセッションのアーカイブは完了前に中断されました（元のマシンが廃止または削除された場合など）。",
+    deleteArchive: "アーカイブを削除",
+    deleteArchiveConfirmTitle: "このアーカイブ済みセッションを削除しますか？",
+    deleteArchiveConfirmBody:
+      "アーカイブの記録とリレー上のすべての会話ログチャンクが完全に削除されます。この操作は元に戻せません。",
+    deleteArchiveConfirmCta: "完全に削除",
+    deleteArchiveCancel: "キャンセル",
+    deletingArchive: "削除中…",
+    forkArchive: "セッションを分岐",
     failureNoReader:
       "このアーカイブは保持されており、破損もしていません。ただし、ここには {{vendor}} の会話ログリーダーがなく、代わりに表示できる汎用 CADRE 会話ログも含まれていません。別のベンダーのパーサーでは開きません。{{vendor}} のリーダーをインストールして、再度開いてください。",
     failureProjectionPartial:

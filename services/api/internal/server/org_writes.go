@@ -166,19 +166,20 @@ func writeTrustedConsentRequired(w http.ResponseWriter, req *trustedConsentRequi
 // the response must not be written until the transaction has been rolled back or committed.
 var (
 	// errOrgConceal is every authorization refusal on this surface -- including "no such row".
-	errOrgConceal               = errors.New("unauthorized")
-	errOrgBadRequest            = errors.New("bad request")
-	errOrgOwnerTarget           = errors.New("the target is an owner")
-	errOrgWorkspaceHasMachines  = errors.New("workspace has machines")
-	errOrgMachineNotInScope     = errors.New("machine not in this workspace")
-	errOrgUserNotInWorkspace    = errors.New("user not in this workspace")
-	errOrgInvalidInvite         = errors.New("invalid invite")
-	errOrgInvalidAuthKey        = errors.New("invalid auth key")
-	errOrgKeyAlreadyEnrolled    = errors.New("key already enrolled")
-	errOrgStorageUnconfigured   = errors.New("archive storage not configured")
-	errOrgKeyRequiresPublicKey  = errors.New("org-key mode requires orgRecoveryPublicKey")
-	errOrgPrivateCannotBePublic = errors.New("private workspaces cannot be public")
-	errOrgNotFound              = errors.New("not found")
+	errOrgConceal                 = errors.New("unauthorized")
+	errOrgBadRequest              = errors.New("bad request")
+	errOrgOwnerTarget             = errors.New("the target is an owner")
+	errOrgWorkspaceHasMachines    = errors.New("workspace has machines")
+	errOrgMachineNotInScope       = errors.New("machine not in this workspace")
+	errOrgUserNotInWorkspace      = errors.New("user not in this workspace")
+	errOrgInvalidInvite           = errors.New("invalid invite")
+	errOrgInvalidAuthKey          = errors.New("invalid auth key")
+	errOrgKeyAlreadyEnrolled      = errors.New("key already enrolled")
+	errOrgStorageUnconfigured     = errors.New("archive storage not configured")
+	errOrgEncryptedToRawForbidden = errors.New("cannot switch an encrypted workspace to raw archive mode")
+	errOrgKeyRequiresPublicKey    = errors.New("org-key mode requires orgRecoveryPublicKey")
+	errOrgPrivateCannotBePublic   = errors.New("private workspaces cannot be public")
+	errOrgNotFound                = errors.New("not found")
 	// The enrolment proof's two refusals (#995 §2), with the device routes' strings so a client
 	// branches on one vocabulary.
 	errOrgKeyProofRequired = errors.New("key proof required")
@@ -332,6 +333,8 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeKeyAlreadyEnrolled(w)
 	case errors.Is(err, errOrgStorageUnconfigured):
 		writeStorageUnconfigured(w)
+	case errors.Is(err, errOrgEncryptedToRawForbidden):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, errOrgKeyRequiresPublicKey):
 		writeOrgKeyRequiresPublicKey(w)
 	case errors.Is(err, errOrgPrivateCannotBePublic):
@@ -687,7 +690,9 @@ func (b enrollMachineRequest) valid() bool {
 
 type archiveSettingsRequest struct {
 	ArchiveEnabled       *bool
+	ArchiveMode          *string
 	ArchiveRetentionDays *jsonInt
+	ArchiveQuotaBytes    *jsonInt
 	RecoveryMode         *string
 	OrgRecoveryPublicKey *string
 	ClearOrgRecoveryKey  bool
@@ -702,7 +707,9 @@ func decodeArchiveSettingsRequest(raw []byte) (archiveSettingsRequest, error) {
 	return decodeObject(raw, func(r reader) archiveSettingsRequest {
 		body := archiveSettingsRequest{
 			ArchiveEnabled:       r.optionalBool("archiveEnabled"),
+			ArchiveMode:          r.optionalStr("archiveMode", 1),
 			ArchiveRetentionDays: r.optionalInteger("archiveRetentionDays"),
+			ArchiveQuotaBytes:    r.optionalInteger("archiveQuotaBytes"),
 			RecoveryMode:         r.optionalStr("recoveryMode", 1),
 		}
 		body.OrgRecoveryPublicKey, body.ClearOrgRecoveryKey = r.nullableStr("orgRecoveryPublicKey", 1)
@@ -713,6 +720,16 @@ func decodeArchiveSettingsRequest(raw []byte) (archiveSettingsRequest, error) {
 func (b archiveSettingsRequest) valid() bool {
 	if b.ArchiveRetentionDays != nil && *b.ArchiveRetentionDays < 0 {
 		return false
+	}
+	if b.ArchiveQuotaBytes != nil && *b.ArchiveQuotaBytes < 0 {
+		return false
+	}
+	if b.ArchiveMode != nil {
+		switch org.ArchiveMode(*b.ArchiveMode) {
+		case org.ArchiveModeRaw, org.ArchiveModeEncrypted:
+		default:
+			return false
+		}
 	}
 	if b.RecoveryMode != nil {
 		switch *b.RecoveryMode {
@@ -947,15 +964,40 @@ func (h *orgWriteHandlers) updateArchiveSettings(w http.ResponseWriter, r *http.
 			return errOrgKeyRequiresPublicKey
 		}
 
+		// Issue #169 §4.2: `encrypted -> raw` is refused as a product policy (409). A workspace
+		// already running in encrypted mode, or one that already holds sealed archives from a
+		// previous encrypted run, may not flip to raw because its sealed history would stay
+		// unreadable without the original grants under a setting claiming "raw".
+		if body.ArchiveMode != nil && org.ArchiveMode(*body.ArchiveMode) == org.ArchiveModeRaw {
+			if current.ArchiveEnabled && current.ArchiveMode == org.ArchiveModeEncrypted {
+				return errOrgEncryptedToRawForbidden
+			}
+			hasSealed, err := session.WorkspaceHasSealedArchives(ctx, workspaceID)
+			if err != nil {
+				return err
+			}
+			if hasSealed {
+				return errOrgEncryptedToRawForbidden
+			}
+		}
+
 		settings := org.ArchiveSettings{
 			ArchiveEnabled:            body.ArchiveEnabled,
 			RecoveryMode:              body.RecoveryMode,
 			OrgRecoveryPublicKey:      body.OrgRecoveryPublicKey,
 			ClearOrgRecoveryPublicKey: body.ClearOrgRecoveryKey,
 		}
+		if body.ArchiveMode != nil {
+			mode := org.ArchiveMode(*body.ArchiveMode)
+			settings.ArchiveMode = &mode
+		}
 		if body.ArchiveRetentionDays != nil {
 			days := int(*body.ArchiveRetentionDays)
 			settings.ArchiveRetentionDays = &days
+		}
+		if body.ArchiveQuotaBytes != nil {
+			quota := int64(*body.ArchiveQuotaBytes)
+			settings.ArchiveQuotaBytes = &quota
 		}
 		updated, err := session.UpdateWorkspaceArchiveSettings(ctx, workspaceID, settings)
 		if errors.Is(err, org.ErrNotFound) {
@@ -964,7 +1006,7 @@ func (h *orgWriteHandlers) updateArchiveSettings(w http.ResponseWriter, r *http.
 		if err != nil {
 			return err
 		}
-		response = toArchiveSettings(updated)
+		response = toArchiveSettings(updated, h.routes.ArchiveConfigured)
 		return nil
 	}, func() { writeJSON(w, http.StatusOK, response) })
 }
@@ -975,18 +1017,28 @@ type archiveSettingsResponse struct {
 	ID                   string  `json:"id"`
 	Name                 string  `json:"name"`
 	ArchiveEnabled       bool    `json:"archiveEnabled"`
+	ArchiveMode          string  `json:"archiveMode"`
 	ArchiveRetentionDays int     `json:"archiveRetentionDays"`
+	ArchiveQuotaBytes    int64   `json:"archiveQuotaBytes"`
 	RecoveryMode         string  `json:"recoveryMode"`
 	OrgRecoveryPublicKey *string `json:"orgRecoveryPublicKey"`
+	StorageConfigured    bool    `json:"storageConfigured"`
 }
 
-func toArchiveSettings(workspace org.Workspace) archiveSettingsResponse {
+func toArchiveSettings(workspace org.Workspace, storageConfigured bool) archiveSettingsResponse {
+	mode := workspace.ArchiveMode
+	if mode == "" {
+		mode = org.ArchiveModeEncrypted
+	}
 	body := archiveSettingsResponse{
 		ID:                   workspace.ID,
 		Name:                 workspace.Name,
 		ArchiveEnabled:       workspace.ArchiveEnabled,
+		ArchiveMode:          string(mode),
 		ArchiveRetentionDays: workspace.ArchiveRetentionDays,
+		ArchiveQuotaBytes:    workspace.ArchiveQuotaBytes,
 		RecoveryMode:         workspace.RecoveryMode,
+		StorageConfigured:    storageConfigured,
 	}
 	if body.RecoveryMode == "" {
 		body.RecoveryMode = "none"

@@ -22,7 +22,9 @@ type Workspace struct {
 	Name                 string
 	CreatedAt            time.Time
 	ArchiveEnabled       bool
+	ArchiveMode          ArchiveMode
 	ArchiveRetentionDays int
+	ArchiveQuotaBytes    int64
 	RecoveryMode         string
 	OrgRecoveryPublicKey sql.NullString
 	// TrustMode is who the workspace trusts with its sessions. Always TrustModeTrusted today: the
@@ -34,6 +36,14 @@ type Workspace struct {
 	// Description is an optional human-readable summary shown in settings and public discovery.
 	Description sql.NullString
 }
+
+// ArchiveMode is the storage axis inside relay mode (`raw` | `encrypted`, #169 §0).
+type ArchiveMode string
+
+const (
+	ArchiveModeRaw       ArchiveMode = "raw"
+	ArchiveModeEncrypted ArchiveMode = "encrypted"
+)
 
 // Visibility is `WorkspaceVisibility` (`packages/protocol/src/relay.ts`).
 type Visibility string
@@ -66,13 +76,16 @@ const (
 
 // workspaceColumns is the projection scanWorkspace reads, in Workspace's field order, so the two
 // cannot disagree about what a workspace row is.
-const workspaceColumns = `"id", "name", "createdAt", "archiveEnabled", "archiveRetentionDays", ` +
-	`"recoveryMode", "orgRecoveryPublicKey", "trustMode", "visibility", "description"`
+const workspaceColumns = `"id", "name", "createdAt", "archiveEnabled", "archiveMode", "archiveRetentionDays", ` +
+	`"archiveQuotaBytes", "recoveryMode", "orgRecoveryPublicKey", "trustMode", "visibility", "description"`
 
 func scanWorkspace(row interface{ Scan(...any) error }) (Workspace, error) {
 	var w Workspace
-	err := row.Scan(&w.ID, &w.Name, &w.CreatedAt, &w.ArchiveEnabled, &w.ArchiveRetentionDays,
-		&w.RecoveryMode, &w.OrgRecoveryPublicKey, &w.TrustMode, &w.Visibility, &w.Description)
+	err := row.Scan(&w.ID, &w.Name, &w.CreatedAt, &w.ArchiveEnabled, &w.ArchiveMode, &w.ArchiveRetentionDays,
+		&w.ArchiveQuotaBytes, &w.RecoveryMode, &w.OrgRecoveryPublicKey, &w.TrustMode, &w.Visibility, &w.Description)
+	if w.ArchiveMode == "" {
+		w.ArchiveMode = ArchiveModeEncrypted
+	}
 	return w, err
 }
 
@@ -128,7 +141,9 @@ type WorkspaceMemberProfile struct {
 // three, and the one it would lose is the one that turns org recovery off.
 type ArchiveSettings struct {
 	ArchiveEnabled            *bool
+	ArchiveMode               *ArchiveMode
 	ArchiveRetentionDays      *int
+	ArchiveQuotaBytes         *int64
 	RecoveryMode              *string
 	OrgRecoveryPublicKey      *string
 	ClearOrgRecoveryPublicKey bool
@@ -169,12 +184,16 @@ func (r *Repository) ListWorkspacesForUser(ctx context.Context, userID string) (
 		var membership Membership
 		if err := rows.Scan(&membership.Workspace.ID, &membership.Workspace.Name,
 			&membership.Workspace.CreatedAt, &membership.Workspace.ArchiveEnabled,
-			&membership.Workspace.ArchiveRetentionDays, &membership.Workspace.RecoveryMode,
+			&membership.Workspace.ArchiveMode, &membership.Workspace.ArchiveRetentionDays,
+			&membership.Workspace.ArchiveQuotaBytes, &membership.Workspace.RecoveryMode,
 			&membership.Workspace.OrgRecoveryPublicKey, &membership.Workspace.TrustMode,
 			&membership.Workspace.Visibility, &membership.Workspace.Description,
 			&membership.Role); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("org: reading a workspace membership: %w", err)
+		}
+		if membership.Workspace.ArchiveMode == "" {
+			membership.Workspace.ArchiveMode = ArchiveModeEncrypted
 		}
 		out = append(out, membership)
 	}
@@ -209,6 +228,40 @@ func (r *Repository) ListWorkspacesWithArchiveRetention(ctx context.Context) ([]
 		return nil, fmt.Errorf("org: listing workspaces with archive retention: %w", err)
 	}
 	return out, nil
+}
+
+// CountWorkspacesWithArchivesEnabled reports how many workspaces currently have relay archiving on.
+// Used by `/health` to surface "enabled with nowhere to write" (#169 §D Q6).
+func (r *Repository) CountWorkspacesWithArchivesEnabled(ctx context.Context) (int, error) {
+	var count int
+	if err := r.reader.QueryRowContext(ctx,
+		`SELECT count(*) FROM public."Workspace" WHERE "archiveEnabled" = true`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("org: counting workspaces with archives enabled: %w", err)
+	}
+	return count, nil
+}
+
+// WorkspaceHasSealedArchives reports whether the workspace already holds any sealed archive chunks
+// or sealed archive projections. Used to enforce the `encrypted -> raw` 409 policy even across a
+// `distributed` round trip (#169 §4.2).
+func (s *Session) WorkspaceHasSealedArchives(ctx context.Context, workspaceID string) (bool, error) {
+	var exists bool
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT EXISTS (
+		   SELECT 1
+		     FROM public."ArchiveChunk" c
+		     JOIN public."SessionArchive" a ON a."id" = c."archiveId"
+		    WHERE a."workspaceId" = $1 AND c."encoding" = 'sealed'
+		 ) OR EXISTS (
+		   SELECT 1
+		     FROM public."ArchiveProjection" p
+		     JOIN public."SessionArchive" a ON a."id" = p."archiveId"
+		    WHERE a."workspaceId" = $1 AND p."encoding" = 'sealed'
+		 )`, workspaceID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("org: checking for sealed archives in workspace %q: %w", workspaceID, err)
+	}
+	return exists, nil
 }
 
 // ListWorkspaceMembers lists a workspace's members with their display names, in **one** query.
@@ -331,16 +384,22 @@ func (s *Session) UpdateWorkspaceArchiveSettings(ctx context.Context, workspaceI
 	if settings.OrgRecoveryPublicKey != nil && !settings.ClearOrgRecoveryPublicKey {
 		orgKey = *settings.OrgRecoveryPublicKey
 	}
+	var archiveMode any
+	if settings.ArchiveMode != nil {
+		archiveMode = string(*settings.ArchiveMode)
+	}
 	workspace, err := scanWorkspace(s.tx.QueryRowContext(ctx,
 		`UPDATE public."Workspace" SET
 		   "archiveEnabled"       = COALESCE($2, "archiveEnabled"),
-		   "archiveRetentionDays" = COALESCE($3, "archiveRetentionDays"),
-		   "recoveryMode"         = COALESCE($4, "recoveryMode"),
-		   "orgRecoveryPublicKey" = CASE WHEN $5 THEN $6 ELSE "orgRecoveryPublicKey" END
+		   "archiveMode"          = COALESCE($3, "archiveMode"),
+		   "archiveRetentionDays" = COALESCE($4, "archiveRetentionDays"),
+		   "archiveQuotaBytes"    = COALESCE($5, "archiveQuotaBytes"),
+		   "recoveryMode"         = COALESCE($6, "recoveryMode"),
+		   "orgRecoveryPublicKey" = CASE WHEN $7 THEN $8 ELSE "orgRecoveryPublicKey" END
 		 WHERE "id" = $1
 		 RETURNING `+workspaceColumns,
-		workspaceID, settings.ArchiveEnabled, settings.ArchiveRetentionDays,
-		settings.RecoveryMode, setOrgKey, orgKey))
+		workspaceID, settings.ArchiveEnabled, archiveMode, settings.ArchiveRetentionDays,
+		settings.ArchiveQuotaBytes, settings.RecoveryMode, setOrgKey, orgKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, fmt.Errorf("%w: no workspace %q", ErrNotFound, workspaceID)
 	}
