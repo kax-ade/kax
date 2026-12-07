@@ -22,11 +22,46 @@ use serde_json::json;
 #[allow(unsafe_code)]
 mod windows;
 #[cfg(windows)]
-pub use windows::dispatch_helper;
+pub use windows::{dispatch_helper, ProcessKiller};
 
 pub const MODE_ENV: &str = "CADRE_SANDBOX";
 pub const RUNTIME_ENV: &str = "CADRE_SANDBOX_RUNTIME";
 pub const NODE_ENV: &str = "CADRE_SANDBOX_NODE";
+
+/// Framed stdin tags for the Windows in-sandbox ConPTY bridge (`--cadre-sandbox-exec --pty`).
+pub const PTY_FRAME_DATA: u8 = 0x00;
+pub const PTY_FRAME_RESIZE: u8 = 0x01;
+pub const PTY_FRAME_EOF: u8 = 0x02;
+
+/// Encode raw terminal input bytes into one or more framed PTY data packets.
+pub fn encode_pty_data(data: &[u8], out: &mut Vec<u8>) {
+    const CHUNK_SIZE: usize = 65_536;
+    if data.is_empty() {
+        return;
+    }
+    for chunk in data.chunks(CHUNK_SIZE) {
+        out.push(PTY_FRAME_DATA);
+        let len = u32::try_from(chunk.len()).expect("chunk size fits in u32");
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+}
+
+/// Encode a live ConPTY resize frame (`cols`, `rows` in little-endian).
+#[must_use]
+pub fn encode_pty_resize(cols: u16, rows: u16) -> [u8; 5] {
+    let c = cols.to_le_bytes();
+    let r = rows.to_le_bytes();
+    [PTY_FRAME_RESIZE, c[0], c[1], r[0], r[1]]
+}
+
+/// Encode an end-of-broker-input frame. On Windows ConPTY, this stops the executor's input frame
+/// reader without prematurely closing ConPTY's input pipe (which would cause `conhost.exe` to
+/// synthesize `STATUS_CONTROL_C_EXIT` before the child finishes).
+#[must_use]
+pub const fn encode_pty_eof() -> [u8; 1] {
+    [PTY_FRAME_EOF]
+}
 
 pub type NodeResolver = Arc<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
@@ -99,6 +134,63 @@ impl Policy {
             policy.allow_write.push(scratch_dir);
         }
         policy
+    }
+
+    /// Grant read and write access to a single validated CADRE-managed native provider account
+    /// home (`<state_dir>/provider-accounts/{claude|codex}/<uuid>`) while keeping the rest of
+    /// `<state_dir>` (daemon lock, config, account index, pins, quota, and sibling accounts)
+    /// denied. Returns `true` only when `home` passed strict custody validation and was granted.
+    pub fn allow_managed_provider_home(&mut self, home: &Path) -> bool {
+        let state_dirs = state_dirs();
+        self.allow_managed_provider_home_in(home, &state_dirs)
+    }
+
+    /// Inspect `CLAUDE_CONFIG_DIR` and `CODEX_HOME` in `env` and grant any validated CADRE-managed
+    /// native provider account home found there. Ambient homes outside `<state_dir>/provider-accounts`
+    /// are left untouched.
+    pub fn allow_managed_homes_from_env<'a, I>(&mut self, env: I) -> bool
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let mut granted = false;
+        for (key, value) in env {
+            if value.is_empty() {
+                continue;
+            }
+            if (key.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")
+                || key.eq_ignore_ascii_case("CODEX_HOME"))
+                && self.allow_managed_provider_home(Path::new(value))
+            {
+                granted = true;
+            }
+        }
+        granted
+    }
+
+    fn allow_managed_provider_home_in(&mut self, home: &Path, state_dirs: &[PathBuf]) -> bool {
+        let Some((state_dir, accounts_root, canonical)) =
+            validated_managed_provider_home(home, state_dirs)
+        else {
+            return false;
+        };
+        if !self.allow_read.iter().any(|p| path_equal(p, &canonical)) {
+            self.allow_read.push(canonical.clone());
+        }
+        if !self.allow_write.iter().any(|p| path_equal(p, &canonical)) {
+            self.allow_write.push(canonical);
+        }
+        // In the sandbox runtime, `denyWrite` overrides `allowWrite`, while writes outside
+        // `allowWrite` are already default-deny. Drop the parent `state_dir` stamp from
+        // `deny_write` (just like `cwd_in_worktree`), keep `state_dir` in `deny_read`, and pin
+        // custody metadata files/trees in `deny_write` as defense-in-depth.
+        self.deny_write.retain(|p| !path_equal(p, &state_dir));
+        for protected in ["index.json", ".lock", "pins", "quota"] {
+            let path = accounts_root.join(protected);
+            if !self.deny_write.iter().any(|p| path_equal(p, &path)) {
+                self.deny_write.push(path);
+            }
+        }
+        true
     }
 
     fn settings(&self) -> serde_json::Value {
@@ -225,7 +317,7 @@ pub fn status() -> Status {
     }
     match runtime_paths() {
         Ok((runtime, node)) => {
-            let (ready, reason) = windows_readiness(&runtime);
+            let (ready, reason) = windows_readiness(&runtime, false);
             Status {
                 enabled,
                 runtime: Some(runtime),
@@ -245,7 +337,22 @@ pub fn status() -> Status {
 }
 
 #[cfg(windows)]
-fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
+static WFP_VERIFY_CACHE: OnceLock<std::sync::Mutex<Option<(PathBuf, std::time::Instant)>>> =
+    OnceLock::new();
+
+#[cfg(windows)]
+fn clear_wfp_verify_cache() {
+    if let Some(cache) = WFP_VERIFY_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_readiness(runtime: &Path, allow_cache: bool) -> (bool, Option<String>) {
+    use std::os::windows::process::CommandExt as _;
+
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
@@ -262,7 +369,9 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
         .join("srt-win")
         .join(arch)
         .join("srt-win.exe");
-    let output = match crate::command(&helper).arg("status").output() {
+    let mut command = crate::command(&helper);
+    command.creation_flags(0x0800_0000);
+    let output = match command.arg("status").output() {
         Ok(output) => output,
         Err(err) => {
             return (
@@ -291,18 +400,133 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     let user_ready = value["user"]["user"]["exists"].as_bool().unwrap_or(false)
         && value["user"]["cred_present"].as_bool().unwrap_or(false);
     let wfp = value["wfp"]["state"].as_str().unwrap_or("unknown");
-    sandbox_readiness(user_ready, wfp)
+    let wfp_verified =
+        (user_ready && wfp == "cannot-read").then(|| verify_windows_wfp(&helper, allow_cache));
+    sandbox_readiness(user_ready, wfp, wfp_verified)
+}
+
+#[cfg(windows)]
+fn verify_windows_wfp(helper: &Path, allow_cache: bool) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt as _;
+    use std::time::{Duration, Instant};
+
+    const CACHE_TTL: Duration = Duration::from_secs(60);
+
+    let key = security_path(helper);
+    let cache = WFP_VERIFY_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if allow_cache {
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_path, verified_at)) = guard.as_ref() {
+                if path_equal(cached_path, &key) && verified_at.elapsed() < CACHE_TTL {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    // Hold an ephemeral loopback listener outside srt-win's proxy port range (60080..=60089)
+    // so an unblocked probe actually connects instead of failing with ECONNREFUSED.
+    let mut listener = None;
+    for _ in 0..8 {
+        let candidate = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|err| format!("could not bind loopback WFP probe listener: {err}"))?;
+        let port = candidate
+            .local_addr()
+            .map_err(|err| format!("could not read WFP probe port: {err}"))?
+            .port();
+        if !(60080..=60089).contains(&port) {
+            listener = Some((candidate, port));
+            break;
+        }
+    }
+    let (_listener, port) = listener.ok_or_else(|| {
+        "could not allocate a loopback probe port outside the sandbox proxy range".to_string()
+    })?;
+
+    let mut command = crate::command(helper);
+    command.creation_flags(0x0800_0000);
+    let output = command
+        .args([
+            "wfp",
+            "verify",
+            "--write-restricted-token",
+            "--target",
+            &format!("127.0.0.1:{port}"),
+        ])
+        .output()
+        .map_err(|err| format!("could not verify Windows sandbox network filters: {err}"))?;
+
+    let verified =
+        parse_wfp_verify_output(output.status.success(), &output.stdout, &output.stderr)?;
+    if verified {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((key, Instant::now()));
+        }
+    }
+    Ok(verified)
 }
 
 #[cfg(any(windows, test))]
-fn sandbox_readiness(user_ready: bool, wfp_state: &str) -> (bool, Option<String>) {
+fn parse_wfp_verify_output(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<bool, String> {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout) {
+        let egress = value["egress_probe"].as_str();
+        if success && egress == Some("blocked") {
+            return Ok(true);
+        }
+        if matches!(egress, Some("connected" | "allowed" | "unblocked")) {
+            return Ok(false);
+        }
+        if !success {
+            let detail = value["error"]
+                .as_str()
+                .or(egress)
+                .map(str::to_owned)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| String::from_utf8_lossy(stderr).trim().to_string());
+            if detail.is_empty() {
+                return Ok(false);
+            }
+            return Err(detail);
+        }
+        return Ok(false);
+    }
+    if !success {
+        let detail = String::from_utf8_lossy(stderr).trim().to_string();
+        if detail.is_empty() {
+            return Ok(false);
+        }
+        return Err(detail);
+    }
+    Err("invalid Windows sandbox WFP verification output".into())
+}
+
+#[cfg(any(windows, test))]
+fn sandbox_readiness(
+    user_ready: bool,
+    wfp_state: &str,
+    wfp_verified: Option<Result<bool, String>>,
+) -> (bool, Option<String>) {
     if user_ready && wfp_state == "cannot-read" {
-        return (
-            true,
-            Some(
-                "Windows sandbox account is ready; WFP status requires elevation to inspect".into(),
+        return match wfp_verified {
+            Some(Ok(true)) => (true, None),
+            Some(Ok(false)) => (
+                false,
+                Some(
+                    "Windows sandbox network filters are not active; use `cadre sandbox setup` once"
+                        .into(),
+                ),
             ),
-        );
+            Some(Err(detail)) => (
+                false,
+                Some(format!(
+                    "Windows sandbox network filter verification failed ({detail}); use `cadre sandbox setup` once"
+                )),
+            ),
+            None => (
+                false,
+                Some("Windows sandbox network filters could not be verified; use `cadre sandbox setup` once".into()),
+            ),
+        };
     }
     if sandbox_network_ready(user_ready, wfp_state) {
         return (true, None);
@@ -319,7 +543,7 @@ fn sandbox_network_ready(user_ready: bool, wfp_state: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn windows_readiness(_runtime: &Path) -> (bool, Option<String>) {
+fn windows_readiness(_runtime: &Path, _allow_cache: bool) -> (bool, Option<String>) {
     (true, None)
 }
 
@@ -343,6 +567,38 @@ pub fn tokio_command(
 /// Build the runtime argv without choosing a process API. PTY callers use this because
 /// `portable-pty` owns its own command builder.
 pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<CommandParts, String> {
+    command_parts_inner(program, policy, None, false, None)
+}
+
+/// Build the runtime argv for a sandboxed PTY session. On Windows this runs an in-sandbox ConPTY
+/// inside `srt-sandbox` bridged over the broker's piped stdio, with an optional parent-lifetime
+/// watcher on the broker for reply commands.
+pub fn command_parts_pty(
+    program: impl AsRef<OsStr>,
+    policy: Policy,
+    cols: u16,
+    rows: u16,
+    watch_parent: bool,
+    broker_override: Option<&Path>,
+) -> Result<CommandParts, String> {
+    command_parts_inner(
+        program,
+        policy,
+        Some((cols.max(1), rows.max(1))),
+        watch_parent,
+        broker_override,
+    )
+}
+
+fn command_parts_inner(
+    program: impl AsRef<OsStr>,
+    policy: Policy,
+    pty_size: Option<(u16, u16)>,
+    watch_parent: bool,
+    broker_override: Option<&Path>,
+) -> Result<CommandParts, String> {
+    #[cfg(not(windows))]
+    let _ = (pty_size, watch_parent, broker_override);
     if !enabled() {
         return Ok(CommandParts {
             program: PathBuf::from(program.as_ref()),
@@ -354,10 +610,12 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
     validate_runtime_location(&runtime, &policy)?;
     let node = validate_launch_program(&node, &policy)?;
     #[cfg(windows)]
-    let broker = validate_launch_program(
-        &std::env::current_exe().map_err(|err| err.to_string())?,
-        &policy,
-    )?;
+    let broker_candidate = match broker_override {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe().map_err(|err| err.to_string())?,
+    };
+    #[cfg(windows)]
+    let broker = validate_launch_program(&broker_candidate, &policy)?;
     let mut policy = policy;
     let scratch_dir = policy
         .scratch_dir
@@ -368,46 +626,74 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
     }
     ensure_private_scratch_dir(&scratch_dir).map_err(|err| err.to_string())?;
     #[cfg(windows)]
-    policy.allow_read.push(security_path(&broker));
+    {
+        let policy_broker = security_path(&broker);
+        if !is_windows_system_path(&policy_broker)
+            && !policy
+                .allow_read
+                .iter()
+                .any(|path| path_equal(path, &policy_broker))
+        {
+            policy.allow_read.push(policy_broker);
+        }
+    }
     let program = Path::new(program.as_ref());
     let policy_program = security_path(program);
     if program.is_absolute()
+        && !is_windows_system_path(&policy_program)
         && !credential_paths()
             .iter()
-            .any(|root| policy_program.starts_with(root))
+            .any(|root| path_starts_with(&policy_program, root))
         && !policy
             .allow_read
             .iter()
             .any(|path| path_equal(path, &policy_program))
     {
         // The wrapped command must be readable even when the selected Node or provider binary is
-        // managed under CADRE's state directory. Credential roots remain denied explicitly.
+        // managed under CADRE's state directory. Credential roots remain denied explicitly, and
+        // Windows system/Program Files roots are already readable by BUILTIN\Users without
+        // calling SetNamedSecurityInfoW (which fails with ACCESS_DENIED when non-elevated).
         policy.allow_read.push(policy_program);
     }
     #[cfg(windows)]
     {
-        let (ready, reason) = windows_readiness(&runtime);
+        let (ready, reason) = windows_readiness(&runtime, true);
         if !ready {
             return Err(reason.unwrap_or_else(|| "Windows sandbox setup is required".into()));
         }
     }
     let settings = write_settings(&policy).map_err(|err| err.to_string())?;
     #[cfg(windows)]
-    let args = vec![
-        "--cadre-sandbox-broker".into(),
-        node.into_os_string(),
-        "--input-type=module".into(),
-        "--eval".into(),
-        concat!(
-            include_str!("windows-sandbox.mjs"),
-            "\nawait main(process.argv.slice(1));"
-        )
-        .into(),
-        runtime.into_os_string(),
-        settings.into_os_string(),
-        broker.clone().into_os_string(),
-        program.as_os_str().to_os_string(),
-    ];
+    let args = {
+        let mut args: Vec<std::ffi::OsString> = vec!["--cadre-sandbox-broker".into()];
+        if watch_parent {
+            let (pid, born) =
+                crate::reply_command::current_process_identity().map_err(|err| err.to_string())?;
+            args.push("--parent".into());
+            args.push(pid.to_string().into());
+            args.push(born.to_string().into());
+        }
+        args.push(node.into_os_string());
+        args.push("--input-type=module".into());
+        args.push("--eval".into());
+        args.push(
+            concat!(
+                include_str!("windows-sandbox.mjs"),
+                "\nawait main(process.argv.slice(1));"
+            )
+            .into(),
+        );
+        args.push("--".into());
+        if let Some((cols, rows)) = pty_size {
+            args.push("--pty".into());
+            args.push(format!("{cols}x{rows}").into());
+        }
+        args.push(runtime.into_os_string());
+        args.push(settings.into_os_string());
+        args.push(broker.clone().into_os_string());
+        args.push(program.as_os_str().to_os_string());
+        args
+    };
     #[cfg(not(windows))]
     let args = vec![
         runtime.into_os_string(),
@@ -435,6 +721,8 @@ fn write_settings(policy: &Policy) -> Result<PathBuf, io::Error> {
         .retain(|path| !path_starts_with(path, &dir));
     policy.deny_read.push(dir.clone());
     policy.deny_write.push(dir.clone());
+    #[cfg(windows)]
+    refine_windows_settings_policy(&mut policy);
     let bytes = serde_json::to_vec(&policy.settings()).map_err(io::Error::other)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -711,6 +999,29 @@ fn writable_root(path: &Path) -> bool {
         }
     }
     false_if_system_root(&path)
+}
+
+fn is_windows_system_path(path: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+    #[cfg(windows)]
+    {
+        [
+            std::env::var_os("SystemRoot").map(PathBuf::from),
+            std::env::var_os("windir").map(PathBuf::from),
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+            std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+            std::env::var_os("ProgramW6432").map(PathBuf::from),
+            std::env::var_os("ProgramData").map(PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|root| security_path(&root))
+        .any(|root| path_starts_with(path, &root))
+    }
 }
 
 fn false_if_system_root(path: &Path) -> bool {
@@ -998,6 +1309,98 @@ fn normalized_security_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// On Windows, `srt-win acl grant --persistent` adds an inheritable `(OI)(CI)(DENY)(DC)` ACE on
+/// every `denyRead`/`denyWrite` target's **parent directory**, which causes `SetNamedSecurityInfoW`
+/// to synchronously walk the entire parent tree. Passing a direct child of `%USERPROFILE%`,
+/// `%TEMP%`, or a drive root therefore triggers a multi-minute NTFS walk across millions of user
+/// files on every launch and teardown.
+///
+/// Under `srt-win --write-restricted-token`:
+/// - Writes are already default-deny everywhere outside `allowWrite`, so `denyWrite` entries
+///   outside `allowWrite` add no protection and only cause spurious placeholders / parent walks.
+/// - Reads under `%USERPROFILE%` (including `%TEMP%`) are already denied/ungranted by default
+///   except for explicit `allowRead`/`allowWrite` grants and `srt-win`'s curated dev-tool profile
+///   grant (which excludes credential roots and leaves `.cadre` and `%TEMP%` ungranted).
+/// - For any `denyRead` directory outside `%USERPROFILE%` whose parent is a drive root (e.g.
+///   `D:\cadre-state` where `BUILTIN\Users` may hold `RX`), expand one level to its existing
+///   immediate children so `srt-win` stamps the state directory itself rather than `D:\`.
+#[cfg(any(windows, test))]
+fn refine_windows_settings_policy_with_roots(
+    policy: &mut Policy,
+    user_profile: Option<&Path>,
+    temp_dirs: &[PathBuf],
+) {
+    // 1. Keep only `deny_write` entries that actually lie at or beneath an `allow_write` root.
+    let allow_write = policy.allow_write.clone();
+    policy
+        .deny_write
+        .retain(|path| allow_write.iter().any(|root| path_starts_with(path, root)));
+
+    // 2. Filter/refine `deny_read` so we never stamp `(OI)(CI)(DENY)(DC)` onto `%USERPROFILE%`,
+    //    `%TEMP%`, or a drive root while preserving deny coverage everywhere `srt-sandbox` could
+    //    otherwise read (paths beneath a session grant, or paths outside `%USERPROFILE%`).
+    let mut refined_read = Vec::with_capacity(policy.deny_read.len());
+    for path in std::mem::take(&mut policy.deny_read) {
+        let under_session_grant = policy
+            .allow_read
+            .iter()
+            .chain(policy.allow_write.iter())
+            .any(|grant| path_starts_with(&path, grant));
+        if under_session_grant {
+            refined_read.push(path);
+            continue;
+        }
+        let under_user_profile =
+            user_profile.is_some_and(|profile| path_starts_with(&path, profile));
+        let under_temp = temp_dirs.iter().any(|temp| path_starts_with(&path, temp));
+        if under_user_profile || under_temp {
+            // Already denied or ungranted by `srt-win`'s profile isolation; omit from per-session
+            // `denyRead` so `srt-win` does not stamp `%USERPROFILE%` or `%TEMP%`.
+            continue;
+        }
+        let parent_is_drive_root = path
+            .parent()
+            .is_some_and(|parent| parent.parent().is_none());
+        if parent_is_drive_root {
+            if path.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&path) {
+                    for entry in entries.flatten() {
+                        let child = security_path(&entry.path());
+                        let contains_grant = policy
+                            .allow_read
+                            .iter()
+                            .chain(policy.allow_write.iter())
+                            .any(|grant| path_starts_with(grant, &child));
+                        if !contains_grant {
+                            refined_read.push(child);
+                        }
+                    }
+                }
+            }
+            // Never pass a direct drive-root child (existing or missing) to `srt-win`'s denyRead:
+            // stamping `FILE_DELETE_CHILD` on `C:\` / `D:\` walks the entire volume.
+            continue;
+        }
+        refined_read.push(path);
+    }
+    policy.deny_read = refined_read;
+}
+
+#[cfg(windows)]
+fn refine_windows_settings_policy(policy: &mut Policy) {
+    let user_profile = std::env::var_os("USERPROFILE").map(|v| security_path(Path::new(&v)));
+    let mut temp_dirs = vec![security_path(&std::env::temp_dir())];
+    for key in ["TEMP", "TMP"] {
+        if let Some(val) = std::env::var_os(key) {
+            let p = security_path(Path::new(&val));
+            if !temp_dirs.iter().any(|existing| path_equal(existing, &p)) {
+                temp_dirs.push(p);
+            }
+        }
+    }
+    refine_windows_settings_policy_with_roots(policy, user_profile.as_deref(), &temp_dirs);
+}
+
 fn cwd_in_worktree(cwd: Option<&Path>, state_dirs: &[PathBuf]) -> bool {
     let Some(cwd) = cwd else {
         return false;
@@ -1005,8 +1408,86 @@ fn cwd_in_worktree(cwd: Option<&Path>, state_dirs: &[PathBuf]) -> bool {
     let cwd = security_path(cwd);
     state_dirs.iter().any(|state| {
         let worktrees = security_path(&state.join("worktrees"));
-        cwd.starts_with(worktrees)
+        path_starts_with(&cwd, &worktrees)
     })
+}
+
+fn is_real_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn is_managed_account_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, byte) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !matches!(*byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validate that `home` is an exact, non-symlink `<state_dir>/provider-accounts/{claude|codex}/<uuid>`
+/// directory belonging to one of CADRE's configured `state_dirs`.
+fn validated_managed_provider_home(
+    home: &Path,
+    state_dirs: &[PathBuf],
+) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    if !home.is_absolute()
+        || home
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || !is_real_directory(home)
+    {
+        return None;
+    }
+    let vendor_dir = home.parent()?;
+    let accounts_dir = vendor_dir.parent()?;
+    if !is_real_directory(vendor_dir) || !is_real_directory(accounts_dir) {
+        return None;
+    }
+    let canonical = security_path(home);
+    if credential_paths()
+        .iter()
+        .any(|root| path_starts_with(&canonical, root))
+    {
+        return None;
+    }
+    for state_dir in state_dirs {
+        let state_canonical = security_path(state_dir);
+        if !is_real_directory(&state_canonical) {
+            continue;
+        }
+        let accounts_root = security_path(&state_canonical.join("provider-accounts"));
+        if !is_real_directory(&accounts_root) || !path_starts_with(&canonical, &accounts_root) {
+            continue;
+        }
+        let prefix_len = accounts_root.components().count();
+        let rest: Vec<_> = canonical.components().skip(prefix_len).collect();
+        if rest.len() != 2 {
+            continue;
+        }
+        let (std::path::Component::Normal(vendor), std::path::Component::Normal(id)) =
+            (rest[0], rest[1])
+        else {
+            continue;
+        };
+        let (Some(vendor), Some(id)) = (vendor.to_str(), id.to_str()) else {
+            continue;
+        };
+        if matches!(vendor, "claude" | "codex") && is_managed_account_uuid(id) {
+            return Some((state_canonical, accounts_root, canonical));
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -1021,6 +1502,7 @@ pub fn uninstall_windows() -> Result<(), String> {
 
 #[cfg(windows)]
 fn manage_windows(action: &str) -> Result<(), String> {
+    clear_wfp_verify_cache();
     let (runtime, node) = runtime_paths()?;
     // The native helper owns the UAC prompt. Direct argv preserves paths containing spaces.
     let status = crate::command(node)
@@ -1028,6 +1510,7 @@ fn manage_windows(action: &str) -> Result<(), String> {
         .arg(action)
         .status()
         .map_err(|err| format!("could not open Windows sandbox {action}: {err}"))?;
+    clear_wfp_verify_cache();
     status
         .success()
         .then_some(())
@@ -1109,20 +1592,212 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_network_filter_state_reports_ready_with_a_warning() {
-        assert_eq!(super::sandbox_readiness(true, "installed"), (true, None));
+    fn unreadable_network_filter_state_requires_behavioral_wfp_verification() {
         assert_eq!(
-            super::sandbox_readiness(true, "cannot-read"),
-            (
-                true,
-                Some(
-                    "Windows sandbox account is ready; WFP status requires elevation to inspect"
-                        .into()
-                ),
-            )
+            super::sandbox_readiness(true, "installed", None),
+            (true, None)
         );
-        assert!(!super::sandbox_readiness(true, "unknown").0);
-        assert!(!super::sandbox_readiness(false, "installed").0);
+        assert_eq!(
+            super::sandbox_readiness(true, "cannot-read", Some(Ok(true))),
+            (true, None)
+        );
+        let unblocked = super::sandbox_readiness(true, "cannot-read", Some(Ok(false)));
+        assert!(!unblocked.0);
+        assert!(unblocked
+            .1
+            .as_deref()
+            .is_some_and(|msg| msg.contains("network filters are not active")));
+        let errored =
+            super::sandbox_readiness(true, "cannot-read", Some(Err("wfp probe failed".into())));
+        assert!(!errored.0);
+        assert!(errored
+            .1
+            .as_deref()
+            .is_some_and(|msg| msg.contains("wfp probe failed")));
+        assert!(!super::sandbox_readiness(true, "cannot-read", None).0);
+        assert!(!super::sandbox_readiness(true, "unknown", None).0);
+        assert!(!super::sandbox_readiness(false, "installed", None).0);
+    }
+
+    #[test]
+    fn wfp_verify_output_parsing_fails_closed() {
+        let ok = br#"{"egress_probe":"blocked","low_integrity_probe":"blocked"}"#;
+        assert_eq!(super::parse_wfp_verify_output(true, ok, b""), Ok(true));
+        let connected = br#"{"egress_probe":"connected"}"#;
+        assert_eq!(
+            super::parse_wfp_verify_output(false, connected, b""),
+            Ok(false)
+        );
+        assert_eq!(
+            super::parse_wfp_verify_output(true, connected, b""),
+            Ok(false)
+        );
+        assert!(super::parse_wfp_verify_output(false, b"{}", b"wfp error").is_err());
+        assert!(super::parse_wfp_verify_output(true, b"not json", b"").is_err());
+    }
+
+    #[test]
+    fn pty_frame_encoding_preserves_chunks_resize_and_eof() {
+        let mut buf = Vec::new();
+        super::encode_pty_data(&vec![0x41; 70_000], &mut buf);
+        assert_eq!(buf[0], super::PTY_FRAME_DATA);
+        assert_eq!(u32::from_le_bytes(buf[1..5].try_into().unwrap()), 65_536);
+        let second = 5 + 65_536;
+        assert_eq!(buf[second], super::PTY_FRAME_DATA);
+        assert_eq!(
+            u32::from_le_bytes(buf[second + 1..second + 5].try_into().unwrap()),
+            70_000 - 65_536
+        );
+        assert_eq!(
+            super::encode_pty_resize(121, 41),
+            [super::PTY_FRAME_RESIZE, 121, 0, 41, 0]
+        );
+        assert_eq!(super::encode_pty_eof(), [super::PTY_FRAME_EOF]);
+    }
+
+    #[test]
+    fn managed_provider_home_carves_out_only_one_validated_uuid_directory() {
+        let root = test_root("managed-home");
+        let state = root.join("state");
+        let id = "01234567-89ab-4cde-8000-0123456789ab";
+        let sibling_id = "fedcba98-7654-4321-8000-fedcba987654";
+        let home = state.join("provider-accounts").join("claude").join(id);
+        let sibling = state
+            .join("provider-accounts")
+            .join("claude")
+            .join(sibling_id);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut policy = Policy {
+            cwd: Some(workspace.clone()),
+            allow_write: vec![workspace],
+            allow_read: Vec::new(),
+            deny_read: vec![state.clone()],
+            deny_write: vec![state.clone()],
+            allowed_domains: Vec::new(),
+            forward_env: Vec::new(),
+            scratch_dir: None,
+        };
+        assert!(policy.allow_managed_provider_home_in(&home, std::slice::from_ref(&state)));
+        assert!(policy
+            .allow_read
+            .iter()
+            .any(|p| super::path_equal(p, &home)));
+        assert!(policy
+            .allow_write
+            .iter()
+            .any(|p| super::path_equal(p, &home)));
+        // Sibling account and parent state dir stay denied for read, and metadata stays denied for write.
+        assert!(policy
+            .deny_read
+            .iter()
+            .any(|p| super::path_equal(p, &state)));
+        assert!(!policy
+            .allow_read
+            .iter()
+            .any(|p| super::path_equal(p, &sibling)));
+        assert!(!policy
+            .allow_write
+            .iter()
+            .any(|p| super::path_equal(p, &sibling)));
+        assert!(!policy
+            .deny_write
+            .iter()
+            .any(|p| super::path_equal(p, &state)));
+        assert!(policy
+            .deny_write
+            .iter()
+            .any(|p| super::path_equal(p, &state.join("provider-accounts/index.json"))));
+
+        // Reject invalid IDs, unknown vendors, nested subdirs, foreign state dirs, and symlinks.
+        let bad_vendor = state.join("provider-accounts").join("gemini").join(id);
+        let bad_id = state
+            .join("provider-accounts")
+            .join("claude")
+            .join("not-a-uuid");
+        let nested = home.join("child");
+        let foreign = root
+            .join("other-state")
+            .join("provider-accounts")
+            .join("claude")
+            .join(id);
+        for dir in [&bad_vendor, &bad_id, &nested, &foreign] {
+            std::fs::create_dir_all(dir).unwrap();
+            let mut p = Policy::default();
+            assert!(
+                !p.allow_managed_provider_home_in(dir, std::slice::from_ref(&state)),
+                "must reject {}",
+                dir.display()
+            );
+        }
+        let symlink_id = "11111111-2222-4333-8444-555555555555";
+        let link = state
+            .join("provider-accounts")
+            .join("claude")
+            .join(symlink_id);
+        directory_link(&root, &link);
+        let mut p = Policy::default();
+        assert!(!p.allow_managed_provider_home_in(&link, std::slice::from_ref(&state)));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_settings_refinement_avoids_broad_parent_stamps_while_keeping_effective_denies() {
+        let root = test_root("win-refine");
+        let profile = root.join("profile");
+        let temp = root.join("temp");
+        let external = root.join("external-state");
+        let workspace = root.join("workspace");
+        let nested_secret = workspace.join(".secret");
+        std::fs::create_dir_all(profile.join(".ssh")).unwrap();
+        std::fs::create_dir_all(profile.join(".cadre")).unwrap();
+        std::fs::create_dir_all(temp.join("state")).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::create_dir_all(&nested_secret).unwrap();
+
+        let mut policy = Policy {
+            cwd: Some(workspace.clone()),
+            allow_write: vec![workspace.clone()],
+            allow_read: Vec::new(),
+            deny_read: vec![
+                profile.join(".ssh"),
+                profile.join(".cadre"),
+                temp.join("state"),
+                external.clone(),
+                nested_secret.clone(),
+            ],
+            deny_write: vec![
+                profile.join(".ssh"),
+                profile.join(".cadre"),
+                nested_secret.clone(),
+            ],
+            allowed_domains: Vec::new(),
+            forward_env: Vec::new(),
+            scratch_dir: None,
+        };
+        super::refine_windows_settings_policy_with_roots(
+            &mut policy,
+            Some(&profile),
+            std::slice::from_ref(&temp),
+        );
+        // Paths under user profile / temp are dropped from per-session ACL stamps.
+        assert!(!policy.deny_read.iter().any(|p| p == &profile.join(".ssh")));
+        assert!(!policy
+            .deny_read
+            .iter()
+            .any(|p| p == &profile.join(".cadre")));
+        assert!(!policy.deny_read.iter().any(|p| p == &temp.join("state")));
+        // External paths outside profile/temp AND paths inside a session grant remain denied.
+        assert!(policy.deny_read.iter().any(|p| p == &external));
+        assert!(policy.deny_read.iter().any(|p| p == &nested_secret));
+        // Only deny_write entries beneath allow_write remain.
+        assert_eq!(policy.deny_write, vec![nested_secret]);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

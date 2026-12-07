@@ -45,6 +45,27 @@ describe('Windows sandbox launch', () => {
       .toContainEqual({ name: 'OPENAI_API_KEY', mode: 'mask', injectHosts: ['api.openai.com'] });
   });
 
+  it('threads --pty geometry through the pinned wrapper without exposing settings', () => {
+    const argv = ['C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-Command', 'Write-Output ok'];
+    const pipe = '\\\\.\\pipe\\cadre-sandbox-pty-fixture';
+    const request = launchRequest(argv, settings, { CUSTOM_SETTING: 'pty-val' }, 'C:/Program Files/Cadre/cadre.exe', pipe, '121x41');
+    const wrapped = wrapCommandWithSandboxWindows({
+      command: request.command, binShell: request.shell,
+      srtWin: { exe: 'srt-win.exe', prependArgs: [] },
+    });
+    expect(wrapped.argv.slice(-6)).toEqual([
+      'C:/Program Files/Cadre/cadre.exe',
+      '--cadre-sandbox-exec',
+      '--pty',
+      '121x41',
+      pipe,
+      JSON.stringify(argv),
+    ]);
+    expect(JSON.parse(Buffer.from(request.prefix.trim(), 'base64').toString('utf8')))
+      .toEqual({ CUSTOM_SETTING: 'pty-val' });
+    expect(wrapped.argv.join(' ')).not.toContain('pty-val');
+  });
+
   it('scopes a provider credential to its configured endpoint', () => {
     const config = { ...settings, network: { allowedDomains: ['provider.example.com', 'github.com'], deniedDomains: [] } };
     const request = launchRequest(['agent'], config, { OPENAI_API_KEY: 'fixture-secret', OPENAI_BASE_URL: 'https://provider.example.com/v1' });

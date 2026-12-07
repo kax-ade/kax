@@ -34,7 +34,7 @@ function injectionHosts(name, selected, source, settings) {
   throw new Error(`credential ${name} needs a host scope in CADRE_SANDBOX_CREDENTIAL_HOSTS`);
 }
 
-export function launchRequest(argv, settings, source = process.env, executable = process.execPath, inputPipe) {
+export function launchRequest(argv, settings, source = process.env, executable = process.execPath, inputPipe, ptySpec) {
   const selected = selectedEnvironment(settings.cadre?.forwardEnv ?? [], source);
   const masked = Object.keys(selected).filter(name => secretEnv.test(name));
   const credentials = {
@@ -59,7 +59,14 @@ export function launchRequest(argv, settings, source = process.env, executable =
       credentials,
     },
     command: JSON.stringify(argv),
-    shell: { exe: executable, args: ['--cadre-sandbox-exec', ...(inputPipe ? [inputPipe] : [])] },
+    shell: {
+      exe: executable,
+      args: [
+        '--cadre-sandbox-exec',
+        ...(ptySpec ? ['--pty', ptySpec] : []),
+        ...(inputPipe ? [inputPipe] : []),
+      ],
+    },
     prefix,
   };
 }
@@ -85,18 +92,28 @@ export async function relayRuntimeOutput(source, destination, authenticated) {
   if (!ready) throw new Error('sandbox exited before authenticating input');
 }
 
-export async function main([runtime, settingsFile, executable, ...argv]) {
+export async function main(rawArgs) {
   let manager;
   let child;
   let input;
   let inputFailure;
   try {
+    let ptySpec;
+    let rest = rawArgs;
+    if (rest[0] === '--pty') {
+      if (!rest[1] || !/^\d+x\d+$/.test(rest[1])) {
+        throw new Error('invalid sandbox PTY geometry');
+      }
+      ptySpec = rest[1];
+      rest = rest.slice(2);
+    }
+    const [runtime, settingsFile, executable, ...argv] = rest;
     const api = await import(pathToFileURL(join(dirname(runtime), 'index.js')).href);
     manager = api.SandboxManager;
     const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
     const pipe = `\\\\.\\pipe\\cadre-sandbox-${randomUUID()}`;
     const account = await api.getWindowsSandboxUserStatusAsync?.({ srtWin: { exe: api.VENDORED_SRT_WIN_EXE, prependArgs: [] } });
-    const request = launchRequest(argv, settings, process.env, executable, pipe);
+    const request = launchRequest(argv, settings, process.env, executable, pipe, ptySpec);
     input = spawn(executable, ['--cadre-sandbox-pipe-server', pipe, account?.sid ?? ''], {
       shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
     });

@@ -472,6 +472,9 @@ impl WorkerProcess {
                 let mut policy = cadre_process::sandbox::Policy::for_cwd(
                     cwd.filter(|cwd| !cwd.is_empty()).map(std::path::Path::new),
                 );
+                policy.allow_managed_homes_from_env(
+                    env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                );
                 policy.forward_env = env.keys().cloned().collect();
                 let mut cmd =
                     cadre_process::sandbox::tokio_command(&executable, policy).map_err(|err| {

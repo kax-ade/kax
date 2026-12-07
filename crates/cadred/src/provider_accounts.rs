@@ -485,12 +485,6 @@ impl ProviderAccounts {
                 "managed native accounts require owner authorization and cannot use binding auth, endpoint, home, or CLI argument overrides",
             ));
         }
-        if matches!(account, AccountRef::Managed { .. }) && cadre_process::sandbox::enabled() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "managed native accounts are unavailable with the process sandbox enabled; select an ambient or endpoint account for sandboxed sessions",
-            ));
-        }
         let home = match &account {
             AccountRef::Ambient { home } => home.clone(),
             AccountRef::Managed { id } => {
@@ -888,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn sandboxed_managed_launches_refuse_before_sealing_or_pinning() {
+    fn sandboxed_managed_launches_seal_pin_and_scope_policy_to_one_account() {
         const PROBE: &str = "CADRE_TEST_SANDBOX_NATIVE_ACCOUNT_PROBE";
         if std::env::var_os(PROBE).is_none() {
             let mut command = cadre_process::command(std::env::current_exe().unwrap());
@@ -900,7 +894,7 @@ mod tests {
             let result = command
                 .args([
                     "--exact",
-                    "provider_accounts::tests::sandboxed_managed_launches_refuse_before_sealing_or_pinning",
+                    "provider_accounts::tests::sandboxed_managed_launches_seal_pin_and_scope_policy_to_one_account",
                     "--nocapture",
                 ])
                 .env(PROBE, "1")
@@ -915,41 +909,75 @@ mod tests {
             );
             return;
         }
-        let (_dir, store, ambient) = fixture();
+        let (dir, store, ambient) = fixture();
+        std::env::set_var("CADRE_CONFIG_DIR", dir.path().join("cadre"));
         for vendor in [Vendor::Claude, Vendor::Codex] {
             let account = store.create(vendor, "Synthetic account").unwrap();
+            let sibling = store.create(vendor, "Sibling account").unwrap();
+            let sibling_home = store.home(vendor, &sibling.id).unwrap();
             store.select(vendor, Some(&account.id)).unwrap();
-            let error = store
-                .prepare(vendor, "new-chat", None, &ambient, true, true)
-                .expect_err("the sandbox cannot access or refresh this private home");
-            assert!(error.to_string().contains("process sandbox"), "{error}");
-            assert!(!store.list().unwrap().accounts.iter().any(|a| a.sealed));
-            assert!(store
-                .read_pin("cadre", vendor, "new-chat")
+            // Unauthorized sandboxed launches still refuse before sealing or pinning.
+            let denied = store
+                .prepare(vendor, "untrusted-chat", None, &ambient, true, false)
+                .expect_err("unauthorized managed launches must still refuse");
+            assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!store
+                .list()
                 .unwrap()
-                .is_none());
+                .accounts
+                .iter()
+                .any(|a| a.id == account.id && a.sealed));
 
-            let reference = AccountRef::Managed { id: account.id };
-            store
-                .write_pin("cadre", vendor, "existing-chat", &reference)
-                .unwrap();
-            store
-                .write_pin("native", vendor, "native-source", &reference)
-                .unwrap();
+            // Authorized sandboxed launches seal, pin, and grant only that single managed home.
+            let launch = store
+                .prepare(vendor, "sandboxed-chat", None, &ambient, true, true)
+                .expect("sandboxed managed account launch should succeed");
+            assert!(launch.managed);
+            assert!(store
+                .list()
+                .unwrap()
+                .accounts
+                .iter()
+                .any(|a| a.id == account.id && a.sealed));
+
+            let env_name = match vendor {
+                Vendor::Claude => "CLAUDE_CONFIG_DIR",
+                Vendor::Codex => "CODEX_HOME",
+                Vendor::Gemini => unreachable!(),
+            };
+            let mut policy = cadre_process::sandbox::Policy::for_cwd(None);
+            let home_str = launch.home.to_string_lossy().into_owned();
+            assert!(policy.allow_managed_homes_from_env([(env_name, home_str.as_str())]));
+            let canonical_home = std::fs::canonicalize(&launch.home).unwrap();
+            let canonical_sibling = std::fs::canonicalize(&sibling_home).unwrap();
+            let strip_unc = |p: std::path::PathBuf| {
+                let s = p.to_string_lossy().into_owned();
+                std::path::PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+            };
+            let canonical_home = strip_unc(canonical_home);
+            let canonical_sibling = strip_unc(canonical_sibling);
+            assert!(policy.allow_read.iter().any(|p| p == &canonical_home));
+            assert!(policy.allow_write.iter().any(|p| p == &canonical_home));
+            assert!(!policy.allow_read.iter().any(|p| p == &canonical_sibling));
+            assert!(!policy.allow_write.iter().any(|p| p == &canonical_sibling));
+            assert!(policy
+                .deny_read
+                .iter()
+                .any(|p| canonical_home.starts_with(p)));
+
+            // Resuming and forking an existing managed pin continue using the managed account.
+            store.bind_native(&launch, "native-source").unwrap();
             store.select(vendor, None).unwrap();
             for (session, native) in [
-                ("existing-chat", None),
+                ("sandboxed-chat", None),
                 ("fork-chat", Some("native-source")),
             ] {
-                let error = store
+                let resumed = store
                     .prepare(vendor, session, native, &ambient, true, true)
-                    .expect_err("existing pins must not fall back to the ambient account");
-                assert!(error.to_string().contains("process sandbox"), "{error}");
+                    .expect("pinned managed session should remain available under sandbox");
+                assert_eq!(resumed.home, launch.home);
+                assert!(resumed.managed);
             }
-            assert!(store
-                .read_pin("cadre", vendor, "fork-chat")
-                .unwrap()
-                .is_none());
             assert!(
                 !store
                     .prepare(vendor, "ambient-chat", None, &ambient, true, true)

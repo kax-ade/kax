@@ -83,8 +83,9 @@ async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_
     std::fs::write(dir.path().join("cwd-proof.txt"), cwd_marker).unwrap();
     let command = "Get-Content -LiteralPath 'cwd-proof.txt'; Write-Output 'quotes & | > % ! 雪'; 1..10000 | ForEach-Object { Write-Output ('line:' + $_) }; Write-Output 'FINAL-DRAIN-MARKER'; exit 23";
     let run = Running::start(dir.path(), Some(powershell()), command);
-    assert_eq!(run.exit().await, 23);
+    let code = run.exit().await;
     let text = run.text();
+    assert_eq!(code, 23, "unexpected exit {code}; output:\n{text}");
     assert!(text.contains("quotes & | > % ! 雪"), "{text}");
     assert!(text.contains("FINAL-DRAIN-MARKER"));
     assert!(
@@ -444,4 +445,343 @@ async fn real_windows_reply_service_reports_output_once_and_keeps_stopped_runs_s
         |event| matches!(event, DaemonEvent::ReplyCommandError(error) if !error.message.is_empty())
     ));
     runs.stop_all();
+}
+
+const LIVE_SANDBOX_PROBE: &str = "CADRE_TEST_LIVE_WINDOWS_SANDBOX";
+
+fn discover_live_sandbox_runtime() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os(cadre_process::sandbox::RUNTIME_ENV) {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let relative = Path::new("packages")
+        .join("claude-host")
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("sandbox-runtime")
+        .join("dist")
+        .join("cli.js");
+    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+        let candidate = ancestor.join(&relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    // Worktrees share git common dir with the primary checkout where pnpm installed node_modules.
+    let output = cadre_process::command("git")
+        .args(["rev-parse", "--git-common-dir"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let common = PathBuf::from(&raw);
+        let common = if common.is_absolute() {
+            common
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(common)
+        };
+        if let Some(repo_root) = common.parent() {
+            let candidate = repo_root.join(&relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn live_sandbox_ready(runtime: &Path) -> bool {
+    let output = cadre_process::command(HOST)
+        .args(["sandbox", "status", "--json"])
+        .env(cadre_process::sandbox::MODE_ENV, "on")
+        .env(cadre_process::sandbox::RUNTIME_ENV, runtime)
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|v| v["ready"].as_bool())
+        .unwrap_or(false)
+}
+
+fn run_in_live_sandbox_subprocess(test_name: &str) -> bool {
+    if std::env::var_os(LIVE_SANDBOX_PROBE).is_some() {
+        return true;
+    }
+    let Some(runtime) = discover_live_sandbox_runtime() else {
+        eprintln!("SKIPPED {test_name}: @anthropic-ai/sandbox-runtime is not installed");
+        return false;
+    };
+    if !live_sandbox_ready(&runtime) {
+        eprintln!(
+            "SKIPPED {test_name}: Windows sandbox account or WFP filters are not provisioned on this machine"
+        );
+        return false;
+    }
+    let output = cadre_process::command(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(LIVE_SANDBOX_PROBE, "1")
+        .env(cadre_process::sandbox::MODE_ENV, "on")
+        .env(cadre_process::sandbox::RUNTIME_ENV, &runtime)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{test_name} failed under live Windows sandbox:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[test]
+fn live_windows_sandbox_verifies_wfp_readiness_without_elevation() {
+    if !run_in_live_sandbox_subprocess(
+        "live_windows_sandbox_verifies_wfp_readiness_without_elevation",
+    ) {
+        return;
+    }
+    let status = cadre_process::sandbox::status();
+    assert!(status.enabled, "{status:?}");
+    assert!(
+        status.ready,
+        "WFP behavioral verification failed: {status:?}"
+    );
+    assert_eq!(
+        status.reason, None,
+        "ready sandbox should not report a warning once WFP is behaviorally verified: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_windows_sandbox_reply_command_preserves_output_drain_input_resize_and_cleanup() {
+    if !run_in_live_sandbox_subprocess(
+        "live_windows_sandbox_reply_command_preserves_output_drain_input_resize_and_cleanup",
+    ) {
+        return;
+    }
+    // 1. Exact Unicode/quoting, cwd access, 10,000-line drain, and exact exit code 23.
+    let dir = tempfile::tempdir().unwrap();
+    let cwd_marker = "CADRE-SANDBOX-CWD-PROOF";
+    std::fs::write(dir.path().join("cwd-proof.txt"), cwd_marker).unwrap();
+    let command = "Get-Content -LiteralPath 'cwd-proof.txt'; Write-Output 'quotes & | > % ! 雪'; 1..10000 | ForEach-Object { Write-Output ('line:' + $_) }; Write-Output 'FINAL-DRAIN-MARKER'; exit 23";
+    let run = Running::start(dir.path(), Some(powershell()), command);
+    let code = run.exit().await;
+    let text = run.text();
+    assert_eq!(code, 23, "unexpected exit {code}; output:\n{text}");
+    assert!(text.contains("quotes & | > % ! 雪"), "{text}");
+    assert!(
+        text.contains("FINAL-DRAIN-MARKER"),
+        "missing final drain marker"
+    );
+    assert!(text.contains(cwd_marker), "missing cwd proof: {text}");
+    assert!(!run.handle.channel().pause());
+
+    // 2. Interactive input and live resize through the in-sandbox ConPTY.
+    let dir2 = tempfile::tempdir().unwrap();
+    let interactive = Running::start(
+        dir2.path(),
+        Some(powershell()),
+        "Write-Output 'INPUT-READY'; $line = [Console]::ReadLine(); Write-Output ('input:' + $line + ':dims=' + [Console]::WindowWidth + 'x' + [Console]::WindowHeight); exit 0",
+    );
+    interactive.contains("INPUT-READY").await;
+    assert!(interactive.handle.channel().resize(121, 41));
+    assert_eq!(
+        (
+            interactive.handle.channel().cols(),
+            interactive.handle.channel().rows()
+        ),
+        (121, 41)
+    );
+    // Brief settle for the resize frame to cross the named pipe before PowerShell reads dims.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(interactive.handle.channel().write(b"Cadre-sandbox-input\r"));
+    assert_eq!(interactive.exit().await, 0);
+    let text2 = interactive.text();
+    assert!(
+        text2.contains("input:Cadre-sandbox-input:dims=121x41"),
+        "{text2:?}"
+    );
+
+    // 3. Stop and normal completion both terminate sandboxed background descendants.
+    for remain in [true, false] {
+        let dir3 = tempfile::tempdir().unwrap();
+        let run3 = Running::start(
+            dir3.path(),
+            Some(powershell()),
+            &descendant_command(dir3.path(), remain),
+        );
+        run3.contains("TREE-READY").await;
+        if remain {
+            run3.handle.close(false);
+        }
+        let code = run3.exit().await;
+        if !remain {
+            assert_eq!(code, 7);
+        }
+        descendant_gone(dir3.path()).await;
+        run3.handle.close(true);
+    }
+}
+
+#[tokio::test]
+async fn live_windows_sandbox_parent_death_ends_reply_command_descendants() {
+    let Some(runtime) = discover_live_sandbox_runtime() else {
+        eprintln!(
+            "SKIPPED live_windows_sandbox_parent_death_ends_reply_command_descendants: runtime not installed"
+        );
+        return;
+    };
+    if !live_sandbox_ready(&runtime) {
+        eprintln!(
+            "SKIPPED live_windows_sandbox_parent_death_ends_reply_command_descendants: Windows sandbox not ready"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = cadre_process::command(std::env::current_exe().unwrap())
+        .args(["--exact", "reply_owner_process_fixture", "--nocapture"])
+        .env("CADRE_REPLY_OWNER_FIXTURE", dir.path())
+        .env(cadre_process::sandbox::MODE_ENV, "on")
+        .env(cadre_process::sandbox::RUNTIME_ENV, &runtime)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while !dir.path().join("owner.ready").exists() {
+        if Instant::now() >= deadline {
+            let _ = owner.kill();
+            let _ = owner.wait();
+            panic!("sandboxed owner fixture did not start its real ConPTY child");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    descendant_gone(dir.path()).await;
+}
+
+#[tokio::test]
+async fn live_windows_sandbox_enforces_workspace_egress_and_managed_account_isolation() {
+    if !run_in_live_sandbox_subprocess(
+        "live_windows_sandbox_enforces_workspace_egress_and_managed_account_isolation",
+    ) {
+        return;
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let state_dir = tempfile::tempdir().unwrap();
+
+    // Seed synthetic state dir with daemon.lock, one granted managed account, and one sibling account.
+    std::env::set_var("CADRE_CONFIG_DIR", state_dir.path());
+    let granted_id = "01234567-89ab-4cde-8000-0123456789ab";
+    let sibling_id = "fedcba98-7654-4321-8000-fedcba987654";
+    let granted_home = state_dir
+        .path()
+        .join("provider-accounts")
+        .join("claude")
+        .join(granted_id);
+    let sibling_home = state_dir
+        .path()
+        .join("provider-accounts")
+        .join("claude")
+        .join(sibling_id);
+    std::fs::create_dir_all(&granted_home).unwrap();
+    std::fs::create_dir_all(&sibling_home).unwrap();
+    let daemon_lock = state_dir.path().join("daemon.lock");
+    let index_json = state_dir
+        .path()
+        .join("provider-accounts")
+        .join("index.json");
+    std::fs::write(&daemon_lock, "TOP-SECRET-LOCK-TOKEN").unwrap();
+    std::fs::write(&index_json, r#"{"accounts":[]}"#).unwrap();
+    std::fs::write(granted_home.join("seed.txt"), "GRANTED-ACCOUNT-OK").unwrap();
+    std::fs::write(sibling_home.join("secret.txt"), "SIBLING-ACCOUNT-SECRET").unwrap();
+
+    // Bind a loopback listener outside srt-win's proxy port range (60080..=60089) to prove WFP egress blocking.
+    let listener = loop {
+        let candidate = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = candidate.local_addr().unwrap().port();
+        if !(60080..=60089).contains(&port) {
+            break candidate;
+        }
+    };
+    let blocked_port = listener.local_addr().unwrap().port();
+
+    let source = std::env::vars().collect();
+    let mut env = cadre_adapter::pty::shell::shell_child_env(
+        &source,
+        cadre_adapter::path_search::Platform::Windows,
+        "xterm-256color",
+    );
+    env.insert(
+        "CLAUDE_CONFIG_DIR".into(),
+        granted_home.to_string_lossy().into_owned(),
+    );
+
+    let cwd_file = workspace.path().join("allowed.txt");
+    let outside_file = outside.path().join("escaped.txt");
+    let granted_write = granted_home.join("refreshed.txt");
+    let sibling_secret = sibling_home.join("secret.txt");
+    let script = format!(
+        concat!(
+            "try {{ Set-Content -LiteralPath {cwd_file} -Value 'ok' -ErrorAction Stop; Write-Output 'CWD_WRITE=OK' }} catch {{ Write-Output 'CWD_WRITE=DENIED' }}; ",
+            "try {{ Set-Content -LiteralPath {outside_file} -Value 'bad' -ErrorAction Stop; Write-Output 'OUTSIDE_WRITE=OK' }} catch {{ Write-Output 'OUTSIDE_WRITE=DENIED' }}; ",
+            "try {{ $v = Get-Content -LiteralPath {lock_file} -ErrorAction Stop; Write-Output ('LOCK_READ=OK:' + $v) }} catch {{ Write-Output 'LOCK_READ=DENIED' }}; ",
+            "try {{ $v = Get-Content -LiteralPath {sibling_file} -ErrorAction Stop; Write-Output ('SIBLING_READ=OK:' + $v) }} catch {{ Write-Output 'SIBLING_READ=DENIED' }}; ",
+            "try {{ $v = Get-Content -LiteralPath {granted_seed} -ErrorAction Stop; Set-Content -LiteralPath {granted_write} -Value 'refreshed' -ErrorAction Stop; Write-Output ('GRANTED_RW=' + $v) }} catch {{ Write-Output ('GRANTED_RW=ERR:' + $_.Exception.Message) }}; ",
+            "try {{ $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', {port}); $c.Close(); Write-Output 'EGRESS=CONNECTED' }} catch {{ Write-Output 'EGRESS=BLOCKED' }}; ",
+            "exit 0"
+        ),
+        cwd_file = quote(&cwd_file),
+        outside_file = quote(&outside_file),
+        lock_file = quote(&daemon_lock),
+        sibling_file = quote(&sibling_secret),
+        granted_seed = quote(&granted_home.join("seed.txt")),
+        granted_write = quote(&granted_write),
+        port = blocked_port,
+    );
+
+    let run = Running::start_with_options(
+        SpawnShellOptions {
+            cwd: workspace.path().to_string_lossy().into_owned(),
+            cols: 120,
+            rows: 30,
+            shell: Some(powershell()),
+            env: Some(env),
+        },
+        &script,
+    );
+    let code = run.exit().await;
+    drop(listener);
+    let text = run.text();
+    assert_eq!(code, 0, "unexpected exit {code}; output:\n{text}");
+    assert!(text.contains("CWD_WRITE=OK"), "{text}");
+    assert!(text.contains("OUTSIDE_WRITE=DENIED"), "{text}");
+    assert!(!outside_file.exists(), "sandbox wrote outside workspace");
+    assert!(text.contains("LOCK_READ=DENIED"), "{text}");
+    assert!(
+        !text.contains("TOP-SECRET-LOCK-TOKEN"),
+        "daemon.lock leaked: {text}"
+    );
+    assert!(text.contains("SIBLING_READ=DENIED"), "{text}");
+    assert!(
+        !text.contains("SIBLING-ACCOUNT-SECRET"),
+        "sibling managed account leaked: {text}"
+    );
+    assert!(text.contains("GRANTED_RW=GRANTED-ACCOUNT-OK"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&granted_write).unwrap().trim(),
+        "refreshed"
+    );
+    assert!(text.contains("EGRESS=BLOCKED"), "{text}");
 }

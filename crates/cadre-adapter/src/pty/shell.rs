@@ -568,16 +568,24 @@ fn spawn_shell_args(
         })
     });
     #[cfg(windows)]
-    let (file, args) = if let Some(host) = _command_host {
-        let host = host
-            .to_str()
-            .ok_or_else(|| std::io::Error::other("reply command supervisor path is not Unicode"))?;
-        (
-            host.to_owned(),
-            cadre_process::reply_command::helper_args(&shell, &args)?,
-        )
+    let (file, args, sandbox_broker) = if let Some(host) = _command_host {
+        if cadre_process::sandbox::enabled() {
+            // Under the Windows sandbox, the outer broker watches the daemon's lifetime and the
+            // inner executor owns the ConPTY and kill-on-close child job; wrapping again with
+            // `--cadre-reply-command` would fail `OpenProcess` across the `srt-sandbox` boundary.
+            (shell.clone(), args, Some(host))
+        } else {
+            let host = host.to_str().ok_or_else(|| {
+                std::io::Error::other("reply command supervisor path is not Unicode")
+            })?;
+            (
+                host.to_owned(),
+                cadre_process::reply_command::helper_args(&shell, &args)?,
+                None,
+            )
+        }
     } else {
-        (shell.clone(), args)
+        (shell.clone(), args, None)
     };
     #[cfg(not(windows))]
     let file = shell.clone();
@@ -593,7 +601,13 @@ fn spawn_shell_args(
         // this drain notification: child exit alone can race the reader's final chunk.
         on_reader_end: reader_sink,
     };
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(windows)]
+    let pty = if command_reader.is_some() {
+        super::process::spawn_command_pty_with_broker(&pty_options, sandbox_broker)?
+    } else {
+        super::process::spawn_pty(&pty_options)?
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let pty = if command_reader.is_some() {
         super::process::spawn_command_pty(&pty_options)?
     } else {
