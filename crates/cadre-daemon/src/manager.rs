@@ -130,6 +130,9 @@ pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
         | ClientCommand::SessionSubagentStop(_)
         | ClientCommand::SessionSubagentBackground(_)
         | ClientCommand::SessionSubagentInput(_)
+        | ClientCommand::SessionPeerGrant(_)
+        | ClientCommand::SessionPeerRevoke(_)
+        | ClientCommand::SessionPeerSend(_)
         | ClientCommand::SessionMcpRefresh(_)
         | ClientCommand::SessionQueueRemove(_)
         | ClientCommand::SessionQueueClear(_)
@@ -954,6 +957,20 @@ impl Inner {
     }
 }
 
+/// Non-owning handle to a [`SessionManager`], used by components the manager itself retains
+/// (such as the daemon's loopback MCP server) so they do not form a reference cycle.
+#[derive(Clone)]
+pub struct WeakSessionManager {
+    inner: Weak<Inner>,
+}
+
+impl WeakSessionManager {
+    #[must_use]
+    pub fn upgrade(&self) -> Option<SessionManager> {
+        self.inner.upgrade().map(|inner| SessionManager { inner })
+    }
+}
+
 /// The session state machine. Cheap to clone; every clone names the same daemon.
 #[derive(Clone)]
 pub struct SessionManager {
@@ -963,6 +980,13 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    /// Create a non-owning reference to this manager.
+    #[must_use]
+    pub fn downgrade(&self) -> WeakSessionManager {
+        WeakSessionManager {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
     #[must_use]
     pub fn new(deps: Deps) -> Self {
         let deps = Arc::new(deps);
@@ -1082,6 +1106,9 @@ impl SessionManager {
                 ClientCommand::SessionSpawn(_)
                     | ClientCommand::SessionBranch(_)
                     | ClientCommand::SessionRewind(_)
+                    | ClientCommand::SessionPeerGrant(_)
+                    | ClientCommand::SessionPeerRevoke(_)
+                    | ClientCommand::SessionPeerSend(_)
             )
             && matches!(self.relay_machine_role(ctx), Some(None))
         {
@@ -1191,13 +1218,16 @@ impl SessionManager {
                 self.enqueue_rebind(&cmd.session_id, cmd.to, cmd.accept_tier, cmd.interrupt, ctx)
                     .await;
             }
-            ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
+            ClientCommand::SessionInput(cmd) => self.input_from_client(cmd, ctx).await,
             ClientCommand::SessionInterrupt(cmd) => self.interrupt(cmd, ctx).await,
             ClientCommand::SessionSubagentStop(cmd) => self.subagent_stop(cmd, ctx).await,
             ClientCommand::SessionSubagentBackground(cmd) => {
                 self.subagent_background(cmd, ctx).await;
             }
             ClientCommand::SessionSubagentInput(cmd) => self.subagent_input(cmd, ctx).await,
+            ClientCommand::SessionPeerGrant(cmd) => self.peer_grant(cmd, ctx),
+            ClientCommand::SessionPeerRevoke(cmd) => self.peer_revoke(cmd, ctx),
+            ClientCommand::SessionPeerSend(cmd) => self.peer_send(cmd, ctx).await,
             ClientCommand::SessionContext(cmd) => self.context_control(cmd, ctx).await,
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,

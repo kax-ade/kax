@@ -369,6 +369,18 @@ Whether you can type directly to a subagent depends on what the provider support
   read-only and offers **Ask the parent** instead. A Codex subagent can only be stopped while it is
   working on a turn.
 
+## Session-to-session communication
+
+- **Same daemon, same binding, non-terminal targets for write mode.** Session-to-session `fork` and
+  `write` calls operate within one daemon and never cross relay bindings. Write mode refuses
+  terminal (`pty`) sessions because byte writes into a terminal cannot carry daemon-stamped peer
+  provenance, and refuses dead or occupied sessions.
+- **In-memory peer grants.** Explicit `session.peer.grant` permissions live in daemon memory for the
+  lifetime of the participating sessions and are cleared when either session stops or the daemon
+  restarts; forked children always start with zero peer grants.
+- **Fire-and-forget with a 4-hop cap.** Neither fork mode nor write mode blocks to return the
+  target's reply, and chains deeper than 4 hops are refused until a human sends a direct turn.
+
 ## File links in the chat
 
 - **Show in folder and Open with default app are for files on this computer, inside the chat's

@@ -5,6 +5,9 @@ import type {
   MachineProviderAccountsResultMsg,
   SessionContextMsg,
   SessionContextResultMsg,
+  SessionPeerAccess,
+  SessionPeerMode,
+  SessionPeerResultMsg,
   MachineProviderCliPlanMsg,
   MachineProviderCliUpdatedMsg,
   CheckoutCreateRequest,
@@ -720,6 +723,20 @@ export interface Controller {
    * parent session (#999). Only offered when the adapter's live report advertises `canInput: true`.
    */
   sendSubagentInput(sessionId: string, subagentId: string, text: string): void;
+  /** Grant `sessionId` read or write peer access to `targetSessionId` (#2063). */
+  grantSessionPeer?(sessionId: string, targetSessionId: string, access: SessionPeerAccess): void;
+  /** Revoke `sessionId`'s peer access to `targetSessionId` (#2063). */
+  revokeSessionPeer?(sessionId: string, targetSessionId: string): void;
+  /**
+   * Send a fire-and-forget session-to-session fork (default) or write command (#2063) and wait for
+   * the daemon's correlated `session.peer.result`.
+   */
+  sendSessionPeer?(
+    sessionId: string,
+    targetSessionId: string,
+    text: string,
+    options?: { mode?: SessionPeerMode; cwd?: string },
+  ): Promise<SessionPeerResultMsg>;
   /**
    * Restart the agent process on the binding it already has, resuming the conversation — what the
    * MCP column offers where a re-query is impossible, because starting the CLI again is the only
@@ -4839,6 +4856,58 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  const pendingPeerSend = createPendingMap<
+    Pending<SessionPeerResultMsg> & {
+      contextId: string;
+      sessionId: string;
+      targetSessionId: string;
+      mode: SessionPeerMode;
+    }
+  >();
+  function askPeerSend(
+    sessionId: string,
+    targetSessionId: string,
+    text: string,
+    options?: { mode?: SessionPeerMode; cwd?: string },
+  ): Promise<SessionPeerResultMsg> {
+    return new Promise((resolve, reject) => {
+      const requestId = nextRequestId();
+      const state = store.getState();
+      const machineId = state.sessions.get(sessionId)?.machineId ?? "";
+      const contextId = state.active.contextId;
+      const mode: SessionPeerMode = options?.mode ?? "fork";
+      const timer = setTimeout(() => {
+        pendingPeerSend.delete(requestId);
+        reject(new Error("session.peer.send timed out"));
+      }, 35_000);
+      pendingPeerSend.set(requestId, {
+        resolve,
+        reject,
+        timer,
+        machineId,
+        contextId,
+        sessionId,
+        targetSessionId,
+        mode,
+      });
+      const sent = engine.send({
+        type: "session.peer.send",
+        requestId,
+        sessionId,
+        targetSessionId,
+        userId: state.userId,
+        text,
+        ...(options?.mode ? { mode: options.mode } : {}),
+        ...(options?.cwd ? { cwd: options.cwd } : {}),
+      });
+      if (!sent) {
+        pendingPeerSend.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error("session.peer.send was not sent: no connection to this machine"));
+      }
+    });
+  }
+
   const pendingContext = createPendingMap<Pending<SessionContextResultMsg> & { sessionId: string }>();
   function askContext(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg> {
     return new Promise((resolve, reject) => {
@@ -5965,6 +6034,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "machine.plugins.config.result") {
       settlePluginConfig(event);
+    }
+    if (event.type === "session.peer.result") {
+      const pending = pendingPeerSend.get(event.requestId);
+      if (pending) {
+        const state = store.getState();
+        const eventMachineId = state.sessions.get(event.sessionId)?.machineId ?? "";
+        const machineOk = !pending.machineId || !eventMachineId || pending.machineId === eventMachineId;
+        const matched =
+          pending.contextId === state.active.contextId
+          && pending.sessionId === event.sessionId
+          && pending.targetSessionId === event.targetSessionId
+          && pending.mode === event.mode
+          && machineOk;
+        if (!matched) {
+          pendingPeerSend.delete(event.requestId);
+          clearTimeout(pending.timer);
+          pending.reject(new Error("session.peer.result response mismatch"));
+        } else {
+          pendingPeerSend.delete(event.requestId);
+          clearTimeout(pending.timer);
+          if (!event.ok) pending.reject(new Error(event.error ?? "session.peer.send refused"));
+          else pending.resolve(event);
+        }
+      }
     }
     // A draft's `/` menu asked; the answer finds its promise or is nobody's and is dropped.
     if (event.type === "session.context.result") {
@@ -7769,6 +7862,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { type: "session.subagent.input", sessionId, userId, subagentId, text },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.message"), draft: text }) },
       );
+    },
+    grantSessionPeer(sessionId, targetSessionId, access) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.peer.grant", sessionId, targetSessionId, userId, access },
+        { sessionId, failure: () => ({ sessionId, what: "session.peer.grant" }) },
+      );
+    },
+    revokeSessionPeer(sessionId, targetSessionId) {
+      const { userId } = store.getState();
+      send(
+        { type: "session.peer.revoke", sessionId, targetSessionId, userId },
+        { sessionId, failure: () => ({ sessionId, what: "session.peer.revoke" }) },
+      );
+    },
+    sendSessionPeer(sessionId, targetSessionId, text, options) {
+      return askPeerSend(sessionId, targetSessionId, text, options);
     },
     contextControl(sessionId, action) { return askContext(sessionId, action); },
     refreshMcp(sessionId) {

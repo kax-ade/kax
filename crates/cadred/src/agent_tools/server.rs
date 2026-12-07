@@ -372,10 +372,7 @@ async fn answer(tools: &AgentTools, session: &SessionTools, message: &Value) -> 
     Some(match method {
         "initialize" => rpc_result(id, initialize(&params)),
         "ping" => rpc_result(id, json!({})),
-        "tools/list" => rpc_result(
-            id,
-            json!({ "tools": tools.tools_now().iter().map(super::CatalogTool::listing).collect::<Vec<_>>() }),
-        ),
+        "tools/list" => rpc_result(id, json!({ "tools": tools.list_tools() })),
         "tools/call" => rpc_result(id, call(tools, session, &params).await),
         other => rpc_error(id, -32601, &format!("Method not found: {other}")),
     })
@@ -390,9 +387,9 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
         "serverInfo": { "name": "cadre", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Tools from the CADRE plugins enabled on this machine. Each acts on this \
-            chat's workspace. A tool that changes something asks the person using CADRE first; if \
-            they decline, do not retry unless they ask.",
+        "instructions": "Tools from CADRE (built-in session tools and enabled plugins on this \
+            machine). A tool that changes something asks the person using CADRE first; if they \
+            decline, do not retry unless they ask.",
     })
 }
 

@@ -164,6 +164,7 @@ pub mod durability;
 pub mod input_provenance;
 pub mod liveness;
 pub mod manager;
+pub mod peer;
 pub mod plugin_prompts;
 pub mod pty;
 pub mod reattach;
@@ -204,8 +205,9 @@ pub use durability::VendorTranscriptPath;
 pub use liveness::{LivenessProbe, StopRefusal};
 pub use manager::{
     ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,
-    SpawnTargetResolver, Timers,
+    SpawnTargetResolver, Timers, WeakSessionManager,
 };
+pub use peer::{PeerSendOutcome, PeerTargetSummary, MAX_SESSION_PEER_HOPS};
 pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
 

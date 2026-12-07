@@ -165,6 +165,8 @@ pub(crate) struct BranchLaunch {
     pub follow_up: Option<String>,
     pub defer_input: bool,
     pub origin: SessionBranchOrigin,
+    /// Daemon-stamped peer provenance when this branch was launched via session-to-session fork (#2063).
+    pub peer_origin: Option<crate::peer::PeerWriteOrigin>,
 }
 
 /// The source, looked up and cut.
@@ -491,6 +493,15 @@ impl SessionManager {
 
     /// `session.branch`.
     pub(crate) async fn branch(&self, cmd: SessionBranch, ctx: &ReplyContext) {
+        self.branch_with_peer(cmd, ctx, None).await;
+    }
+
+    pub(crate) async fn branch_with_peer(
+        &self,
+        cmd: SessionBranch,
+        ctx: &ReplyContext,
+        peer_origin: Option<crate::peer::PeerWriteOrigin>,
+    ) {
         let relay_role = self.relay_machine_role(ctx);
         let mut args = SpawnArgs {
             adapter_id: None,
@@ -613,6 +624,7 @@ impl SessionManager {
                 seed: Some(seed.text.clone()),
                 follow_up,
                 origin,
+                peer_origin,
             };
             (cwd, launch)
         } else {
@@ -661,6 +673,7 @@ impl SessionManager {
                 seed: carried.then(|| src.read.seed.text.clone()),
                 follow_up,
                 origin,
+                peer_origin,
             };
             (cwd, launch)
         };
@@ -968,23 +981,54 @@ impl SessionManager {
                 .is_some_and(|o| state.session_meta.set_branched_from(session_id, o, &now))
         });
         if !branch.defer_input && (branch.seed.is_some() || branch.follow_up.is_some()) {
-            let who = identity_of(ctx, None);
-            let input = SessionInput {
-                client_msg_id: first_message.to_owned(),
-                mentions: Vec::new(),
-                queue_when_busy: false,
-                steer: false,
-                session_id: session_id.to_owned(),
-                text: branch.follow_up.unwrap_or_default(),
-                r#type: SessionInput::TYPE.to_owned(),
-                user_id: who.user_id,
-                // A branch's seed is CADRE's own, not a plugin's: there is no plugin to attribute
-                // it to, and inventing one would put a name on a turn nobody asked for.
-                plugin_origin: None,
-                effort: None,
-                reply_language: None,
-            };
-            self.input(input, ctx, false).await;
+            let text = branch.follow_up.unwrap_or_default();
+            if let Some(peer_origin) = branch.peer_origin {
+                let peer_user_id = format!("session:{}", peer_origin.from_session_id);
+                let peer_ctx = ReplyContext {
+                    connection_id: format!("peer-session:{}", peer_origin.from_session_id),
+                    local: ctx.local,
+                    identity: Some(cadre_protocol::generated::Viewer {
+                        user_id: peer_user_id.clone(),
+                        name: format!("Session {}", peer_origin.caller_label),
+                        avatar: None,
+                    }),
+                    binding_id: ctx.binding_id.clone(),
+                    reply: Arc::clone(&ctx.reply),
+                };
+                let input = SessionInput {
+                    client_msg_id: first_message.to_owned(),
+                    mentions: Vec::new(),
+                    queue_when_busy: false,
+                    steer: false,
+                    session_id: session_id.to_owned(),
+                    text,
+                    r#type: SessionInput::TYPE.to_owned(),
+                    user_id: peer_user_id,
+                    plugin_origin: None,
+                    effort: None,
+                    reply_language: None,
+                };
+                self.input_with_peer(input, &peer_ctx, false, Some(peer_origin))
+                    .await;
+            } else {
+                let who = identity_of(ctx, None);
+                let input = SessionInput {
+                    client_msg_id: first_message.to_owned(),
+                    mentions: Vec::new(),
+                    queue_when_busy: false,
+                    steer: false,
+                    session_id: session_id.to_owned(),
+                    text,
+                    r#type: SessionInput::TYPE.to_owned(),
+                    user_id: who.user_id,
+                    // A branch's seed is CADRE's own, not a plugin's: there is no plugin to attribute
+                    // it to, and inventing one would put a name on a turn nobody asked for.
+                    plugin_origin: None,
+                    effort: None,
+                    reply_language: None,
+                };
+                self.input(input, ctx, false).await;
+            }
             // Refused before it was logged (a turn held elsewhere, say): the seed is no longer
             // reserved for a message that will not come again, so the next one carries it.
             self.inner.with_state(|state| {

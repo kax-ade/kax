@@ -59,6 +59,8 @@ import {
 import {
   Vendor,
   SessionId,
+  SessionPeerAccess,
+  SessionPeerMode,
   ConversationId,
   UserId,
   MachineId,
@@ -263,6 +265,53 @@ export const SessionSubagentInput = z.object({
   text: z.string().min(1),
 });
 export type SessionSubagentInputMsg = z.infer<typeof SessionSubagentInput>;
+
+/**
+ * Grant one session (`sessionId`) peer access (`read` or `write`) to another session
+ * (`targetSessionId`) on the same daemon (#2063).
+ *
+ * Requires write authority (non-observer) on both sessions, refuses self-grants and read-only
+ * subagents, and never crosses relay bindings.
+ */
+export const SessionPeerGrant = z.object({
+  type: z.literal("session.peer.grant"),
+  sessionId: SessionId,
+  userId: UserId,
+  targetSessionId: SessionId,
+  access: SessionPeerAccess,
+});
+export type SessionPeerGrantMsg = z.infer<typeof SessionPeerGrant>;
+
+/** Revoke `sessionId`'s peer access to `targetSessionId` (#2063). */
+export const SessionPeerRevoke = z.object({
+  type: z.literal("session.peer.revoke"),
+  sessionId: SessionId,
+  userId: UserId,
+  targetSessionId: SessionId,
+});
+export type SessionPeerRevokeMsg = z.infer<typeof SessionPeerRevoke>;
+
+/**
+ * Send a fire-and-forget session-to-session message from `sessionId` to `targetSessionId` (#2063).
+ *
+ * - `mode: "fork"` (default when omitted): forks the target session (requires read access), starts
+ *   the fork with zero peer grants and `hop + 1`, and delivers `text` as its initial prompt.
+ * - `mode: "write"`: requires an explicit `write` peer grant from `sessionId` to `targetSessionId`
+ *   and queues `text` into the live target session attributed to `sessionId`.
+ *
+ * Both modes enforce the daemon's hop limit (`MAX_SESSION_PEER_HOPS = 4`) to prevent loops.
+ */
+export const SessionPeerSend = z.object({
+  type: z.literal("session.peer.send"),
+  requestId: z.string().min(1),
+  sessionId: SessionId,
+  userId: UserId,
+  targetSessionId: SessionId,
+  mode: SessionPeerMode.optional(),
+  text: z.string().min(1),
+  cwd: z.string().min(1).optional(),
+});
+export type SessionPeerSendMsg = z.infer<typeof SessionPeerSend>;
 
 /**
  * Ask the vendor for this session's MCP roster again.
@@ -1385,6 +1434,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   SessionSubagentStop,
   SessionSubagentBackground,
   SessionSubagentInput,
+  SessionPeerGrant,
+  SessionPeerRevoke,
+  SessionPeerSend,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that gets no
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.

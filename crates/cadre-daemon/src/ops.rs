@@ -2043,7 +2043,26 @@ impl SessionManager {
         ctx: &'a ReplyContext,
         awakened: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        self.input_with_review(command, ctx, awakened, None, None)
+        self.input_inner(command, ctx, awakened, None, None, None, false)
+    }
+
+    pub(crate) fn input_from_client<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let reset_peer_hop = command.plugin_origin.is_none();
+        self.input_inner(command, ctx, false, None, None, None, reset_peer_hop)
+    }
+
+    pub(crate) fn input_with_peer<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        peer_origin: Option<crate::peer::PeerWriteOrigin>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_inner(command, ctx, awakened, None, None, peer_origin, false)
     }
 
     pub(crate) fn input_with_review<'a>(
@@ -2053,6 +2072,20 @@ impl SessionManager {
         awakened: bool,
         reviewed: Option<crate::input_provenance::ReviewedInput>,
         reply_command: Option<(String, u64)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_inner(command, ctx, awakened, reviewed, reply_command, None, false)
+    }
+
+    #[allow(clippy::too_many_arguments)] // Shared internal delivery path for human, reviewed, and peer inputs.
+    fn input_inner<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        reviewed: Option<crate::input_provenance::ReviewedInput>,
+        reply_command: Option<(String, u64)>,
+        peer_origin: Option<crate::peer::PeerWriteOrigin>,
+        reset_peer_hop: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             // `/compact` is an operation, including for vendors whose CLI has no slash parser.
@@ -2245,7 +2278,9 @@ impl SessionManager {
                 }
                 let agent = Arc::clone(&session.agent);
                 let who = identity_of(ctx, Some(&command.user_id));
-                if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                if peer_origin.is_none()
+                    && state.effective_role(&session_id, &who.user_id) == Role::Observer
+                {
                     state.reply_error(
                         ctx,
                         &session_id,
@@ -2356,11 +2391,18 @@ impl SessionManager {
                                     reply_command_run_id: reply_command.as_ref().map(|(id, _)| id.clone()),
                                     effort: effort.clone(),
                                     reply_language: reply_language.clone(),
+                                    peer_origin: peer_origin.clone(),
                                 },
                             )
                         });
                         match queued {
                             Some(Ok(queued_id)) => {
+                                if reset_peer_hop
+                                    && peer_origin.is_none()
+                                    && command.plugin_origin.is_none()
+                                {
+                                    state.peer_hops.remove(&session_id);
+                                }
                                 if let Some(message) = state.sessions.get_mut(&session_id).and_then(|s| s.queued_message_mut(&queued_id)) {
                                     message.reviewed = reviewed.clone();
                                 }
@@ -2474,6 +2516,15 @@ impl SessionManager {
                         ctx,
                         &session_id,
                         "a plugin cannot send into a terminal session; its turn could not be attributed",
+                        Some(&msg_id),
+                    );
+                    return Next::Done;
+                }
+                if has_terminal && peer_origin.is_some() {
+                    state.reply_error(
+                        ctx,
+                        &session_id,
+                        "session-to-session write mode is not supported on a terminal session",
                         Some(&msg_id),
                     );
                     return Next::Done;
@@ -2701,6 +2752,12 @@ impl SessionManager {
                     Some(&command.client_msg_id),
                     reply_command.as_ref().map(|(id, _)| id.as_str()),
                 );
+                if let Some(peer) = &peer_origin {
+                    data["fromSessionId"] = json!(peer.from_session_id);
+                    data["hop"] = json!(peer.hop);
+                } else if reset_peer_hop && command.plugin_origin.is_none() {
+                    state.peer_hops.remove(&session_id);
+                }
                 /*
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
                   socket, so at this point the command is indistinguishable from that person typing:
@@ -5895,6 +5952,7 @@ impl SessionManager {
                 }
             }
             state.roles.remove(session_id);
+            state.clear_peer_state(session_id);
             if let Some(lease) = state.turns.remove(session_id) {
                 (lease.cancel)();
             }
