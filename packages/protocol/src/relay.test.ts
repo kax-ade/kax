@@ -10,6 +10,8 @@ import {
   ArchiveRotateKeyResponse,
   AuthChallengeRequest, AuthChallengeResponse, AuthVerifyRequest, AuthVerifyResponse,
   DeviceAuthApproveRequest,
+  DeviceAuthInspectRequest,
+  DeviceAuthInspectResponse,
   DeviceAuthPollRequest,
   DeviceAuthPollResponse,
   DeviceAuthStartRequest,
@@ -503,9 +505,36 @@ describe("U4 device auth schemas", () => {
     expect(DeviceAuthPollResponse.safeParse({ status: "unknown" }).success).toBe(false);
   });
 
-  it("validates device auth approve requests", () => {
+  it("validates device auth approve and inspect payloads", () => {
     expect(DeviceAuthApproveRequest.parse({ userCode: "ABCD-EFGH" })).toEqual({ userCode: "ABCD-EFGH" });
     expect(DeviceAuthApproveRequest.safeParse({ userCode: "" }).success).toBe(false);
+    expect(DeviceAuthInspectRequest.parse({ userCode: "ABCD1234" })).toEqual({ userCode: "ABCD1234" });
+    expect(DeviceAuthInspectRequest.safeParse({ userCode: "" }).success).toBe(false);
+
+    const inspected = {
+      deviceKind: "desktop",
+      devicePublicKey: "device-pk",
+      requestedFrom: "203.0.113.10",
+      userAgent: "Mozilla/5.0",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    };
+    expect(DeviceAuthInspectResponse.parse(inspected)).toEqual(inspected);
+    expect(
+      DeviceAuthInspectResponse.parse({
+        ...inspected,
+        devicePublicKey: null,
+        requestedFrom: null,
+        userAgent: null,
+      }),
+    ).toEqual({
+      ...inspected,
+      devicePublicKey: null,
+      requestedFrom: null,
+      userAgent: null,
+    });
+    expect(DeviceAuthInspectResponse.safeParse({ ...inspected, devicePublicKey: "" }).success).toBe(false);
+    expect(DeviceAuthInspectResponse.safeParse({ ...inspected, deviceKind: "unknown" }).success).toBe(false);
   });
 });
 

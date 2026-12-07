@@ -9,6 +9,7 @@ import { DraftPanel } from "../components/draft/DraftPanel.js";
 import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
 import { RelayAuthRequired } from "../components/RelayAuthRequired.js";
 import { SignInDialog } from "../components/SignInDialog.js";
+import { ApproveSignInDialog } from "../components/signin/ApproveSignInDialog.js";
 import { useSignOut } from "../components/useSignOut.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { setDraftSurface } from "../workbench/openDraft.js";
@@ -349,6 +350,7 @@ function WorkspacePicker({ onPicked }: { onPicked: () => void }) {
   const signOut = useSignOut();
   const [open, setOpen] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [approving, setApproving] = useState(false);
 
   const options: { key: string; label: string; detail: string; current: boolean; go: () => void }[] = [];
   if (platform.hasLocalDaemon) {
@@ -439,6 +441,18 @@ function WorkspacePicker({ onPicked }: { onPicked: () => void }) {
               {t("mobile.drawer.signIn")}
             </button>
           </li>
+          {shown ? (
+            <li>
+              <button
+                type="button"
+                className="mobile-row flex w-full items-center gap-2 rounded-sm px-2 text-left text-sm hover:bg-accent"
+                onClick={() => { setOpen(false); setApproving(true); }}
+              >
+                <span className="h-4 w-4 shrink-0" aria-hidden />
+                {t("mobile.drawer.approveSignIn")}
+              </button>
+            </li>
+          ) : null}
           {/*
             The server the header names, as on the desktop's corner. A phone is the device most
             likely to be lent, lost or handed over, so leaving an account has to be possible here,
@@ -467,6 +481,13 @@ function WorkspacePicker({ onPicked }: { onPicked: () => void }) {
           onClose={() => setJoining(false)}
           onSignedIn={joined}
           onPersist={(server) => { addServer(server); ensureContextForServer(server); }}
+        />
+      ) : null}
+      {approving && shown ? (
+        <ApproveSignInDialog
+          server={shown}
+          accessToken={contexts.get(shown.serverId)?.identity?.accessToken}
+          onClose={() => setApproving(false)}
         />
       ) : null}
     </div>

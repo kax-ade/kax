@@ -31,6 +31,7 @@ export const mobile = {
     local: "Local",
     settings: "Settings",
     signIn: "Sign in",
+    approveSignIn: "Approve a sign-in",
     signOut: "Sign out of {{host}}",
     searchPlaceholder: "Search chats",
     showMore: "Show more",

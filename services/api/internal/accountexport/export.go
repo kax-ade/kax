@@ -260,6 +260,8 @@ type DeviceSignIn struct {
 	Status          string  `json:"status"`
 	DeviceKind      string  `json:"deviceKind"`
 	DevicePublicKey *string `json:"devicePublicKey"`
+	RequestedFrom   *string `json:"requestedFrom"`
+	UserAgent       *string `json:"userAgent"`
 	CreatedAt       string  `json:"createdAt"`
 	ExpiresAt       string  `json:"expiresAt"`
 }
@@ -624,14 +626,15 @@ func (b *builder) devices(d *Document) (err error) {
 
 func (b *builder) deviceSignIns(d *Document) (err error) {
 	d.DeviceSignInRequests, err = collect(b, "device sign-in requests", `
-		SELECT "id", "status", "deviceKind", "devicePublicKey", "createdAt", "expiresAt"
+		SELECT "id", "status", "deviceKind", "devicePublicKey", "requestedFrom", "userAgent", "createdAt", "expiresAt"
 		  FROM public."DeviceAuthRequest" WHERE "userId" = $1 ORDER BY "createdAt", "id"`,
 		func(r *sql.Rows) (DeviceSignIn, error) {
 			var v DeviceSignIn
-			var key sql.NullString
+			var key, requestedFrom, userAgent sql.NullString
 			var created, expires time.Time
-			err := r.Scan(&v.ID, &v.Status, &v.DeviceKind, &key, &created, &expires)
-			v.DevicePublicKey, v.CreatedAt, v.ExpiresAt = str(key), iso(created), iso(expires)
+			err := r.Scan(&v.ID, &v.Status, &v.DeviceKind, &key, &requestedFrom, &userAgent, &created, &expires)
+			v.DevicePublicKey, v.RequestedFrom, v.UserAgent = str(key), str(requestedFrom), str(userAgent)
+			v.CreatedAt, v.ExpiresAt = iso(created), iso(expires)
 			return v, err
 		}, b.user)
 	return err

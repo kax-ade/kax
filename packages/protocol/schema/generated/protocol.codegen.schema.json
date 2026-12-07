@@ -3072,6 +3072,65 @@
       ],
       "additionalProperties": false
     },
+    "DeviceAuthInspectRequest": {
+      "type": "object",
+      "properties": {
+        "userCode": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "userCode"
+      ],
+      "additionalProperties": false
+    },
+    "DeviceAuthInspectResponse": {
+      "type": "object",
+      "properties": {
+        "deviceKind": {
+          "$ref": "#/$defs/DeviceKind"
+        },
+        "devicePublicKey": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestedFrom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userAgent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "deviceKind",
+        "devicePublicKey",
+        "requestedFrom",
+        "userAgent",
+        "createdAt",
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
     "DeviceAuthPollDenied": {
       "type": "object",
       "properties": {

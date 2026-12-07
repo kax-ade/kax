@@ -17,6 +17,9 @@ import { CredentialsStep } from "../components/signin/CredentialsStep.js";
 import { RelayStep } from "../components/signin/RelayStep.js";
 import { RecoverWithCode } from "../components/signin/RecoveryStep.js";
 import { AwaitApproval } from "../components/signin/AwaitApproval.js";
+import { PhoneSignInStep } from "../components/signin/PhoneSignInStep.js";
+import { ApproveSignInDialog } from "../components/signin/ApproveSignInDialog.js";
+import { deviceKeyFingerprint } from "../crypto/device-sas.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { AltchaChallenge } from "@cadre/crypto/altcha";
 import type { JoinedServer } from "../store/context.js";
@@ -357,6 +360,43 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     </AutoClickText>
   ),
 
+  "signin-phone-qr": (
+    <PhoneSignInStep
+      relayUrl="https://relay.test"
+      deviceKind="desktop"
+      onAuthenticated={() => {}}
+      onBack={() => {}}
+      startImpl={async () => ({
+        deviceCode: "dev-scenario",
+        userCode: "ABCD2345",
+        verificationUrl: "https://relay.test/device?user_code=ABCD2345",
+        intervalMs: 60_000,
+        expiresAtMs: Date.now() + 600_000,
+        keys: { publicKey: AWAITING.publicKey, secretKey: "sec" },
+        keyFingerprint: deviceKeyFingerprint(AWAITING.publicKey),
+      })}
+      pollImpl={() => new Promise(() => {})}
+    />
+  ),
+
+  "signin-phone-approve": (
+    <ApproveSignInDialog
+      server={SERVER}
+      onClose={() => {}}
+      initialReview={{
+        userCode: "ABCD2345",
+        request: {
+          deviceKind: "desktop",
+          devicePublicKey: AWAITING.publicKey,
+          requestedFrom: "203.0.113.42",
+          userAgent: "CadreDesktop/0.3 (Windows NT 10.0)",
+          createdAt: "2026-12-08T00:00:00.000Z",
+          expiresAt: "2026-12-08T00:10:00.000Z",
+        },
+      }}
+    />
+  ),
+
   "relay-auth-required": <RelayAuthRequired relayUrl="https://relay.test" />,
 };
 
@@ -478,6 +518,8 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-register-no-proof": "Register - relay asks for no proof",
   "signin-register-stale-proof": "Register - proof expired",
   "signin-await-approval": "Waiting to be approved",
+  "signin-phone-qr": "Sign in with your phone - QR and verification code",
+  "signin-phone-approve": "Approve a sign-in on your phone",
   "signin-recover-device": "Recover this device",
   "signin-recover-with-key": "Recover this device (recovery key)",
   "relay-auth-required": "Relay sign-in required (the editor gate)",
@@ -511,6 +553,8 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
   "signin-await-approval": "This machine's code, to compare against the machine approving it.",
+  "signin-phone-qr": "QR code, copyable link, formatted user code, and device fingerprint shown together while polling.",
+  "signin-phone-approve": "Signed-in phone reviewing the requesting desktop's kind, fingerprint, origin, and client before approving or denying.",
   "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
   "signin-recover-with-key": "The same prompt with the exported recovery key file pasted instead of a code.",
   "relay-auth-required": "A persisted server whose credentials stopped working - the state that needs a way back.",
