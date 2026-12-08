@@ -184,8 +184,9 @@ export function parseSlashInput(
   const argument = (space === -1 ? "" : body.slice(space)).trim();
 
   const advertised = commands.find((command) => command.name === name);
-  // Fallback for older daemons that did not advertise `compact` as a CADRE command yet.
-  if (name === "compact" && advertised === undefined) {
+  // Fallback for older daemons that did not advertise `compact` as a CADRE command yet
+  // (either absent or passed through with `source: "vendor"`).
+  if (name === "compact" && advertised?.source !== "cadre") {
     return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
   }
   // Not ours: an advertised vendor command, or one nobody advertised. Both are text.

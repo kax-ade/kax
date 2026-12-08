@@ -199,7 +199,7 @@ test.describe("ALTCHA on, email verification on", () => {
 
     // A mailed link is single-use. Following it twice says so in words.
     await page.goto(link);
-    await expect(page.getByRole("status")).toContainText("already been used or has expired");
+    await expect(page.getByRole("alert")).toContainText("already been used or has expired");
   });
 });
 

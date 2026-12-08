@@ -416,8 +416,8 @@ const DEV_RELAY_ORIGIN = process.env.CADRE_DEV_RELAY_ORIGIN ?? "http://127.0.0.1
  */
 
 /** Caddy's `@api` table, split by whether the entry carried a `/*`. */
-const API_EXACT = ["/version", "/users", "/org", "/workspaces", "/invites"];
-const API_PREFIX = ["/auth", "/users", "/workspaces", "/projects", "/checkouts", "/invites", "/enroll", "/.well-known"];
+const API_EXACT = ["/version", "/users", "/org", "/workspaces", "/invites", "/invitations"];
+const API_PREFIX = ["/auth", "/users", "/workspaces", "/projects", "/checkouts", "/invites", "/invitations", "/enroll", "/.well-known"];
 
 /** Caddy's `@relay` table, likewise. `/relay/v1` is exact and is handled separately: it is a socket. */
 const RELAY_EXACT = ["/machines", "/ice-servers", "/archives"];

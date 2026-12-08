@@ -85,7 +85,7 @@ test("the owner of an address reclaims it from an unconfirmed sign-up", async ({
   // What the squatter held is gone: the password, and the confirmation link.
   expect((await post("/auth/login", { email, password: SQUATTER_PASSWORD })).status).toBe(401);
   await page.goto(squatterLink);
-  await expect(page.getByRole("status")).toHaveText(
+  await expect(page.getByRole("alert")).toHaveText(
     "This confirmation link has already been used or has expired. Log in if your address was confirmed.",
   );
 

@@ -227,7 +227,7 @@ async fn an_attach_is_offered_the_prompts() {
         .iter()
         .position(|command| command.name == "demo:greet")
         .expect("the prompt is offered");
-    assert_eq!(prompt, 6, "after CADRE's six commands");
+    assert_eq!(prompt, 12, "after CADRE's twelve commands");
     assert_eq!(
         menu[prompt]
             .plugin
