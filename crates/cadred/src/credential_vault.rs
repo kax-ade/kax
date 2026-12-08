@@ -391,17 +391,22 @@ fn delete_platform(vault_key: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn store_platform(_vault_key: &str, encoded: &str) -> Result<StoredCustody, String> {
+    use std::os::windows::process::CommandExt as _;
+
     // Encrypt with Windows DPAPI (CurrentUser scope) via stdin so no secret ever touches argv.
     const SCRIPT: &str = "Add-Type -AssemblyName System.Security; \
         $raw = [Console]::In.ReadToEnd().Trim(); \
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($raw); \
         $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); \
         [Console]::Out.Write([Convert]::ToBase64String($enc))";
-    let mut child = cadre_process::command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+    let mut cmd = cadre_process::command("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // CREATE_NO_WINDOW: hide the console when invoked from the GUI-launched daemon.
+        .creation_flags(0x0800_0000);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawning Windows DPAPI helper: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -431,6 +436,8 @@ fn store_platform(_vault_key: &str, encoded: &str) -> Result<StoredCustody, Stri
 
 #[cfg(windows)]
 fn load_platform(_vault_key: &str, custody_marker: &str) -> Result<Option<String>, String> {
+    use std::os::windows::process::CommandExt as _;
+
     let Some(blob) = custody_marker.strip_prefix(CUSTODY_DPAPI_PREFIX) else {
         return Err(format!(
             "unsupported credential custody marker on Windows: {custody_marker}"
@@ -441,11 +448,14 @@ fn load_platform(_vault_key: &str, custody_marker: &str) -> Result<Option<String
         $enc = [Convert]::FromBase64String($raw); \
         $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); \
         [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($bytes))";
-    let mut child = cadre_process::command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+    let mut cmd = cadre_process::command("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // CREATE_NO_WINDOW: hide the console when invoked from the GUI-launched daemon.
+        .creation_flags(0x0800_0000);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawning Windows DPAPI unprotect helper: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {

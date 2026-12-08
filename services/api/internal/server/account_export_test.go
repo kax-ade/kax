@@ -284,11 +284,15 @@ func TestTheExportCoversEveryTable(t *testing.T) {
 		"ClerkIdentity": true,
 		"User":          true, "Device": true, "DeviceAuthRequest": true, "RefreshToken": true,
 		"EmailVerification": true, "EmailReclaim": true, "UserRootWrap": true, "UserRecoveryWrap": true,
-		"RecoveryShare": true, "OrgRecoveryShare": true, "Workspace": true, "WorkspaceMember": true,
-		"WorkspaceProject": true, "WorkspaceProjectMember": true, "WorkspaceInvite": true, "AuthKey": true,
-		"Machine": true, "MachineRolePolicy": true, "ProjectCheckout": true, "Session": true, "Share": true,
-		"KeyGrant": true, "Mention": true, "SessionArchive": true, "ArchiveChunk": true,
-		"ArchiveProjection": true, "ArchiveKeyWrap": true,
+		"UserSelectionMemory": true,
+		"RecoveryShare":       true, "OrgRecoveryShare": true, "Workspace": true, "WorkspaceMember": true,
+		"WorkspaceProject": true, "WorkspaceProjectMember": true, "WorkspaceInvite": true,
+		"WorkspaceInvitation": true, "WorkspaceJoinRequest": true,
+		"WorkspaceInviteLink": true, "WorkspaceInviteLinkRedemption": true,
+		"AuthKey": true, "Machine": true, "MachineRolePolicy": true, "ProjectCheckout": true,
+		"Session": true, "Share": true, "KeyGrant": true, "Mention": true,
+		"SessionArchive": true, "ArchiveChunk": true, "ArchiveProjection": true,
+		"ArchiveKeyWrap": true, "ArchiveAuditEvent": true,
 		"api.lifecycle_event": true, "api.account_suspension": true,
 	}
 	var excluded strings.Builder
@@ -379,5 +383,117 @@ func TestTheExportKeepsArchivesAndTheAuditLogToTheAccount(t *testing.T) {
 	}
 	if e := body.Events[2]; e.SubjectID != nil || e.Actor != "you" {
 		t.Errorf("the event this account caused to someone else is %+v, want no subject id", e)
+	}
+}
+
+// TestTheExportCoversInvitationsJoinRequestsLinksSelectionAndArchiveAudit exercises the six tables
+// added after the initial export (migrations 00028-00033): own records appear, invite link bearer
+// codes and other accounts' data never leak.
+func TestTheExportCoversInvitationsJoinRequestsLinksSelectionAndArchiveAudit(t *testing.T) {
+	h := newAccountHarness(t, "acct_export_new_tables", harnessOptions{})
+	dbtest.SeedUser(t, h.dsn, "u-self", "Self", "self@example.com")
+	dbtest.SeedUser(t, h.dsn, "u-other", "Other", "other@example.com")
+	dbtest.SeedUser(t, h.dsn, "u-third", "Third", "third@example.com")
+	dbtest.SeedWorkspace(t, h.dsn, "w-team", "Team")
+	for _, q := range []string{
+		`INSERT INTO public."UserSelectionMemory" ("userId","version","state")
+		 VALUES ('u-self', 1, '{"scope":"w-team"}'), ('u-other', 1, '{"scope":"OTHER-SECRET-mem"}')`,
+		`INSERT INTO public."WorkspaceInvitation" ("id","workspaceId","invitedUserId","role","invitedByUserId","status")
+		 VALUES ('inv-to-self','w-team','u-self','member','u-other','pending'),
+		        ('inv-other','w-team','u-other','member','u-third','pending')`,
+		`INSERT INTO public."WorkspaceJoinRequest" ("id","workspaceId","userId","status","message")
+		 VALUES ('req-self','w-team','u-self','pending','please let me in'),
+		        ('req-other','w-team','u-other','pending','OTHER-SECRET-join-msg')`,
+		`INSERT INTO public."WorkspaceInviteLink" ("id","code","workspaceId","role","createdByUserId","expiresAt")
+		 VALUES ('link-self','SECRET-LINK-CODE-SELF','w-team','member','u-self',now() + interval '1 day'),
+		        ('link-other','SECRET-LINK-CODE-OTHER','w-team','member','u-other',now() + interval '1 day')`,
+		`INSERT INTO public."WorkspaceInviteLinkRedemption" ("id","linkId","userId")
+		 VALUES ('red-self','link-other','u-self'), ('red-other','link-self','u-other')`,
+		`INSERT INTO public."SessionArchive" ("id","sessionId","workspaceId","ownerUserId","vendor","status","updatedAt")
+		 VALUES ('a-self','s-self','w-team','u-self','claude','open',now()),
+		        ('a-other','s-other','w-team','u-other','claude','open',now())`,
+		`INSERT INTO public."ArchiveAuditEvent" ("id","workspaceId","archiveId","sessionId","actorUserId","action","encoding","chunkCount","ttlSeconds")
+		 VALUES ('ae-own','w-team','a-self','s-self','u-other','mint_get','sealed',2,300),
+		        ('ae-by-self-other','w-team','a-other','s-other','u-self','mint_get','raw',1,300),
+		        ('ae-deleted-by-self','w-team',NULL,'s-gone','u-self','delete','raw',0,0),
+		        ('ae-other','w-team','a-other','s-other','u-third','delete','raw',0,0)`,
+	} {
+		if _, err := h.database.Writer.ExecContext(h.ctx, q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	recorder := h.request(t, http.MethodGet, AccountExportPath, h.userToken(t, "u-self"), nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("export status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	raw := recorder.Body.String()
+	for _, leak := range []string{
+		"OTHER-SECRET", "SECRET-LINK-CODE-SELF", "SECRET-LINK-CODE-OTHER",
+		"inv-other", "req-other", "u-third", "a-other", "s-other", "ae-other",
+	} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("the export leaked %q", leak)
+		}
+	}
+	var body struct {
+		SelectionMemory *struct {
+			Version int             `json:"version"`
+			State   json.RawMessage `json:"state"`
+		} `json:"selectionMemory"`
+		WorkspaceInvitations  []struct{ ID string } `json:"workspaceInvitations"`
+		WorkspaceJoinRequests []struct {
+			ID      string  `json:"id"`
+			Message *string `json:"message"`
+		} `json:"workspaceJoinRequests"`
+		InviteLinksCreated  []struct{ ID string }     `json:"inviteLinksCreated"`
+		InviteLinksRedeemed []struct{ LinkID string } `json:"inviteLinksRedeemed"`
+		ArchiveAuditEvents  []struct {
+			ID        string  `json:"id"`
+			ArchiveID *string `json:"archiveId"`
+			SessionID *string `json:"sessionId"`
+			Actor     string  `json:"actor"`
+		} `json:"archiveAuditEvents"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.SelectionMemory == nil || body.SelectionMemory.Version != 1 {
+		t.Errorf("selectionMemory = %+v, want version 1", body.SelectionMemory)
+	}
+	if len(body.WorkspaceInvitations) != 1 || body.WorkspaceInvitations[0].ID != "inv-to-self" {
+		t.Errorf("workspaceInvitations = %+v, want [inv-to-self]", body.WorkspaceInvitations)
+	}
+	if len(body.WorkspaceJoinRequests) != 1 || body.WorkspaceJoinRequests[0].ID != "req-self" {
+		t.Errorf("workspaceJoinRequests = %+v, want [req-self]", body.WorkspaceJoinRequests)
+	}
+	if len(body.InviteLinksCreated) != 1 || body.InviteLinksCreated[0].ID != "link-self" {
+		t.Errorf("inviteLinksCreated = %+v, want [link-self]", body.InviteLinksCreated)
+	}
+	if len(body.InviteLinksRedeemed) != 1 || body.InviteLinksRedeemed[0].LinkID != "link-other" {
+		t.Errorf("inviteLinksRedeemed = %+v, want [link-other]", body.InviteLinksRedeemed)
+	}
+	if len(body.ArchiveAuditEvents) != 3 {
+		t.Fatalf("archiveAuditEvents = %+v, want 3", body.ArchiveAuditEvents)
+	}
+	byID := map[string]struct {
+		archiveID *string
+		sessionID *string
+		actor     string
+	}{}
+	for _, e := range body.ArchiveAuditEvents {
+		byID[e.ID] = struct {
+			archiveID *string
+			sessionID *string
+			actor     string
+		}{e.ArchiveID, e.SessionID, e.Actor}
+	}
+	if own := byID["ae-own"]; own.archiveID == nil || *own.archiveID != "a-self" || own.actor != "another account" {
+		t.Errorf("ae-own = %+v, want archiveId=a-self actor=another account", own)
+	}
+	if foreign := byID["ae-by-self-other"]; foreign.archiveID != nil || foreign.sessionID != nil || foreign.actor != "you" {
+		t.Errorf("ae-by-self-other = %+v, want nil archiveId/sessionId actor=you", foreign)
+	}
+	if deleted := byID["ae-deleted-by-self"]; deleted.archiveID != nil || deleted.sessionID != nil || deleted.actor != "you" {
+		t.Errorf("ae-deleted-by-self = %+v, want nil archiveId/sessionId actor=you", deleted)
 	}
 }

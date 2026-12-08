@@ -5004,7 +5004,10 @@ mod identity_of_tests {
                 &serde_json::json!({ "name": "read_file", "args": { "Path": "sub/b.rs" } }),
                 "/work",
             ),
-            vec!["/work/sub/b.rs".to_string()],
+            vec![std::path::Path::new("/work")
+                .join("sub/b.rs")
+                .to_string_lossy()
+                .into_owned()],
         );
         // Shell tools and arbitrary/custom MCP tools must never mint out-of-project grants.
         assert!(harvest_tool_call_evidence_paths(

@@ -106,7 +106,7 @@ describe("automated sessions in the list", () => {
     renderWith(store, <><MachineSwitcher /><ChatList onOpenSession={vi.fn()} /><WorkspaceDialogHost /></>);
     const user = userEvent.setup();
     await user.click(screen.getByLabelText("Switch machine"));
-    await user.click(screen.getByRole("menuitem", { name: "workspace settings" }));
+    await user.click(await screen.findByRole("menuitem", { name: "workspace settings" }));
     const toggle = await screen.findByRole("switch", { name: "Show sessions started by scripts and agents" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await user.click(toggle);

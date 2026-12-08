@@ -177,6 +177,7 @@ describe("#998 §2 deferred slash commands", () => {
 
   it("gates /compact on daemon refusal when advertised", () => {
     expect(parseSlashInput("/compact", allCadre)).toEqual({ kind: "compact" });
+    expect(parseSlashInput("/compact", [{ name: "compact", source: "vendor" }])).toEqual({ kind: "compact" });
     expect(
       parseSlashInput("/compact", [
         { name: "compact", source: "cadre", refusal: "vendorLacksCapability" },

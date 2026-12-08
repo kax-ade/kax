@@ -1033,7 +1033,7 @@ describe("the / menu in a draft", () => {
     const { user } = await ready({ listCommands: vi.fn(async () => { throw new Error("timeout"); }) });
     await user.click(message());
     await user.type(message(), "/");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(6));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(12));
   });
 
   /** The three surfaces need a session that exists; in a draft the row says so before Enter does. */

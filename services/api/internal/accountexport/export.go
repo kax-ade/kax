@@ -36,6 +36,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -83,7 +84,8 @@ var Excluded = []Exclusion{
 		"Token hashes are secret-equivalents. The rows' timestamps and state are included."},
 	{"DeviceAuthRequest.deviceCodeHash, DeviceAuthRequest.userCode",
 		"The device-sign-in code and its hash are credentials. The request's state and times are included."},
-	{"WorkspaceInvite.code", "An invite code is a bearer credential for joining a workspace. The invite's other fields are included."},
+	{"WorkspaceInvite.code, WorkspaceInviteLink.code",
+		"Invite codes are bearer credentials for joining a workspace. The invites' other fields are included."},
 	{"EmailReclaim", "Keyed by an email address, not an account: its rows can predate your account holding that " +
 		"address (a previous, deleted sign-up), so they are not attributable to you."},
 	{"api.authorization_epoch", "Internal revocation counters with no information beyond the ids already exported."},
@@ -91,8 +93,8 @@ var Excluded = []Exclusion{
 		"Deletion bookkeeping for workspaces, projects and checkouts; holds no personal data."},
 	{"api.goose_db_version", "Schema migration bookkeeping."},
 	{"AltchaSolution", "Spent proof-of-work puzzles; not linked to any account."},
-	{"Machine fence columns, MachineFence",
-		"An internal lease that decides which daemon process may write for a machine; no personal data."},
+	{"Machine fence columns, MachineFence, ArchiveChunk.fenceEpoch, ArchiveProjection.fenceEpoch",
+		"Internal writer-fencing leases that decide which daemon process may write; no personal data."},
 	{"MachineShareManifest",
 		"Owner-signed cryptographic share-list manifests for private workspaces; the underlying sharing relationships are exported under SharesGranted, SharesReceived and MachineRolePolicies."},
 	{"KeyGrant rows sealed to other people, ArchiveKeyWrap rows for the workspace (recipient \"org\") or the relay (recipient \"relay\")",
@@ -132,12 +134,13 @@ func (e *Exporter) Build(ctx context.Context, userID string, now time.Time) (*Do
 		return nil, err
 	}
 	for _, step := range []func(*Document) error{
-		b.suspension, b.clerkIdentities, b.devices, b.deviceSignIns, b.refreshTokens, b.emailVerifications,
-		b.rootWraps, b.recoveryWraps, b.recoverySharesOfAccount, b.recoverySharesHeld, b.orgRecoverySharesHeld,
-		b.workspaces, b.projects, b.invitesCreated, b.invitesRedeemed, b.authKeys,
-		b.machines, b.machineRolePolicies, b.checkouts, b.sessions, b.sharesReceived, b.sharesGranted,
-		b.keyGrants, b.mentions, b.archives, b.archiveChunks, b.archiveProjections, b.archiveKeyWraps,
-		b.auditEvents,
+		b.suspension, b.clerkIdentities, b.selectionMemory, b.devices, b.deviceSignIns, b.refreshTokens,
+		b.emailVerifications, b.rootWraps, b.recoveryWraps, b.recoverySharesOfAccount, b.recoverySharesHeld,
+		b.orgRecoverySharesHeld, b.workspaces, b.projects, b.invitesCreated, b.invitesRedeemed,
+		b.workspaceInvitations, b.workspaceJoinRequests, b.inviteLinksCreated, b.inviteLinksRedeemed,
+		b.authKeys, b.machines, b.machineRolePolicies, b.checkouts, b.sessions, b.sharesReceived,
+		b.sharesGranted, b.keyGrants, b.mentions, b.archives, b.archiveChunks, b.archiveProjections,
+		b.archiveKeyWraps, b.archiveAuditEvents, b.auditEvents,
 	} {
 		if err := step(doc); err != nil {
 			return nil, err
@@ -166,37 +169,43 @@ type Document struct {
 	Notes      []string    `json:"notes"`
 	Excluded   []Exclusion `json:"excluded"`
 
-	Account         Account         `json:"account"`
-	Suspension      *Suspension     `json:"suspension"`
-	ClerkIdentities []ClerkIdentity `json:"clerkIdentities"`
+	Account         Account          `json:"account"`
+	Suspension      *Suspension      `json:"suspension"`
+	ClerkIdentities []ClerkIdentity  `json:"clerkIdentities"`
+	SelectionMemory *SelectionMemory `json:"selectionMemory"`
 
-	Devices               []Device            `json:"devices"`
-	DeviceSignInRequests  []DeviceSignIn      `json:"deviceSignInRequests"`
-	RefreshTokens         []RefreshToken      `json:"refreshTokens"`
-	EmailVerifications    []EmailVerification `json:"emailVerifications"`
-	RecoveryRootWraps     []RootWrap          `json:"recoveryRootWraps"`
-	RecoveryDeviceWraps   []RecoveryWrap      `json:"recoveryDeviceWraps"`
-	RecoveryShares        []RecoveryShare     `json:"recoveryShares"`
-	RecoverySharesHeld    []RecoveryShareHeld `json:"recoverySharesHeld"`
-	OrgRecoverySharesHeld []OrgRecoveryShare  `json:"orgRecoverySharesHeld"`
-	Workspaces            []Workspace         `json:"workspaces"`
-	Projects              []Project           `json:"projects"`
-	InvitesCreated        []InviteCreated     `json:"invitesCreated"`
-	InvitesRedeemed       []InviteRedeemed    `json:"invitesRedeemed"`
-	AuthKeys              []AuthKey           `json:"authKeys"`
-	Machines              []Machine           `json:"machines"`
-	MachineRolePolicies   []MachineRolePolicy `json:"machineRolePolicies"`
-	Checkouts             []Checkout          `json:"checkouts"`
-	Sessions              []Session           `json:"sessions"`
-	SharesReceived        []ShareReceived     `json:"sharesReceived"`
-	SharesGranted         []ShareGranted      `json:"sharesGranted"`
-	KeyGrants             []KeyGrant          `json:"keyGrants"`
-	Mentions              []Mention           `json:"mentions"`
-	SessionArchives       []SessionArchive    `json:"sessionArchives"`
-	ArchiveChunks         []ArchiveChunk      `json:"archiveChunks"`
-	ArchiveProjections    []ArchiveProjection `json:"archiveProjections"`
-	ArchiveKeyWraps       []ArchiveKeyWrap    `json:"archiveKeyWraps"`
-	AuditEvents           []AuditEvent        `json:"auditEvents"`
+	Devices               []Device               `json:"devices"`
+	DeviceSignInRequests  []DeviceSignIn         `json:"deviceSignInRequests"`
+	RefreshTokens         []RefreshToken         `json:"refreshTokens"`
+	EmailVerifications    []EmailVerification    `json:"emailVerifications"`
+	RecoveryRootWraps     []RootWrap             `json:"recoveryRootWraps"`
+	RecoveryDeviceWraps   []RecoveryWrap         `json:"recoveryDeviceWraps"`
+	RecoveryShares        []RecoveryShare        `json:"recoveryShares"`
+	RecoverySharesHeld    []RecoveryShareHeld    `json:"recoverySharesHeld"`
+	OrgRecoverySharesHeld []OrgRecoveryShare     `json:"orgRecoverySharesHeld"`
+	Workspaces            []Workspace            `json:"workspaces"`
+	Projects              []Project              `json:"projects"`
+	InvitesCreated        []InviteCreated        `json:"invitesCreated"`
+	InvitesRedeemed       []InviteRedeemed       `json:"invitesRedeemed"`
+	WorkspaceInvitations  []WorkspaceInvitation  `json:"workspaceInvitations"`
+	WorkspaceJoinRequests []WorkspaceJoinRequest `json:"workspaceJoinRequests"`
+	InviteLinksCreated    []InviteLinkCreated    `json:"inviteLinksCreated"`
+	InviteLinksRedeemed   []InviteLinkRedeemed   `json:"inviteLinksRedeemed"`
+	AuthKeys              []AuthKey              `json:"authKeys"`
+	Machines              []Machine              `json:"machines"`
+	MachineRolePolicies   []MachineRolePolicy    `json:"machineRolePolicies"`
+	Checkouts             []Checkout             `json:"checkouts"`
+	Sessions              []Session              `json:"sessions"`
+	SharesReceived        []ShareReceived        `json:"sharesReceived"`
+	SharesGranted         []ShareGranted         `json:"sharesGranted"`
+	KeyGrants             []KeyGrant             `json:"keyGrants"`
+	Mentions              []Mention              `json:"mentions"`
+	SessionArchives       []SessionArchive       `json:"sessionArchives"`
+	ArchiveChunks         []ArchiveChunk         `json:"archiveChunks"`
+	ArchiveProjections    []ArchiveProjection    `json:"archiveProjections"`
+	ArchiveKeyWraps       []ArchiveKeyWrap       `json:"archiveKeyWraps"`
+	ArchiveAuditEvents    []ArchiveAuditEvent    `json:"archiveAuditEvents"`
+	AuditEvents           []AuditEvent           `json:"auditEvents"`
 }
 
 // Account is the `User` row, without the password hash.
@@ -230,6 +239,32 @@ func (b *builder) clerkIdentities(d *Document) (err error) {
 			return v, err
 		}, b.user)
 	return err
+}
+
+// SelectionMemory is this account's roaming scope selection snapshot.
+type SelectionMemory struct {
+	Version   int             `json:"version"`
+	State     json.RawMessage `json:"state"`
+	UpdatedAt string          `json:"updatedAt"`
+}
+
+func (b *builder) selectionMemory(d *Document) error {
+	var m SelectionMemory
+	var raw []byte
+	var updated time.Time
+	err := b.tx.QueryRowContext(b.ctx, `
+		SELECT "version", "state", "updatedAt"
+		  FROM public."UserSelectionMemory" WHERE "userId" = $1`, b.user).Scan(&m.Version, &raw, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("accountexport: reading selection memory: %w", err)
+	}
+	m.State = json.RawMessage(raw)
+	m.UpdatedAt = iso(updated)
+	d.SelectionMemory = &m
+	return nil
 }
 
 // Avatar is the profile picture, base64.
@@ -340,6 +375,8 @@ type Workspace struct {
 	JoinedAt             string  `json:"joinedAt"`
 	CreatedAt            string  `json:"createdAt"`
 	ArchiveEnabled       bool    `json:"archiveEnabled"`
+	ArchiveMode          string  `json:"archiveMode"`
+	ArchiveQuotaBytes    int64   `json:"archiveQuotaBytes"`
 	ArchiveRetentionDays int     `json:"archiveRetentionDays"`
 	RecoveryMode         string  `json:"recoveryMode"`
 	TrustMode            string  `json:"trustMode"`
@@ -368,6 +405,46 @@ type InviteRedeemed struct {
 	Role            string `json:"role"`
 	CreatedByUserID string `json:"createdByUserId"`
 	CreatedAt       string `json:"createdAt"`
+}
+
+type WorkspaceInvitation struct {
+	ID              string  `json:"id"`
+	WorkspaceID     string  `json:"workspaceId"`
+	InvitedUserID   string  `json:"invitedUserId"`
+	Role            string  `json:"role"`
+	InvitedByUserID string  `json:"invitedByUserId"`
+	Status          string  `json:"status"`
+	CreatedAt       string  `json:"createdAt"`
+	DecidedAt       *string `json:"decidedAt"`
+}
+
+type WorkspaceJoinRequest struct {
+	ID              string  `json:"id"`
+	WorkspaceID     string  `json:"workspaceId"`
+	Status          string  `json:"status"`
+	Message         *string `json:"message"`
+	CreatedAt       string  `json:"createdAt"`
+	DecidedByUserID *string `json:"decidedByUserId"`
+	DecidedAt       *string `json:"decidedAt"`
+}
+
+type InviteLinkCreated struct {
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspaceId"`
+	Role        string  `json:"role"`
+	MaxUses     int     `json:"maxUses"`
+	UseCount    int     `json:"useCount"`
+	ExpiresAt   string  `json:"expiresAt"`
+	RevokedAt   *string `json:"revokedAt"`
+	CreatedAt   string  `json:"createdAt"`
+}
+
+type InviteLinkRedeemed struct {
+	LinkID          string `json:"linkId"`
+	WorkspaceID     string `json:"workspaceId"`
+	Role            string `json:"role"`
+	CreatedByUserID string `json:"createdByUserId"`
+	RedeemedAt      string `json:"redeemedAt"`
 }
 
 type AuthKey struct {
@@ -481,6 +558,8 @@ type ArchiveChunk struct {
 	KeyID       int     `json:"keyId"`
 	ObjectKey   string  `json:"objectKey"`
 	Nonce       string  `json:"nonce"`
+	Encoding    string  `json:"encoding"`
+	SHA256      string  `json:"sha256"`
 	Size        int     `json:"size"`
 	Confirmed   bool    `json:"confirmed"`
 	CreatedAt   string  `json:"createdAt"`
@@ -493,6 +572,8 @@ type ArchiveProjection struct {
 	KeyID       int     `json:"keyId"`
 	ObjectKey   string  `json:"objectKey"`
 	Nonce       string  `json:"nonce"`
+	Encoding    string  `json:"encoding"`
+	SHA256      string  `json:"sha256"`
 	Size        int     `json:"size"`
 	CoversBytes int64   `json:"coversBytes"`
 	Confirmed   bool    `json:"confirmed"`
@@ -508,6 +589,21 @@ type ArchiveKeyWrap struct {
 	Nonce           string `json:"nonce"`
 	SenderPublicKey string `json:"senderPublicKey"`
 	CreatedAt       string `json:"createdAt"`
+}
+
+// ArchiveAuditEvent is one entry in the archive audit log for an archive owned by this account or
+// an action this account performed.
+type ArchiveAuditEvent struct {
+	ID          string  `json:"id"`
+	WorkspaceID string  `json:"workspaceId"`
+	ArchiveID   *string `json:"archiveId"`
+	SessionID   *string `json:"sessionId"`
+	Actor       string  `json:"actor"`
+	Action      string  `json:"action"`
+	Encoding    string  `json:"encoding"`
+	ChunkCount  int     `json:"chunkCount"`
+	TTLSeconds  int     `json:"ttlSeconds"`
+	CreatedAt   string  `json:"createdAt"`
 }
 
 // AuditEvent is one entry of the relay's lifecycle log about this account, its devices or its
@@ -749,7 +845,8 @@ func (b *builder) orgRecoverySharesHeld(d *Document) (err error) {
 func (b *builder) workspaces(d *Document) (err error) {
 	d.Workspaces, err = collect(b, "workspaces", `
 		SELECT w."id", w."name", m."role", m."createdAt", w."createdAt", w."archiveEnabled",
-		       w."archiveRetentionDays", w."recoveryMode", w."trustMode", w."orgRecoveryPublicKey"
+		       w."archiveMode", w."archiveQuotaBytes", w."archiveRetentionDays",
+		       w."recoveryMode", w."trustMode", w."orgRecoveryPublicKey"
 		  FROM public."WorkspaceMember" m JOIN public."Workspace" w ON w."id" = m."workspaceId"
 		 WHERE m."userId" = $1 ORDER BY w."createdAt", w."id"`,
 		func(r *sql.Rows) (Workspace, error) {
@@ -757,7 +854,8 @@ func (b *builder) workspaces(d *Document) (err error) {
 			var joined, created time.Time
 			var key sql.NullString
 			err := r.Scan(&v.ID, &v.Name, &v.Role, &joined, &created, &v.ArchiveEnabled,
-				&v.ArchiveRetentionDays, &v.RecoveryMode, &v.TrustMode, &key)
+				&v.ArchiveMode, &v.ArchiveQuotaBytes, &v.ArchiveRetentionDays,
+				&v.RecoveryMode, &v.TrustMode, &key)
 			v.JoinedAt, v.CreatedAt, v.OrgRecoveryPublicKey = iso(joined), iso(created), str(key)
 			return v, err
 		}, b.user)
@@ -803,6 +901,76 @@ func (b *builder) invitesRedeemed(d *Document) (err error) {
 			var created time.Time
 			err := r.Scan(&v.WorkspaceID, &v.Role, &v.CreatedByUserID, &created)
 			v.CreatedAt = iso(created)
+			return v, err
+		}, b.user)
+	return err
+}
+
+func (b *builder) workspaceInvitations(d *Document) (err error) {
+	d.WorkspaceInvitations, err = collect(b, "workspace invitations", `
+		SELECT "id", "workspaceId", "invitedUserId", "role", "invitedByUserId", "status", "createdAt", "decidedAt"
+		  FROM public."WorkspaceInvitation"
+		 WHERE "invitedUserId" = $1 OR "invitedByUserId" = $1
+		 ORDER BY "createdAt", "id"`,
+		func(r *sql.Rows) (WorkspaceInvitation, error) {
+			var v WorkspaceInvitation
+			var created time.Time
+			var decided sql.NullTime
+			err := r.Scan(&v.ID, &v.WorkspaceID, &v.InvitedUserID, &v.Role, &v.InvitedByUserID,
+				&v.Status, &created, &decided)
+			v.CreatedAt, v.DecidedAt = iso(created), isoNull(decided)
+			return v, err
+		}, b.user)
+	return err
+}
+
+func (b *builder) workspaceJoinRequests(d *Document) (err error) {
+	d.WorkspaceJoinRequests, err = collect(b, "workspace join requests", `
+		SELECT "id", "workspaceId", "status", "message", "createdAt", "decidedByUserId", "decidedAt"
+		  FROM public."WorkspaceJoinRequest"
+		 WHERE "userId" = $1
+		 ORDER BY "createdAt", "id"`,
+		func(r *sql.Rows) (WorkspaceJoinRequest, error) {
+			var v WorkspaceJoinRequest
+			var msg, decidedBy sql.NullString
+			var created time.Time
+			var decidedAt sql.NullTime
+			err := r.Scan(&v.ID, &v.WorkspaceID, &v.Status, &msg, &created, &decidedBy, &decidedAt)
+			v.Message, v.CreatedAt, v.DecidedByUserID, v.DecidedAt = str(msg), iso(created), str(decidedBy), isoNull(decidedAt)
+			return v, err
+		}, b.user)
+	return err
+}
+
+func (b *builder) inviteLinksCreated(d *Document) (err error) {
+	d.InviteLinksCreated, err = collect(b, "invite links created", `
+		SELECT "id", "workspaceId", "role", "maxUses", "useCount", "expiresAt", "revokedAt", "createdAt"
+		  FROM public."WorkspaceInviteLink"
+		 WHERE "createdByUserId" = $1
+		 ORDER BY "createdAt", "id"`,
+		func(r *sql.Rows) (InviteLinkCreated, error) {
+			var v InviteLinkCreated
+			var expires, created time.Time
+			var revoked sql.NullTime
+			err := r.Scan(&v.ID, &v.WorkspaceID, &v.Role, &v.MaxUses, &v.UseCount, &expires, &revoked, &created)
+			v.ExpiresAt, v.RevokedAt, v.CreatedAt = iso(expires), isoNull(revoked), iso(created)
+			return v, err
+		}, b.user)
+	return err
+}
+
+func (b *builder) inviteLinksRedeemed(d *Document) (err error) {
+	d.InviteLinksRedeemed, err = collect(b, "invite links redeemed", `
+		SELECT r."linkId", l."workspaceId", l."role", l."createdByUserId", r."redeemedAt"
+		  FROM public."WorkspaceInviteLinkRedemption" r
+		  JOIN public."WorkspaceInviteLink" l ON l."id" = r."linkId"
+		 WHERE r."userId" = $1
+		 ORDER BY r."redeemedAt", r."id"`,
+		func(r *sql.Rows) (InviteLinkRedeemed, error) {
+			var v InviteLinkRedeemed
+			var redeemed time.Time
+			err := r.Scan(&v.LinkID, &v.WorkspaceID, &v.Role, &v.CreatedByUserID, &redeemed)
+			v.RedeemedAt = iso(redeemed)
 			return v, err
 		}, b.user)
 	return err
@@ -963,13 +1131,15 @@ func (b *builder) archives(d *Document) (err error) {
 
 func (b *builder) archiveChunks(d *Document) (err error) {
 	d.ArchiveChunks, err = collect(b, "archive chunks", `
-		SELECT "archiveId", "index", "keyId", "objectKey", "nonce", "size", "confirmed", "createdAt", "confirmedAt"
+		SELECT "archiveId", "index", "keyId", "objectKey", "nonce", "encoding", "sha256", "size",
+		       "confirmed", "createdAt", "confirmedAt"
 		  FROM public."ArchiveChunk" WHERE "archiveId" IN `+ownArchives+` ORDER BY "archiveId", "index"`,
 		func(r *sql.Rows) (ArchiveChunk, error) {
 			var v ArchiveChunk
 			var created time.Time
 			var confirmed sql.NullTime
-			err := r.Scan(&v.ArchiveID, &v.Index, &v.KeyID, &v.ObjectKey, &v.Nonce, &v.Size, &v.Confirmed, &created, &confirmed)
+			err := r.Scan(&v.ArchiveID, &v.Index, &v.KeyID, &v.ObjectKey, &v.Nonce, &v.Encoding,
+				&v.SHA256, &v.Size, &v.Confirmed, &created, &confirmed)
 			v.CreatedAt, v.ConfirmedAt = iso(created), isoNull(confirmed)
 			return v, err
 		}, b.user)
@@ -978,15 +1148,15 @@ func (b *builder) archiveChunks(d *Document) (err error) {
 
 func (b *builder) archiveProjections(d *Document) (err error) {
 	d.ArchiveProjections, err = collect(b, "archive projections", `
-		SELECT "archiveId", "revision", "keyId", "objectKey", "nonce", "size", "coversBytes", "confirmed",
-		       "createdAt", "confirmedAt"
+		SELECT "archiveId", "revision", "keyId", "objectKey", "nonce", "encoding", "sha256", "size",
+		       "coversBytes", "confirmed", "createdAt", "confirmedAt"
 		  FROM public."ArchiveProjection" WHERE "archiveId" IN `+ownArchives+` ORDER BY "archiveId", "revision"`,
 		func(r *sql.Rows) (ArchiveProjection, error) {
 			var v ArchiveProjection
 			var created time.Time
 			var confirmed sql.NullTime
-			err := r.Scan(&v.ArchiveID, &v.Revision, &v.KeyID, &v.ObjectKey, &v.Nonce, &v.Size, &v.CoversBytes,
-				&v.Confirmed, &created, &confirmed)
+			err := r.Scan(&v.ArchiveID, &v.Revision, &v.KeyID, &v.ObjectKey, &v.Nonce, &v.Encoding,
+				&v.SHA256, &v.Size, &v.CoversBytes, &v.Confirmed, &created, &confirmed)
 			v.CreatedAt, v.ConfirmedAt = iso(created), isoNull(confirmed)
 			return v, err
 		}, b.user)
@@ -1002,6 +1172,41 @@ func (b *builder) archiveKeyWraps(d *Document) (err error) {
 			var v ArchiveKeyWrap
 			var created time.Time
 			err := r.Scan(&v.ArchiveID, &v.KeyID, &v.Boxed, &v.Nonce, &v.SenderPublicKey, &created)
+			v.CreatedAt = iso(created)
+			return v, err
+		}, b.user)
+	return err
+}
+
+// archiveAuditEvents reads archive audit rows for archives this account owns and actions this
+// account performed. Like auditEvents for deleted devices/machines, an archive that has already
+// been deleted no longer appears in SessionArchive (the audit table does not record ownerUserId),
+// so its events are listed only if this account caused them and without archive/session ids.
+func (b *builder) archiveAuditEvents(d *Document) (err error) {
+	d.ArchiveAuditEvents, err = collect(b, "archive audit events", `
+		SELECT "id", "workspaceId", "archiveId", "sessionId", "actorUserId", "action",
+		       "encoding", "chunkCount", "ttlSeconds", "createdAt",
+		       COALESCE("archiveId" IN `+ownArchives+`, false) AS own
+		  FROM public."ArchiveAuditEvent"
+		 WHERE "actorUserId" = $1 OR "archiveId" IN `+ownArchives+`
+		 ORDER BY "createdAt", "id"`,
+		func(r *sql.Rows) (ArchiveAuditEvent, error) {
+			var v ArchiveAuditEvent
+			var archiveID sql.NullString
+			var sessionID, actor string
+			var created time.Time
+			var own bool
+			err := r.Scan(&v.ID, &v.WorkspaceID, &archiveID, &sessionID, &actor, &v.Action,
+				&v.Encoding, &v.ChunkCount, &v.TTLSeconds, &created, &own)
+			if own {
+				v.ArchiveID = str(archiveID)
+				v.SessionID = &sessionID
+			}
+			if actor == b.user {
+				v.Actor = "you"
+			} else {
+				v.Actor = "another account"
+			}
 			v.CreatedAt = iso(created)
 			return v, err
 		}, b.user)

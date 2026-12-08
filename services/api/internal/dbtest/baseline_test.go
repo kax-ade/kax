@@ -130,6 +130,8 @@ var addedAfterBaseline = map[string]string{
 	"UserSelectionMemory": "migration 00030; per-user roaming scope selection memory (#2064)",
 	// Migration 00031 (#981, #941). Owner-root-signed share-list manifest per machine for private workspaces.
 	"MachineShareManifest": "migration 00031; owner-signed share-list manifest per machine (#981, #941)",
+	// Migration 00033 (#169). Per-mint and per-delete archive audit log retained after archive deletion.
+	"ArchiveAuditEvent": "migration 00033; per-mint and per-delete archive audit trail (#169)",
 }
 
 // columnsAddedAfterBaseline is the same list for columns a later migration adds to a table the
@@ -187,6 +189,13 @@ var columnsAddedAfterBaseline = map[string]string{
 	// Migration 00031 (#140). Request origin metadata shown to the approving device before consent.
 	"DeviceAuthRequest.requestedFrom": "migration 00031; resolved client address from /auth/device/start for phone approval context (#140)",
 	"DeviceAuthRequest.userAgent":     "migration 00031; bounded User-Agent from /auth/device/start for phone approval context (#140)",
+	// Migration 00033 (#169). Durable sessions: archive modes (`raw` vs `encrypted`), per-chunk
+	// admitting writer fence epoch, encoding marker, SHA-256 digest, and per-workspace archive quota.
+	"ArchiveChunk.encoding":       "migration 00033; chunk payload encoding (raw or sealed) bound at registration (#169)",
+	"ArchiveChunk.fenceEpoch":     "migration 00033; admitting writer fence epoch verified on chunk confirmation (#169)",
+	"ArchiveChunk.sha256":         "migration 00033; hex SHA-256 digest of chunk payload bytes (#169)",
+	"Workspace.archiveMode":       "migration 00033; workspace archive storage mode (raw or encrypted) (#169)",
+	"Workspace.archiveQuotaBytes": "migration 00033; per-workspace archive byte quota, 0 for unlimited (#169)",
 }
 
 // constraintsAddedAfterBaseline is the same list for constraints, and it is the one to be most
@@ -220,6 +229,10 @@ var constraintsAddedAfterBaseline = map[string]string{
 	"RefreshToken.RefreshToken_familyId_nonempty": "migration 00026; every refresh token carries a non-empty family id (#95)",
 	// Migration 00028 (#999 §1). Constrains Workspace.visibility to `private` or `public`.
 	"Workspace.Workspace_visibility_check": "migration 00028; visibility is always private or public (#999 §1)",
+	// Migration 00033 (#169). Constrains archive encoding, workspace archive mode, and non-negative quota.
+	"ArchiveChunk.ArchiveChunk_encoding_check":    "migration 00033; ArchiveChunk.encoding is always raw or sealed (#169)",
+	"Workspace.Workspace_archiveMode_check":       "migration 00033; Workspace.archiveMode is always raw or encrypted (#169)",
+	"Workspace.Workspace_archiveQuotaBytes_check": "migration 00033; Workspace.archiveQuotaBytes is non-negative (#169)",
 }
 
 // indexesAddedAfterBaseline is addedAfterBaseline's narrower sibling: indexes a later migration
@@ -270,6 +283,8 @@ var indexesAddedAfterBaseline = map[string]string{
 	// even when `daemonProjectId` is NULL, with a supporting lookup index for collision checks.
 	"ProjectCheckout.ProjectCheckout_machineId_path_workspaceId_idx": "migration 00027; lookup index for (machineId, path, workspaceId) checkout uniqueness (#203)",
 	"ProjectCheckout.ProjectCheckout_machineId_path_workspaceId_key": "migration 00027; one checkout per (machineId, path) within a workspace (#203)",
+	// Migration 00033 (#169). Partial index over unconfirmed archive chunks for orphan cleanup sweeps.
+	"ArchiveChunk.ArchiveChunk_unconfirmed_createdAt_idx": "migration 00033; partial index over unconfirmed archive chunks by createdAt for cleanup sweeps (#169)",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
