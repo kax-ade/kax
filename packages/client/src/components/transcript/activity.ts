@@ -100,11 +100,20 @@ const THOUGHT_LIMIT = 120;
 const TOOLS: Record<string, { verb: ActivityVerb; target?: (input: Record<string, unknown>) => unknown }> = {
   Read: { verb: "reading", target: (i) => basename(i.file_path) },
   NotebookRead: { verb: "reading", target: (i) => basename(i.file_path) },
+  read_file: { verb: "reading", target: (i) => basename(i.Path ?? i.path ?? i.file_path) },
+  view_file: { verb: "reading", target: (i) => basename(i.AbsolutePath ?? i.Path ?? i.path ?? i.file_path) },
+  list_dir: { verb: "reading", target: (i) => basename(i.DirectoryPath ?? i.Path ?? i.path) },
   Edit: { verb: "editing", target: (i) => basename(i.file_path) },
   NotebookEdit: { verb: "editing", target: (i) => basename(i.notebook_path ?? i.file_path) },
+  edit_file: { verb: "editing", target: (i) => basename(i.Path ?? i.path ?? i.file_path) },
+  replace_file_content: { verb: "editing", target: (i) => basename(i.TargetFile ?? i.Path ?? i.path ?? i.file_path) },
+  multi_replace_file_content: { verb: "editing", target: (i) => basename(i.TargetFile ?? i.Path ?? i.path ?? i.file_path) },
   Write: { verb: "writing", target: (i) => basename(i.file_path) },
+  write_file: { verb: "writing", target: (i) => basename(i.Path ?? i.path ?? i.file_path) },
+  write_to_file: { verb: "writing", target: (i) => basename(i.TargetFile ?? i.Path ?? i.path ?? i.file_path) },
   Bash: { verb: "running", target: (i) => firstWord(i.command) },
   PowerShell: { verb: "running", target: (i) => firstWord(i.command) },
+  run_command: { verb: "running", target: (i) => firstWord(i.CommandLine ?? i.command) },
   // Codex's shell calls: the rollout's `exec_command` (`cmd`) and `shell_command`, and the
   // app-server's `commandExecution`. Without these the strip said "Running exec_command…" (#1029).
   exec_command: { verb: "running", target: (i) => firstWord(i.cmd) },
@@ -112,10 +121,19 @@ const TOOLS: Record<string, { verb: ActivityVerb; target?: (input: Record<string
   commandExecution: { verb: "running", target: (i) => firstWord(i.command) },
   Grep: { verb: "searching", target: (i) => i.pattern },
   Glob: { verb: "searching", target: (i) => i.pattern },
+  grep_search: { verb: "searching", target: (i) => i.Query ?? i.query ?? i.pattern },
+  find_by_name: { verb: "searching", target: (i) => i.Pattern ?? i.pattern },
   WebSearch: { verb: "searching", target: (i) => i.query },
+  search_web: { verb: "searching", target: (i) => i.query },
   WebFetch: { verb: "fetching", target: (i) => host(i.url) },
+  read_url_content: { verb: "fetching", target: (i) => host(i.Url ?? i.url) },
   Task: { verb: "delegating", target: (i) => i.description ?? i.subagent_type },
+  invoke_subagent: { verb: "delegating", target: (i) => i.Role ?? i.TypeName },
   TodoWrite: { verb: "planning" },
+  update_steps: { verb: "planning" },
+  call_mcp_tool: { verb: "working", target: (i) => (typeof i.ServerName === "string" && typeof i.ToolName === "string" ? `${i.ServerName}.${i.ToolName}` : i.ToolName ?? i.ServerName) },
+  list_resources: { verb: "working", target: (i) => (typeof i.ServerName === "string" ? `${i.ServerName}.list_resources` : undefined) },
+  read_resource: { verb: "working", target: (i) => (typeof i.ServerName === "string" ? `${i.ServerName}.read_resource` : undefined) },
 };
 
 /**
@@ -404,10 +422,11 @@ function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?:
   const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
   const known = TOOLS[name];
   const toolCallId = idOf(data);
-  if (name === "exec" || name.startsWith("functions.") || name.startsWith("mcp__") || name === "apply_patch" || name === "fileChange") {
-    const description = describeTool(name, data.input);
+  const acpKind = typeof data.kind === "string" && data.kind !== "" ? data.kind : undefined;
+  if (name === "exec" || name.startsWith("functions.") || name.startsWith("mcp__") || name === "apply_patch" || name === "fileChange" || (!known && acpKind !== undefined)) {
+    const description = describeTool(name, data.input, acpKind ? { cadre: { acpKind } } : undefined);
     const verbs: Partial<Record<typeof description.verb, ActivityVerb>> = {
-      ran: "running", read: "reading", viewed: "reading", edited: "editing", wrote: "writing",
+      ran: "running", read: "reading", viewed: "reading", edited: "editing", created: "writing", deleted: "editing", wrote: "writing",
       searched: "searching", searchedWeb: "searching", fetched: "fetching", delegated: "delegating", called: "working",
     };
     const activity = (description.activities ?? [description]).find((item) => verbs[item.verb]);

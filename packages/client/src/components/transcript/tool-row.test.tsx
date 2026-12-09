@@ -715,4 +715,70 @@ describe("live reasoning between tool runs", () => {
     expect(screen.queryByText("Thinking")).toBeNull();
     expect(screen.queryByText(/bundled runtime|bundled version/)).toBeNull();
   });
+
+  it("renders Antigravity run_command, read_file, search_web, call_mcp_tool, and invoke_subagent in CADRE format", () => {
+    const view = openRuns(mount([
+      evt(0, "tool_call", {
+        toolCallId: "agy-step-2",
+        name: "run_command",
+        input: { CommandLine: "git status", WaitMsBeforeAsync: 5000, toolSummary: "Check status" },
+      }),
+      result(1, "agy-step-2", "On branch main\n", { exitCode: 0, durationMs: 1200 }),
+      evt(2, "tool_call", {
+        toolCallId: "agy-step-3",
+        name: "read_file",
+        input: { Path: "D:\\cadre\\AGENTS.md", StartLine: 1, EndLine: 50 },
+      }),
+      result(3, "agy-step-3", "Showing lines 1-50 of 451\n1: # AGENTS.md"),
+      evt(4, "tool_call", {
+        toolCallId: "agy-step-4",
+        name: "search_web",
+        input: { query: "cadre protocol" },
+      }),
+      result(5, "agy-step-4", "Summary"),
+      evt(6, "tool_call", {
+        toolCallId: "agy-step-5",
+        name: "call_mcp_tool",
+        input: { ServerName: "overleaf", ToolName: "list_files", Arguments: {} },
+      }),
+      result(7, "agy-step-5", '["main.tex"]'),
+      evt(8, "tool_call", {
+        toolCallId: "agy-step-6",
+        name: "invoke_subagent",
+        input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find tool usages" },
+      }),
+      result(9, "agy-step-6", "Created the following subagent:\n{}"),
+    ]));
+
+    const cmdRow = view.container.querySelector('[data-tool-call="run_command"]')!;
+    expect(cmdRow.getAttribute("data-tool-kind")).toBe("shell");
+    expect(cmdRow.querySelector("[data-tool-activity]")?.textContent).toBe("Ran");
+    expect(cmdRow.querySelector("[data-tool-target]")?.textContent).toBe("git status");
+    fireEvent.click(cmdRow.querySelector("button[data-tool-toggle]")!);
+    const cmdCard = cmdRow.querySelector("[data-tool-card]")!;
+    expect(cmdCard.textContent).toContain("Shell");
+    expect(cmdCard.textContent).toContain("git status");
+    expect(cmdCard.textContent).toContain("On branch main");
+    // CommandLine is drawn as the shell command, not duplicated in the Arguments JSON block.
+    expect(cmdCard.querySelector("[data-tool-input]")?.textContent).not.toContain('"CommandLine"');
+
+    const readRow = view.container.querySelector('[data-tool-call="read_file"]')!;
+    expect(readRow.getAttribute("data-tool-kind")).toBe("read");
+    expect(readRow.querySelector("[data-tool-activity]")?.textContent).toBe("Read");
+    expect(readRow.querySelector("[data-tool-target]")?.textContent).toBe("AGENTS.md");
+
+    const webRow = view.container.querySelector('[data-tool-call="search_web"]')!;
+    expect(webRow.getAttribute("data-tool-kind")).toBe("web");
+    expect(webRow.querySelector("[data-tool-target]")?.textContent).toBe("cadre protocol");
+
+    const mcpRow = view.container.querySelector('[data-tool-call="call_mcp_tool"]')!;
+    expect(mcpRow.getAttribute("data-tool-kind")).toBe("mcp");
+    expect(mcpRow.querySelector("[data-tool-activity]")?.textContent).toBe("Called");
+    expect(mcpRow.querySelector("[data-tool-target]")?.textContent).toBe("overleaf.list_files");
+
+    const agentRow = view.container.querySelector('[data-tool-call="invoke_subagent"]')!;
+    expect(agentRow.getAttribute("data-tool-kind")).toBe("agent");
+    expect(agentRow.querySelector("[data-tool-activity]")?.textContent).toBe("Created an agent");
+    expect(agentRow.querySelector("[data-tool-target]")?.textContent).toBe("Codebase Researcher");
+  });
 });

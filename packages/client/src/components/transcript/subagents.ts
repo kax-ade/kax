@@ -193,12 +193,12 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
       if (typeof data.name !== "string" || !SPAWN_TOOLS.has(data.name)) continue;
       const toolCallId = idOf(data);
       if (toolCallId === undefined || byCall.has(toolCallId)) continue;
-      const prompt = str(input.prompt) ?? str(input.message);
-      const agentType = str(input.subagent_type) ?? str(input.agent_type);
+      const prompt = str(input.prompt) ?? str(input.message) ?? str(input.Prompt);
+      const agentType = str(input.subagent_type) ?? str(input.agent_type) ?? str(input.TypeName);
       const run: SubagentRun = {
         toolCallId,
         tool: data.name,
-        description: str(input.description) ?? firstLine(prompt) ?? agentType ?? str(data.title) ?? "subagent",
+        description: str(input.description) ?? str(input.Role) ?? firstLine(prompt) ?? agentType ?? str(data.title) ?? "subagent",
         status: "running",
         startedAt: event.ts,
         turn,

@@ -72,7 +72,7 @@ export interface ToolDescription {
   fileChanges?: readonly { path: string; verb: "edited" | "created" | "deleted" }[];
 }
 
-/** Tools that run a command. Claude, the Codex rollout, and the Codex app-server, in that order. */
+/** Tools that run a command. Claude, Codex (rollout & app-server), and Antigravity. */
 const SHELL = new Set([
   "Bash",
   "PowerShell",
@@ -82,15 +82,16 @@ const SHELL = new Set([
   "shell_command",
   "local_shell",
   "commandExecution",
+  "run_command",
 ]);
-const READ = new Set(["Read", "NotebookRead", "LS"]);
-const EDIT = new Set(["Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange"]);
-const WRITE = new Set(["Write"]);
-const SEARCH = new Set(["Grep", "Glob", "tool_search"]);
-const WEB_SEARCH = new Set(["WebSearch", "web_search"]);
-const WEB_FETCH = new Set(["WebFetch"]);
-/** Subagent launches. `Task` and `Agent` are Claude's; `spawn_agent` is Codex's. */
-const AGENT = new Set(["Task", "Agent", "spawn_agent"]);
+const READ = new Set(["Read", "NotebookRead", "LS", "read_file", "view_file", "list_dir"]);
+const EDIT = new Set(["Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange", "edit_file", "replace_file_content", "multi_replace_file_content"]);
+const WRITE = new Set(["Write", "write_file", "write_to_file"]);
+const SEARCH = new Set(["Grep", "Glob", "tool_search", "grep_search", "find_by_name"]);
+const WEB_SEARCH = new Set(["WebSearch", "web_search", "search_web"]);
+const WEB_FETCH = new Set(["WebFetch", "read_url_content"]);
+/** Subagent launches. `Task`/`Agent` are Claude's, `spawn_agent` is Codex's, `invoke_subagent` is Antigravity's. */
+const AGENT = new Set(["Task", "Agent", "spawn_agent", "invoke_subagent"]);
 
 function record(input: unknown): Record<string, unknown> | undefined {
   return typeof input === "object" && input !== null && !Array.isArray(input)
@@ -118,7 +119,7 @@ function commandOf(input: unknown, native: boolean): string | undefined {
   if (typeof input === "string") return text(input);
   const fields = record(input);
   if (!fields) return undefined;
-  const value = fields["command"] ?? fields["cmd"];
+  const value = fields["command"] ?? fields["cmd"] ?? fields["CommandLine"];
   if (Array.isArray(value)) {
     const argv = value.filter((part): part is string => typeof part === "string");
     return text(shellScript(argv) ?? argv.map(quoteArg).join(" "));
@@ -141,7 +142,7 @@ function quoteArg(arg: string): string {
  * is Codex's parse of that same command — already said by the header's verb — and `cwd` is where it
  * ran, kept for resolving paths; neither is a parameter a reader set.
  */
-const COMMAND_KEYS = new Set(["command", "cmd", "commandActions", "cwd"]);
+const COMMAND_KEYS = new Set(["command", "cmd", "CommandLine", "commandActions", "cwd"]);
 
 /**
  * A shell call's other parameters — `workdir`, `timeout`, `env`, `description` — or `undefined`
@@ -276,10 +277,11 @@ export function describeTool(toolName: string, input: unknown, providerMetadata?
       return { ...activities[0]!, command: undefined, activities };
     }
   }
-  return describeDirectTool(name, input, result);
+  const acpKind = text(record(record(providerMetadata)?.["cadre"])?.["acpKind"]);
+  return describeDirectTool(name, input, result, acpKind);
 }
 
-function describeDirectTool(toolName: string, input: unknown, result?: unknown): ToolDescription {
+function describeDirectTool(toolName: string, input: unknown, result?: unknown, acpKind?: string): ToolDescription {
   const fields = record(input);
   if (toolName === "js" || /^mcp__.+__js$/u.test(toolName)) {
     const title = text(fields?.title);
@@ -301,6 +303,17 @@ function describeDirectTool(toolName: string, input: unknown, result?: unknown):
     const target = mcpTarget(toolName);
     return { kind: "mcp", verb: "called", keep: "head", ...(target ? { target } : {}) };
   }
+  if (toolName === "call_mcp_tool") {
+    const server = text(fields?.["ServerName"]);
+    const tool = text(fields?.["ToolName"]);
+    const target = server && tool ? `${server}.${tool}` : tool ?? server;
+    return { kind: "mcp", verb: "called", keep: "head", ...(target ? { target } : {}) };
+  }
+  if (toolName === "list_resources" || toolName === "read_resource") {
+    const server = text(fields?.["ServerName"]);
+    const target = server ? `${server}.${toolName}` : toolName;
+    return { kind: "mcp", verb: "called", keep: "head", target };
+  }
   const filePath = toolFilePath(toolName, input);
   const headline = toolHeadline(toolName, input);
   const target = filePath ?? headline ?? text(fields?.["path"]);
@@ -318,11 +331,46 @@ function describeDirectTool(toolName: string, input: unknown, result?: unknown):
   }
   if (WEB_FETCH.has(toolName)) return { kind: "web", verb: "fetched", keep: "tail", ...base };
   if (AGENT.has(toolName)) {
-    const task = target ?? text(fields?.["description"]) ?? text(fields?.["message"]) ?? text(fields?.["agent_type"]);
+    const task = target ?? text(fields?.["Role"]) ?? text(fields?.["description"]) ?? text(fields?.["message"]) ?? text(fields?.["agent_type"]) ?? text(fields?.["TypeName"]);
     return { kind: "agent", verb: "delegated", keep: "head", ...(task ? { target: task } : {}) };
   }
+  const fromAcp = describeAcpKind(acpKind, toolName, input, fields);
+  if (fromAcp) return fromAcp;
   // An unknown tool is named by its vendor name, so the header still says *which* tool ran.
   return { kind: "other", verb: "used", keep: "head", target: toolName };
+}
+
+function describeAcpKind(
+  acpKind: string | undefined,
+  toolName: string,
+  input: unknown,
+  fields: Record<string, unknown> | undefined,
+): ToolDescription | undefined {
+  if (!acpKind) return undefined;
+  const path = text(fields?.["Path"] ?? fields?.["file_path"] ?? fields?.["path"]);
+  switch (acpKind) {
+    case "execute": {
+      const command = commandOf(input, false);
+      return { kind: "shell", verb: "ran", keep: "head", ...(command ? { target: command, command } : { target: toolName }) };
+    }
+    case "read":
+      return { kind: "read", verb: "read", keep: "tail", target: path ?? toolName, ...(path ? { filePath: path } : {}) };
+    case "edit":
+    case "move":
+      return { kind: "edit", verb: "edited", keep: "tail", target: path ?? toolName, ...(path ? { filePath: path } : {}) };
+    case "delete":
+      return { kind: "edit", verb: "deleted", keep: "tail", target: path ?? toolName, ...(path ? { filePath: path } : {}) };
+    case "search": {
+      const query = text(fields?.["query"] ?? fields?.["pattern"]);
+      return { kind: "search", verb: "searched", keep: "head", target: query ?? toolName };
+    }
+    case "fetch": {
+      const url = text(fields?.["url"]);
+      return { kind: "web", verb: "fetched", keep: "tail", target: url ?? toolName };
+    }
+    default:
+      return undefined;
+  }
 }
 
 /** How a call ended, as far as the transcript can tell. */
@@ -383,7 +431,94 @@ export function parseShellOutput(
       };
     }
   }
+  const agy = parseAntigravityOutput(output);
+  if (agy) return agy;
   return { output };
+}
+
+/**
+ * Strip Antigravity's `Created At:` / `Completed At:` bookkeeping prefix and `run_command`'s
+ * `Command exited with code N.` envelope when reading un-normalized or archived tool output.
+ */
+function parseAntigravityOutput(
+  raw: string,
+): { output: string; exitCode?: number; durationMs?: number } | undefined {
+  let rest = raw;
+  let createdMs: number | undefined;
+  let completedMs: number | undefined;
+  let stripped = false;
+  while (true) {
+    const nl = rest.indexOf("\n");
+    const line = (nl === -1 ? rest : rest.slice(0, nl)).replace(/\r$/u, "");
+    const after = nl === -1 ? "" : rest.slice(nl + 1);
+    if (line.startsWith("Created At: ")) {
+      const ms = Date.parse(line.slice("Created At: ".length).trim());
+      if (Number.isFinite(ms)) {
+        createdMs ??= ms;
+        stripped = true;
+        rest = after;
+        continue;
+      }
+    } else if (line.startsWith("Completed At: ")) {
+      const ms = Date.parse(line.slice("Completed At: ".length).trim());
+      if (Number.isFinite(ms)) {
+        completedMs = ms;
+        stripped = true;
+        rest = after;
+        continue;
+      }
+    } else if (stripped && line.startsWith("Duration: ")) {
+      rest = after;
+      continue;
+    }
+    break;
+  }
+  const durationMs =
+    createdMs !== undefined && completedMs !== undefined && completedMs >= createdMs
+      ? completedMs - createdMs
+      : undefined;
+  const direct = parseAntigravityCommandExit(rest);
+  if (direct) {
+    return {
+      output: direct.output,
+      exitCode: direct.exitCode,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+  }
+  if (rest.startsWith("The tool's output was truncated due to being too long.")) {
+    const marker = "Here is a preview with the middle of the output truncated:";
+    const idx = rest.indexOf(marker);
+    if (idx !== -1) {
+      const afterMarker = rest.slice(idx + marker.length).replace(/^\r?\n/u, "");
+      const nested = parseAntigravityCommandExit(afterMarker);
+      if (nested) {
+        const prefix = rest.slice(0, idx + marker.length);
+        return {
+          output: nested.output.length > 0 ? `${prefix}\n${nested.output}` : prefix,
+          exitCode: nested.exitCode,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        };
+      }
+    }
+  }
+  if (!stripped) return undefined;
+  return { output: rest, ...(durationMs !== undefined ? { durationMs } : {}) };
+}
+
+function parseAntigravityCommandExit(raw: string): { exitCode: number; output: string } | undefined {
+  const nl = raw.indexOf("\n");
+  const first = (nl === -1 ? raw : raw.slice(0, nl)).replace(/\r$/u, "");
+  const match = /^Command exited with code (-?\d+)\.$/u.exec(first);
+  if (!match) return undefined;
+  const exitCode = Number(match[1]);
+  const afterFirst = nl === -1 ? "" : raw.slice(nl + 1);
+  const afterBlank = afterFirst.replace(/^\r?\n/u, "");
+  if (afterBlank.trim() === "" || afterBlank.trim() === "No output from the command.") {
+    return { exitCode, output: "" };
+  }
+  const outHeader = /^Command output:(?:\r?\n|$)/u.exec(afterBlank);
+  if (outHeader) return { exitCode, output: afterBlank.slice(outHeader[0].length) };
+  return undefined;
 }
 
 /**

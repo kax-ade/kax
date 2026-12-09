@@ -249,11 +249,15 @@ fn output_before_failed_push<'a>(command: &str, output: &'a str) -> Option<&'a s
 /// A tool call's command line, when its input carries one.
 ///
 /// Read by the *shape of the input* rather than by tool name, because the vendors disagree about
-/// the name (`Bash`, `shell`, `exec_command`, `commandExecution`) and agree about the field: a
-/// `command` or `cmd` that is a string, or an argv array (`["bash","-lc","git commit …"]`).
+/// the name (`Bash`, `shell`, `exec_command`, `commandExecution`, `run_command`) and agree about
+/// the field: a `command`, `cmd`, or `CommandLine` that is a string, or an argv array
+/// (`["bash","-lc","git commit …"]`).
 fn command_of(data: &serde_json::Value) -> Option<String> {
     let input = data.get("input").unwrap_or(data);
-    let command = input.get("command").or_else(|| input.get("cmd"))?;
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .or_else(|| input.get("CommandLine"))?;
     match command {
         serde_json::Value::String(text) => Some(text.clone()),
         serde_json::Value::Array(parts) => Some(
@@ -436,10 +440,23 @@ mod tests {
             // Codex's argv form, and a repeat of a sha already seen.
             call("t5", json!(["bash", "-lc", "git commit --amend --no-edit"])),
             result("t5", "[main eeeeeee] one\n[main aaaaaaa] one\n", false),
+            // Antigravity's `run_command` uses `CommandLine`.
+            event(
+                EventKind::ToolCall,
+                json!({ "toolCallId": "t6", "name": "run_command", "input": { "CommandLine": "git commit -m agy" } }),
+            ),
+            result("t6", "[main fffffff] agy\n", false),
         ];
         assert_eq!(
             committed_shas(&events),
-            (vec!["aaaaaaa".to_owned(), "eeeeeee".to_owned()], false)
+            (
+                vec![
+                    "aaaaaaa".to_owned(),
+                    "eeeeeee".to_owned(),
+                    "fffffff".to_owned()
+                ],
+                false
+            )
         );
     }
 

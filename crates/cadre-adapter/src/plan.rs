@@ -70,6 +70,21 @@ pub fn camel_case_status(raw: &str) -> &'static str {
     }
 }
 
+/// The checklist statuses Antigravity's `update_steps` emits (`pending`, `in_progress`, `done`,
+/// `skipped`, `failed`), mapped onto CADRE's three `PlanEntryStatus` values
+/// (`pending | in_progress | completed`).
+///
+/// `skipped` and `failed` deliberately degrade to `"pending"` rather than `"completed"` so an
+/// unexecuted or failed step is never reported as finished in the three-state checklist model.
+#[must_use]
+pub fn agy_step_status(raw: &str) -> &'static str {
+    match raw {
+        "in_progress" => "in_progress",
+        "done" | "completed" => "completed",
+        _ => "pending",
+    }
+}
+
 /// One vendor's item list as `PlanEntry` values, or `None` when the list cannot be read whole.
 ///
 /// `content_key` names the field holding the text — `content` for `TodoWrite`, `step` for Codex.
@@ -167,5 +182,24 @@ mod tests {
         );
         // …and the wrong key makes every item unreadable, which is a rejection, not an empty plan.
         assert_eq!(plan_entries(&todo, "step", snake_case_status), None);
+    }
+
+    #[test]
+    fn maps_antigravity_update_steps_statuses_to_cadre_plan_entries() {
+        let steps = vec![
+            json!({ "title": "Inspect", "status": "done" }),
+            json!({ "title": "Fix", "status": "in_progress" }),
+            json!({ "title": "Verify", "status": "pending" }),
+            json!({ "title": "Skipped", "status": "skipped" }),
+        ];
+        assert_eq!(
+            plan_entries(&steps, "title", agy_step_status),
+            Some(vec![
+                json!({ "content": "Inspect", "priority": "medium", "status": "completed" }),
+                json!({ "content": "Fix", "priority": "medium", "status": "in_progress" }),
+                json!({ "content": "Verify", "priority": "medium", "status": "pending" }),
+                json!({ "content": "Skipped", "priority": "medium", "status": "pending" }),
+            ])
+        );
     }
 }

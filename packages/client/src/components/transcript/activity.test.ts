@@ -411,4 +411,23 @@ describe("what the stall notice measures (#1396)", () => {
     const moved = sessionActivity([running(1), call(2, "t-1", "Bash", {}), result(3, "t-1"), evt(4, "assistant_text", { text: "done" })]);
     expect(moved).not.toHaveProperty("after");
   });
+
+  it("maps Antigravity tools and ACP kinds onto CADRE activity verbs", () => {
+    expect(sessionActivity([running(1), call(2, "t-1", "read_file", { Path: "D:\\cadre\\AGENTS.md" })]))
+      .toMatchObject({ verb: "reading", target: "AGENTS.md" });
+    expect(sessionActivity([running(1), call(2, "t-1", "run_command", { CommandLine: "cargo test --workspace" })]))
+      .toMatchObject({ verb: "running", target: "cargo" });
+    expect(sessionActivity([running(1), call(2, "t-1", "edit_file", { Path: "/repo/a.ts" })]))
+      .toMatchObject({ verb: "editing", target: "a.ts" });
+    expect(sessionActivity([running(1), call(2, "t-1", "write_file", { Path: "/repo/b.ts" })]))
+      .toMatchObject({ verb: "writing", target: "b.ts" });
+    expect(sessionActivity([running(1), call(2, "t-1", "search_web", { query: "vitest" })]))
+      .toMatchObject({ verb: "searching", target: "vitest" });
+    expect(sessionActivity([running(1), call(2, "t-1", "invoke_subagent", { Role: "Reviewer" })]))
+      .toMatchObject({ verb: "delegating", target: "Reviewer" });
+    expect(sessionActivity([running(1), call(2, "t-1", "update_steps", { steps: [] })]))
+      .toMatchObject({ verb: "planning" });
+    expect(sessionActivity([running(1), evt(2, "tool_call", { toolCallId: "t-1", name: "Read README", kind: "read", input: { path: "/repo/README.md" } })]))
+      .toMatchObject({ verb: "reading", target: "README.md" });
+  });
 });

@@ -174,4 +174,24 @@ describe("the tool row's diffs", () => {
     open(container, "Edit");
     expect(container.querySelector("[data-tool-diff] [role=status]")!.textContent).toMatch(/has not finished/);
   });
+
+  it("renders Antigravity edit_file and write_file with FileToolCall rows, diffs, and Open diff", () => {
+    const { container } = mount([
+      { kind: "user_message", data: { text: "go" } },
+      { kind: "tool_call", data: { toolCallId: "e1", name: "edit_file", input: { Path: "/repo/src/a.ts", Target: "let a = 1;", Replacement: "let a = 2;" } } },
+      { kind: "tool_result", data: { toolCallId: "e1", output: "Made 1 replacement", isError: false } },
+      { kind: "tool_call", data: { toolCallId: "w1", name: "write_file", input: { Path: "/repo/src/b.ts", Content: "export const ok = true;" } } },
+      { kind: "tool_result", data: { toolCallId: "w1", output: "Created file.", isError: false } },
+    ]);
+    open(container, "edit_file");
+    open(container, "write_file");
+    const rows = container.querySelectorAll("[data-tool-file-row]");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("Edited");
+    expect(rows[0]!.textContent).toContain("a.ts");
+    expect(rows[1]!.textContent).toContain("Created");
+    expect(rows[1]!.textContent).toContain("b.ts");
+    expect(container.querySelectorAll("[data-tool-diff] [data-diff-line]")).toHaveLength(3);
+    expect(container.querySelectorAll("[data-tool-open-diff]")).toHaveLength(2);
+  });
 });

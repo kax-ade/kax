@@ -13234,6 +13234,35 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "agy-tool-rows",
+    title: "Antigravity tool rows",
+    description: "Antigravity run_command, read_file, edit_file, write_file, search_web, call_mcp_tool, and invoke_subagent regulated to CADRE format.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const sessionId = seedActiveTranscript(store, "session-agy-tools", [
+        { kind: "user_message", data: { text: "Inspect the repo, fix the parser, and run checks." } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-2", name: "read_file", input: { Path: "D:\\cadre\\AGENTS.md", StartLine: 1, EndLine: 80 } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-2", output: "Showing lines 1-80 of 451\n1: # AGENTS.md", isError: false, durationMs: 320 } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-3", name: "run_command", input: { CommandLine: "git status -sb", WaitMsBeforeAsync: 5000, toolSummary: "Check git status" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-3", output: "## main...origin/main\n M packages/client/src/App.tsx\n", isError: false, exitCode: 0, durationMs: 850 } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-4", name: "edit_file", input: { Path: "D:\\cadre\\packages\\client\\src\\App.tsx", Target: "const mode = 'legacy';", Replacement: "const mode = 'cadre';" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-4", output: "Made 1 replacement in D:\\cadre\\packages\\client\\src\\App.tsx starting at line 12 (+1/-1 lines).", isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-5", name: "write_file", input: { Path: "D:\\cadre\\packages\\client\\src\\newHelper.ts", Content: "export const ready = true;\n" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-5", output: "Created file.", isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-6", name: "search_web", input: { query: "cadre antigravity tool format" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-6", output: "Search results summary.", isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-7", name: "call_mcp_tool", input: { ServerName: "overleaf", ToolName: "list_files", Arguments: {} } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-7", output: '["main.tex"]', isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-8", name: "invoke_subagent", input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find tool usages" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-8", output: 'Created the following subagent:\n{"conversationId":"26a80345-360a-4f80-b392-31d0de3dd2fd"}', isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-9", name: "run_command", input: { CommandLine: "cargo test -p cadre-adapter", WaitMsBeforeAsync: 10000, toolSummary: "Run adapter tests" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-9", output: "error[E0308]: mismatched types\n", isError: true, exitCode: 1, durationMs: 2400 } },
+        { kind: "assistant_text", data: { text: "Updated the files and ran the checks." } },
+      ], { vendor: "gemini" });
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
+    },
+  },
+  {
     id: "codex-exec-activities",
     title: "Codex exec activities",
     description: "Codex wrapper calls retain file-edit and command labels with their original input and result.",

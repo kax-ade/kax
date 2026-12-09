@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { outputLines, resultText, toolHeadline } from "./tool-line.js";
+import { outputLines, resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 
 describe("toolHeadline", () => {
+  it("extracts headlines and file paths for Antigravity tools", () => {
+    expect(toolHeadline("run_command", { CommandLine: "pnpm test" })).toBe("pnpm test");
+    expect(toolHeadline("read_file", { Path: "D:\\cadre\\AGENTS.md" })).toBe("D:\\cadre\\AGENTS.md");
+    expect(toolFilePath("read_file", { Path: "D:\\cadre\\AGENTS.md" })).toBe("D:\\cadre\\AGENTS.md");
+    expect(toolFilePath("edit_file", { Path: "D:\\cadre\\src\\a.ts" })).toBe("D:\\cadre\\src\\a.ts");
+    expect(toolFilePath("write_file", { Path: "D:\\cadre\\src\\b.ts" })).toBe("D:\\cadre\\src\\b.ts");
+    expect(toolHeadline("search_web", { query: "cadre" })).toBe("cadre");
+    expect(toolHeadline("invoke_subagent", { Role: "Auditor", TypeName: "research" })).toBe("Auditor");
+  });
   it("names the command a Bash call runs, not just the program", () => {
     // The activity strip deliberately shows only the first word; this line is the record of what
     // ran, so it carries the whole command. Claude Code's own transcript reads `Bash(cargo test

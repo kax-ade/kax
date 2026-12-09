@@ -17,6 +17,9 @@ describe("imagesOfParts", () => {
     expect(imagesOfParts([call("Write", { file_path: "/work/out/chart.png" }, "ok")])).toEqual([
       { kind: "file", key: "file:/work/out/chart.png", path: "/work/out/chart.png", name: "chart.png" },
     ]);
+    expect(imagesOfParts([call("write_file", { Path: "D:\\work\\out\\diagram.png", Content: "" }, "Created file.")])).toEqual([
+      { kind: "file", key: "file:D:\\work\\out\\diagram.png", path: "D:\\work\\out\\diagram.png", name: "diagram.png" },
+    ]);
   });
 
   it.each([

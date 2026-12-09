@@ -1552,6 +1552,30 @@ describe("eventsToMessages - tool call/result pairing", () => {
     expect(firstPart(messages[0])).toMatchObject({ type: "tool-call", toolName: "TodoWriteX" });
   });
 
+  it("hides an Antigravity update_steps call once promoted to a plan, and forwards ACP kind", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", {
+          toolCallId: "agy-step-2",
+          name: "update_steps",
+          input: { steps: [{ title: "Fix bug", status: "in_progress" }] },
+        }),
+        evt(1, "plan", { entries: [{ content: "Fix bug", priority: "medium", status: "in_progress" }] }),
+        evt(2, "tool_result", { toolCallId: "agy-step-2", output: "OK" }),
+        evt(3, "tool_call", { toolCallId: "acp-1", name: "Read README", kind: "read", input: { path: "README.md" } }),
+      ],
+      SESSION,
+    );
+    expect(JSON.stringify(messages)).not.toContain("update_steps");
+    const toolParts = messages.flatMap((m) => parts(m)).filter((part) => part.type === "tool-call");
+    expect(toolParts).toHaveLength(1);
+    expect(toolParts[0]).toMatchObject({
+      toolCallId: "acp-1",
+      toolName: "Read README",
+      providerMetadata: { cadre: { acpKind: "read" } },
+    });
+  });
+
   it("never sets toolName on a tool message, which the library would throw on if it mismatched", () => {
     const messages = eventsToMessages(
       [evt(0, "tool_call", { toolCallId: "t-1", name: "Read" }), evt(1, "tool_result", { toolCallId: "t-1", output: "x" })],
