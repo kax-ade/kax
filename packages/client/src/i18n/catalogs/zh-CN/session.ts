@@ -136,8 +136,6 @@ export const session = {
     send: "发送",
   },
   sessionPanel: {
-    composerNoAdoption:
-      "{{vendor}} 对话一旦停止，CADRE 就无法重新启动它：{{vendor}} 通过 Agent Client Protocol 驱动，而 CADRE 的 ACP 驱动只能开启新对话，无法重新进入既有对话。请在此文件夹中新建一个 {{vendor}} 会话——它从第一轮起就归 CADRE 管理。",
     composerNotLoaded:
       "守护进程尚未向此客户端报告这个会话，因此没有可发送的去处。一旦该会话被报告，输入框就会恢复可用。",
     composerObserver: "你在此会话中是观察者。如果需要发送消息，所有者可以将你设为协作者。",

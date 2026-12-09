@@ -3717,18 +3717,16 @@ function WorkbenchBoot({
         /**
          * End a chat **for good**, as the workbench can and a reader cannot undo.
          *
-         * `state: "dead"` is not enough on its own. A dead Claude or Codex chat is *resumable* -- the
-         * daemon wakes it in place at the same id when someone types (`SessionPanel`'s
-         * `composerReason`), and `pluginAnchorState` therefore keeps it `present` (#1157). So "ended"
-         * in the anchor sense means dead **and** a vendor CADRE cannot adopt, which is what a session
-         * that has truly expired is. Without the vendor a scenario helper would only be saying the
-         * binding went quiet, and `plugin-restore.spec.ts`'s expiry cases would exercise an idle chat
-         * while claiming the chat had ended.
+         * `state: "dead"` is not enough on its own. A dead root chat (Claude, Codex, or
+         * Antigravity/Gemini) is *resumable* -- the daemon wakes it in place at the same id when
+         * someone types (`SessionPanel`'s `composerReason`), and `pluginAnchorState` therefore
+         * keeps it `present` (#1157). So "ended" in the anchor sense means dead **and**
+         * non-resumable (a subagent, which cannot be resumed independently of its parent).
          */
         endSession(sessionId: string) {
           const summary = store.getState().sessions.get(sessionId);
           if (!summary) throw new Error(`no session ${sessionId}`);
-          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead", vendor: "gemini" } });
+          store.getState().applyEvent({ type: "session.lifecycle", sessionId, change: "ended", summary: { ...summary, status: "ended", state: "dead", parentSessionId: "session-parent" } });
         },
         setPluginFrameLoader: setPluginFrameLoaderForTest,
         setThemeMode(mode) {
@@ -16170,25 +16168,15 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /*
-      The other half, and the reason the fix is not "make every composer live": one conversation
-      really cannot be continued, and it has to say so *with the alternative*. CADRE's ACP driver
-      never calls `session/load` (`cadre-acp/src/interop.rs`'s `LOAD_SESSION`), so `session/new` is
-      its only way into a conversation and a stopped one cannot be re-entered.
-
-      **Seeded as a session CADRE started (`tracked: true`)** on purpose. The discovered case is
-      refused by the daemon by name, so it would at least end in a message; this one passes the
-      take-over gate and would come back as a fresh conversation with none of the history, silently
-      -- so it is the one worth having a picture of.
-
-      What to look at: the sentence names a **new** session in the same folder, which is a different
-      thing from a resume. Nothing here implies continuity, because there is none to offer.
+      A stopped Antigravity (`gemini`) session. CADRE resumes ACP sessions in place via
+      `session/resume` (falling back to `session/load`), so the composer stays live and sending
+      continues the same conversation rather than showing a dead-end refusal.
     */
-    id: "unadoptable-session",
-    title: "Stopped session - nothing to resume",
+    id: "stopped-gemini-session",
+    title: "Stopped Antigravity session - resumable",
     description:
-      "A stopped Gemini conversation. It is driven over ACP and CADRE's driver can only begin a new "
-      + "conversation, so there is no resume to offer - and the composer says what to do instead of "
-      + "refusing without a reason.",
+      "A stopped Antigravity conversation. Sending a message resumes the same conversation in "
+      + "place over ACP (`session/resume`), just like a stopped Claude or Codex session.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);

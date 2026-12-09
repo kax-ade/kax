@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
-import { providerCan, providerLabel, takeoverRefusal, vendorCanSetModel } from "@cadre/protocol";
+import { providerCan, providerLabel, vendorCanSetModel } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { useCachedTranscript } from "./transcript/cachedTranscript.js";
@@ -121,21 +121,15 @@ const EMPTY_COMMANDS: readonly SlashCommand[] = [];
  *
  * Order:
  *
- * 1. **A conversation CADRE cannot adopt at all**, which outranks the role for the same reason
- *    `terminal.supported === false` does below: told to an observer, "ask for write access" would be
- *    false, because no collaborator can continue it either. D12 — take-over is native-only, because
- *    adoption works by tailing a transcript file an ACP agent need not write, and the daemon refuses
- *    it outright (`ops.rs`, the `Origin::Discovered` gate). Said with the way out, which is a *new*
- *    session in the same folder rather than a resume of this one.
- * 2. **Observer**, which is a role and says so.
+ * 1. **Observer**, which is a role and says so.
+ * 2. **The relay network is unreachable** and this conversation is on a machine only the relay
+ *    can reach. Above `occupied` because it is the more complete explanation — an occupied note
+ *    invites a take-over, and no take-over command can leave this client — and below the role
+ *    because a role is true whatever the network is doing.
  * 3. **Occupied** — a process CADRE does not manage is executing it. The sentence is never drawn:
  *    the pane lays the take-over overlay over the composer instead, and that says it. It is here
  *    so the state has a true answer rather than falling through to "not loaded", and so `writable`
  *    is false for the reason it is false.
- * 3.5. **The relay network is unreachable** and this conversation is on a machine only the relay
- *    can reach. Above `occupied` because it is the more complete explanation — an occupied note
- *    invites a take-over, and no take-over command can leave this client — and below the role
- *    because a role is true whatever the network is doing.
  * 4. **No state at all** — no summary for this id yet. Not "ended": the pane simply has not been
  *    told anything, and saying a session is over because nothing has arrived about it is the same
  *    mistake at the other end.
@@ -144,9 +138,7 @@ const EMPTY_COMMANDS: readonly SlashCommand[] = [];
  */
 function composerReason(args: {
   state: SessionState | undefined;
-  adoptionRefused: boolean;
   isObserver: boolean;
-  vendorName: string;
   /**
    * The relay is unreachable **and** this session is not on the machine still reachable directly.
    *
@@ -156,9 +148,6 @@ function composerReason(args: {
    */
   relayOffline: boolean;
 }): string | undefined {
-  if (args.adoptionRefused) {
-    return translate("session.sessionPanel.composerNoAdoption", { vendor: args.vendorName });
-  }
   if (args.isObserver) return translate("session.sessionPanel.composerObserver");
   if (args.relayOffline) return translate("session.sessionPanel.composerRelayOffline");
   if (args.state === "occupied") return translate("session.sessionPanel.composerOccupied");
@@ -812,31 +801,6 @@ export function SessionPanel({
    */
   const alive = session?.state === "alive";
   const dead = session?.state === "dead";
-  /**
-   * The one `dead` conversation nothing can bring back — and the reason it is asked *here* rather
-   * than left to the daemon.
-   *
-   * **CADRE does not resume ACP conversations at all**, whichever way they started:
-   * `cadre-acp/src/interop.rs`'s `LOAD_SESSION` says the driver never calls `session/load` even when
-   * the agent advertises the capability, and its only route into a conversation is `session/new`. So
-   * a live composer here would take a message, and the daemon would answer it in one of two ways
-   * depending on an origin the reader cannot see: a *discovered* conversation is refused by name
-   * (`ops.rs`, `takeover_refusal` behind the `Origin::Discovered` gate — a refusal in the
-   * scrollback, which is the "learning it from an error" shape #251 was about), and a *spawned* one
-   * passes that gate and comes back as a **brand-new conversation with none of the history**,
-   * silently. The second is the worse of the two by far, and it is the one an origin-shaped
-   * condition here would have let through.
-   *
-   * So the condition is the vendor alone. `takeoverRefusal` rather than a vendor literal, so a
-   * second ACP vendor inherits the answer instead of quietly reaching the resume path — the same
-   * derivation the daemon keys its own refusal on.
-   *
-   * `tracked` is deliberately **not** read. It was, as a stand-in for the daemon's origin gate, and
-   * that was wrong twice over: it made the sentence depend on an axis the limitation does not depend
-   * on, and reading an `.optional()` field's absence as a claim is the thing its own doc-comment
-   * forbids.
-   */
-  const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
   const canRebind = !providerOff && !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
@@ -1052,9 +1016,7 @@ export function SessionPanel({
   const question = useMemo(() => agentQuestionState(events), [events]);
   const composerBlock = (providerOff ? t("machine.providers.pluginOff", { vendor: vendorName }) : undefined) ?? composerReason({
     state: session?.state,
-    adoptionRefused,
     isObserver,
-    vendorName,
     relayOffline: relayOffline && !reachableLocally,
   }) ?? (session?.suspension === undefined ? undefined : t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended"));
   /**

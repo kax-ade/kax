@@ -1302,25 +1302,14 @@ export const ACP_VENDORS: readonly Vendor[] =
 /**
  * Why this conversation cannot be **taken over**, or `undefined` when it can be.
  *
- * D12: take-over stays native-only. Every other refusal in this file is about starting a binding;
- * this one is about acquiring a conversation CADRE did not start, which is a different question
- * with a different cause — see the `takeover-not-supported` entry of {@link MODE_REFUSAL_REASONS}.
- *
- * Keyed on {@link ACP_VENDORS} rather than on a literal, so a second ACP vendor inherits the
- * refusal instead of silently reaching a code path nobody thought about for it.
+ * All current vendors (Claude, Codex, and Antigravity/Gemini over ACP `session/resume` /
+ * `session/load`) support resuming and adopting stopped conversations, so this returns `undefined`
+ * for every vendor in {@link PROVIDER_IDS}. Kept in the protocol surface alongside the
+ * `takeover-not-supported` open-enum member for wire compatibility with older daemons and clients,
+ * and so a future non-resumable vendor has one place to refuse.
  */
-export function takeoverRefusal(vendor: Vendor): ModeRefusal | undefined {
-  if (!ACP_VENDORS.includes(vendor)) return undefined;
-  const name = VENDOR_LABELS[vendor];
-  return {
-    reason: "takeover-not-supported",
-    message: `CADRE cannot take over an existing ${vendor} conversation. ${name} is driven over `
-      + "the Agent Client Protocol, and taking a conversation over means finding it first — which "
-      + "CADRE does by tailing the transcript files a vendor writes under its own home directory. "
-      + "An ACP agent need not write one, so there is nothing to adopt and nothing another machine "
-      + `will do better. Start a new ${vendor} session instead; it will be CADRE's from the first `
-      + "turn.",
-  };
+export function takeoverRefusal(_vendor: Vendor): ModeRefusal | undefined {
+  return undefined;
 }
 
 /**

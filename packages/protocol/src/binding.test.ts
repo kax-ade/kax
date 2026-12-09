@@ -605,29 +605,19 @@ describe("which vendors can run in a terminal", () => {
 });
 
 /**
- * **D12: mirror take-over is unsupported for ACP-vendored sessions**, refused by name.
+ * Take-over / resume support across all vendors.
  *
- * The deciding argument is upstream of the protocol question. Mirror *discovery* finds sessions
- * by tailing vendor transcript files under `~/.claude/projects/**` and `~/.codex/sessions/**`; an
- * ACP agent need not write any such file, so there is typically nothing to discover and mapping
- * take-over onto `session/load` would specify a path discovery never reaches.
+ * Antigravity (`gemini`) writes transcripts CADRE mirrors and implements ACP `session/resume` and
+ * `session/load`, so all current vendors can resume and adopt stopped conversations.
  */
 describe("takeoverRefusal", () => {
-  it("refuses an ACP vendor by name rather than failing obscurely", () => {
-    const refusal = takeoverRefusal("gemini");
-    expect(refusal?.reason).toBe("takeover-not-supported");
-    expect(refusal?.message).toMatch(/gemini/);
-    // It has to say *why*, or the reader retries on another machine — the same failure the two
-    // existing reasons exist to separate.
-    expect(refusal?.message).toMatch(/transcript/i);
-  });
-
-  it("says nothing about the two native vendors, whose take-over is supported", () => {
+  it("allows resuming and taking over all current vendors, including ACP-driven gemini", () => {
     expect(takeoverRefusal("claude")).toBeUndefined();
     expect(takeoverRefusal("codex")).toBeUndefined();
+    expect(takeoverRefusal("gemini")).toBeUndefined();
   });
 
-  it("is an open-enum member, so an older peer degrades rather than failing to parse", () => {
+  it("keeps takeover-not-supported as an open-enum member for wire compatibility", () => {
     expect(MODE_REFUSAL_REASONS).toContain("takeover-not-supported");
     expect(ModeRefusalReason.parse("takeover-not-supported")).toBe("takeover-not-supported");
     expect(ModeRefusalReason.parse("invented-later")).toBe("invented-later");

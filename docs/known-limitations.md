@@ -348,7 +348,8 @@ carried over a relay, so for another machine the menu says only that it cannot r
 **Antigravity is experimental.** CADRE runs Gemini sessions through `agy acp`.
 
 - Sign in by running `agy` in a terminal. CADRE does not read Antigravity's sign-in configuration.
-- Start a new chat after an Antigravity session stops.
+- Stopped Antigravity sessions resume in place over ACP (`session/resume` / `session/load`) when you
+  send a message.
 - The picker offers **Default** and the model IDs you add locally. CADRE does not import an
   Antigravity model catalog.
 

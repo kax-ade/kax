@@ -886,11 +886,12 @@ describe("PluginStorePage", () => {
     mount(store);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
     act(() => {
-      // **Genuinely over** (#1157): dead *and* an ACP vendor, which CADRE cannot take over. A dead
-      // Claude/Codex chat is resumable -- typing wakes it in place -- so it is no longer "ended",
-      // and its plugin keeps the session anchor rather than being rewritten to the project.
+      // **Genuinely over** (#1157): dead *and* a subagent, which CADRE cannot resume on its own.
+      // A dead root chat (Claude, Codex, or Antigravity) is resumable -- typing wakes it in place
+      // -- so it is no longer "ended", and its plugin keeps the session anchor rather than being
+      // rewritten to the project.
       store.getState().applyEvent({ type: "session.lifecycle", sessionId: SESSION.sessionId, change: "ended",
-        summary: { ...SESSION, status: "ended", state: "dead", vendor: "gemini" } });
+        summary: { ...SESSION, status: "ended", state: "dead", parentSessionId: "s-parent" } });
       finish({ open: pluginEditor.open });
     });
     await waitFor(() => expect(pluginEditor.open).toHaveBeenCalledTimes(1));

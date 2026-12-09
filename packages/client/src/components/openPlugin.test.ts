@@ -77,17 +77,16 @@ describe("openPlugin", () => {
   });
 
   /*
-    **These chats are genuinely over** (#1157): `state: "dead"` *and* an ACP vendor, which CADRE
-    cannot take over, so no typing can continue them. That is what `pluginAnchorState` now means by
-    "ended" -- the fix for an open chat reading as ended made a merely *idle* Claude/Codex chat
-    `present`, because typing wakes one in place at the same id (`SessionPanel`'s `composerReason`
-    records the same rule). A dead-but-adoptable chat therefore keeps its session anchor instead of
-    being rewritten to project scope, which is the point: its tab follows the takeover.
+    **These chats are genuinely over** (#1157): `state: "dead"` *and* a subagent (`parentSessionId`
+    set), which CADRE cannot resume on its own, so no typing can continue them. That is what
+    `pluginAnchorState` now means by "ended" -- a merely stopped root chat (Claude, Codex, or
+    Antigravity/Gemini) stays `present`, because typing wakes one in place at the same id
+    (`SessionPanel`'s `composerReason` records the same rule), so its tab follows the resume.
   */
   it.each([["/game", "/game"], ["C:\\work\\game", "C:/work/game"]])("opens an ended chat's plugin for its directory %s without project registration", async (cwd, expectedPath) => {
     const { deps, store, opened } = setup({ projects: [] });
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s1", change: "ended",
-      summary: { ...store.getState().sessions.get("s1")!, cwd, status: "ended", state: "dead", vendor: "gemini" } });
+      summary: { ...store.getState().sessions.get("s1")!, cwd, status: "ended", state: "dead", parentSessionId: "s-parent" } });
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: cwd, sessionId: "s1" })).toBe("opened");
     expect(opened[0]!.ref).toMatchObject({ machineId: "m1", workspacePath: expectedPath });
     expect(opened[0]!.ref.sessionId).toBeUndefined();
@@ -96,7 +95,7 @@ describe("openPlugin", () => {
   it.each([["/game", "/game"], ["C:\\work\\game", "C:/work/game"]])("reopens the original directory %s from an ended tab, including project-only plugins", async (cwd, expectedPath) => {
     const { deps, store, opened } = setup({ projects: [] });
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s1", change: "ended",
-      summary: { ...store.getState().sessions.get("s1")!, cwd, status: "ended", state: "dead", vendor: "gemini" } });
+      summary: { ...store.getState().sessions.get("s1")!, cwd, status: "ended", state: "dead", parentSessionId: "s-parent" } });
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: cwd })).toBe("opened");
     expect(await openPlugin(deps, PREVIEWER, { machineId: "m1", workspacePath: cwd, sessionId: "s1" })).toBe("opened");
     expect(opened).toHaveLength(2);
@@ -109,7 +108,7 @@ describe("openPlugin", () => {
     } } : studio;
     const { deps, store, opened } = setup({ plugins: [plugin] });
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s1", change: "ended",
-      summary: { ...store.getState().sessions.get("s1")!, cwd: reason === "empty directory" ? "" : "/game", status: "ended", state: "dead", vendor: "gemini" } });
+      summary: { ...store.getState().sessions.get("s1")!, cwd: reason === "empty directory" ? "" : "/game", status: "ended", state: "dead", parentSessionId: "s-parent" } });
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "level-out-of-range" });
     expect(opened).toHaveLength(0);
   });
