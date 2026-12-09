@@ -4378,10 +4378,8 @@ impl SessionManager {
             conversation_id: Option<String>,
             fresh_branch: bool,
         }
-        let mode = to
-            .as_ref()
-            .and_then(|to| to.mode)
-            .unwrap_or(SessionMode::Sdk);
+        let requested_mode = to.as_ref().and_then(|to| to.mode);
+        let mode = requested_mode.unwrap_or(SessionMode::Sdk);
         // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
         let relay_role = self.relay_machine_role(ctx);
         let registry = Arc::clone(&self.inner.deps.registry);
@@ -4469,21 +4467,30 @@ impl SessionManager {
                 }
             }
             // The id the vendor will resume, which is **not always the CADRE session id**. For Claude
-            // the transcript's stem *is* the session id; Codex names its rollout after a runtime
-            // thread id, so resuming a dead spawned Codex conversation on the session id would resume
-            // nothing.
-            let resume_id = state
+            // the transcript's stem *is* the session id; Codex and Antigravity name their threads
+            // after a runtime id, so resuming a dead spawned conversation on a synthetic CADRE id
+            // would resume nothing.
+            //
+            // Check whether a native id was actually recorded rather than comparing `resume_id ==
+            // session_id`: a discovered Codex or Antigravity session uses its native id as its
+            // CADRE session id, so after one awakening (`origin` becomes `Spawned`) its known
+            // native id legitimately equals `session_id` and must still be resumable again.
+            let known_native_id = state
                 .mirror_resume_ids
                 .get(session_id)
                 .cloned()
                 .or_else(|| {
-                    state.conversation_of.get(session_id).and_then(|c| c.native_session_id.clone())
+                    state
+                        .conversation_of
+                        .get(session_id)
+                        .and_then(|c| c.native_session_id.clone())
                 })
-                .or_else(|| state.sessions.get(session_id).and_then(Session::vendor_session_id))
-                .unwrap_or_else(|| session_id.to_string());
-            let fresh_branch = state.pending_branch_seeds.contains_key(session_id) && !state.mirror_resume_ids.contains_key(session_id);
-            if !fresh_branch && summary.vendor != Vendor::Claude
-                && resume_id == session_id
+                .or_else(|| state.sessions.get(session_id).and_then(Session::vendor_session_id));
+            let fresh_branch = state.pending_branch_seeds.contains_key(session_id)
+                && !state.mirror_resume_ids.contains_key(session_id);
+            if !fresh_branch
+                && summary.vendor != Vendor::Claude
+                && known_native_id.is_none()
                 && state.origins.get(session_id) == Some(&Origin::Spawned)
             {
                 // Better a refusal that says why than a resume of the wrong thread, or of none.
@@ -4498,6 +4505,7 @@ impl SessionManager {
                 );
                 return Plan::Refused;
             }
+            let resume_id = known_native_id.unwrap_or_else(|| session_id.to_string());
             // **The refusal is built in the protocol, not here**, so that this and the rebind path —
             // the two routes one "Terminal" click can take, depending only on whether anything is
             // currently executing the conversation — cannot answer the same question two different
@@ -4505,16 +4513,12 @@ impl SessionManager {
             // none for this vendor at all", which used to be one hand-written sentence covering
             // both: a Codex conversation was told `no adapter can execute mode sdk`, which reads as
             // a broken install and sends the reader to retry on another machine.
-            let Some(adapter) = registry
-                .resolve_for_mode(summary.vendor, mode, None)
-                .or_else(|| {
-                    if mode == SessionMode::Sdk {
-                        registry.resolve(summary.vendor, None)
-                    } else {
-                        None
-                    }
-                })
-            else {
+            let Some(adapter) = (match requested_mode {
+                Some(explicit) => registry.resolve_for_mode(summary.vendor, explicit, None),
+                None => registry
+                    .resolve_for_mode(summary.vendor, SessionMode::Sdk, None)
+                    .or_else(|| registry.resolve(summary.vendor, None)),
+            }) else {
                 let refusal = cadre_protocol::binding::mode_refusal(
                     summary.vendor,
                     mode,
@@ -4585,7 +4589,9 @@ impl SessionManager {
             return;
         }
         let mut args = bare_spawn_args();
-        args.mode = Some(mode);
+        // Carry only an explicitly requested mode; otherwise let `binding_from` record the
+        // resolved adapter's own mode (e.g. `acp` for Antigravity/Gemini, `sdk` for Claude/Codex).
+        args.mode = requested_mode;
         // #149 C6. The rest of what was asked for, carried rather than dropped. `binding_from` is
         // what turns these into the recorded `BindingSpec` and materialises `endpoint` into the
         // child's env, so setting them here is the whole of honouring them — the awakened
@@ -4617,6 +4623,24 @@ impl SessionManager {
                 "resumeThreadId".to_string(),
                 Value::String(plan.resume_id.clone()),
             );
+            // Antigravity IDE stores conversations under `~/.gemini/antigravity` instead of CLI's
+            // default `antigravity-cli`, so pass `appDataDir` when resuming an IDE conversation.
+            if plan.summary.vendor == Vendor::Gemini
+                && plan.summary.spawn_source
+                    == Some(cadre_protocol::generated::SessionSpawnSource::GeminiDesktop)
+            {
+                let app_data_dir = plan
+                    .summary
+                    .spawn_source_detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("antigravity");
+                args.extra.insert(
+                    "appDataDir".to_string(),
+                    Value::String(app_data_dir.to_string()),
+                );
+            }
         }
         let kept = self.inner.with_state(|state| {
             state

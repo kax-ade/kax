@@ -2051,7 +2051,7 @@ folder and timing. Endpoints are shown without URL credentials.
 When the agent process behind a session exits, the session stays in the list with its transcript
 and normal composer.
 Sending a message starts the agent again on the same conversation, and it carries on from where it
-left off. Gemini is the exception: see [known limitations](./known-limitations.md#vendors).
+left off.
 You can choose a model in an exited Claude or Codex session before sending. The choice is saved
 without starting the agent, and the next message resumes the conversation with that model.
 

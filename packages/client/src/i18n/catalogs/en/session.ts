@@ -156,23 +156,6 @@ export const session = {
   },
   sessionPanel: {
     /**
-     * The one conversation that really cannot be continued, phrased as what to do instead.
-     *
-     * "Cannot be resumed" alone sends a reader hunting for the button they have missed. The
-     * alternative is a *new* session in the same folder, which is a different thing from a resume
-     * and has to be named as one - a sentence that implied continuity would be the lie this whole
-     * change exists to avoid.
-     *
-     * Says nothing about who started it. CADRE's ACP driver never calls `session/load` for any
-     * conversation, so the limitation holds whichever way this one began, and a sentence that named
-     * an origin would be wrong for half its readers.
-     */
-    composerNoAdoption:
-      "CADRE cannot restart a {{vendor}} conversation once it has stopped: {{vendor}} is driven "
-      + "over the Agent Client Protocol, and CADRE's ACP driver can only begin a new conversation, "
-      + "never re-enter one. Start a new {{vendor}} session in this folder instead - it will be "
-      + "CADRE's from the first turn.",
-    /**
      * No summary for this id yet - a socket still connecting, or a session that has dropped out of
      * the listing. Deliberately not "ended": nothing has been said about this conversation, and
      * declaring it over because nothing arrived would mistake an unknown state for an ended one.

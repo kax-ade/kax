@@ -201,10 +201,14 @@ describe("pluginAnchorState", () => {
     expect(pluginAnchorState(state, { machineId: MACHINE }).session).toBe("none");
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: "gone" }).session).toBe("unknown");
-    // Dead but resumable is still a chat this tab may follow into a takeover.
+    // Dead but resumable (Claude, Codex, and Antigravity/Gemini) stays present so this tab can
+    // follow the chat into a resume.
     state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, status: "running", state: "dead" });
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
-    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, vendor: "gemini" as never });
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, vendor: "gemini" });
+    expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("present");
+    // A dead subagent cannot be resumed on its own, so its session anchor is genuinely ended.
+    state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, parentSessionId: "s-parent" });
     expect(pluginAnchorState(state, { machineId: MACHINE, sessionId: SESSION }).session).toBe("ended");
   });
 
@@ -1266,11 +1270,12 @@ describe("installPluginHost", () => {
 describe("project AI delivery", () => {
   afterEach(() => { pluginAgentTarget()?.finish(); resetPluginConfirm(); resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.unstubAllGlobals(); });
   it("waits for confirmation and refuses cancellation or revocation between confirmation and sending", async () => {
-    for (const outcome of ["send", "resume", "occupied", "unsupported", "cancel", "revoke", "offline"] as const) {
+    for (const outcome of ["send", "resume", "resume-gemini", "occupied", "unsupported", "cancel", "revoke", "offline"] as const) {
       const state = writeState({});
-      if (outcome === "resume" || outcome === "unsupported" || outcome === "occupied") state.sessions.set(SESSION, {
+      if (outcome === "resume" || outcome === "resume-gemini" || outcome === "unsupported" || outcome === "occupied") state.sessions.set(SESSION, {
         ...state.sessions.get(SESSION)!, state: outcome === "occupied" ? "occupied" : "dead",
-        ...(outcome === "unsupported" ? { vendor: "gemini" as const } : {}),
+        ...(outcome === "resume-gemini" ? { vendor: "gemini" as const } : {}),
+        ...(outcome === "unsupported" ? { parentSessionId: "s-parent" } : {}),
       });
       state.machines = new Map([[MACHINE, { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]]);
       const sendInput = vi.fn();
@@ -1288,15 +1293,16 @@ describe("project AI delivery", () => {
           Whether it is asked at all is the ordering, and the test asserts that rather than assuming
           it: the gate sits *after* the delivery check, so a call that could not be delivered is
           refused without a question rather than asked about and then refused. `cancel` chose no
-          chat, `occupied` chose one not accepting plugin input and `unsupported` one whose vendor
-          cannot be prompted — none of them has anything to ask about, and a dialog about an
-          already-impossible send is exactly the noise that trains somebody to dismiss dialogs.
+          chat, `occupied` chose one not accepting plugin input and `unsupported` a subagent that
+          cannot be resumed independently — none of them has anything to ask about, and a dialog
+          about an already-impossible send is exactly the noise that trains somebody to dismiss
+          dialogs.
         */
         const asked = await answerSendIfAsked();
         if (outcome === "cancel" || outcome === "occupied" || outcome === "unsupported") expect(asked).toBe(false);
         if (outcome === "revoke") state.presence.set(SESSION, [{ userId: LOCAL_USER, name: "Me", role: "observer" }]);
         if (outcome === "offline") state.machines.set(MACHINE, { ...state.machines.get(MACHINE)!, online: false });
-        const accepted = outcome === "send" || outcome === "resume";
+        const accepted = outcome === "send" || outcome === "resume" || outcome === "resume-gemini";
         expect(await result).toBe(accepted);
         expect(sendInput).toHaveBeenCalledTimes(accepted ? 1 : 0);
       } finally { host.dispose(); }

@@ -439,30 +439,13 @@ pub fn mode_refusal(vendor: Vendor, mode: SessionMode, available: &[SessionMode]
 
 /// Why this conversation cannot be **taken over**, or `None` when it can be.
 ///
-/// Every other refusal in this file is about starting a binding; this one is about acquiring a
-/// conversation CADRE did not start, which is a different question with a different cause — see
-/// [`ModeRefusalReason::TakeoverNotSupported`], and D12.
-///
-/// Keyed on [`acp_vendors`] rather than on a vendor literal, so a second ACP vendor inherits the
-/// refusal instead of silently reaching a code path nobody thought about for it.
+/// All current vendors (Claude, Codex, and Antigravity/Gemini over ACP `session/resume` /
+/// `session/load`) support resuming and adopting stopped conversations, so this returns `None` for
+/// every vendor in [`VENDORS`]. Kept alongside [`ModeRefusalReason::TakeoverNotSupported`] for wire
+/// compatibility with older peers and any future non-resumable vendor.
 #[must_use]
-pub fn takeover_refusal(vendor: Vendor) -> Option<ModeRefusal> {
-    if !vendor_can_run_mode(vendor, SessionMode::Acp) {
-        return None;
-    }
-    let name = vendor_label(vendor);
-    let vendor_name = vendor_wire_name(vendor);
-    Some(ModeRefusal {
-        reason: ModeRefusalReason::TakeoverNotSupported,
-        message: format!(
-            "CADRE cannot take over an existing {vendor_name} conversation. {name} is driven over \
-             the Agent Client Protocol, and taking a conversation over means finding it first — \
-             which CADRE does by tailing the transcript files a vendor writes under its own home \
-             directory. An ACP agent need not write one, so there is nothing to adopt and nothing \
-             another machine will do better. Start a new {vendor_name} session instead; it will be \
-             CADRE's from the first turn."
-        ),
-    })
+pub fn takeover_refusal(_vendor: Vendor) -> Option<ModeRefusal> {
+    None
 }
 
 /// Why a **subagent's** conversation cannot be awakened, taken over or written to. `binding.ts`'s
@@ -2077,16 +2060,21 @@ mod tests {
     }
 
     /// **D12: mirror take-over is unsupported for ACP-vendored sessions**, refused by name.
-    ///
-    /// The cause is upstream of the protocol: discovery finds sessions by tailing vendor
-    /// transcript files, and an ACP agent need not write one.
+    /// All current vendors — including ACP-driven Antigravity (`gemini`) — support resuming and
+    /// adopting stopped conversations.
     #[test]
-    fn an_acp_vendor_is_refused_a_take_over_by_name() {
-        let refusal = takeover_refusal(Vendor::Gemini).expect("an ACP vendor cannot be adopted");
-        assert_eq!(refusal.reason, ModeRefusalReason::TakeoverNotSupported);
-        assert_eq!(refusal.reason.as_str(), "takeover-not-supported");
-        assert!(refusal.message.contains("gemini"));
-        assert!(refusal.message.contains("transcript"));
+    fn all_current_vendors_can_be_resumed_and_taken_over() {
+        for vendor in VENDORS {
+            assert!(
+                takeover_refusal(vendor).is_none(),
+                "{} should support resume/take-over",
+                vendor_wire_name(vendor)
+            );
+        }
+        assert_eq!(
+            ModeRefusalReason::TakeoverNotSupported.as_str(),
+            "takeover-not-supported"
+        );
     }
 
     /// A subagent is refused for every vendor, native ones included: the cause is the child, not
@@ -2098,26 +2086,6 @@ mod tests {
         assert_eq!(refusal.reason.as_str(), "subagent-read-only");
         assert!(refusal.message.contains("Claude"));
         assert!(refusal.message.contains("parent chat"));
-    }
-
-    #[test]
-    fn the_two_native_vendors_can_still_be_taken_over() {
-        assert!(takeover_refusal(Vendor::Claude).is_none());
-        assert!(takeover_refusal(Vendor::Codex).is_none());
-    }
-
-    /// The refusal keys on the *mode table*, not on a vendor literal, so a second ACP vendor
-    /// inherits it rather than reaching a take-over path nobody considered for it.
-    #[test]
-    fn every_acp_vendor_is_refused_a_take_over() {
-        for vendor in VENDORS {
-            assert_eq!(
-                takeover_refusal(vendor).is_some(),
-                vendor_can_run_mode(vendor, SessionMode::Acp),
-                "{}",
-                vendor_wire_name(vendor)
-            );
-        }
     }
 
     #[test]

@@ -1809,64 +1809,199 @@ async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
     assert!(!manager.is_claimed("mirror-1"));
 }
 
-/// **D12: a discovered ACP conversation cannot be taken over, and is refused by name.**
-///
-/// The cause is upstream of the protocol — discovery finds sessions by tailing vendor transcript
-/// files and an ACP agent need not write one — so the refusal has to be its own reason rather than
-/// the resume path's "its native thread id is not known", which would be true and useless.
-///
-/// Registered here through the same door discovery uses, because the property under test is
-/// exactly "origin is `Discovered`": a Gemini conversation *this daemon spawned* is a different
-/// question.
+async fn wait_until_dead(manager: &cadre_daemon::SessionManager, session_id: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while manager.state_of(session_id) != SessionState::Dead {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("session should settle to Dead");
+}
+
+/// A discovered Antigravity (`gemini`) conversation awakens in place on input, passes
+/// `resumeThreadId` to the ACP adapter, records `SessionMode::Acp`, and can be resumed again
+/// after stopping even though `session_id == native_id`.
 #[tokio::test]
-async fn a_discovered_acp_conversation_is_refused_a_take_over_by_name() {
-    let h = Harness::build(HarnessOptions::default());
-    h.manager.register_deferred_mirror(
-        "mirror-1",
+async fn a_discovered_gemini_conversation_awakens_in_place_and_can_resume_repeatedly() {
+    let acp = FakeAdapter::new(FakeAdapterOptions {
+        id: "gemini-acp".to_string(),
+        vendor: Some(Vendor::Gemini),
+        mode: Some(SessionMode::Acp),
+        keep_open: true,
+        vendor_session_id: Some("agy-conv-1".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::clone(&acp) as Arc<dyn AgentAdapter>);
+    let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(registry)));
+
+    manager.register_deferred_mirror(
+        "agy-conv-1",
         "local",
         Vendor::Gemini,
         "/x",
-        factory(h.adapter.clone()),
+        factory(Arc::clone(&acp)),
         None,
         None,
         None,
+        Some("agy-conv-1".to_string()),
         None,
-        None,
-        SessionStatus::Running,
+        SessionStatus::Ended,
     );
     let replies = Sink::new();
-    h.manager
+    manager
         .handle(
-            input("mirror-1", "hello"),
+            input("agy-conv-1", "hello again"),
             &ctx("c-1", Some(("u-1", "Alice")), &replies),
         )
         .await;
-    h.settle().await;
-    let message = replies.error_text();
     assert!(
-        message.contains("cannot take over an existing gemini conversation"),
-        "{message}"
+        replies.errors().is_empty(),
+        "unexpected error: {:?}",
+        replies.errors()
     );
-    assert!(message.contains("transcript"), "{message}");
-    let reasons: Vec<Option<String>> = replies
-        .session_events(EventKind::Error)
-        .into_iter()
-        .map(|e| {
-            e.event.data.and_then(|d| {
-                d.get("denied")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
-        })
-        .collect();
-    // The reason has to be branchable, not only readable — that is the whole point of the open
-    // enum this joined.
-    assert_eq!(reasons, vec![Some("takeover-not-supported".to_string())]);
-    // Nothing was started, and the conversation is left exactly as discovery found it.
-    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    assert_eq!(manager.state_of("agy-conv-1"), SessionState::Alive);
+    assert_eq!(
+        manager.binding_of("agy-conv-1").map(|b| b.mode),
+        Some(SessionMode::Acp),
+        "awakening a Gemini conversation must record acp mode, not sdk"
+    );
+    let starts = acp.starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        starts[0]
+            .args
+            .get("resumeThreadId")
+            .and_then(serde_json::Value::as_str),
+        Some("agy-conv-1")
+    );
+    assert_eq!(starts[0].args.get("appDataDir"), None);
+
+    // Simulate the awakened agent exiting naturally (dead, with origin == Spawned and
+    // session_id == native_id), then resume it a second time.
+    acp.sessions()[0].queue().close();
+    wait_until_dead(&manager, "agy-conv-1").await;
+
+    let replies2 = Sink::new();
+    manager
+        .handle(
+            input("agy-conv-1", "third turn"),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies2),
+        )
+        .await;
     assert!(
-        h.adapter.sessions().is_empty(),
-        "a refused take-over must not spawn an agent"
+        replies2.errors().is_empty(),
+        "second resume failed: {:?}",
+        replies2.errors()
+    );
+    assert_eq!(manager.state_of("agy-conv-1"), SessionState::Alive);
+    let starts = acp.starts();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts[1]
+            .args
+            .get("resumeThreadId")
+            .and_then(serde_json::Value::as_str),
+        Some("agy-conv-1")
+    );
+}
+
+/// An Antigravity IDE (`gemini-desktop`) conversation passes `appDataDir: "antigravity"` when
+/// awakened — including on repeated resumptions — so `agy acp` reads `~/.gemini/antigravity`
+/// instead of `antigravity-cli`.
+#[tokio::test]
+async fn a_discovered_antigravity_ide_conversation_passes_app_data_dir_on_awaken() {
+    let acp = FakeAdapter::new(FakeAdapterOptions {
+        id: "gemini-acp".to_string(),
+        vendor: Some(Vendor::Gemini),
+        mode: Some(SessionMode::Acp),
+        keep_open: true,
+        vendor_session_id: Some("ide-conv-1".to_string()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::clone(&acp) as Arc<dyn AgentAdapter>);
+    let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(registry)));
+
+    manager.register_deferred_mirror_with_origin(
+        "ide-conv-1",
+        "local",
+        Vendor::Gemini,
+        "/x",
+        factory(Arc::clone(&acp)),
+        None,
+        None,
+        None,
+        Some("ide-conv-1".to_string()),
+        None,
+        SessionStatus::Ended,
+        Some(cadre_daemon::MirrorSpawnOrigin {
+            source: cadre_protocol::generated::SessionSpawnSource::GeminiDesktop,
+            detail: Some("antigravity".to_string()),
+        }),
+    );
+    let replies = Sink::new();
+    manager
+        .handle(
+            input("ide-conv-1", "resume ide chat"),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert!(
+        replies.errors().is_empty(),
+        "unexpected error: {:?}",
+        replies.errors()
+    );
+    let starts = acp.starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        starts[0]
+            .args
+            .get("resumeThreadId")
+            .and_then(serde_json::Value::as_str),
+        Some("ide-conv-1")
+    );
+    assert_eq!(
+        starts[0]
+            .args
+            .get("appDataDir")
+            .and_then(serde_json::Value::as_str),
+        Some("antigravity")
+    );
+
+    // Close the resumed IDE session and awaken a second time to verify `appDataDir` persists
+    // after the conversation transitions from Discovered to Spawned.
+    acp.sessions()[0].queue().close();
+    wait_until_dead(&manager, "ide-conv-1").await;
+
+    let replies2 = Sink::new();
+    manager
+        .handle(
+            input("ide-conv-1", "resume ide chat again"),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies2),
+        )
+        .await;
+    assert!(
+        replies2.errors().is_empty(),
+        "second IDE resume failed: {:?}",
+        replies2.errors()
+    );
+    let starts = acp.starts();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts[1]
+            .args
+            .get("resumeThreadId")
+            .and_then(serde_json::Value::as_str),
+        Some("ide-conv-1")
+    );
+    assert_eq!(
+        starts[1]
+            .args
+            .get("appDataDir")
+            .and_then(serde_json::Value::as_str),
+        Some("antigravity")
     );
 }
 

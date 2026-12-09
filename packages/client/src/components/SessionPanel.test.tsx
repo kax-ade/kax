@@ -786,35 +786,28 @@ describe("SessionPanel", () => {
   });
 
   /**
-   * The other direction: a conversation that genuinely cannot be continued has to say **why** and
-   * what to do instead. `takeoverRefusal` is D12 -- an ACP vendor's conversation cannot be adopted,
-   * because adoption works by tailing a transcript file an ACP agent need not write -- so the daemon
-   * refuses the awakening outright (`ops.rs`, the `Origin::Discovered` gate).
+   * Stopped Antigravity (`gemini`) conversations resume in place over ACP (`session/resume` /
+   * `session/load`), whether CADRE spawned them or discovered them from disk, so the composer stays
+   * writable and never shows the old "cannot restart" refusal.
    */
   it.each([
-    // Discovered: `awaken`'s `Origin::Discovered` gate refuses it by name.
     ["discovered", { tracked: false }],
-    // **And one CADRE started itself**, which is the case an origin-shaped test would miss. The
-    // take-over gate does not fire here, so `awaken` proceeds -- into an ACP driver that never
-    // calls `session/load` for any conversation ("CADRE does not resume ACP sessions",
-    // `cadre-acp/src/interop.rs::LOAD_SESSION`) and answers with a fresh `session/new`. A live
-    // composer here would be the silent history loss this whole change exists to avoid.
     ["spawned", { tracked: true }],
-    // A daemon too old to report the field. `tracked` is `.optional()` and an absent claim is not
-    // a claim, so it must not buy a writable composer.
     ["unreported", {}],
-  ])("says what to do instead when a %s ACP conversation cannot be brought back", (_kind, extra) => {
+  ])("keeps the composer live so a stopped %s Antigravity conversation can resume in place", async (_kind, extra) => {
     const store = createSessionStore();
     seed(store, "dead", { status: "ended", vendor: "gemini", ...extra });
-    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
 
     const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
-    expect(box.disabled).toBe(true);
-    const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-    // Not "no longer running", which sends a reader looking for a way to start it again: there
-    // isn't one for this conversation, and the sentence has to offer the one that exists.
-    expect(described?.textContent).not.toMatch(/no longer running/i);
-    expect(described?.textContent).toMatch(/start a new/i);
+    expect(box.disabled).toBe(false);
+    expect(document.body.textContent).not.toMatch(/cannot restart/i);
+    expect(document.body.textContent).not.toMatch(/can only begin a new conversation/i);
+
+    fireEvent.change(box, { target: { value: "pick up where we left off" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "pick up where we left off", []));
   });
 
   /**

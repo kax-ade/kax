@@ -117,9 +117,10 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
  * plugin section bound to that chat rendered "The chat this tab belonged to has ended." on a chat
  * nobody had ended -- the report against the git panel.
  *
- * So the axis is `state` (what is executing it *now*), plus the one thing that makes a dead chat
- * genuinely over: a vendor CADRE cannot adopt, which cannot be continued by anyone. `alive` is a
- * process of ours mid-turn; `dead` is a chat typing would restart in place at the same id.
+ * So the axis is `state` (what is executing it *now*), plus what makes a dead chat genuinely over:
+ * a subagent (which cannot be resumed independently of its parent) or a vendor CADRE cannot adopt.
+ * `alive` is a process of ours mid-turn; `dead` is a chat typing would restart in place at the same
+ * id.
  */
 export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteScope): PluginAnchorState {
   const foreign = scope.contextId !== undefined && scope.contextId !== state.active.contextId;
@@ -128,7 +129,7 @@ export function pluginAnchorState(state: PluginWriteState, scope: PluginWriteSco
   const session = state.sessions.get(scope.sessionId ?? "");
   const sessionState = scope.sessionId === undefined ? "none"
     : foreign || session === undefined || session.machineId !== scope.machineId ? "unknown"
-    : session.state === "dead" && takeoverRefusal(session.vendor) !== undefined ? "ended"
+    : session.state === "dead" && (session.parentSessionId !== undefined || takeoverRefusal(session.vendor) !== undefined) ? "ended"
     : "present";
   return { machine, session: sessionState };
 }
