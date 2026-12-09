@@ -107,7 +107,7 @@ export function planProgress(entries: readonly { status: string }[]): { done: nu
  * carries. Claude Code renamed `Task` to `Agent` in 2.1.x and both are matched, since a transcript
  * from before the rename still says the old one. `spawn_agent` is Codex's.
  */
-export const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent", "spawn_agent"]);
+export const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent", "spawn_agent", "invoke_subagent"]);
 /** Codex ends a child explicitly; its `close_agent` names the child, not the spawn call. */
 export const CLOSE_TOOL = "close_agent";
 /** Claude's shell tool. A call becomes a row only when its result names a background task. */
@@ -152,7 +152,47 @@ export function childIdOf(data: Record<string, unknown>): string | undefined {
   if (typeof data.agentId === "string" && data.agentId !== "") return data.agentId;
   const parsed = codexSpawnOutput(data);
   const id = parsed?.agent_id;
-  return typeof id === "string" && id !== "" ? id : undefined;
+  if (typeof id === "string" && id !== "") return id;
+  return agySpawnConversationId(data);
+}
+
+/** Antigravity's answer to `invoke_subagent`, which embeds a JSON block carrying `conversationId`. */
+function agySpawnConversationId(data: Record<string, unknown>): string | undefined {
+  const output = typeof data.output === "string" ? data.output : "";
+  const marker = output.indexOf("Created the following subagent:");
+  if (marker === -1) return undefined;
+  const brace = output.indexOf("{", marker);
+  if (brace === -1) return undefined;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  let end = -1;
+  for (let i = brace; i < output.length; i += 1) {
+    const ch = output[i]!;
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  if (end === -1) return undefined;
+  try {
+    const parsed = JSON.parse(output.slice(brace, end)) as unknown;
+    const id = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>).conversationId : undefined;
+    return typeof id === "string" && id !== "" ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Codex's answer to `spawn_agent`, parsed, or `undefined` for any other result. */
@@ -328,8 +368,8 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       if (toolCallId === undefined || byId.has(toolCallId)) continue;
       const row: SubagentRow = {
         toolCallId,
-        // Claude: the parent's one-line description of the delegation. Codex: the brief's first line.
-        label: text(input.description) ?? text(input.subagent_type) ?? text(input.message) ?? text(data.title) ?? "subagent",
+        // Claude: the parent's one-line description. Codex: the brief's first line. Antigravity: `Role`/`TypeName`/`Prompt`.
+        label: text(input.description) ?? text(input.Role) ?? text(input.subagent_type) ?? text(input.TypeName) ?? text(input.message) ?? text(input.Prompt) ?? text(data.title) ?? "subagent",
         status: "running",
         startedAt: event.ts,
       };

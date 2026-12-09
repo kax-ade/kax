@@ -52,17 +52,31 @@ type Keep = "head" | "tail";
 const HEADLINES: Record<string, { keys: readonly string[]; keep: Keep }> = {
   Bash: { keys: ["command"], keep: "head" },
   PowerShell: { keys: ["command"], keep: "head" },
+  run_command: { keys: ["CommandLine", "command"], keep: "head" },
   Read: { keys: ["file_path"], keep: "tail" },
   NotebookRead: { keys: ["file_path"], keep: "tail" },
+  read_file: { keys: ["Path", "file_path", "path"], keep: "tail" },
+  view_file: { keys: ["AbsolutePath", "Path", "file_path", "path"], keep: "tail" },
+  list_dir: { keys: ["DirectoryPath", "Path", "path"], keep: "tail" },
   Edit: { keys: ["file_path"], keep: "tail" },
   MultiEdit: { keys: ["file_path"], keep: "tail" },
+  edit_file: { keys: ["Path", "file_path", "path"], keep: "tail" },
+  replace_file_content: { keys: ["TargetFile", "Path", "file_path", "path"], keep: "tail" },
+  multi_replace_file_content: { keys: ["TargetFile", "Path", "file_path", "path"], keep: "tail" },
   Write: { keys: ["file_path"], keep: "tail" },
+  write_file: { keys: ["Path", "file_path", "path"], keep: "tail" },
+  write_to_file: { keys: ["TargetFile", "Path", "file_path", "path"], keep: "tail" },
   NotebookEdit: { keys: ["notebook_path", "file_path"], keep: "tail" },
   Grep: { keys: ["pattern"], keep: "head" },
   Glob: { keys: ["pattern"], keep: "head" },
+  grep_search: { keys: ["Query", "query", "pattern"], keep: "head" },
+  find_by_name: { keys: ["Pattern", "pattern"], keep: "head" },
   WebSearch: { keys: ["query"], keep: "head" },
+  search_web: { keys: ["query"], keep: "head" },
   WebFetch: { keys: ["url"], keep: "tail" },
+  read_url_content: { keys: ["Url", "url"], keep: "tail" },
   Task: { keys: ["description", "subagent_type"], keep: "head" },
+  invoke_subagent: { keys: ["Role", "TypeName"], keep: "head" },
 };
 
 /**
@@ -119,9 +133,16 @@ export function toolHeadline(toolName: string, input: unknown): string | undefin
 const FILE_KEYS: Record<string, readonly string[]> = {
   Read: ["file_path"],
   NotebookRead: ["file_path"],
+  read_file: ["Path", "file_path", "path"],
+  view_file: ["AbsolutePath", "Path", "file_path", "path"],
   Edit: ["file_path"],
   MultiEdit: ["file_path"],
+  edit_file: ["Path", "file_path", "path"],
+  replace_file_content: ["TargetFile", "Path", "file_path", "path"],
+  multi_replace_file_content: ["TargetFile", "Path", "file_path", "path"],
   Write: ["file_path"],
+  write_file: ["Path", "file_path", "path"],
+  write_to_file: ["TargetFile", "Path", "file_path", "path"],
   NotebookEdit: ["notebook_path", "file_path"],
 };
 

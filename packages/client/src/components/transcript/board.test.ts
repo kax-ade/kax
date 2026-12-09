@@ -406,4 +406,27 @@ describe("agentBoard and a subagent's events (#1033)", () => {
     ]);
     expect(board).toEqual({ subagents: [], shells: [] });
   });
+
+  it("tracks Antigravity invoke_subagent delegations and extracts conversationId", () => {
+    const board = agentBoard([
+      evt(1, "tool_call", {
+        toolCallId: "agy-step-2",
+        name: "invoke_subagent",
+        input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Audit" },
+      }),
+      evt(2, "tool_result", {
+        toolCallId: "agy-step-2",
+        output: 'Created the following subagent:\n{\n  "conversationId": "26a80345-360a-4f80-b392-31d0de3dd2fd"\n}\nThe subagent will send you a message.',
+        isError: false,
+      }),
+    ]);
+    expect(board.subagents).toMatchObject([
+      {
+        toolCallId: "agy-step-2",
+        label: "Codebase Researcher",
+        status: "done",
+        agentId: "26a80345-360a-4f80-b392-31d0de3dd2fd",
+      },
+    ]);
+  });
 });

@@ -159,6 +159,44 @@ describe("sessionEdits: Codex", () => {
     ]);
     expect(turns[0]!.files[0]!.edits[0]!.hunks[0]!.lines[0]).toEqual({ kind: "context", text: "ctx", oldNo: 10, newNo: 10 });
   });
+
+  it("reads Antigravity edit_file (single and multi-edit) and write_file (create and append)", () => {
+    const { turns } = sessionEdits([
+      prompt("fix agy"),
+      call("a1", "edit_file", { Path: "/repo/a.ts", Target: "const x = 1;", Replacement: "const x = 2;" }),
+      ok("a1", { output: "Made 1 replacement in /repo/a.ts starting at line 1 (+1/-1 lines)." }),
+      call("a2", "edit_file", {
+        Path: "/repo/b.ts",
+        Edits: [
+          { Target: "old1", Replacement: "new1" },
+          { Target: "old2", Replacement: "new2\nextra" },
+        ],
+      }),
+      ok("a2", { output: "Applied 2 edits (2 replacements) in /repo/b.ts (+3/-2 lines)." }),
+      call("a3", "write_file", { Path: "/repo/c.ts", Content: "line1\nline2", Overwrite: true }),
+      ok("a3", { output: "Created file." }),
+      call("a4", "write_file", { Path: "/repo/d.log", Content: "appended\n", Append: true }),
+      ok("a4", { output: "Created file." }),
+      call("a5", "replace_file_content", { TargetFile: "/repo/e.ts", TargetContent: "old", ReplacementContent: "new" }),
+      ok("a5", { output: "ok" }),
+      call("a6", "multi_replace_file_content", {
+        TargetFile: "/repo/f.ts",
+        ReplacementChunks: [{ TargetContent: "x", ReplacementContent: "y\nz" }],
+      }),
+      ok("a6", { output: "ok" }),
+      call("a7", "write_to_file", { TargetFile: "/repo/g.ts", CodeContent: "export const g = 1;\n" }),
+      ok("a7", { output: "Created file." }),
+    ]);
+    expect(turns[0]!.files.map((f) => [f.path, f.change, f.added, f.removed])).toEqual([
+      ["/repo/a.ts", "modified", 1, 1],
+      ["/repo/b.ts", "modified", 3, 2],
+      ["/repo/c.ts", "added", 2, 0],
+      ["/repo/d.log", "modified", 1, 0],
+      ["/repo/e.ts", "modified", 1, 1],
+      ["/repo/f.ts", "modified", 2, 1],
+      ["/repo/g.ts", "added", 1, 0],
+    ]);
+  });
 });
 
 describe("aggregateEdits", () => {

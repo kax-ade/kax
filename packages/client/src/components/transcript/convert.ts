@@ -472,7 +472,7 @@ type ToolCallPartDraft = {
   result?: unknown;
   isError?: boolean;
   providerMetadata?: {
-    readonly [provider: string]: { readonly [key: string]: boolean | number | readonly number[] | readonly CodexCommand[] | readonly CadreAttachment[] };
+    readonly [provider: string]: { readonly [key: string]: boolean | number | string | readonly number[] | readonly CodexCommand[] | readonly CadreAttachment[] };
   };
 };
 
@@ -521,22 +521,23 @@ type CallRecord = {
 /**
  * Tool calls that are correlated but not drawn, because something else already draws them better.
  *
- * `TodoWrite` is the whole list: the adapter emits a `plan` event beside the call
- * (`crates/cadre-adapter/src/claude/normalize.rs`), `PlanPart` renders that as a checklist, and the
- * raw call would put the same todos on screen a second time as a wall of JSON.
+ * `TodoWrite` (Claude) and `update_steps` (Antigravity) are the whole list: the adapter emits a
+ * `plan` event beside the call (`claude/normalize.rs`, `gemini_tail/normalize.rs`), `PlanPart`
+ * renders that as a checklist, and the raw call would put the same steps on screen a second time
+ * as a wall of JSON.
  *
  * Suppression is **rendering-only** — the call keeps its record, its id and its result, so the
  * pairing in `takeCall` is unchanged and a future tool that reads the transcript sees what really
  * happened. Dropping the events in pass 1 instead would let an unrelated id-less result pair with
  * the wrong call.
  *
- * **Conditional on the replacement actually existing.** Hiding a `TodoWrite` unconditionally would
- * delete the list rather than redraw it in the two cases where no `plan` was emitted beside it: a
- * daemon older than that emitter (skew is the documented contract for every additive change), and
- * a malformed `todos` the normalizer declines to promote rather than publish as an empty plan. So
- * a call is hidden only when its *own* promotion arrived — see {@link promotedTodoWrites}.
+ * **Conditional on the replacement actually existing.** Hiding a checklist call unconditionally
+ * would delete the list rather than redraw it in the two cases where no `plan` was emitted beside
+ * it: a daemon older than that emitter (skew is the documented contract for every additive change),
+ * and a malformed payload the normalizer declines to promote rather than publish as an empty plan.
+ * So a call is hidden only when its *own* promotion arrived — see {@link promotedTodoWrites}.
  */
-const HIDDEN_TOOLS = new Set(["TodoWrite"]);
+const HIDDEN_TOOLS = new Set(["TodoWrite", "update_steps"]);
 
 /**
  * The indices of the `TodoWrite` calls a `plan` event was emitted for.
@@ -1538,14 +1539,16 @@ export function eventsToMessages(
         const record = recordByIndex.get(index);
         // Unreachable: pass 1 records every tool_call. Guarded rather than asserted.
         if (!record) break;
+        const acpKind = typeof d.kind === "string" && d.kind.length > 0 ? d.kind : undefined;
         const part: ToolCallPartDraft = {
           type: "tool-call",
           toolCallId: record.toolCallId,
           toolName: str(d.name, "tool"),
           argsText: jsonText(d.input),
-          ...(nativeCommands.byCall.has(index) || nativeCommands.coveredByCall.has(index) ? { providerMetadata: { cadre: {
+          ...(nativeCommands.byCall.has(index) || nativeCommands.coveredByCall.has(index) || acpKind !== undefined ? { providerMetadata: { cadre: {
             ...(nativeCommands.byCall.has(index) ? { codexCommands: nativeCommands.byCall.get(index)! } : {}),
             ...(nativeCommands.coveredByCall.has(index) ? { coveredCodexCalls: nativeCommands.coveredByCall.get(index)! } : {}),
+            ...(acpKind !== undefined ? { acpKind } : {}),
           } } } : {}),
         };
         if (record.pendingResult) {

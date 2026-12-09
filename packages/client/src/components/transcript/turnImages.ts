@@ -91,7 +91,7 @@ export function isDrawnImage(attachment: CadreAttachment): boolean {
 }
 
 /** Tools whose `file_path` / `path` argument is a file they wrote whole. */
-const WRITE_TOOLS = new Set(["Write", "write_file", "create_file"]);
+const WRITE_TOOLS = new Set(["Write", "write_file", "write_to_file", "create_file"]);
 
 /** Tools whose result is the path of an image they generated. */
 const GENERATE_TOOLS = new Set(["image_generation"]);
@@ -127,7 +127,7 @@ function writtenPath(call: ToolCallLike): string | undefined {
   const args = parseJson(call.argsText);
   if (typeof args !== "object" || args === null) return undefined;
   const record = args as Record<string, unknown>;
-  const path = record["file_path"] ?? record["path"];
+  const path = record["file_path"] ?? record["path"] ?? record["Path"] ?? record["TargetFile"];
   return typeof path === "string" && path.length > 0 ? path : undefined;
 }
 

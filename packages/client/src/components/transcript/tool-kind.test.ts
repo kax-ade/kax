@@ -80,6 +80,66 @@ describe("describeTool", () => {
     expect(describeTool("shell", { command: ["printf", "%s", "a b", "it's"] })).toMatchObject({ command: "printf %s 'a b' 'it'\\''s'" });
     expect(describeTool("shell_command", { command: "ls", workdir: "/x" })).toMatchObject({ kind: "shell", command: "ls" });
     expect(describeTool("commandExecution", { command: "pnpm test" })).toMatchObject({ kind: "shell", command: "pnpm test" });
+    expect(describeTool("run_command", { CommandLine: "git status", WaitMsBeforeAsync: 5000 })).toMatchObject({ kind: "shell", verb: "ran", command: "git status", target: "git status" });
+  });
+
+  it("regulates Antigravity tools to the CADRE format used by Claude and Codex", () => {
+    expect(describeTool("read_file", { Path: "D:\\cadre\\AGENTS.md", StartLine: 1 })).toMatchObject({
+      kind: "read", verb: "read", filePath: "D:\\cadre\\AGENTS.md", keep: "tail",
+    });
+    expect(describeTool("edit_file", { Path: "D:\\cadre\\src\\a.ts", Target: "x", Replacement: "y" })).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "D:\\cadre\\src\\a.ts", keep: "tail",
+    });
+    expect(describeTool("write_file", { Path: "D:\\cadre\\src\\new.ts", Content: "hi" }, undefined, "Created file.")).toMatchObject({
+      kind: "edit", verb: "created", filePath: "D:\\cadre\\src\\new.ts", keep: "tail",
+    });
+    expect(describeTool("write_file", { Path: "D:\\cadre\\src\\log.txt", Content: "line\n", Append: true })).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "D:\\cadre\\src\\log.txt",
+    });
+    expect(describeTool("search_web", { query: "tauri webview" })).toMatchObject({
+      kind: "web", verb: "searchedWeb", target: "tauri webview",
+    });
+    expect(describeTool("call_mcp_tool", { ServerName: "overleaf", ToolName: "list_files", Arguments: {} })).toMatchObject({
+      kind: "mcp", verb: "called", target: "overleaf.list_files",
+    });
+    expect(describeTool("list_resources", { ServerName: "overleaf" })).toMatchObject({
+      kind: "mcp", verb: "called", target: "overleaf.list_resources",
+    });
+    expect(describeTool("read_resource", { ServerName: "overleaf", Uri: "overleaf://main.tex" })).toMatchObject({
+      kind: "mcp", verb: "called", target: "overleaf.read_resource",
+    });
+    expect(describeTool("invoke_subagent", { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find callers" })).toMatchObject({
+      kind: "agent", verb: "delegated", target: "Codebase Researcher",
+    });
+    // Antigravity IDE tool spellings
+    expect(describeTool("view_file", { AbsolutePath: "/repo/a.ts" })).toMatchObject({
+      kind: "read", verb: "read", filePath: "/repo/a.ts",
+    });
+    expect(describeTool("list_dir", { DirectoryPath: "/repo/src" })).toMatchObject({
+      kind: "read", verb: "read", target: "/repo/src",
+    });
+    expect(describeTool("grep_search", { Query: "describeTool" })).toMatchObject({
+      kind: "search", verb: "searched", target: "describeTool",
+    });
+    expect(describeTool("find_by_name", { Pattern: "*.rs" })).toMatchObject({
+      kind: "search", verb: "searched", target: "*.rs",
+    });
+    expect(describeTool("read_url_content", { Url: "https://example.dev/docs" })).toMatchObject({
+      kind: "web", verb: "fetched", target: "https://example.dev/docs",
+    });
+    expect(describeTool("write_to_file", { TargetFile: "/repo/new.ts", CodeContent: "export {};\n" })).toMatchObject({
+      kind: "edit", verb: "created", filePath: "/repo/new.ts",
+    });
+    expect(describeTool("replace_file_content", { TargetFile: "/repo/a.ts", TargetContent: "a", ReplacementContent: "b" })).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "/repo/a.ts",
+    });
+    // Live ACP fallback when a tool title is free-form and carries an ACP kind.
+    expect(describeTool("Read package.json", { path: "package.json" }, { cadre: { acpKind: "read" } })).toMatchObject({
+      kind: "read", verb: "read", target: "package.json", filePath: "package.json",
+    });
+    expect(describeTool("Run tests", { command: "pnpm test" }, { cadre: { acpKind: "execute" } })).toMatchObject({
+      kind: "shell", verb: "ran", target: "pnpm test", command: "pnpm test",
+    });
   });
 
   it("gives every kind in the brief its own icon and verb", () => {
@@ -268,6 +328,20 @@ describe("parseShellOutput", () => {
     const zero = { cadre: { exitCode: 0 } };
     expect(toolOutcome("shell", "Script failed\nWall time 0.1 seconds\nOutput:\nlog", false, zero).failed).toBe(false);
   });
+
+  it("strips Antigravity run_command bookkeeping headers, exit code, and duration", () => {
+    const ok = "Created At: 2026-12-08T13:36:59+08:00\nCompleted At: 2026-12-08T13:37:06+08:00\nCommand exited with code 0.\n\nCommand output:\nhello\n";
+    expect(parseShellOutput(ok, false)).toEqual({ output: "hello\n", exitCode: 0, durationMs: 7000 });
+    const fail = "Created At: 2026-12-08T13:43:07+08:00\nCompleted At: 2026-12-08T13:43:08+08:00\nCommand exited with code 1.\n\nCommand output:\nfatal\n";
+    expect(toolOutcome("shell", fail, false, undefined)).toMatchObject({ failed: true, exitCode: 1, durationMs: 1000, output: "fatal\n" });
+    const empty = "Created At: 2026-12-08T13:39:25+08:00\nCompleted At: 2026-12-08T13:39:26+08:00\nCommand exited with code 0.\n\nNo output from the command.";
+    expect(parseShellOutput(empty, false)).toEqual({ output: "", exitCode: 0, durationMs: 1000 });
+    const trunc = "Created At: 2026-12-08T13:39:13+08:00\nCompleted At: 2026-12-08T13:39:18+08:00\nThe tool's output was truncated due to being too long. See file:///tmp/out.txt.\n\nHere is a preview with the middle of the output truncated:\nCommand exited with code 2.\n\nCommand output:\nbody\n";
+    expect(parseShellOutput(trunc, false)).toMatchObject({ exitCode: 2, durationMs: 5000 });
+    expect(parseShellOutput(trunc, false).output).toContain("file:///tmp/out.txt");
+    expect(parseShellOutput(trunc, false).output).toContain("body\n");
+    expect(parseShellOutput(trunc, false).output).not.toContain("Command exited with code");
+  });
 });
 
 describe("toolOutcome", () => {
@@ -317,6 +391,15 @@ describe("summarizeRun", () => {
     expect(summarizeRun([call("exec", { argsText: JSON.stringify(script) }), call("apply_patch", { argsText: JSON.stringify("*** Update File: src/a.ts") })])).toMatchObject({
       count: 4, counts: { edited: 2, ran: 1 }, allShell: false,
     });
+  });
+  it("counts Antigravity tool bursts like Claude and Codex runs", () => {
+    const summary = summarizeRun([
+      { toolName: "run_command", argsText: JSON.stringify({ CommandLine: "git status" }), result: "ok" },
+      { toolName: "read_file", argsText: JSON.stringify({ Path: "D:\\cadre\\AGENTS.md" }), result: "1: hi" },
+      { toolName: "edit_file", argsText: JSON.stringify({ Path: "D:\\cadre\\a.ts", Target: "a", Replacement: "b" }), result: "ok" },
+      { toolName: "write_file", argsText: JSON.stringify({ Path: "D:\\cadre\\b.ts", Content: "x" }), result: "Created file." },
+    ]);
+    expect(summary).toMatchObject({ count: 4, counts: { ran: 1, read: 1, edited: 1, created: 1 }, allShell: false, failed: false });
   });
 });
 

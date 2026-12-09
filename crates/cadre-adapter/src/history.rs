@@ -966,7 +966,10 @@ fn compact_index_record(value: &mut Value) {
                 object.get("type").and_then(Value::as_str),
                 Some("tool_result" | "GENERIC")
             );
-            let todo = object.get("name").and_then(Value::as_str) == Some("TodoWrite");
+            let todo = matches!(
+                object.get("name").and_then(Value::as_str),
+                Some("TodoWrite" | "update_steps")
+            );
             for (key, child) in object.iter_mut() {
                 if ((key == "input" || key == "args") && !todo)
                     || matches!(key.as_str(), "output" | "signature" | "toolUseResult")

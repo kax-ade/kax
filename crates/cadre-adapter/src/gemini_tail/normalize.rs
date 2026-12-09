@@ -26,6 +26,8 @@ use crate::mirror::human_input::{HumanInput, InjectedSpan, InjectionKind};
 use crate::mirror::transcript::{
     human_turn, stamped, unclassified_record, vendor_timestamp, TranscriptNormalizeOptions,
 };
+use crate::plan::{agy_step_status, plan_entries};
+use crate::timestamps::VendorTimestamp;
 use crate::types::NormalizedEvent;
 
 const SCOPE: &str = "gemini-tail";
@@ -195,6 +197,7 @@ fn planner_response(parsed: &Value) -> Vec<NormalizedEvent> {
                 None => format!("agy-tool-{idx}"),
             };
             let input = decode_tool_args(call.get("args"));
+            let promoted_plan = (name == "update_steps").then(|| update_steps_plan(&input));
             events.push(NormalizedEvent::new(
                 EventKind::ToolCall,
                 json!({
@@ -203,6 +206,9 @@ fn planner_response(parsed: &Value) -> Vec<NormalizedEvent> {
                     "input": input,
                 }),
             ));
+            if let Some(Some(plan)) = promoted_plan {
+                events.push(plan);
+            }
         }
     }
     if let Some(error) = parsed
@@ -218,6 +224,15 @@ fn planner_response(parsed: &Value) -> Vec<NormalizedEvent> {
     events
 }
 
+fn update_steps_plan(input: &Value) -> Option<NormalizedEvent> {
+    let steps = input.get("steps").and_then(Value::as_array)?;
+    let entries = plan_entries(steps, "title", agy_step_status)?;
+    Some(NormalizedEvent::new(
+        EventKind::Plan,
+        json!({ "entries": entries }),
+    ))
+}
+
 fn generic_step(parsed: &Value) -> Vec<NormalizedEvent> {
     let error = parsed
         .get("error")
@@ -225,24 +240,32 @@ fn generic_step(parsed: &Value) -> Vec<NormalizedEvent> {
         .filter(|e| !e.trim().is_empty());
     let content = parsed.get("content").and_then(Value::as_str).unwrap_or("");
     let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
-    let is_error = error.is_some() || matches!(status, "ERROR" | "FAILED" | "CANCELLED");
+    let parsed_content = parse_generic_content(content);
+    let is_error = error.is_some()
+        || matches!(status, "ERROR" | "FAILED" | "CANCELLED" | "CANCELED")
+        || parsed_content.exit_code.is_some_and(|code| code != 0);
     let output = match error {
-        Some(err) if content.is_empty() => err.to_owned(),
-        Some(err) => format!("{content}\n{err}"),
-        None => content.to_owned(),
+        Some(err) if parsed_content.output.is_empty() => err.to_owned(),
+        Some(err) => format!("{}\n{err}", parsed_content.output),
+        None => parsed_content.output,
     };
     if let Some(step) = parsed.get("step_index").and_then(Value::as_u64) {
-        if output.is_empty() && !is_error && status != "DONE" {
+        if output.is_empty() && !is_error && parsed_content.exit_code.is_none() && status != "DONE"
+        {
             return Vec::new();
         }
-        return vec![NormalizedEvent::new(
-            EventKind::ToolResult,
-            json!({
-                "toolCallId": format!("agy-step-{step}"),
-                "output": output,
-                "isError": is_error,
-            }),
-        )];
+        let mut data = json!({
+            "toolCallId": format!("agy-step-{step}"),
+            "output": output,
+            "isError": is_error,
+        });
+        if let Some(code) = parsed_content.exit_code {
+            data["exitCode"] = json!(code);
+        }
+        if let Some(ms) = parsed_content.duration_ms {
+            data["durationMs"] = json!(ms);
+        }
+        return vec![NormalizedEvent::new(EventKind::ToolResult, data)];
     }
     if let Some(err) = error {
         return vec![NormalizedEvent::new(
@@ -251,6 +274,126 @@ fn generic_step(parsed: &Value) -> Vec<NormalizedEvent> {
         )];
     }
     Vec::new()
+}
+
+struct ParsedGenericContent {
+    output: String,
+    exit_code: Option<i64>,
+    duration_ms: Option<i64>,
+}
+
+/// Strip Antigravity's leading `Created At:` / `Completed At:` / `Duration:` bookkeeping lines
+/// and `run_command`'s `Command exited with code N.` envelope so CADRE renders clean output,
+/// exit codes, and durations matching Claude and Codex.
+fn parse_generic_content(raw: &str) -> ParsedGenericContent {
+    let mut rest = raw;
+    let mut created_ms: Option<i64> = None;
+    let mut completed_ms: Option<i64> = None;
+    let mut saw_timestamp = false;
+
+    loop {
+        let (line, after) = split_first_line(rest);
+        let trimmed = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(value) = trimmed.strip_prefix("Created At: ") {
+            if let Some(ts) = VendorTimestamp::parse(value.trim()) {
+                created_ms.get_or_insert_with(|| ts.epoch_millis());
+                saw_timestamp = true;
+                rest = after;
+                continue;
+            }
+        } else if let Some(value) = trimmed.strip_prefix("Completed At: ") {
+            if let Some(ts) = VendorTimestamp::parse(value.trim()) {
+                completed_ms = Some(ts.epoch_millis());
+                saw_timestamp = true;
+                rest = after;
+                continue;
+            }
+        } else if saw_timestamp && trimmed.starts_with("Duration: ") {
+            rest = after;
+            continue;
+        }
+        break;
+    }
+
+    let duration_ms = match (created_ms, completed_ms) {
+        (Some(start), Some(end)) if end >= start => Some(end - start),
+        _ => None,
+    };
+
+    if let Some((exit_code, output)) = parse_command_exit(rest) {
+        return ParsedGenericContent {
+            output,
+            exit_code: Some(exit_code),
+            duration_ms,
+        };
+    }
+
+    if rest.starts_with("The tool's output was truncated due to being too long.") {
+        const PREVIEW_MARKER: &str = "Here is a preview with the middle of the output truncated:";
+        if let Some(idx) = rest.find(PREVIEW_MARKER) {
+            let after_marker = &rest[idx + PREVIEW_MARKER.len()..];
+            let after_line = after_marker
+                .strip_prefix("\r\n")
+                .or_else(|| after_marker.strip_prefix('\n'))
+                .unwrap_or(after_marker);
+            if let Some((exit_code, body)) = parse_command_exit(after_line) {
+                let prefix = &rest[..idx + PREVIEW_MARKER.len()];
+                let output = if body.is_empty() {
+                    prefix.to_owned()
+                } else {
+                    format!("{prefix}\n{body}")
+                };
+                return ParsedGenericContent {
+                    output,
+                    exit_code: Some(exit_code),
+                    duration_ms,
+                };
+            }
+        }
+    }
+
+    ParsedGenericContent {
+        output: rest.to_owned(),
+        exit_code: None,
+        duration_ms,
+    }
+}
+
+fn split_first_line(input: &str) -> (&str, &str) {
+    match input.find('\n') {
+        Some(idx) => (&input[..idx], &input[idx + 1..]),
+        None => (input, ""),
+    }
+}
+
+fn parse_command_exit(input: &str) -> Option<(i64, String)> {
+    let (first, after_first) = split_first_line(input);
+    let first = first.strip_suffix('\r').unwrap_or(first);
+    let code_str = first
+        .strip_prefix("Command exited with code ")?
+        .strip_suffix('.')?;
+    let exit_code = code_str.parse::<i64>().ok()?;
+
+    // Skip at most one blank line between the exit line and `Command output:` / `No output…`.
+    let after_blank = if let Some(s) = after_first.strip_prefix("\r\n") {
+        s
+    } else if let Some(s) = after_first.strip_prefix('\n') {
+        s
+    } else {
+        after_first
+    };
+
+    if after_blank.trim().is_empty() || after_blank.trim() == "No output from the command." {
+        return Some((exit_code, String::new()));
+    }
+    if let Some(rest) = after_blank.strip_prefix("Command output:") {
+        let body = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
+        return Some((exit_code, body.to_owned()));
+    }
+    None
 }
 
 /// Antigravity encodes each parameter in `tool_calls[].args` as a JSON string (e.g.
@@ -414,5 +557,117 @@ mod tests {
         let line = r#"{"step_index":9,"type":"FUTURE_STEP","status":"DONE"}"#;
         assert!(normalize_antigravity_transcript(line, &opts).is_empty());
         assert_eq!(&*seen.lock().unwrap(), &["FUTURE_STEP".to_string()]);
+    }
+
+    #[test]
+    fn strips_bookkeeping_headers_and_extracts_command_exit_code_and_duration() {
+        let opts = TranscriptNormalizeOptions::default();
+        let ok_cmd = serde_json::to_string(&json!({
+            "step_index": 5,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-08T13:37:06+08:00",
+            "content": "Created At: 2026-12-08T13:36:59+08:00\nCompleted At: 2026-12-08T13:37:06+08:00\nCommand exited with code 0.\n\nCommand output:\nhello world\n"
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&ok_cmd, &opts);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data["output"], json!("hello world\n"));
+        assert_eq!(events[0].data["exitCode"], json!(0));
+        assert_eq!(events[0].data["durationMs"], json!(7000));
+        assert_eq!(events[0].data["isError"], json!(false));
+
+        let fail_cmd = serde_json::to_string(&json!({
+            "step_index": 6,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created At: 2026-12-08T13:43:07+08:00\nCompleted At: 2026-12-08T13:43:08+08:00\nCommand exited with code 1.\n\nCommand output:\nfatal: bad revision\n"
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&fail_cmd, &opts);
+        assert_eq!(events[0].data["output"], json!("fatal: bad revision\n"));
+        assert_eq!(events[0].data["exitCode"], json!(1));
+        assert_eq!(events[0].data["durationMs"], json!(1000));
+        assert_eq!(events[0].data["isError"], json!(true));
+
+        let empty_cmd = serde_json::to_string(&json!({
+            "step_index": 7,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created At: 2026-12-08T13:39:25+08:00\nCompleted At: 2026-12-08T13:39:26+08:00\nCommand exited with code 0.\n\nNo output from the command."
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&empty_cmd, &opts);
+        assert_eq!(events[0].data["output"], json!(""));
+        assert_eq!(events[0].data["exitCode"], json!(0));
+        assert_eq!(events[0].data["durationMs"], json!(1000));
+        assert_eq!(events[0].data["isError"], json!(false));
+
+        let truncated = serde_json::to_string(&json!({
+            "step_index": 8,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created At: 2026-12-08T13:39:13+08:00\nCompleted At: 2026-12-08T13:39:18+08:00\nThe tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/output.txt.\n\nHere is a preview with the middle of the output truncated:\nCommand exited with code 2.\n\nCommand output:\nfirst line\n"
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&truncated, &opts);
+        assert_eq!(events[0].data["exitCode"], json!(2));
+        assert_eq!(events[0].data["isError"], json!(true));
+        assert_eq!(events[0].data["durationMs"], json!(5000));
+        let out = events[0].data["output"].as_str().unwrap();
+        assert!(out.contains("file:///tmp/output.txt"));
+        assert!(out.ends_with("first line\n"));
+        assert!(!out.contains("Command exited with code"));
+
+        let canceled = serde_json::to_string(&json!({
+            "step_index": 9,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "CANCELED",
+            "content": "Created At: 2026-12-08T02:08:26+08:00\nCompleted At: 2026-12-08T02:08:27+08:00\nStep was canceled"
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&canceled, &opts);
+        assert_eq!(events[0].data["isError"], json!(true));
+        assert_eq!(events[0].data["output"], json!("Step was canceled"));
+        assert_eq!(events[0].data["durationMs"], json!(1000));
+    }
+
+    #[test]
+    fn promotes_update_steps_to_a_plan_event() {
+        let opts = TranscriptNormalizeOptions::default();
+        let line = serde_json::to_string(&json!({
+            "step_index": 10,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [
+                {
+                    "name": "update_steps",
+                    "args": {
+                        "steps": "[{\"title\":\"Read code\",\"status\":\"done\"},{\"title\":\"Fix bug\",\"status\":\"in_progress\"}]"
+                    }
+                }
+            ]
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&line, &opts);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, EventKind::ToolCall);
+        assert_eq!(events[0].data["name"], json!("update_steps"));
+        assert_eq!(events[1].kind, EventKind::Plan);
+        assert_eq!(
+            events[1].data,
+            json!({
+                "entries": [
+                    { "content": "Read code", "priority": "medium", "status": "completed" },
+                    { "content": "Fix bug", "priority": "medium", "status": "in_progress" }
+                ]
+            })
+        );
     }
 }

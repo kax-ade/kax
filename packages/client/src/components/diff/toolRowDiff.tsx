@@ -146,22 +146,24 @@ function OpenDiffAction({ call }: { call: ToolCallView }) {
   );
 }
 
-/** Every edit call but `Write`: the diff *is* the input, shown properly. */
+const isWriteTool = (name: string): boolean => name === "Write" || name === "write_file" || name === "write_to_file";
+
+/** Every edit call but `Write` / `write_file`: the diff *is* the input, shown properly. */
 export const TOOL_ROW_DIFF: ToolRowExtension = {
   id: "diff",
-  matches: (call) => call.toolName !== "Write" && isEditToolName(call.toolName),
+  matches: (call) => !isWriteTool(call.toolName) && isEditToolName(call.toolName),
   Body: ToolDiffBody,
   replacesInput: true,
   HeaderActions: OpenDiffAction,
 };
 
 /**
- * `Write`, which keeps its input: a whole file's contents, of which a patch shows only the changed
- * region, so replacing the input would put the rest of the file out of reach.
+ * `Write` / `write_file`, which keeps its input: a whole file's contents, of which a patch shows
+ * only the changed region, so replacing the input would put the rest of the file out of reach.
  */
 export const TOOL_ROW_WRITE_DIFF: ToolRowExtension = {
   id: "diff-write",
-  matches: (call) => call.toolName === "Write",
+  matches: (call) => isWriteTool(call.toolName),
   Body: ToolDiffBody,
   replacesInput: false,
   HeaderActions: OpenDiffAction,

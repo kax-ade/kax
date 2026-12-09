@@ -111,7 +111,18 @@ export interface SessionEdits {
 }
 
 /** The tool names this module reads. Anything else is not an edit. */
-export const EDIT_TOOL_NAMES: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write", "apply_patch", "fileChange"]);
+export const EDIT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "Edit",
+  "MultiEdit",
+  "Write",
+  "apply_patch",
+  "fileChange",
+  "edit_file",
+  "write_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+]);
 
 export function isEditToolName(name: string): boolean {
   return EDIT_TOOL_NAMES.has(name);
@@ -301,6 +312,13 @@ function editsOfCall(call: CallRecord): ToolFileEdit[] {
     case "MultiEdit":
     case "Write":
       return claudeEdit(call, input, base);
+    case "edit_file":
+    case "replace_file_content":
+    case "multi_replace_file_content":
+      return agyEdit(call, input, base);
+    case "write_file":
+    case "write_to_file":
+      return agyWrite(call, input, base);
     case "apply_patch": {
       const patch = text(input["input"]) ?? text(input["patch"]) ?? text(call.input);
       return patch ? parseApplyPatch(patch).map((file) => ({ ...base, ...file })) : [];
@@ -335,9 +353,55 @@ export function editsOfToolCall(
 
 /** Match the Write diff's change kind without constructing a whole-file diff for a summary. */
 export function writeChangeKind(input: unknown, result?: Record<string, unknown>): "added" | "modified" {
-  if (isBinary(text(record(input)?.["content"]) ?? "")) return "added";
+  const fields = record(input);
+  if (isBinary(text(fields?.["content"]) ?? text(fields?.["Content"]) ?? text(fields?.["CodeContent"]) ?? "")) return "added";
+  if (fields?.["Append"] === true) return "modified";
   const output = text(result?.["output"]) ?? "";
   return structuredPatch(result?.["patch"]) !== undefined || (/updated/i.test(output) && !/created/i.test(output)) ? "modified" : "added";
+}
+
+function agyEdit(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
+  const path = text(input["Path"]) ?? text(input["TargetFile"]) ?? text(input["path"]) ?? text(input["file_path"]);
+  if (!path) return [];
+  const patch = structuredPatch(call.result?.["patch"]);
+  if (patch) return [finish({ ...base, path, change: "modified", binary: false, hunks: patch })];
+  const rawPairs = Array.isArray(input["Edits"])
+    ? input["Edits"]
+    : Array.isArray(input["ReplacementChunks"])
+      ? input["ReplacementChunks"]
+      : undefined;
+  const pairs = rawPairs !== undefined
+    ? rawPairs.map(record).filter((e) => e !== undefined)
+    : [input];
+  const hunks = pairs.map((pair): DiffHunk => ({
+    lines: unpositioned(
+      diffLines(
+        text(pair["Target"]) ?? text(pair["TargetContent"]) ?? text(pair["old_string"]) ?? "",
+        text(pair["Replacement"]) ?? text(pair["ReplacementContent"]) ?? text(pair["new_string"]) ?? "",
+      ),
+    ),
+    positioned: false,
+  }));
+  return [finish({ ...base, path, change: "modified", binary: false, hunks })];
+}
+
+function agyWrite(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
+  const path = text(input["Path"]) ?? text(input["TargetFile"]) ?? text(input["path"]) ?? text(input["file_path"]);
+  if (!path) return [];
+  const content = text(input["Content"]) ?? text(input["CodeContent"]) ?? text(input["content"]) ?? "";
+  if (isBinary(content)) return [finish({ ...base, path, change: "added", binary: true, hunks: [] })];
+  const patch = structuredPatch(call.result?.["patch"]);
+  if (patch) return [finish({ ...base, path, change: "modified", binary: false, hunks: patch })];
+  if (input["Append"] === true) {
+    const lines = splitLines(content).map((line): DiffLine => ({ kind: "add", text: line }));
+    return [finish({ ...base, path, change: "modified", binary: false, hunks: [{ lines, positioned: false }] })];
+  }
+  if (writeChangeKind(input, call.result) === "modified") {
+    const lines = splitLines(content).map((line, i): DiffLine => ({ kind: "context", text: line, oldNo: i + 1, newNo: i + 1 }));
+    return [{ ...finish({ ...base, path, change: "modified", binary: false, hunks: [{ lines, positioned: true }] }), rewritten: true }];
+  }
+  const lines = splitLines(content).map((line, i): DiffLine => ({ kind: "add", text: line, newNo: i + 1 }));
+  return [finish({ ...base, path, change: "added", binary: false, hunks: [{ lines, positioned: true }] })];
 }
 
 function claudeEdit(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
