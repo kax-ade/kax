@@ -56,6 +56,10 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   const [limit, setLimit] = useState(maxRows);
 
   const { rows } = useMemo(() => buildRows(edits, context), [edits, context]);
+  const showLineNumbers = useMemo(
+    () => edits.some((edit) => edit.hunks.some((hunk) => hunk.lines.some((line) => line.oldNo !== undefined || line.newNo !== undefined))),
+    [edits],
+  );
   const labels = useMemo(
     () => ({ add: t("session.review.addedLine"), del: t("session.review.removedLine") }),
     [t],
@@ -98,7 +102,16 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
           switch (row.type) {
             case "line": {
               const slot = visibleSlotByIndex.get(row.index);
-              return <LineRow key={`l${row.index}`} line={row.line} html={slot === undefined ? null : (tokens?.[slot] ?? null)} labels={labels} />;
+              return (
+                <LineRow
+                  key={`l${row.index}`}
+                  line={row.line}
+                  html={slot === undefined ? null : (tokens?.[slot] ?? null)}
+                  labels={labels}
+                  showLineNumbers={showLineNumbers}
+                  preview={preview}
+                />
+              );
             }
             case "fold":
               return preview ? (
@@ -148,24 +161,41 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   );
 }
 
-function LineRow({ line, html, labels }: { line: DiffLine; html: string | null; labels: { add: string; del: string } }) {
+function LineRow({
+  line,
+  html,
+  labels,
+  showLineNumbers,
+  preview,
+}: {
+  line: DiffLine;
+  html: string | null;
+  labels: { add: string; del: string };
+  showLineNumbers: boolean;
+  preview: boolean;
+}) {
   const tint = line.kind === "add" ? "bg-ok/15" : line.kind === "del" ? "bg-destructive/15" : "";
   const bar = line.kind === "add" ? "border-ok" : line.kind === "del" ? "border-destructive" : "border-transparent";
+  const base = preview ? "bg-popover" : "bg-background";
   return (
     <div className={cn("flex", tint)} data-diff-line={line.kind}>
-      {/* An opaque base under the tint, so code scrolled beneath the pinned gutter does not show through. */}
-      <span className="sticky left-0 z-10 shrink-0 select-none bg-background">
-        <span
-          className={cn(
-            "grid grid-cols-2 border-l-2 text-right tabular-nums",
-            bar,
-            line.kind === "add" ? "bg-ok/20 text-ok" : line.kind === "del" ? "bg-destructive/20 text-destructive" : "text-muted-foreground",
-          )}
-        >
-          <span className="w-10 pr-2" data-diff-old-line>{line.oldNo ?? ""}</span>
-          <span className="w-10 pr-2" data-diff-new-line>{line.newNo ?? ""}</span>
+      {showLineNumbers ? (
+        /* An opaque base under the tint, so code scrolled beneath the pinned gutter does not show through. */
+        <span className={cn("sticky left-0 z-10 shrink-0 select-none", base)}>
+          <span
+            className={cn(
+              "grid h-full grid-cols-2 border-l-2 text-right tabular-nums",
+              bar,
+              line.kind === "add" ? "bg-ok/20 text-ok" : line.kind === "del" ? "bg-destructive/20 text-destructive" : "text-muted-foreground",
+            )}
+          >
+            <span className="w-10 pr-2" data-diff-old-line>{line.oldNo ?? ""}</span>
+            <span className="w-10 pr-2" data-diff-new-line>{line.newNo ?? ""}</span>
+          </span>
         </span>
-      </span>
+      ) : (
+        <span aria-hidden className={cn("sticky left-0 z-10 shrink-0 border-l-2", base, bar)} />
+      )}
       <span aria-hidden className="w-4 shrink-0 select-none text-center text-muted-foreground">
         {line.kind === "add" ? "+" : line.kind === "del" ? "-" : ""}
       </span>

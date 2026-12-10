@@ -164,7 +164,7 @@ describe("sessionEdits: Codex", () => {
     const { turns } = sessionEdits([
       prompt("fix agy"),
       call("a1", "edit_file", { Path: "/repo/a.ts", Target: "const x = 1;", Replacement: "const x = 2;" }),
-      ok("a1", { output: "Made 1 replacement in /repo/a.ts starting at line 1 (+1/-1 lines)." }),
+      ok("a1", { output: "Made 1 replacement in /repo/a.ts starting at line 42 (+1/-1 lines)." }),
       call("a2", "edit_file", {
         Path: "/repo/b.ts",
         Edits: [
@@ -177,15 +177,17 @@ describe("sessionEdits: Codex", () => {
       ok("a3", { output: "Created file." }),
       call("a4", "write_file", { Path: "/repo/d.log", Content: "appended\n", Append: true }),
       ok("a4", { output: "Created file." }),
-      call("a5", "replace_file_content", { TargetFile: "/repo/e.ts", TargetContent: "old", ReplacementContent: "new" }),
+      call("a5", "replace_file_content", { TargetFile: "/repo/e.ts", StartLine: 15, TargetContent: "old", ReplacementContent: "new" }),
       ok("a5", { output: "ok" }),
       call("a6", "multi_replace_file_content", {
         TargetFile: "/repo/f.ts",
-        ReplacementChunks: [{ TargetContent: "x", ReplacementContent: "y\nz" }],
+        ReplacementChunks: [{ StartLine: 30, TargetContent: "x", ReplacementContent: "y\nz" }],
       }),
       ok("a6", { output: "ok" }),
       call("a7", "write_to_file", { TargetFile: "/repo/g.ts", CodeContent: "export const g = 1;\n" }),
       ok("a7", { output: "Created file." }),
+      call("a8", "edit_file", { Path: "/repo/h.ts", Target: "dup", Replacement: "rep" }),
+      ok("a8", { output: "Made 2 replacements in /repo/h.ts starting at line 5 (+2/-2 lines)." }),
     ]);
     expect(turns[0]!.files.map((f) => [f.path, f.change, f.added, f.removed])).toEqual([
       ["/repo/a.ts", "modified", 1, 1],
@@ -195,7 +197,21 @@ describe("sessionEdits: Codex", () => {
       ["/repo/e.ts", "modified", 1, 1],
       ["/repo/f.ts", "modified", 2, 1],
       ["/repo/g.ts", "added", 1, 0],
+      ["/repo/h.ts", "modified", 1, 1],
     ]);
+    // Single edit_file replacement with "starting at line N" and StartLine inputs produce real line numbers.
+    const aHunk = turns[0]!.files[0]!.edits[0]!.hunks[0]!;
+    expect(aHunk.positioned).toBe(true);
+    expect(aHunk.oldStart).toBe(42);
+    expect(aHunk.lines).toEqual([
+      { kind: "del", text: "const x = 1;", oldNo: 42 },
+      { kind: "add", text: "const x = 2;", newNo: 42 },
+    ]);
+    expect(turns[0]!.files[1]!.edits[0]!.hunks[0]!.positioned).toBe(false);
+    expect(turns[0]!.files[4]!.edits[0]!.hunks[0]!.lines[0]).toEqual({ kind: "del", text: "old", oldNo: 15 });
+    expect(turns[0]!.files[5]!.edits[0]!.hunks[0]!.lines[1]).toEqual({ kind: "add", text: "y", newNo: 30 });
+    // Multi-occurrence replacement does not falsely position the single diff hunk.
+    expect(turns[0]!.files[7]!.edits[0]!.hunks[0]!.positioned).toBe(false);
   });
 });
 
