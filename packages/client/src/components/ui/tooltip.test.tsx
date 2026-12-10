@@ -127,6 +127,35 @@ describe("Tooltip", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("stays open when the pointer moves from the trigger onto the tooltip, then hides on leave", async () => {
+    const user = setup();
+    render(
+      <Tooltip label="/work/cadre/README.md" dismissOnPointerLeave>
+        <button type="button">README.md</button>
+      </Tooltip>,
+    );
+    const trigger = screen.getByRole("button", { name: "README.md" });
+    await user.hover(trigger);
+    await advance(TOOLTIP_SHOW_DELAY_MS + 10);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toBe("/work/cadre/README.md");
+
+    // Pointer leaves trigger and enters tooltip within the hide delay: stays open.
+    fireEvent.pointerLeave(trigger);
+    fireEvent.pointerEnter(tooltip);
+    await advance(TOOLTIP_HIDE_DELAY_MS + 50);
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+
+    // Pressing inside the tooltip (e.g., to select text) does not dismiss it.
+    fireEvent.pointerDown(tooltip);
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+
+    // Pointer leaves the tooltip: closes after the hide delay.
+    fireEvent.pointerLeave(tooltip);
+    await advance(TOOLTIP_HIDE_DELAY_MS + 10);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("dismisses opted-in icon labels after pointer leave even when a click kept focus", async () => {
     const user = setup();
     render(<Tooltip label="Retry" dismissOnPointerLeave><button type="button">Retry</button></Tooltip>);

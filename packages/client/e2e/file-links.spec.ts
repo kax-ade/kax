@@ -65,6 +65,23 @@ test.describe.serial("file paths in a conversation", () => {
     const tooltip = page.locator('[role="tooltip"]', { hasText: "C:/work/cadre/docs/BUDGETS.md:1" });
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveAttribute("data-side", "top");
+    // Pausing inside the 6px gap bridge between link and tooltip keeps it open, and moving onto
+    // the tooltip allows selecting its text without dismissing it.
+    const [linkBox, tipBox] = await Promise.all([link.boundingBox(), tooltip.boundingBox()]);
+    expect(linkBox).not.toBeNull();
+    expect(tipBox).not.toBeNull();
+    const bridgeX = linkBox!.x + linkBox!.width / 2;
+    const bridgeY = (tipBox!.y + tipBox!.height + linkBox!.y) / 2;
+    await page.mouse.move(bridgeX, bridgeY);
+    await page.waitForTimeout(150);
+    await expect(tooltip).toBeVisible();
+    await page.mouse.move(tipBox!.x + 4, tipBox!.y + tipBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(tipBox!.x + tipBox!.width - 4, tipBox!.y + tipBox!.height / 2);
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    await expect(tooltip).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("BUDGETS.md");
     // No floating hover icons; actions live in the right-click context menu.
     await expect(page.locator("[data-cadre-file-actions]")).toHaveCount(0);
 

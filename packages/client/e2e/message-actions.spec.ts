@@ -105,8 +105,23 @@ test("the tooltip appears on hover, and goes away again", async ({ page }) => {
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toHaveText("Copy");
 
+  // Moving the pointer onto the tooltip itself keeps it open.
+  await tooltip.hover();
+  await page.waitForTimeout(150);
+  await expect(tooltip).toBeVisible();
+
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
+
+  // In a dense toolbar, an open tooltip above one button does not block hovering its neighbor.
+  const assistantCopy = page.locator(`${ASSISTANT_ROW} [data-testid='message-copy']`).last();
+  const assistantBranch = page.locator(`${ASSISTANT_ROW} [data-testid='message-branch']`).last();
+  await assistantCopy.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Copy");
+  await assistantBranch.hover();
+  await expect(page.getByRole("tooltip")).toContainText(/Branch/i);
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
 
 test("the tooltip appears on keyboard focus too", async ({ page }) => {

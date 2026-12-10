@@ -205,7 +205,7 @@ export function Tooltip({
       mousedown would otherwise leave `focused` set and the label up after the pointer has gone.
     */
     const onPointerDown = (event: PointerEvent) => {
-      if (anchor.current?.contains(event.target as Node) || (interactive && floating.current?.contains(event.target as Node))) return;
+      if (anchor.current?.contains(event.target as Node) || floating.current?.contains(event.target as Node)) return;
       hovering.current = false;
       focused.current = false;
       clearTimers();
@@ -217,7 +217,7 @@ export function Tooltip({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [open, clearTimers, interactive]);
+  }, [open, clearTimers]);
 
   const openNow = () => {
     clearTimers();
@@ -291,14 +291,15 @@ export function Tooltip({
                 refs.setFloating(node);
                 floating.current = node;
               }}
-              onPointerEnter={interactive ? () => {
+              onPointerEnter={() => {
                 hovering.current = true;
                 clearTimers();
-              } : undefined}
-              onPointerLeave={interactive ? () => {
+              }}
+              onPointerLeave={() => {
                 hovering.current = false;
+                if (dismissOnPointerLeave || hoverOnly) focused.current = false;
                 closeIfIdle();
-              } : undefined}
+              }}
               /*
                 No `aria-describedby` back to the trigger on purpose. Every caller already gives its
                 control the same string as its accessible name (or, for a refusal, as its
@@ -323,22 +324,26 @@ export function Tooltip({
                 accessibility tree for that moment.
               */
               data-state={isPositioned ? "open" : "measuring"}
-              style={isPositioned ? floatingStyles : { ...floatingStyles, opacity: 0 }}
+              style={{
+                ...(isPositioned ? floatingStyles : { ...floatingStyles, opacity: 0 }),
+                "--tooltip-gap": `${GAP_PX}px`,
+              } as React.CSSProperties}
               className={cn(
                 /*
-                  `pointer-events-none`, which is a deliberate trade rather than an oversight.
-
-                  WCAG 1.4.13 asks that content shown on hover be reachable by the pointer, and this
-                  label is not. It is rejected here because the label is a **restatement, not a
-                  disclosure**: nothing in it is available only by hovering -- unlike a hover card,
-                  which is why `ChatList`'s session card is a popover the pointer can enter. Making
-                  this one interactive would put a `z-50` box 6px from the trigger between the pointer
-                  and the button beside it, where it would swallow that button's click.
-
-                  Turned on, it would also flicker: a label that can sit under the pointer takes the
-                  hover off the trigger, which closes it, which puts the pointer back on the trigger.
+                  Hoverable for all tooltips (WCAG 1.4.13): moving the pointer from the trigger onto
+                  the tooltip keeps it open (e.g., to read or copy a full file path). While
+                  unmeasured (`!isPositioned`) it stays `pointer-events-none` so the initial (0, 0)
+                  frame never intercepts pointer events; once placed, a transparent `::before`
+                  bridge sized to `GAP_PX` spans the trigger-to-tooltip gap so slow pointer movement
+                  between them does not drop hover.
                 */
-                cn("surface-pop z-50 w-max min-w-0 text-2xs", interactive ? "pointer-events-auto select-text" : "pointer-events-none"),
+                "surface-pop z-50 w-max min-w-0 text-2xs",
+                isPositioned ? "pointer-events-auto select-text" : "pointer-events-none",
+                "before:absolute before:content-['']",
+                "data-[side=top]:before:inset-x-0 data-[side=top]:before:-bottom-[var(--tooltip-gap)] data-[side=top]:before:h-[var(--tooltip-gap)]",
+                "data-[side=bottom]:before:inset-x-0 data-[side=bottom]:before:-top-[var(--tooltip-gap)] data-[side=bottom]:before:h-[var(--tooltip-gap)]",
+                "data-[side=right]:before:inset-y-0 data-[side=right]:before:-left-[var(--tooltip-gap)] data-[side=right]:before:w-[var(--tooltip-gap)]",
+                "data-[side=left]:before:inset-y-0 data-[side=left]:before:-right-[var(--tooltip-gap)] data-[side=left]:before:w-[var(--tooltip-gap)]",
                 "rounded-md bg-popover px-2 py-1 text-popover-foreground shadow-md",
                 /*
                   The entrance: a 4px ease-out from the trigger, a slight zoom and a fade, quick
