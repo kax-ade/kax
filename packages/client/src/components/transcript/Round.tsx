@@ -526,7 +526,6 @@ function RoundHeader({
           type="button"
           aria-expanded={expanded}
           onClick={() => anchor.hold(onToggle)}
-          title={expanded ? tr("session.round.hideWork") : tr("session.round.showWork")}
           className={cn(HEADER_ROW, "text-left hover:text-foreground", FOCUS_RING_ROW)}
         >
           {label}

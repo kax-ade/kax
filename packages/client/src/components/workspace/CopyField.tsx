@@ -51,7 +51,6 @@ export function CopyField({ label, value }: { label: string; value: string }) {
         <code
           aria-label={label}
           className="min-w-0 flex-1 select-all truncate rounded-md bg-accent px-2 py-1.5 font-mono text-xs"
-          title={value}
         >
           {value}
         </code>

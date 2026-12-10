@@ -3,6 +3,7 @@ import { Loader2, MonitorUp } from "lucide-react";
 import { useT } from "../i18n/index.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 import { Button } from "./ui/button.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The one control that turns "I joined this server" into "I can work on my own box" (#51).
@@ -70,31 +71,35 @@ export function AddThisMachineCallout({
           <span>{t("project.workspaceDialog.trustedConsentLabel")}</span>
         </label>
       ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        aria-label={t("session.chatList.addThisMachineAria")}
-        aria-describedby={[error === null ? undefined : errorId, relayOffline ? `${errorId}-offline` : undefined].filter(Boolean).join(" ") || undefined}
-        title={
+      <Tooltip
+        label={
           relayOffline
             ? t(RELAY_OFFLINE_TOOLTIP)
             : inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineTitle")
         }
-        disabled={blocked}
-        // Still only about the click that is in flight: an unreachable relay is unavailable, not busy.
-        aria-busy={inFlight}
-        className="w-full"
-        onClick={() => {
-          setClicked(true);
-          // Cleared either way: a refusal leaves the callout on screen with its error beneath it,
-          // and a button that stayed disabled would make the retry impossible.
-          void onAdd().finally(() => setClicked(false));
-        }}
+        anchorClassName="w-full"
       >
-        {inFlight ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-        {inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineCta")}
-      </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={t("session.chatList.addThisMachineAria")}
+          aria-describedby={[error === null ? undefined : errorId, relayOffline ? `${errorId}-offline` : undefined].filter(Boolean).join(" ") || undefined}
+          disabled={blocked}
+          // Still only about the click that is in flight: an unreachable relay is unavailable, not busy.
+          aria-busy={inFlight}
+          className="w-full"
+          onClick={() => {
+            setClicked(true);
+            // Cleared either way: a refusal leaves the callout on screen with its error beneath it,
+            // and a button that stayed disabled would make the retry impossible.
+            void onAdd().finally(() => setClicked(false));
+          }}
+        >
+          {inFlight ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
+          {inFlight ? t("session.chatList.addingThisMachine") : t("session.chatList.addThisMachineCta")}
+        </Button>
+      </Tooltip>
       {/* Said, not only hovered: a disabled Button takes neither pointer nor focus. */}
       {relayOffline ? <p id={`${errorId}-offline`} className="text-xs text-muted-foreground">{t(RELAY_OFFLINE_TOOLTIP)}</p> : null}
       {inFlight ? (

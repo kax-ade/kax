@@ -5,6 +5,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import type { JoinedServer } from "../store/context.js";
 import { createSessionStore } from "../store/store.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 import { ServerMenu } from "./ServerMenu.js";
 
 function controllerWithSpies() {
@@ -90,19 +91,19 @@ describe("ServerMenu", () => {
     const trigger = () => screen.getByRole("button", { name: "servers" });
     expect(trigger().textContent).toBe("A");
     // Host first: the corner names a server, and who you are on it qualifies that.
-    expect(trigger().getAttribute("title")).toBe("a.example · Alpha");
+    expect(tooltipLabel(trigger())).toBe("a.example · Alpha");
 
     store.getState().setActiveScope({ contextId: "local" });
     view.rerender(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
 
     expect(trigger().textContent).toBe("A");
-    expect(trigger().getAttribute("title")).toBe("a.example · Alpha");
+    expect(tooltipLabel(trigger())).toBe("a.example · Alpha");
 
     store.getState().removeServer(ALPHA.serverId);
     view.rerender(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
 
     expect(trigger().textContent).toBe("@");
-    expect(trigger().getAttribute("title")).toBe("Servers");
+    expect(tooltipLabel(trigger())).toBe("Servers");
   });
 
   /** The row stays checked, so the menu still says which account you are signed in to. */

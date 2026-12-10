@@ -19,6 +19,7 @@ import type { EndpointModels } from "./useEndpointModels.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { FOCUS_RING_INSET } from "./ui/focus.js";
 import { selectTriggerVariants } from "./ui/select.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /** One popup for the next message's model and effort, following Gear Zero's two views. */
 export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, endpoint: currentEndpoint, label, effort, showDefaultEffort = false, writable, machineId = "",
@@ -103,16 +104,18 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
     setOpen(false);
   };
   return <Popover open={open} onOpenChange={(next) => { setOpen(next); typeahead.current = { text: "", at: 0 }; if (next) { setBrowsedVendor(undefined); setView(vendor === undefined && providers ? "models" : "effort"); } }}>
-    <PopoverTrigger data-testid="composer-model" aria-label={t("session.transcript.modelAria")}
-      disabled={!canOpen} title={why ?? (unsupportedEffort ? t("spawn.effort.notOffered") : undefined)} aria-describedby={why === undefined ? undefined : whyId}
-      className={cn(selectTriggerVariants(), COMPOSER_PILL)}>
-      <ProviderIcon vendor={vendor} className="mr-1 opacity-70" />
-      <span className="truncate">{label}</span>
-      {hasEffort ? <div className="inline-grid shrink-0 font-normal text-muted-foreground"><span data-testid="composer-model-effort" className="col-start-1 row-start-1">{effortLabel(current, t)}</span>{[DEFAULT_EFFORT, ...levels].map((level) => <span key={level} aria-hidden className="invisible col-start-1 row-start-1">{effortLabel(level, t)}</span>)}</div> : null}
-      <ChevronUp className="size-4 shrink-0 opacity-50" aria-hidden />
-    </PopoverTrigger>
+    <Tooltip label={why ?? (unsupportedEffort ? t("spawn.effort.notOffered") : undefined)}>
+      <PopoverTrigger data-testid="composer-model" aria-label={t("session.transcript.modelAria")}
+        disabled={!canOpen} aria-describedby={why === undefined ? undefined : whyId}
+        className={cn(selectTriggerVariants(), COMPOSER_PILL)}>
+        <ProviderIcon vendor={vendor} className="mr-1 opacity-70" />
+        <span className="truncate">{label}</span>
+        {hasEffort ? <div className="inline-grid shrink-0 font-normal text-muted-foreground"><span data-testid="composer-model-effort" className="col-start-1 row-start-1">{effortLabel(current, t)}</span>{[DEFAULT_EFFORT, ...levels].map((level) => <span key={level} aria-hidden className="invisible col-start-1 row-start-1">{effortLabel(level, t)}</span>)}</div> : null}
+        <ChevronUp className="size-4 shrink-0 opacity-50" aria-hidden />
+      </PopoverTrigger>
+    </Tooltip>
     <PopoverContent ref={panel} side="top" align="end" sideOffset={8}
-      initialFocus={() => panel.current?.querySelector<HTMLElement>('[role="slider"]:not([aria-disabled="true"])') ?? panel.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? panel.current?.querySelector<HTMLElement>('[role="option"]') ?? panel.current?.querySelector<HTMLElement>('.effort-panel button[title]') ?? true}
+      initialFocus={() => panel.current?.querySelector<HTMLElement>('[role="slider"]:not([aria-disabled="true"])') ?? panel.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? panel.current?.querySelector<HTMLElement>('[role="option"]') ?? panel.current?.querySelector<HTMLElement>('.effort-panel button[data-effort-models]') ?? true}
       aria-label={t("session.transcript.modelPlaceholder")} className="w-[300px] max-w-[calc(100vw-16px)] p-1.5"
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
       {showEffort ? <div><EffortPanel defaultLevel={defaultLevel} levels={levels} current={current} atDefault={choice === DEFAULT_EFFORT}
@@ -187,7 +190,11 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
                 <span className="flex min-w-0 items-baseline gap-2"><span className="min-w-0 truncate">{row.label}</span>
                   {listVendor === undefined ? null : <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-aside`} className="ml-auto min-w-0 shrink-[4] truncate"><ModelRowAside vendor={listVendor} option={row} endpoint={endpoint} on={atLongContext && !otherProvider && row.id === model?.id} onLongContext={(on) => pick(row, on)} /></span>}
                 </span>
-                {row.description ? <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-description`} className="line-clamp-1 text-2xs text-muted-foreground" title={row.description}>{row.description}</span> : null}
+                {row.description ? (
+                  <Tooltip label={row.description} anchorClassName="block min-w-0">
+                    <span id={`${rowPrefix}-${encodeURIComponent(row.id)}-description`} className="line-clamp-1 text-2xs text-muted-foreground">{row.description}</span>
+                  </Tooltip>
+                ) : null}
               </span>
               {!otherProvider && row.id === model?.id ? <Check className="size-3 shrink-0" aria-hidden /> : null}
             </div>)}

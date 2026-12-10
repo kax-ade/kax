@@ -2,6 +2,7 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { normalizePath } from "../machine-overview.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 import type { MachineFolderGroup } from "./draftSpawn.js";
 
 /**
@@ -49,26 +50,27 @@ export function RecentFolders({
     <ul className="flex flex-wrap justify-center gap-1.5" aria-label={t("spawn.draft.recentAria")}>
       {chips.map((chip) => (
         <li key={`${chip.machineId}␟${chip.path}`}>
-          <button
-            type="button"
-            /*
-              The whole path in the label, not the basename the chip shows. Two checkouts of the same
-              repository are two chips reading `cadre`, and a screen reader would be offered the same
-              choice twice.
-            */
-            aria-label={t("spawn.draft.recentChipAria", { path: chip.path })}
-            title={chip.path}
-            disabled={disabled}
-            onClick={() => onPick(chip.machineId, chip.path)}
-            className={cn(
-              "flex max-w-[16rem] items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1",
-              "text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
-              "disabled:pointer-events-none disabled:opacity-40",
-              FOCUS_RING,
-            )}
-          >
-            <span className="truncate font-mono text-foreground">{chip.label}</span>
-          </button>
+          <FilePathTooltip label={chip.path}>
+            <button
+              type="button"
+              /*
+                The whole path in the label, not the basename the chip shows. Two checkouts of the same
+                repository are two chips reading `cadre`, and a screen reader would be offered the same
+                choice twice.
+              */
+              aria-label={t("spawn.draft.recentChipAria", { path: chip.path })}
+              disabled={disabled}
+              onClick={() => onPick(chip.machineId, chip.path)}
+              className={cn(
+                "flex max-w-[16rem] items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1",
+                "text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+                "disabled:pointer-events-none disabled:opacity-40",
+                FOCUS_RING,
+              )}
+            >
+              <span className="truncate font-mono text-foreground">{chip.label}</span>
+            </button>
+          </FilePathTooltip>
         </li>
       ))}
     </ul>

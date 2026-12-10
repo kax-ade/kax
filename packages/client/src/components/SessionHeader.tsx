@@ -312,13 +312,20 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         long name gives way and this stays put instead of being pushed off the row.
       */}
       <SessionModeBadge session={session} />
-      {session.suspension !== undefined ? <span role="status" className="shrink-0 text-xs text-muted-foreground"
-        title={t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended")}>{t("session.providerFork.suspendedLabel")}</span> : null}
+      {session.suspension !== undefined ? (
+        <Tooltip label={t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended")} anchorClassName="shrink-0">
+          <span role="status" className="shrink-0 text-xs text-muted-foreground">
+            {t("session.providerFork.suspendedLabel")}
+          </span>
+        </Tooltip>
+      ) : null}
       <BranchedFrom session={session} />
       {isVcs && worktree ? (
-        <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>
-          {project.vcs.refKind} {worktree.ref}
-        </span>
+        <Tooltip label={`${project.vcs.refKind} ${worktree.ref}`} anchorClassName="min-w-0 max-w-[16rem]">
+          <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground">
+            {project.vcs.refKind} {worktree.ref}
+          </span>
+        </Tooltip>
       ) : null}
       {folded
         ? null
@@ -441,25 +448,30 @@ function BranchedFrom({ session }: { session: SessionSummary }) {
     <span className="flex min-w-0 max-w-[24rem] shrink items-center gap-1 text-xs text-muted-foreground" data-testid="session-branched-from">
       <Split className="h-3 w-3 shrink-0" aria-hidden />
       {known ? (
-        <button
-          type="button"
-          className={`min-w-0 truncate rounded px-0.5 hover:text-foreground hover:underline ${FOCUS_RING}`}
-          aria-label={t("session.branch.branchedFromAria", { title })}
-          title={label}
-          onClick={() => controller.openSession(origin.sessionId)}
-        >
-          {label}
-        </button>
+        <Tooltip label={label} anchorClassName="min-w-0">
+          <button
+            type="button"
+            className={`min-w-0 truncate rounded px-0.5 hover:text-foreground hover:underline ${FOCUS_RING}`}
+            aria-label={t("session.branch.branchedFromAria", { title })}
+            onClick={() => controller.openSession(origin.sessionId)}
+          >
+            {label}
+          </button>
+        </Tooltip>
       ) : (
-        <span className="min-w-0 truncate" title={label}>
-          {label}
-        </span>
+        <Tooltip label={label} anchorClassName="min-w-0">
+          <span className="min-w-0 truncate">
+            {label}
+          </span>
+        </Tooltip>
       )}
       {origin.truncated === true ? (
-        <span className="flex shrink-0 items-center text-warn" title={t("session.branch.truncated")}>
-          <AlertTriangle className="h-3 w-3" aria-hidden />
-          <span className="sr-only">{t("session.branch.truncated")}</span>
-        </span>
+        <Tooltip label={t("session.branch.truncated")} anchorClassName="shrink-0">
+          <span className="flex shrink-0 items-center text-warn">
+            <AlertTriangle className="h-3 w-3" aria-hidden />
+            <span className="sr-only">{t("session.branch.truncated")}</span>
+          </span>
+        </Tooltip>
       ) : null}
     </span>
   );

@@ -167,7 +167,6 @@ export function SessionSidebarFrame({ children }: { children: ReactNode }) {
         aria-valuemin={SESSION_SIDEBAR_MIN_WIDTH}
         aria-valuemax={SESSION_SIDEBAR_MAX_WIDTH}
         aria-valuenow={drawn !== undefined ? Math.min(drawn, width) : width}
-        title={t("project.sessionSidebar.resizeTitle")}
         tabIndex={0}
         data-session-sidebar-resize
         data-dragging={dragWidth !== undefined ? "" : undefined}

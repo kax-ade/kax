@@ -21,6 +21,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button.js";
+import { FilePathTooltip } from "../components/ui/tooltip.js";
 import { sourceKey, useImage, type GalleryImage } from "../components/chatImages/source.js";
 import { useImageContextMenu } from "../components/chatImages/imageContextActions.js";
 import { useT } from "../i18n/index.js";
@@ -80,9 +81,11 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
       )}
     >
       <div className="flex h-8 shrink-0 items-center gap-2 border-b border-divider px-3 text-xs text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate font-mono" title={image.source.kind === "file" ? image.source.path : image.name}>
-          {image.source.kind === "file" ? image.source.path : image.name}
-        </span>
+        <FilePathTooltip label={image.source.kind === "file" ? image.source.path : image.name} anchorClassName="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 truncate font-mono">
+            {image.source.kind === "file" ? image.source.path : image.name}
+          </span>
+        </FilePathTooltip>
         <Button
           type="button"
           variant="ghost"

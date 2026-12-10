@@ -71,7 +71,13 @@ export function MessageActions({
         align === "end" && "self-end",
       )}
     >
-      {side === "user" && Number.isFinite(sent) ? <time data-message-sent dateTime={sentAt} title={new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(sent)} className="mr-1.5 tabular-nums">{new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(sent)}</time> : null}
+      {side === "user" && Number.isFinite(sent) ? (
+        <Tooltip label={new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(sent)} anchorClassName="mr-1.5">
+          <time data-message-sent dateTime={sentAt} className="tabular-nums">
+            {new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(sent)}
+          </time>
+        </Tooltip>
+      ) : null}
       {text === "" ? null : (
         <Tooltip label={copyLabel}>
           <button

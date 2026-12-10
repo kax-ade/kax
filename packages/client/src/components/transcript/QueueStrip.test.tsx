@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { QueueEntry } from "@cadre/protocol";
 import { QueueStrip } from "./QueueStrip.js";
+import { tooltipLabel } from "../../test-support/tooltipLabel.js";
 
 function entry(over: Partial<QueueEntry> = {}): QueueEntry {
   return {
@@ -40,9 +41,10 @@ describe("a queued plugin message", () => {
 
     // The same string the transcript renders for the same claim, so a reader sees one attribution
     // rather than two spellings of it.
-    expect(screen.getByText("Reported by the plugin Example Plugin")).toBeDefined();
-    // And the id is on the title, which is the half a reader can check against their own list.
-    expect(screen.getByTitle("cadre.example")).toBeDefined();
+    const attribution = screen.getByText("Reported by the plugin Example Plugin");
+    expect(attribution).toBeDefined();
+    // And the id is on the tooltip, which is the half a reader can check against their own list.
+    expect(tooltipLabel(attribution)).toBe("cadre.example");
   });
 
   it("falls back to the id when the manifest gave no name", () => {

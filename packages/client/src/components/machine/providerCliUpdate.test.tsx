@@ -122,7 +122,8 @@ describe("updating a provider's CLI", () => {
     const rows = within(within(dialog).getByRole("list", { name: /processes will be closed/ })).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]!.textContent).toBe("claudev2.1.251/Users/u/src/atlasPID 2008");
-    expect(rows[0]!.getAttribute("title")).toBe("/Users/u/src/atlas\n/Users/u/.local/share/claude/versions/2.1.251");
+    expect(rows[0]!.getAttribute("title")).toBeNull();
+    expect(rows[0]!.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe("/Users/u/src/atlas\n/Users/u/.local/share/claude/versions/2.1.251");
     // A process whose folder the daemon could not read says so rather than leaving a gap.
     expect(rows[1]!.textContent).toBe("claudefolder unknownPID 4101");
 

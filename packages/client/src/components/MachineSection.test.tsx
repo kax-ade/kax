@@ -6,6 +6,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { accessRows } from "../test-support/machine-access.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 import { MachineSection } from "./MachineSection.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 import type { HostGroup } from "./session-list.js";
@@ -183,7 +184,7 @@ describe("MachineSection - the header is one row", () => {
     );
     expect(headerAndSiblings().after).toEqual([]);
     // ...and the count is what tells a folded machine from an empty one.
-    expect(screen.getByTitle("1 sessions").textContent).toBe("1");
+    expect(document.querySelector('[data-tooltip-label="1 sessions"]')?.textContent).toBe("1");
   });
 });
 
@@ -294,7 +295,7 @@ describe("MachineSection - what the header says", () => {
   */
   it("says the liveness is unknown on a machine the roster never described", () => {
     mount(host({ known: false, online: false, sessions: [session("s-1")] }));
-    expect(headerAndSiblings().header.getAttribute("title")).toBe("liveness unknown");
+    expect(tooltipLabel(headerAndSiblings().header)).toBe("liveness unknown");
   });
 
   /*
@@ -304,7 +305,7 @@ describe("MachineSection - what the header says", () => {
   it("makes no liveness claim on a machine the roster did describe", () => {
     for (const online of [true, false]) {
       mount(host({ online, sessions: [session("s-1")] }));
-      expect(headerAndSiblings().header.getAttribute("title")).toBeNull();
+      expect(tooltipLabel(headerAndSiblings().header)).toBeNull();
       cleanup();
     }
   });
@@ -367,7 +368,7 @@ describe("MachineSection - what the header says", () => {
   */
   it("shows a zero for a machine with nothing in this project", () => {
     mount(host({ sessions: [] }), new Map([["m-1", "write"]]));
-    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
+    expect(document.querySelector('[data-tooltip-label="0 sessions"]')?.textContent).toBe("0");
   });
 
   /*
@@ -603,12 +604,12 @@ describe("MachineSection - the count while an answer is outstanding", () => {
     const store = mountAwaiting(host({ sessions: [] }));
     expect(screen.getByRole("img", { name: LOADING })).toBeTruthy();
     // Nothing claims a count while it is unknown - a `0` here is the defect, not the fallback.
-    expect(screen.queryByTitle("0 sessions")).toBeNull();
+    expect(document.querySelector('[data-tooltip-label="0 sessions"]')).toBeNull();
 
     act(() => { store.getState().settleSessionList("m-1"); });
 
     expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
-    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
+    expect(document.querySelector('[data-tooltip-label="0 sessions"]')?.textContent).toBe("0");
   });
 
   /*
@@ -619,7 +620,7 @@ describe("MachineSection - the count while an answer is outstanding", () => {
   it("shows the number when nothing has been asked", () => {
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
-    expect(screen.getByTitle("1 sessions").textContent).toBe("1");
+    expect(document.querySelector('[data-tooltip-label="1 sessions"]')?.textContent).toBe("1");
   });
 
   /* One slot, so an answer landing cannot move the `+` under a cursor already on its way to it. */
@@ -667,6 +668,6 @@ describe("MachineSection - the count while an answer is outstanding", () => {
       });
     });
     expect(screen.queryByRole("img", { name: LOADING })).toBeNull();
-    expect(screen.getByTitle("0 sessions").textContent).toBe("0");
+    expect(document.querySelector('[data-tooltip-label="0 sessions"]')?.textContent).toBe("0");
   });
 });

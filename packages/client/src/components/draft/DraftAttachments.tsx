@@ -61,19 +61,19 @@ export function AttachButton({
           if (chosen.length > 0) onFiles(chosen);
         }}
       />
-      <Tooltip label={t("spawn.draft.attachAria")}><button
+      <Tooltip label={reason ?? t("spawn.draft.attachAria")}><button
         type="button"
         aria-label={t("spawn.draft.attachAria")}
         /*
           Blocked by `aria-disabled` rather than by `disabled`, and that is the whole point: a
           `disabled` button leaves the tab order, so the sentence explaining *why* it is dead is
           reachable by hovering a pointer over it and by nothing else. This one still takes focus and
-          still announces its reason. `title` stays for the pointer.
+          still announces its reason. The tooltip carries the reason for the pointer.
 
           Being in flight is different and stays a real `disabled`: there is no explanation owed, the
           state lasts seconds, and a focus stop that does nothing would be noise.
         */
-        {...(reason === undefined ? {} : { title: reason, "aria-describedby": reasonId })}
+        {...(reason === undefined ? {} : { "aria-describedby": reasonId })}
         disabled={disabled}
         aria-disabled={blocker !== undefined || undefined}
         onClick={() => {

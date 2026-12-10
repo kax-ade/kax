@@ -5,6 +5,7 @@ import { cn } from "../lib/utils.js";
 import { ModelIdLine } from "./ModelIdLine.js";
 import type { EndpointModels } from "./useEndpointModels.js";
 import type { ModelOption } from "./useAvailableModels.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **The right side of a model row: its alias, and the 1M switch when the model has one.**
@@ -55,33 +56,36 @@ export function ModelRowAside({
     <span className="inline-flex items-center gap-2">
       {id}
       {option.longContextOnly === true ? (
-        <span className={cn(chip, "border-primary-ink/50 text-primary-ink")} title={t("session.transcript.longContextOnly")} data-testid="model-1m-fixed">
-          1M
-        </span>
+        <Tooltip label={t("session.transcript.longContextOnly")} anchorClassName="shrink-0">
+          <span className={cn(chip, "border-primary-ink/50 text-primary-ink")} data-testid="model-1m-fixed">
+            1M
+          </span>
+        </Tooltip>
       ) : (
         <>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-hidden="true"
-            aria-pressed={on}
-            title={t("session.transcript.longContextFor", { model: option.label })}
-            data-testid="model-1m-switch"
-            className={cn(
-              chip,
-              on ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:text-foreground",
-            )}
-            onPointerDown={keep}
-            onPointerUp={keep}
-            onMouseDown={keep}
-            onMouseUp={keep}
-            onClick={(event) => {
-              keep(event);
-              onLongContext(!on);
-            }}
-          >
-            1M
-          </button>
+          <Tooltip label={t("session.transcript.longContextFor", { model: option.label })} anchorClassName="shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-hidden="true"
+              aria-pressed={on}
+              data-testid="model-1m-switch"
+              className={cn(
+                chip,
+                on ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:text-foreground",
+              )}
+              onPointerDown={keep}
+              onPointerUp={keep}
+              onMouseDown={keep}
+              onMouseUp={keep}
+              onClick={(event) => {
+                keep(event);
+                onLongContext(!on);
+              }}
+            >
+              1M
+            </button>
+          </Tooltip>
           <span className="sr-only">{` · ${t(on ? "session.transcript.longContextOnHint" : "session.transcript.longContextOffHint")}`}</span>
         </>
       )}

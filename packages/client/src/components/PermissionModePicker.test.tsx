@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { pickOption } from "../test-support/select.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 import { PermissionModePicker } from "./PermissionModePicker.js";
 
 /**
@@ -38,11 +39,11 @@ describe("the approval mode pill", () => {
       <PermissionModePicker vendor="claude" mode="ask" onChange={vi.fn()} />,
     );
     expect(label().className).not.toContain("text-destructive");
-    expect(label().getAttribute("title")).toBeNull();
+    expect(tooltipLabel(label())).toBeNull();
 
     rerender(<PermissionModePicker vendor="claude" mode="bypass" onChange={vi.fn()} />);
     expect(label().className).toContain("text-destructive");
-    expect(label().getAttribute("title")).toBe(
+    expect(tooltipLabel(label())).toBe(
       "Approvals are off for this conversation. Every tool call runs without asking.",
     );
   });
@@ -76,7 +77,7 @@ describe("the approval mode pill", () => {
     const auto = render(<PermissionModePicker vendor="claude" mode="auto" onChange={vi.fn()} />);
     expect(label().getAttribute("aria-label")).toBe("Approvals for this conversation: Approve for me");
     expect(label().className).not.toContain("text-destructive");
-    expect(label().getAttribute("title")).toBe("A reviewer approves the requests it judges safe. Only the rest come to you.");
+    expect(tooltipLabel(label())).toBe("A reviewer approves the requests it judges safe. Only the rest come to you.");
     auto.unmount();
 
     render(<PermissionModePicker vendor="gemini" mode="ask" onChange={vi.fn()} />);
@@ -127,7 +128,7 @@ describe("the approval mode pill", () => {
     */
     expect(label().className).toContain("text-warn");
     expect(label().querySelector("svg")?.getAttribute("class")).toContain("shield-question");
-    expect(label().getAttribute("title")).toBe(
+    expect(tooltipLabel(label())).toBe(
       "This session is in a mode this version of CADRE does not know about.",
     );
   });
@@ -144,6 +145,6 @@ describe("the approval mode pill", () => {
     );
 
     expect((label() as HTMLButtonElement).disabled).toBe(true);
-    expect(label().getAttribute("title")).toBe("This session cannot be written to from here.");
+    expect(tooltipLabel(label())).toBe("This session cannot be written to from here.");
   });
 });

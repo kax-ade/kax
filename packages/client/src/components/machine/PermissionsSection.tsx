@@ -23,6 +23,7 @@ import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { Switch } from "../ui/switch.js";
 import { Button } from "../ui/button.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { SECTION_LABEL } from "../ui/typography.js";
 
 /**
@@ -292,25 +293,27 @@ function MachinePermissionsEditor({
         {/* A `Switch`, as every other immediate on/off setting is (mirroring, relay-only): the
             write happens on the flip, with no Save, which is what a switch says and a bare native
             checkbox in the operating system's colours did not. */}
-        <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5" title={lockTitle}>
-          <Switch
-            checked={permissions.shared}
-            disabled={locked}
-            aria-label={t("machine.sharing.label")}
-            onCheckedChange={(checked) =>
-              void run(() =>
-                writeMachineSharing(
-                  server.relayUrl,
-                  { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
-                  machineId,
-                  checked,
-                  fetchImpl,
-                ),
-              )
-            }
-          />
-          <span className="text-sm" aria-hidden>{t("machine.sharing.label")}</span>
-        </label>
+        <Tooltip label={lockTitle} anchorClassName="block">
+          <label className="flex items-center gap-2 rounded-md bg-background px-2 py-1.5">
+            <Switch
+              checked={permissions.shared}
+              disabled={locked}
+              aria-label={t("machine.sharing.label")}
+              onCheckedChange={(checked) =>
+                void run(() =>
+                  writeMachineSharing(
+                    server.relayUrl,
+                    { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+                    machineId,
+                    checked,
+                    fetchImpl,
+                  ),
+                )
+              }
+            />
+            <span className="text-sm" aria-hidden>{t("machine.sharing.label")}</span>
+          </label>
+        </Tooltip>
         {/* The consequence, spelled out beside the control -- the same reason the people list prints
             `effective` next to each grant. "Not shared" alone does not tell an owner that the roles
             below have stopped applying, and that is the whole of what the switch does. */}
@@ -335,7 +338,7 @@ function MachinePermissionsEditor({
                 // and is what the machine would use if it were ever moved into one, so showing it
                 // greyed says more than an empty space.
                 disabled={locked || !inWorkspace}
-                title={lockTitle}
+                tooltip={lockTitle}
                 options={PERMISSIONS}
                 onChange={(next) =>
                   void run(() =>
@@ -374,7 +377,7 @@ function MachinePermissionsEditor({
                     label={t("session.profile.openCardAria", { name: user.displayName })}
                     className="block min-w-0 max-w-full"
                   >
-                    <span className="block truncate text-sm" title={user.userId}>
+                    <span className="block truncate text-sm">
                       {user.displayName}
                     </span>
                   </UserCard>
@@ -388,7 +391,7 @@ function MachinePermissionsEditor({
                   label={t("machine.permissions.personAria", { name: user.displayName })}
                   value={user.grant ?? "inherit"}
                   disabled={locked}
-                  title={lockTitle}
+                  tooltip={lockTitle}
                   options={SETTINGS}
                   onChange={(next) =>
                     void run(() =>
@@ -454,7 +457,7 @@ function PermissionSelect<T extends MachinePermissionSetting>({
   value,
   options,
   disabled,
-  title,
+  tooltip,
   onChange,
 }: {
   label: string;
@@ -462,7 +465,7 @@ function PermissionSelect<T extends MachinePermissionSetting>({
   options: readonly T[];
   disabled: boolean;
   /** Why it is disabled, when there is a reason worth hovering for. */
-  title?: string;
+  tooltip?: string;
   onChange: (next: T) => void;
 }) {
   const t = useT();
@@ -471,11 +474,11 @@ function PermissionSelect<T extends MachinePermissionSetting>({
       {/* `size="xs"`: one row of the grid is a role, a permission and nothing else, so the control
           is the inline kind rather than a form field. The wire values are the enum and never move;
           only `PERMISSION_LABELS` is translated. */}
-      {/* On the trigger, not the root: `Select` is not a DOM element, so a `title` handed to it
-          would land nowhere. */}
-      <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label} title={title}>
-        <SelectValue />
-      </SelectTrigger>
+      <Tooltip label={tooltip} anchorClassName="shrink-0">
+        <SelectTrigger size="xs" className="shrink-0 disabled:opacity-60" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+      </Tooltip>
       <SelectContent>
         {options.map((option) => (
           <SelectItem key={option} value={option}>

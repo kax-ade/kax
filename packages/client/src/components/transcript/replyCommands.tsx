@@ -4,6 +4,7 @@ import { selectViewerUserId } from "../../store/context.js";
 import { useTranscriptSessionId } from "./transcriptSession.js";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import { TerminalOutput } from "../ui/TerminalOutput.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog.js";
 import { TerminalFocusHint, useTerminalFocusEscape } from "../terminal/focusEscape.js";
@@ -44,13 +45,15 @@ export function ReplyCommandActions({ code, language, line }: { code: string; la
         : current?.info ? tr("misc.replyCommand.exited", { code: current.info.exitCode }) : "";
   return <div className="border-t border-border px-2 pb-2" data-reply-command>
     <div className="flex flex-wrap items-center gap-1 pt-1">
-      <button type="button" className={actionClass} disabled={!connected || busy || !capacity} title={tr("misc.replyCommand.runHint")} onClick={() => client.start(sessionId, sourceId, code)}>{tr(current ? "misc.replyCommand.again" : "misc.replyCommand.run")}</button>
+      <Tooltip label={tr("misc.replyCommand.runHint")}>
+        <button type="button" className={actionClass} disabled={!connected || busy || !capacity} onClick={() => client.start(sessionId, sourceId, code)}>{tr(current ? "misc.replyCommand.again" : "misc.replyCommand.run")}</button>
+      </Tooltip>
       {busy && current ? <button type="button" className={actionClass} disabled={!connected} onClick={() => client.stop(current.runId)}>{tr("misc.replyCommand.stop")}</button> : null}
       {current ? <button type="button" className={actionClass} onClick={() => setTerminal(true)}>{tr("misc.replyCommand.terminal")}</button> : null}
       {current?.uncertain ? <button type="button" className={actionClass} disabled={!connected} onClick={() => client.check(current.runId)}>{tr("misc.replyCommand.check")}</button> : null}
       <span role="status" className="ml-auto text-xs text-muted-foreground">{status}</span>
     </div>
-    {current?.info ? <p className="truncate px-2 text-xs text-muted-foreground" title={current.info.cwd}>{current.info.cwd}</p> : null}
+    {current?.info ? <FilePathTooltip label={current.info.cwd} anchorClassName="block min-w-0"><p className="truncate px-2 text-xs text-muted-foreground">{current.info.cwd}</p></FilePathTooltip> : null}
     {!capacity ? <p role="alert" className="px-2 text-xs text-destructive">{tr("misc.replyCommand.limit")}</p> : null}
     {current?.problem ? <p role="alert" className="px-2 text-xs text-destructive">{tr(`misc.replyCommand.${current.problem}`)}</p> : null}
     {current?.error ? <p role="alert" className="px-2 text-xs text-destructive">{current.error}</p> : null}

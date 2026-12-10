@@ -53,7 +53,7 @@ export function FilePathTooltip({
   dismissOnPointerLeave,
   children,
 }: Pick<
-  React.ComponentProps<typeof Tooltip>,
+  TooltipProps,
   "label" | "side" | "anchorClassName" | "dismissOnPointerLeave" | "children"
 >) {
   return (
@@ -76,26 +76,13 @@ const EDGE_PX = 8;
 /** The widest a label grows before it wraps (18rem), if the window has that much room. */
 const MAX_WIDTH_PX = 288;
 
-export function Tooltip({
-  label,
-  render,
-  maxWidth,
-  side = "top",
-  className,
-  anchorClassName,
-  dismissOnPointerLeave = false,
-  hoverOnly = false,
-  interactive = false,
-  matchAnchorWidth = false,
-  children,
-}: {
-  /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
-  label: string;
+export interface TooltipProps {
+  /** The visible text. When undefined or empty (and no `render` is supplied), renders `children` unwrapped. */
+  label: string | undefined;
   /**
    * A richer body instead of `label`, called **only while the tooltip is open**, so a caller with
    * many triggers (the transcript's round rail) pays for one body, not one per trigger per render.
-   * It is still a restatement for the eye, with the same `pointer-events-none` trade the header
-   * argues; `label` stays the trigger's own words.
+   * `label` stays the trigger's own words.
    */
   render?: () => React.ReactNode;
   /** The widest the box grows, if the window has room. */
@@ -120,7 +107,28 @@ export function Tooltip({
   /** Size a rich disclosure to its trigger's width, useful for previews that mirror a chat column. */
   matchAnchorWidth?: boolean;
   children: React.ReactNode;
-}) {
+}
+
+export function Tooltip(props: TooltipProps) {
+  if ((props.label === undefined || props.label === "") && props.render === undefined) {
+    return <>{props.children}</>;
+  }
+  return <TooltipInner {...props} label={props.label ?? ""} />;
+}
+
+function TooltipInner({
+  label,
+  render,
+  maxWidth,
+  side = "top",
+  className,
+  anchorClassName,
+  dismissOnPointerLeave = false,
+  hoverOnly = false,
+  interactive = false,
+  matchAnchorWidth = false,
+  children,
+}: Omit<TooltipProps, "label"> & { label: string }) {
   const [open, setOpen] = React.useState(false);
   /*
     **Hover and focus are tracked separately, and the label is held while *either* is present.**

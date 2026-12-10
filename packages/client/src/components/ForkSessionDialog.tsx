@@ -22,6 +22,7 @@ import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 export interface ForkTargetMachine {
   machineId: string;
@@ -195,16 +196,18 @@ export function ForkSessionDialog({
           {/* A fork reads an archive and posts a key grant, both relay calls, so an outage refuses
               it - and it must be refused *here* rather than failing after the reader has filled in
               a target and a working directory. */}
-          <Button
-            disabled={busy || !server || !targetMachine || relayOffline}
-            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
-            aria-busy={busy}
-            aria-describedby={relayOffline ? `fork-offline-${sessionId}` : undefined}
-            onClick={() => void submit()}
-          >
-            <GitFork aria-hidden className="h-4 w-4" />
-            {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
-          </Button>
+          <Tooltip label={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined} anchorClassName="w-full">
+            <Button
+              disabled={busy || !server || !targetMachine || relayOffline}
+              aria-busy={busy}
+              aria-describedby={relayOffline ? `fork-offline-${sessionId}` : undefined}
+              className="w-full"
+              onClick={() => void submit()}
+            >
+              <GitFork aria-hidden className="h-4 w-4" />
+              {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
+            </Button>
+          </Tooltip>
           {/* Said, not only hovered: a disabled Button takes no pointer or focus, so its title is unreachable. */}
           {relayOffline ? <p id={`fork-offline-${sessionId}`} className="text-xs text-muted-foreground">{t(RELAY_OFFLINE_TOOLTIP)}</p> : null}
 

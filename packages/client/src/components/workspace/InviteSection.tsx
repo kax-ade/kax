@@ -16,6 +16,7 @@ import { Input } from "../ui/input.js";
 import { useT } from "../../i18n/index.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { CopyField } from "./CopyField.js";
 import { describeWorkspaceWriteError } from "./errors.js";
 import { expiresInWords } from "./expiry.js";
@@ -227,14 +228,15 @@ export function InviteSection({
           Role
         </label>
         <Select value={role} disabled={!canManage || relayOffline} onValueChange={(next) => setRole(next as RedeemableRole)}>
-          <SelectTrigger
-            id="workspace-invite-role"
-            className="w-40 disabled:opacity-60"
-            aria-label="invite role"
-            title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined}
-          >
-            <SelectValue />
-          </SelectTrigger>
+          <Tooltip label={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined} anchorClassName="w-fit">
+            <SelectTrigger
+              id="workspace-invite-role"
+              className="w-40 disabled:opacity-60"
+              aria-label="invite role"
+            >
+              <SelectValue />
+            </SelectTrigger>
+          </Tooltip>
           <SelectContent>
             {ROLES.map((candidate) => (
               <SelectItem key={candidate} value={candidate}>
@@ -252,23 +254,26 @@ export function InviteSection({
       </div>
 
       <div>
-        <Button
-          type="button"
-          aria-label="create invite"
-          disabled={busy || !canManage || relayOffline}
-          /*
-            The role refusal outranks the outage: it is the one that will still be true when the
-            relay comes back, so it is the more useful thing to have read.
-          */
-          title={
+        {/*
+          The role refusal outranks the outage: it is the one that will still be true when the
+          relay comes back, so it is the more useful thing to have read.
+        */}
+        <Tooltip
+          label={
             !canManage
               ? "Only the workspace owner and admins can invite people."
               : relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : undefined
           }
-          onClick={() => void create()}
         >
-          {invite ? "Create another invite" : "Create invite"}
-        </Button>
+          <Button
+            type="button"
+            aria-label="create invite"
+            disabled={busy || !canManage || relayOffline}
+            onClick={() => void create()}
+          >
+            {invite ? "Create another invite" : "Create invite"}
+          </Button>
+        </Tooltip>
       </div>
 
       {canManage ? null : (
@@ -292,9 +297,11 @@ export function InviteSection({
           */}
           {relayUrl ? <CopyField label="invite link" value={workspaceInviteLink(relayUrl, invite.code)} /> : null}
           {relayUrl ? <CopyField label="web invite link" value={workspaceWebInviteLink(relayUrl, invite.code)} /> : null}
-          <p className="text-xs text-muted-foreground" title={invite.expiresAt}>
-            {invite.role} &middot; single use &middot; {expiresInWords(invite.expiresAt, Date.now())}
-          </p>
+          <Tooltip label={invite.expiresAt} anchorClassName="w-fit">
+            <p className="text-xs text-muted-foreground">
+              {invite.role} &middot; single use &middot; {expiresInWords(invite.expiresAt, Date.now())}
+            </p>
+          </Tooltip>
         </div>
       ) : null}
 

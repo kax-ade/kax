@@ -99,11 +99,8 @@ export function WorkspaceSettingsPage({
       >
         {/* The workspace's name at the top of the rail, as `ProjectSettingsModal` does for a project:
             the page header says "Workspace settings", and this is the one place that says *which*
-            workspace. The id in the tooltip, because two workspaces can share a name. */}
-        <div
-          className="truncate px-2 pb-2 text-sm font-semibold"
-          title={workspace.workspaceId ?? workspace.name}
-        >
+            workspace. */}
+        <div className="truncate px-2 pb-2 text-sm font-semibold">
           {workspace.name}
         </div>
         {renderSection("local", LOCAL_SECTIONS, current, choose, t)}

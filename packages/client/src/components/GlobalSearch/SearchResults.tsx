@@ -168,7 +168,6 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                       n: group.hits.indexOf(hit) + 1,
                       excerpt: hitSnippet(hit),
                     })}
-                    title={t("search.results.opensSession")}
                     onClick={() => onOpen(hit)}
                     onKeyDown={(event) => {
                       if (event.key === "ArrowDown") {

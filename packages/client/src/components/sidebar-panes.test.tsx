@@ -13,6 +13,7 @@ import type { Platform } from "../platform/types.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ChatList } from "./ChatList.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * The sidebar's contents, without the workbench.
@@ -330,8 +331,10 @@ describe("machine switcher", () => {
     // Hovered, not clicked: a click on the name folds the project now, and the card opens on rest.
     await user.hover(within(chats).getByRole("button", { name: "cadre", expanded: true }));
 
-    // In the popover, which Radix portals outside the section above - hence `screen`, not `chats`.
-    expect(await screen.findByTitle("C:/work/cadre", undefined, { timeout: 2000 })).toBeDefined();
+    // In the popover, which Radix portals outside the section above - hence `document`, not `chats`.
+    await waitFor(() => {
+      expect(document.querySelector('[data-tooltip-label="C:/work/cadre"]')).not.toBeNull();
+    }, { timeout: 2000 });
   });
 
   /**
@@ -597,12 +600,12 @@ describe("chat list rows", () => {
 
       const row = within(chats).getByLabelText(/open session Fix the transport race/);
       const cells = [...row.children].filter((child) => !child.classList.contains("sr-only")).map(
-        (child) => child.getAttribute("aria-label") ?? child.getAttribute("title") ?? child.textContent,
+        (child) => child.getAttribute("aria-label") ?? child.getAttribute("data-tooltip-label") ?? child.textContent,
       );
       expect(cells).toEqual(["Claude", "Fix the transport race", "2m ago"]);
       const provider = row.querySelector("[data-session-provider]")!;
       expect(provider.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon")).toBe("claude");
-      expect(provider.querySelector("[data-session-status-dot] > span")?.getAttribute("title")).toBe("running session");
+      expect(provider.querySelector("[data-session-status-dot] [data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe("running session");
       expect(row.querySelector("[data-session-time]")?.textContent).toBe("2m ago");
       const descriptions = (row.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
       expect(descriptions).toContain("Claude");
@@ -989,7 +992,7 @@ describe("chat list rows", () => {
 
     await user.dblClick(screen.getByText("Fix the transport race"));
     const editing = screen.getByLabelText("session name").parentElement!;
-    expect(within(editing).getByTitle("running session")).toBeDefined();
+    expect(editing.querySelector('[data-tooltip-label="running session"]')).not.toBeNull();
     expect(within(editing).queryByLabelText("claude session")).toBeNull();
   });
 
@@ -1119,7 +1122,7 @@ describe("chat list rows", () => {
     await user.click(screen.getByLabelText("more actions for Fix the transport race"));
     const archive = await screen.findByRole("menuitem", { name: "archive session Fix the transport race" });
     expect(archive.getAttribute("aria-disabled")).toBe("true");
-    expect(archive.getAttribute("title")).toContain("still running");
+    expect(tooltipLabel(archive)).toContain("still running");
 
     /*
       Dead, but **reachable** - and refusing to both input devices.

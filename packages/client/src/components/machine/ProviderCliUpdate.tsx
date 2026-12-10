@@ -7,6 +7,7 @@ import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
 import { Item, ItemActions, ItemGroup } from "../ui/item.js";
 import { TerminalOutput } from "../ui/TerminalOutput.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { ProviderIcon } from "../ProviderIcon.js";
 import { VENDOR_LABELS } from "./sections.js";
 import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
@@ -155,7 +156,7 @@ export function ProviderCliUpdate({
                       className="max-h-32 list-disc overflow-y-auto pl-5 text-muted-foreground"
                     >
                       {stoppedChats.map((chat) => (
-                        <li key={chat.id} className="truncate" title={chat.id}>{chat.title}</li>
+                        <li key={chat.id} className="truncate">{chat.title}</li>
                       ))}
                     </ul>
                   ) : null}
@@ -177,30 +178,38 @@ export function ProviderCliUpdate({
                           key={row.pid}
                           role="listitem"
                           size="sm"
-                          className="flex-nowrap gap-2 rounded-none border-0 border-b border-border/60 px-3 py-1.5 last:border-b-0"
-                          title={[row.cwd, row.executable].filter(Boolean).join("\n")}
+                          className="block rounded-none border-0 border-b border-border/60 p-0 last:border-b-0"
                         >
-                          <ProviderIcon vendor={vendor} className="size-4 shrink-0" />
-                          <span className="min-w-0 max-w-[40%] shrink truncate font-medium">{row.name}</span>
-                          {row.version === undefined ? null : (
-                            <span className="shrink-0 text-muted-foreground">{t("machine.providers.cliUpdate.processVersion", { version: row.version })}</span>
-                          )}
-                          {row.cwd === undefined ? (
-                            <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-xs italic text-muted-foreground">
-                              {t("machine.providers.cliUpdate.cwdUnknown")}
-                            </span>
-                          ) : (
-                            <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-muted-foreground [direction:rtl]">
-                              {/* `dir="ltr"`: the outer `rtl` only moves the ellipsis to the left, keeping the
-                                  project's own folder in view; the path itself stays left to right. */}
-                              <bdi dir="ltr">{row.cwd}</bdi>
-                            </span>
-                          )}
-                          <ItemActions>
-                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
-                              {t("machine.providers.cliUpdate.processPid", { pid: row.pid })}
-                            </span>
-                          </ItemActions>
+                          <Tooltip
+                            label={[row.cwd, row.executable].filter(Boolean).join("\n") || undefined}
+                            anchorClassName="block w-full min-w-0"
+                            maxWidth={Number.POSITIVE_INFINITY}
+                            className="whitespace-pre-line [overflow-wrap:anywhere]"
+                          >
+                            <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 px-3 py-1.5">
+                              <ProviderIcon vendor={vendor} className="size-4 shrink-0" />
+                              <span className="min-w-0 max-w-[40%] shrink truncate font-medium">{row.name}</span>
+                              {row.version === undefined ? null : (
+                                <span className="shrink-0 text-muted-foreground">{t("machine.providers.cliUpdate.processVersion", { version: row.version })}</span>
+                              )}
+                              {row.cwd === undefined ? (
+                                <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-xs italic text-muted-foreground">
+                                  {t("machine.providers.cliUpdate.cwdUnknown")}
+                                </span>
+                              ) : (
+                                <span data-slot="process-cwd" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-muted-foreground [direction:rtl]">
+                                  {/* `dir="ltr"`: the outer `rtl` only moves the ellipsis to the left, keeping the
+                                      project's own folder in view; the path itself stays left to right. */}
+                                  <bdi dir="ltr">{row.cwd}</bdi>
+                                </span>
+                              )}
+                              <ItemActions>
+                                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                                  {t("machine.providers.cliUpdate.processPid", { pid: row.pid })}
+                                </span>
+                              </ItemActions>
+                            </div>
+                          </Tooltip>
                         </Item>
                       );
                     })}

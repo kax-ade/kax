@@ -4,6 +4,7 @@ import { useSessionState } from "../react/context.js";
 import type { MachineAccessStatus } from "../store/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The glyph and the sentence for each of the three answers.
@@ -73,24 +74,23 @@ export function MachinePermissionIcon({ machineId, className }: { machineId: str
   const { Icon, key, ink } = MARKS[permission];
   const label = t(key);
   return (
-    <span
-      /* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role is
-         `generic`, which assistive tech may ignore entirely -- and with no visible text beside it,
-         the label is the *only* thing that says what this glyph means. The liveness dot in
-         `MachineSection` is labelled the same way for the same reason. */
-      role="img"
-      aria-label={label}
-      /* `title` as well, because this is icon-only by instruction: a sighted reader who does not
-         recognise the glyph otherwise has no way to ask. */
-      title={label}
-      /* `ink` **after** `className`, unlike every other `cn` call in this file's neighbourhood.
-         `cn` is tailwind-merge, so the last text colour wins -- and a caller passing one for layout
-         reasons would silently turn the `none` glyph grey, which is the one state whose colour is
-         carrying a meaning the row no longer says in words. Callers keep every other class. */
-      className={cn("inline-flex shrink-0", className, ink)}
-    >
-      <Icon className="h-3 w-3" aria-hidden />
-    </span>
+    <Tooltip label={label} anchorClassName="shrink-0">
+      <span
+        /* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role is
+           `generic`, which assistive tech may ignore entirely -- and with no visible text beside it,
+           the label is the *only* thing that says what this glyph means. The liveness dot in
+           `MachineSection` is labelled the same way for the same reason. */
+        role="img"
+        aria-label={label}
+        /* `ink` **after** `className`, unlike every other `cn` call in this file's neighbourhood.
+           `cn` is tailwind-merge, so the last text colour wins -- and a caller passing one for layout
+           reasons would silently turn the `none` glyph grey, which is the one state whose colour is
+           carrying a meaning the row no longer says in words. Callers keep every other class. */
+        className={cn("inline-flex shrink-0", className, ink)}
+      >
+        <Icon className="h-3 w-3" aria-hidden />
+      </span>
+    </Tooltip>
   );
 }
 

@@ -15,6 +15,7 @@ import { PermissionModePicker } from "../PermissionModePicker.js";
 import { modelOptionsFor, shownModelOptions, useAvailableModels, withoutHiddenModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
 import { ModelEffortPicker } from "../ModelEffortPicker.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { ModelRebindDialog } from "./ModelRebindDialog.js";
 
 /**
@@ -310,13 +311,14 @@ export function ComposerModelPicker({
     <>
       <div className="order-first mr-auto flex min-w-0 items-center">
       {mirrorEvents !== undefined && recorded.approvalPolicy !== undefined ? (
-        <button type="button" disabled data-testid="composer-native-approval-policy"
-          aria-label={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
-          title={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
-          className={`${COMPOSER_PILL} inline-flex min-w-0 items-center whitespace-nowrap`}>
-          <ShieldQuestion className={COMPOSER_PILL_ICON} aria-hidden />
-          <span className="truncate">{recorded.approvalPolicy}</span>
-        </button>
+        <Tooltip label={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`} anchorClassName="min-w-0">
+          <button type="button" disabled data-testid="composer-native-approval-policy"
+            aria-label={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
+            className={`${COMPOSER_PILL} inline-flex min-w-0 items-center whitespace-nowrap`}>
+            <ShieldQuestion className={COMPOSER_PILL_ICON} aria-hidden />
+            <span className="truncate">{recorded.approvalPolicy}</span>
+          </button>
+        </Tooltip>
       ) : mirrorEvents !== undefined && permissionMode === undefined ? null : <PermissionModePicker
         vendor={vendor}
         mode={permissionMode}
@@ -356,13 +358,14 @@ export function ComposerModelPicker({
         />
       ) : null}
       {pendingModel !== undefined && mirrorEvents === undefined && pendingModel !== running ? (
-        <span
-          data-testid="composer-model-next-turn"
-          title={t("session.transcript.modelNextTurnWhy", { model: option?.label ?? pendingModel })}
-          className="shrink-0 whitespace-nowrap rounded-full bg-warn/15 px-1.5 py-0.5 text-2xs text-warn"
-        >
-          {t("session.transcript.modelNextTurn")}
-        </span>
+        <Tooltip label={t("session.transcript.modelNextTurnWhy", { model: option?.label ?? pendingModel })} anchorClassName="shrink-0">
+          <span
+            data-testid="composer-model-next-turn"
+            className="shrink-0 whitespace-nowrap rounded-full bg-warn/15 px-1.5 py-0.5 text-2xs text-warn"
+          >
+            {t("session.transcript.modelNextTurn")}
+          </span>
+        </Tooltip>
       ) : null}
 
       {/*

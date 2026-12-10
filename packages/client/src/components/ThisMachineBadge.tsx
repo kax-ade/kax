@@ -2,6 +2,7 @@ import { House } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
+import { Tooltip } from "./ui/tooltip.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { selectBoundLocalMachineId } from "../store/context.js";
 
@@ -79,7 +80,7 @@ export function ThisMachineBadge({ className }: { className?: string } = {}) {
  * `Pencil`. `Laptop` is a hardware silhouette that would sit directly beside `Keyboard` at 12px,
  * where the two are one shape. `House` reads as "your own box" and collides with nothing.
  *
- * `role="img"` with both an `aria-label` and a `title`, for the reason `MachinePermissionIcon`
+ * `role="img"` with both an `aria-label` and a `<Tooltip>`, for the reason `MachinePermissionIcon`
  * spells out: an `aria-label` on a bare `span` labels a `generic` role that assistive tech may skip,
  * and there is no visible text beside this to say what it means.
  */
@@ -87,13 +88,14 @@ export function ThisMachineIcon({ className }: { className?: string } = {}) {
   const t = useT();
   const label = t("session.chatList.thisMachineBadge");
   return (
-    <span
-      role="img"
-      aria-label={label}
-      title={label}
-      className={cn("inline-flex shrink-0 text-muted-foreground", className)}
-    >
-      <House className="h-3 w-3" aria-hidden />
-    </span>
+    <Tooltip label={label} anchorClassName="shrink-0">
+      <span
+        role="img"
+        aria-label={label}
+        className={cn("inline-flex shrink-0 text-muted-foreground", className)}
+      >
+        <House className="h-3 w-3" aria-hidden />
+      </span>
+    </Tooltip>
   );
 }

@@ -22,7 +22,11 @@ test.describe.serial("the MCP column", () => {
     const strip = page.getByTestId("mcp-strip");
     await expect(strip).toHaveCount(1);
     await expect(strip).toHaveAccessibleName("Show the MCP servers");
-    await expect(strip).toHaveAttribute("title", "Show the MCP servers: 1 MCP server connected · 1 failed · 1 starting");
+    await expect(strip).not.toHaveAttribute("title");
+    await expect(strip.locator("xpath=ancestor::*[@data-tooltip-anchor][1]")).toHaveAttribute(
+      "data-tooltip-label",
+      "Show the MCP servers: 1 MCP server connected · 1 failed · 1 starting",
+    );
 
     // The old full-width status box is gone. In the composer toolbar, the plug sits directly after
     // Attach while the model controls form the right-aligned cluster immediately before Send.

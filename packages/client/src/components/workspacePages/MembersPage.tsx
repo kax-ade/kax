@@ -52,6 +52,7 @@ import { listUsers, NotOwnerError, type RelayUserInfo } from "../../relay/shares
 import { canManageWorkspace, useActiveWorkspace } from "../use-active-workspace.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { UserCard } from "../UserCard.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { describeWorkspaceWriteError } from "../workspace/errors.js";
@@ -311,7 +312,7 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   label={t("workspace.members.aboutAria", { name: member.displayName })}
                   className="block min-w-0 max-w-full"
                 >
-                  <span className="block truncate text-sm" title={member.userId}>
+                  <span className="block truncate text-sm">
                     {member.displayName}
                     {member.userId === server?.userId ? (
                       <span className="ml-1 text-2xs text-muted-foreground">
@@ -322,12 +323,11 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 </UserCard>
                 {/* The exact instant in the tooltip, the day in the line: a roster is scanned, and
                     a column of timestamps to the second is unscannable. */}
-                <span
-                  className="block truncate text-2xs text-muted-foreground"
-                  title={member.createdAt}
-                >
-                  {t("workspace.members.joined", { date: member.createdAt.slice(0, 10) })}
-                </span>
+                <Tooltip label={member.createdAt} anchorClassName="block min-w-0">
+                  <span className="block truncate text-2xs text-muted-foreground">
+                    {t("workspace.members.joined", { date: member.createdAt.slice(0, 10) })}
+                  </span>
+                </Tooltip>
                 <Capabilities role={member.role} />
                 {/* Absent, not empty, when nothing could be read - see the header. */}
                 {access && access.readable > 0 ? (
@@ -354,20 +354,22 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                     )
                   }
                 >
-                  <SelectTrigger
-                    size="xs"
-                    className="shrink-0 disabled:opacity-60"
-                    aria-label={t("workspace.members.roleAria", { name: member.displayName })}
-                    /*
-                      The role refusal outranks the outage: it is the one that will still be true
-                      when the relay comes back, so it is the more useful thing to have read.
-                    */
-                    title={
-                      !canManage ? t("workspace.members.roleRefused") : lockTitle
-                    }
+                  {/*
+                    The role refusal outranks the outage: it is the one that will still be true
+                    when the relay comes back, so it is the more useful thing to have read.
+                  */}
+                  <Tooltip
+                    label={!canManage ? t("workspace.members.roleRefused") : lockTitle}
+                    anchorClassName="shrink-0"
                   >
-                    <SelectValue />
-                  </SelectTrigger>
+                    <SelectTrigger
+                      size="xs"
+                      className="shrink-0 disabled:opacity-60"
+                      aria-label={t("workspace.members.roleAria", { name: member.displayName })}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                  </Tooltip>
                   <SelectContent>
                     {ASSIGNABLE.map((role) => (
                       <SelectItem key={role} value={role}>
@@ -378,23 +380,25 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                 </Select>
               )}
               {member.role === "owner" ? null : (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  aria-label={t("workspace.members.removeAria", { name: member.displayName })}
-                  className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
-                  disabled={locked || !canManage}
-                  // The role refusal outranks the outage - see the role picker above.
-                  title={
-                    !canManage ? t("workspace.members.removeRefused") : lockTitle
-                  }
-                  onClick={() =>
-                    void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
-                  }
+                // The role refusal outranks the outage - see the role picker above.
+                <Tooltip
+                  label={!canManage ? t("workspace.members.removeRefused") : lockTitle}
+                  anchorClassName="shrink-0"
                 >
-                  {t("workspace.members.remove")}
-                </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label={t("workspace.members.removeAria", { name: member.displayName })}
+                    className="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-auto disabled:cursor-not-allowed"
+                    disabled={locked || !canManage}
+                    onClick={() =>
+                      void run(() => controller.removeWorkspaceMember(workspaceId, member.userId))
+                    }
+                  >
+                    {t("workspace.members.remove")}
+                  </Button>
+                </Tooltip>
               )}
             </li>
           ))}
@@ -461,15 +465,16 @@ export function MembersPage({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   ))}
                 </SelectContent>
               </Select>
-              <Button
-                type="submit"
-                variant="outline"
-                aria-label={t("workspace.members.addAria")}
-                disabled={locked || !addUserId}
-                title={lockTitle}
-              >
-                {t("workspace.members.add")}
-              </Button>
+              <Tooltip label={lockTitle}>
+                <Button
+                  type="submit"
+                  variant="outline"
+                  aria-label={t("workspace.members.addAria")}
+                  disabled={locked || !addUserId}
+                >
+                  {t("workspace.members.add")}
+                </Button>
+              </Tooltip>
             </div>
           )}
         </form>

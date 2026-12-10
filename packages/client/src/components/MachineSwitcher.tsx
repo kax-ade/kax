@@ -124,7 +124,9 @@ export function MachineSwitcherView({
                   answer by selecting them one at a time.
                 */}
                 <span className="min-w-0 flex-1">
-                  <span data-slot="name" className="block truncate text-sm font-medium" title={host.name}>{host.name}</span>
+                  <Tooltip label={host.name} anchorClassName="block min-w-0">
+                    <span data-slot="name" className="block truncate text-sm font-medium">{host.name}</span>
+                  </Tooltip>
                   <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <span data-slot="access" id={`${scopeId}-access-${host.machineId}`} className="inline-flex h-3 w-3 shrink-0 items-center justify-center empty:hidden">
                       <MachineAccessMark machineId={host.machineId} interactive={false} />

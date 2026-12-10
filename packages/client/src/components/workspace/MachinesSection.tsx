@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
 import { openMachineSettings } from "../workspacePages/route.js";
 import { Button } from "../ui/button.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
 import { MachineAccessMark } from "../MachineSharingToggle.js";
 import { MachineStatusDot, NoAccessBadge } from "../MachineRowMarks.js";
@@ -115,7 +116,9 @@ export function MachinesSection() {
                     larger. One component, so the roster and the sidebar cannot disagree about what
                     red means. */}
                 <MachineStatusDot machineId={machine.machineId} online={machine.online} className="h-2 w-2" />
-                <span className="min-w-0 truncate" title={machine.name}>{machine.name}</span>
+                <Tooltip label={machine.name} anchorClassName="min-w-0">
+                  <span className="min-w-0 truncate">{machine.name}</span>
+                </Tooltip>
                 <NoAccessBadge machineId={machine.machineId} />
                 {machine.machineId === thisMachineId ? <ThisMachineBadge /> : null}
               </div>
@@ -127,22 +130,23 @@ export function MachinesSection() {
                   It used to pass `returnTo: "machines"`, so the header's `<` went back up to this
                   section. The header is an `x` on the right that reveals the conversation now, like
                   every other page's, so there is nowhere to send it and the field is gone. */}
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                title={t("workspace.machines.permissionsTitle", { machine: machine.name })}
-                className="shrink-0 text-muted-foreground"
-                onClick={() =>
-                  openMachineSettings({
-                    machineId: machine.machineId,
-                    machineName: machine.name,
-                    section: "permissions",
-                  })
-                }
-              >
-                {t("workspace.machines.permissions")}
-              </Button>
+              <Tooltip label={t("workspace.machines.permissionsTitle", { machine: machine.name })} anchorClassName="shrink-0">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="shrink-0 text-muted-foreground"
+                  onClick={() =>
+                    openMachineSettings({
+                      machineId: machine.machineId,
+                      machineName: machine.name,
+                      section: "permissions",
+                    })
+                  }
+                >
+                  {t("workspace.machines.permissions")}
+                </Button>
+              </Tooltip>
             </div>
             {/* Under the name, above the capability chips: what the reader may do here qualifies the
                 machine itself, whereas the chips describe what it can run. Same indent as the chips

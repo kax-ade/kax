@@ -69,9 +69,9 @@ export function PluginPanelContent({ document, namespace, onAction }: {
         return <div key={index} className="flex flex-col gap-0.5 px-1 pb-1">
           <span className="flex min-w-0 items-center gap-1.5">
             {Icon === undefined ? null : <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-            <span className={cn("min-w-0 truncate text-xs", line.mono && "font-mono")} title={text(line.text)}>{text(line.text)}</span>
+            <Tooltip label={text(line.text)} anchorClassName="min-w-0"><span className={cn("min-w-0 truncate text-xs", line.mono && "font-mono")}>{text(line.text)}</span></Tooltip>
           </span>
-          {line.meta === undefined ? null : <span className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">{line.meta.map((meta, index) => <span key={index} className={index === 0 ? "shrink-0" : "min-w-0 truncate"} title={text(meta)}>{text(meta)}</span>)}</span>}
+          {line.meta === undefined ? null : <span className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">{line.meta.map((meta, index) => <Tooltip key={index} label={text(meta)} anchorClassName={index === 0 ? "shrink-0" : "min-w-0"}><span className={index === 0 ? "shrink-0" : "min-w-0 truncate"}>{text(meta)}</span></Tooltip>)}</span>}
         </div>;
       })}
       {block.empty === undefined ? null : <p className={cn("px-1 pb-1 text-xs", block.tone === "negative" ? "text-destructive" : "text-muted-foreground")}>{text(block.empty)}</p>}

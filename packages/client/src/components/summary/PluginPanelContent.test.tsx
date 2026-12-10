@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { PluginPanelContent } from "./PluginPanelContent.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import { tooltipLabel } from "../../test-support/tooltipLabel.js";
 
 describe("host-rendered plugin panels", () => {
   const model: PluginPanelDocumentMsg = { version: 1, blocks: [{ kind: "group", id: "git", title: "Git", sections: [{ kind: "section", id: "commits", title: "Commits", rows: [{ id: "one", text: "Commit one", icon: "git-commit", action: { id: "commit:aaaaaaa" } }], disclosure: { id: "history", title: "Branch history", rows: [{ id: "old", text: "Older commit" }] } }] }] };
@@ -37,7 +38,7 @@ describe("host-rendered plugin panels", () => {
   });
   it("shows external destinations in tooltips and rejects credential URLs", () => {
     render(<PluginPanelContent document={{ version: 1, blocks: [{ kind: "section", id: "links", title: "Links", rows: [{ id: "safe", text: "Safe PR", tooltip: "Plugin text", action: { url: "https://github.com/o/r/pull/1" } }, { id: "unsafe", text: "Unsafe PR", action: { url: "https://github.com@evil.example/o/r/pull/1" } }] }] }} namespace="links:summary" onAction={() => {}} />);
-    expect(screen.getByRole("button", { name: "Safe PR" }).getAttribute("title")).toBe("https://github.com/o/r/pull/1");
+    expect(tooltipLabel(screen.getByRole("button", { name: "Safe PR" }))).toBe("https://github.com/o/r/pull/1");
     expect(screen.queryByRole("button", { name: "Unsafe PR" })).toBeNull();
   });
   it("flat groups have independent subsection folds with no inset headings", () => {

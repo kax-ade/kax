@@ -2,6 +2,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionSummary } from "@cadre/protocol";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
+import { FilePathTooltip } from "./ui/tooltip.js";
 import { EYEBROW } from "./ui/typography.js";
 
 function folderName(p: string): string {
@@ -19,9 +20,11 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
 
   if (!project || !worktree) {
     return (
-      <div className="flex items-baseline gap-2 px-2 py-1" title={session.cwd}>
+      <div className="flex items-baseline gap-2 px-2 py-1">
         <span className="min-w-0 max-w-[50%] shrink-0 truncate text-xs font-medium text-foreground">{folderName(session.cwd)}</span>
-        <span className="truncate font-mono text-xs text-muted-foreground">{session.cwd}</span>
+        <FilePathTooltip label={session.cwd} anchorClassName="min-w-0">
+          <span className="truncate font-mono text-xs text-muted-foreground">{session.cwd}</span>
+        </FilePathTooltip>
       </div>
     );
   }
@@ -53,7 +56,9 @@ export function WorktreeHeader({ session }: { session: SessionSummary }) {
       </div>
       <div className="flex items-baseline gap-2 text-2xs text-muted-foreground">
         <span className="truncate">{project.name}</span>
-        <span className="truncate font-mono text-xs" title={session.cwd}>{session.cwd}</span>
+        <FilePathTooltip label={session.cwd} anchorClassName="min-w-0">
+          <span className="truncate font-mono text-xs">{session.cwd}</span>
+        </FilePathTooltip>
       </div>
     </div>
   );

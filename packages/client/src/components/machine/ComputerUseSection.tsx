@@ -21,6 +21,7 @@ import type { MachineComputerUseSnapshot } from "../../store/controller.js";
 import { useMachineManageable } from "../MachinePermissionIcon.js";
 import { Button } from "../ui/button.js";
 import { Switch } from "../ui/switch.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 
 const PERMISSION_KEYS = {
   granted: "machine.computerUse.permissionGranted",
@@ -151,8 +152,10 @@ export function ComputerUseSection({ machineId }: { machineId: string; machineNa
         <dt className="text-muted-foreground">{t("machine.computerUse.driver")}</dt>
         <dd className="font-mono">{driver ? `cua-driver ${driver.version}` : "—"}</dd>
         <dt className="text-muted-foreground">{t("machine.computerUse.location")}</dt>
-        <dd className="font-mono" title={driver?.path ?? resolution.installPath ?? undefined}>
-          {driver?.path ?? resolution.installPath ?? "—"}
+        <dd className="font-mono">
+          <FilePathTooltip label={driver?.path ?? resolution.installPath ?? undefined} anchorClassName="block min-w-0">
+            <span className="block truncate">{driver?.path ?? resolution.installPath ?? "—"}</span>
+          </FilePathTooltip>
         </dd>
       </dl>
 

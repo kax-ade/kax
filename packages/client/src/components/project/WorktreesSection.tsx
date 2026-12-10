@@ -15,7 +15,7 @@ import { WorktreeRemoveDialog } from "./WorktreeRemoveDialog.js";
 import { classifyWorktreeFailure } from "./worktreeErrors.js";
 import { IdleWorktreesDialog } from "./IdleWorktreesDialog.js";
 import { stillIdle } from "./idleWorktrees.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /**
  * **A project's linked checkouts, and everything that acts on them** (#1138).
@@ -360,14 +360,15 @@ function WorktreeRow({
         ) : null}
         {/* #1385: the daemon's verdict that removing it loses nothing and nobody is in it. */}
         {idle ? (
-          <span
-            className="flex shrink-0 items-center gap-1 rounded bg-accent px-1 text-2xs text-muted-foreground"
-            title={t("project.worktrees.idleHint")}
-            data-worktree-idle=""
-          >
-            <Archive className="h-2.5 w-2.5" aria-hidden />
-            {t("project.worktrees.idleBadge")}
-          </span>
+          <Tooltip label={t("project.worktrees.idleHint")} anchorClassName="shrink-0">
+            <span
+              className="flex shrink-0 items-center gap-1 rounded bg-accent px-1 text-2xs text-muted-foreground"
+              data-worktree-idle=""
+            >
+              <Archive className="h-2.5 w-2.5" aria-hidden />
+              {t("project.worktrees.idleBadge")}
+            </span>
+          </Tooltip>
         ) : null}
         <span className="flex-1" />
         <RowActions
@@ -392,9 +393,11 @@ function WorktreeRow({
       </div>
       {/* Truncated from the *front*, the way the project card does it: the leaf is what tells two
           checkouts of one repository apart. */}
-      <p dir="rtl" className="truncate text-left font-mono text-2xs text-muted-foreground" title={worktree.path}>
-        {worktree.path}
-      </p>
+      <FilePathTooltip label={worktree.path} anchorClassName="block min-w-0">
+        <p dir="rtl" className="truncate text-left font-mono text-2xs text-muted-foreground">
+          {worktree.path}
+        </p>
+      </FilePathTooltip>
       <p className="flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground">
         <StateLine status={status} missing={missing} />
         {used ? (
@@ -479,22 +482,23 @@ function RowActions({
     testid: string,
     danger = false,
   ) => (
-    <button
-      type="button"
-      aria-label={aria}
-      title={label}
-      data-worktree-action={testid}
-      className={cn(
-        "flex h-6 items-center gap-1 rounded px-1.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
-        HIT_TARGET_24,
-        FOCUS_RING,
-        danger && "hover:text-destructive",
-      )}
-      onClick={onClick}
-    >
-      {icon}
-      <span className="hidden sm:inline">{label}</span>
-    </button>
+    <Tooltip label={label}>
+      <button
+        type="button"
+        aria-label={aria}
+        data-worktree-action={testid}
+        className={cn(
+          "flex h-6 items-center gap-1 rounded px-1.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
+          HIT_TARGET_24,
+          FOCUS_RING,
+          danger && "hover:text-destructive",
+        )}
+        onClick={onClick}
+      >
+        {icon}
+        <span className="hidden sm:inline">{label}</span>
+      </button>
+    </Tooltip>
   );
 
   return (

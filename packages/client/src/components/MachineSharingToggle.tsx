@@ -220,8 +220,10 @@ function MachineSharingMark({ shared, className }: { shared: boolean; className?
   const Icon = shared ? Users : Lock;
   const label = t(shared ? "machine.sharing.stateShared" : "machine.sharing.statePrivate");
   return (
-    <span role="img" aria-label={label} title={label} className={cn("inline-flex shrink-0 text-muted-foreground", className)}>
-      <Icon className="h-3 w-3" aria-hidden />
-    </span>
+    <Tooltip label={label} anchorClassName="shrink-0">
+      <span role="img" aria-label={label} className={cn("inline-flex shrink-0 text-muted-foreground", className)}>
+        <Icon className="h-3 w-3" aria-hidden />
+      </span>
+    </Tooltip>
   );
 }

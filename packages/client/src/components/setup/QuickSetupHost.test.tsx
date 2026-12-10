@@ -155,7 +155,8 @@ it("replaces Continue with a red error for a saved invalid path despite a workin
   expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   const error = screen.getByRole("alert", { name: "Node.js error" });
   expect(error.className).toContain("text-destructive");
-  expect(error.title).toBe(INVALID_NODE.configured!.error);
+  expect(error.getAttribute("title")).toBeNull();
+  expect(error.closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe(INVALID_NODE.configured!.error);
   expect((screen.getByRole("button", { name: "Agents" }) as HTMLButtonElement).disabled).toBe(true);
   expect(store.getState().machines.get("local")?.nodeRuntime?.configured?.path).toBe("/missing/node");
   act(() => store.getState().setMachineNodeRuntime("local", { ...INVALID_NODE, configured: null }));

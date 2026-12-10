@@ -6,7 +6,7 @@ import { Input } from "./ui/input.js";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { createPathTree, type PathNode, type PathTreeHandle } from "./pathTree.js";
-import { Tooltip } from "./ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "./ui/tooltip.js";
 
 export interface PathPickerProps {
   machineId: string;
@@ -175,10 +175,12 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           : t("project.pathPicker.errorMachine", { message: failed.message })}</p> : null}
         {truncated ? <p className="break-all text-xs text-muted-foreground">{t("project.pathPicker.truncated", { path: truncated })}</p> : null}
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <p data-testid="path-selection" className="min-w-0 flex-[1_1_10rem] truncate text-xs text-muted-foreground" title={chosen?.path}>
-            {chosen ? t("project.pathPicker.selecting", { path: chosen.path })
-              : t(select === "file" ? "project.pathPicker.selectNoFile" : "project.pathPicker.selectNothing")}
-          </p>
+          <FilePathTooltip label={chosen?.path} anchorClassName="min-w-0 flex-[1_1_10rem]">
+            <p data-testid="path-selection" className="min-w-0 flex-[1_1_10rem] truncate text-xs text-muted-foreground">
+              {chosen ? t("project.pathPicker.selecting", { path: chosen.path })
+                : t(select === "file" ? "project.pathPicker.selectNoFile" : "project.pathPicker.selectNothing")}
+            </p>
+          </FilePathTooltip>
           <Button variant="ghost" size="sm" onClick={onCancel}>{t("project.pathPicker.cancel")}</Button>
           <Button size="sm" disabled={!chosen} onClick={() => { if (chosen) onSelect(chosen.path); }}>{t("project.pathPicker.select")}</Button>
         </div>

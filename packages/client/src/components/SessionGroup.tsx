@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { Folder, FolderGit2, FolderMinus, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Settings, SquarePen, X } from "lucide-react";
-import { Tooltip } from "./ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { useSessionState, useStoreApi } from "../react/context.js";
@@ -660,7 +660,9 @@ function ProjectCard({
           {group.folders.map((folder) => (
             <p key={folder.path} className="flex items-center gap-2 py-0.5 text-muted-foreground">
               <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>{folder.path}</span>
+              <FilePathTooltip label={folder.path} anchorClassName="min-w-0 flex-1">
+                <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs">{folder.path}</span>
+              </FilePathTooltip>
             </p>
           ))}
         </div>

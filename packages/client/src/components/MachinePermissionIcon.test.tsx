@@ -4,6 +4,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { accessRows } from "../test-support/machine-access.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 
 /**
@@ -54,9 +55,9 @@ describe("MachinePermissionIcon", () => {
     expect(screen.getByRole("img", { name: sentence })).toBeTruthy();
   });
 
-  it("also puts the sentence in `title`, for a reader who is looking rather than listening", () => {
+  it("also puts the sentence in a tooltip, for a reader who is looking rather than listening", () => {
     mount(new Map([["m-1", "read"]]));
-    expect(screen.getByRole("img").getAttribute("title")).toBe("You can watch here, but not type");
+    expect(tooltipLabel(screen.getByRole("img"))).toBe("You can watch here, but not type");
   });
 
   /*
@@ -99,6 +100,6 @@ describe("MachinePermissionIcon", () => {
     mount(new Map([["m-1", "none"]]));
     const glyph = screen.getByRole("img");
     expect(glyph.getAttribute("aria-label")).toBe("You have no access to this machine");
-    expect(glyph.getAttribute("title")).toBe("You have no access to this machine");
+    expect(tooltipLabel(glyph)).toBe("You have no access to this machine");
   });
 });

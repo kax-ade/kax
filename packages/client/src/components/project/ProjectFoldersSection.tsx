@@ -20,7 +20,7 @@ import { FolderAdder } from "./FolderAdder.js";
 import { projectFootprint, type FootprintFolder } from "./projectFootprint.js";
 import { canWrite } from "./addProjectTarget.js";
 import { useActiveWorkspace } from "../use-active-workspace.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /**
  * **A project's folders, on this machine and on every other** -- the edit panel's answer to "where is
@@ -340,7 +340,9 @@ function FolderRow({
     <li className="flex items-center gap-2 rounded-md bg-accent px-2 py-1">
       <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
       {/* `dir="rtl"` with `text-left` truncates from the front, keeping the leaf -- the card's rule. */}
-      <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>{folder.path}</span>
+      <FilePathTooltip label={folder.path} anchorClassName="min-w-0 flex-1">
+        <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs">{folder.path}</span>
+      </FilePathTooltip>
       {folder.root ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.rootFolder")}</span> : null}
       {folder.unregistered ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.unregistered")}</span> : null}
       {onUnfile ? (

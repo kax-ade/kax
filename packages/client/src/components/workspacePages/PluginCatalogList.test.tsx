@@ -143,7 +143,8 @@ describe("PluginCatalogList", () => {
     expect(line.textContent).toBe("The registry could not be reached.");
     // The reason is carried rather than lost, so a misconfigured URL and an outage are tellable
     // apart by anyone who looks -- without either being shouted at a reader who did not ask.
-    expect(line.getAttribute("title")).toBe(error.message);
+    expect(line.getAttribute("title")).toBeNull();
+    expect(line.closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe(error.message);
     expect(screen.queryByTestId("plugin-catalog-row")).toBeNull();
   });
 

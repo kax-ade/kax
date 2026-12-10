@@ -23,7 +23,7 @@ import { ORG_PROJECT_PREFIX } from "../session-list.js";
 import { FolderAdder } from "./FolderAdder.js";
 import { canWrite } from "./addProjectTarget.js";
 import type { OrgProjectNode } from "@cadre/protocol";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /** One folder the panel will add, and what became of it. */
 interface PlannedFolder {
@@ -375,9 +375,11 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
                       {folder.state === "done"
                         ? <Check className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label={t("project.panel.addedAria")} />
                         : <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-                      <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs" title={folder.path}>
-                        {folder.path}
-                      </span>
+                      <FilePathTooltip label={folder.path} anchorClassName="min-w-0 flex-1">
+                        <span dir="rtl" className="min-w-0 flex-1 truncate text-left font-mono text-xs">
+                          {folder.path}
+                        </span>
+                      </FilePathTooltip>
                       {/* The machine on every row in a workspace, where rows may span machines. A local
                           project's are all on the one named above the list. */}
                       {org ? <span className="shrink-0 text-xs text-muted-foreground">{folder.machineName}</span> : null}
@@ -454,30 +456,30 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
                   {suggestions.map((folder) => {
                     const listed = selected !== undefined && staged(selected.id, folder.path);
                     return (
-                      <button
-                        key={`${folder.machineId}:${folder.path}`}
-                        type="button"
-                        aria-pressed={listed}
-                        aria-label={t("project.panel.suggestionAria", { path: folder.path })}
-                        title={folder.path}
-                        disabled={busy || gone || machineLocked && selected?.id !== folders[0]?.machineId}
-                        className={cn(
-                          "flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50",
-                          listed ? "border-foreground/40 bg-accent text-foreground" : "text-muted-foreground",
-                          FOCUS_RING,
-                        )}
-                        onClick={() => {
-                          if (listed) {
-                            const held = folders.find((f) => f.machineId === selected!.id && normalizePath(f.path) === normalizePath(folder.path));
-                            if (held && held.state !== "done") unstage(held.id);
-                          } else {
-                            stage(folder.path);
-                          }
-                        }}
-                      >
-                        {listed ? <Check className="h-3 w-3 shrink-0" aria-hidden /> : <Plus className="h-3 w-3 shrink-0" aria-hidden />}
-                        <span className="min-w-0 truncate">{folderName(folder.path)}</span>
-                      </button>
+                      <FilePathTooltip key={`${folder.machineId}:${folder.path}`} label={folder.path} anchorClassName="max-w-full">
+                        <button
+                          type="button"
+                          aria-pressed={listed}
+                          aria-label={t("project.panel.suggestionAria", { path: folder.path })}
+                          disabled={busy || gone || machineLocked && selected?.id !== folders[0]?.machineId}
+                          className={cn(
+                            "flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50",
+                            listed ? "border-foreground/40 bg-accent text-foreground" : "text-muted-foreground",
+                            FOCUS_RING,
+                          )}
+                          onClick={() => {
+                            if (listed) {
+                              const held = folders.find((f) => f.machineId === selected!.id && normalizePath(f.path) === normalizePath(folder.path));
+                              if (held && held.state !== "done") unstage(held.id);
+                            } else {
+                              stage(folder.path);
+                            }
+                          }}
+                        >
+                          {listed ? <Check className="h-3 w-3 shrink-0" aria-hidden /> : <Plus className="h-3 w-3 shrink-0" aria-hidden />}
+                          <span className="min-w-0 truncate">{folderName(folder.path)}</span>
+                        </button>
+                      </FilePathTooltip>
                     );
                   })}
                 </div>

@@ -43,7 +43,7 @@ import { MAC_TITLE_BAR_HEIGHT, useWindowChrome } from "../../platform/windowChro
 import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import { useImageContextMenu } from "./imageContextActions.js";
 import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 export type TileSize = "inline" | "thumb" | "row";
 
@@ -259,25 +259,38 @@ export function TileStatus({
       </span>
     );
   }
+  const detailTooltip = name + (state.detail ? ` - ${state.detail}` : "");
   return (
     <span
       role="alert"
-      title={name + (state.detail ? ` - ${state.detail}` : "")}
       className="flex max-w-full flex-col items-center gap-1 px-2 text-center text-xs text-destructive"
     >
-      <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
+      {size === "thumb" ? (
+        <Tooltip label={detailTooltip}>
+          <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
+        </Tooltip>
+      ) : (
+        <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
+      )}
       {/* Capped, so a long reason wraps inside a tile-sized box instead of widening the tile. */}
-      <span className={size === "thumb" ? "sr-only" : "line-clamp-3 max-w-64"}>{failureText(state, machine, media)}</span>
+      {size === "thumb" ? (
+        <span className="sr-only">{failureText(state, machine, media)}</span>
+      ) : (
+        <Tooltip label={detailTooltip}>
+          <span className="line-clamp-3 max-w-64">{failureText(state, machine, media)}</span>
+        </Tooltip>
+      )}
       {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
           image" is only actionable when it says where it looked. */}
       {size !== "thumb" ? (
-        <span
-          data-chat-image-path=""
-          title={path ?? name}
-          className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
-        >
-          {path ?? name}
-        </span>
+        <FilePathTooltip label={path ?? name} anchorClassName="max-w-full">
+          <span
+            data-chat-image-path=""
+            className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
+          >
+            {path ?? name}
+          </span>
+        </FilePathTooltip>
       ) : null}
       {retryable(state.reason) ? (
         <button
@@ -497,7 +510,7 @@ export function ImageLightbox({
             </div>
           ) : null}
           <div data-lightbox-toolbar="" className={cn("flex h-12 shrink-0 items-center gap-2 px-3", chrome.active && !chrome.native && !chrome.fullscreen && "mt-2")}>
-            <DialogPrimitive.Title className="min-w-0 flex-1 truncate text-sm font-medium" title={current?.name}>
+            <DialogPrimitive.Title className="min-w-0 flex-1 truncate text-sm font-medium">
               {label}
             </DialogPrimitive.Title>
             {count > 1 && index !== undefined ? (
@@ -531,7 +544,7 @@ export function ImageLightbox({
               </LightboxButton>
             ) : null}
             <DialogPrimitive.Close render={
-              <LightboxButton ref={closeRef} label={t("session.images.close")}>
+              <LightboxButton ref={closeRef} label={t("session.images.close")} tooltip={false}>
                 <X aria-hidden className="h-4 w-4" />
               </LightboxButton>
             } />
@@ -575,14 +588,14 @@ export function ImageLightbox({
                 <LightboxButton
                   label={t("session.images.previous")}
                   onClick={() => step(-1)}
-                  className="absolute left-2 top-1/2 -translate-y-1/2"
+                  anchorClassName="absolute left-2 top-1/2 -translate-y-1/2"
                 >
                   <ChevronLeft aria-hidden className="h-5 w-5" />
                 </LightboxButton>
                 <LightboxButton
                   label={t("session.images.next")}
                   onClick={() => step(1)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2"
+                  anchorClassName="absolute right-2 top-1/2 -translate-y-1/2"
                 >
                   <ChevronRight aria-hidden className="h-5 w-5" />
                 </LightboxButton>
@@ -607,16 +620,17 @@ const LightboxButton = forwardRef<
   {
     label: string;
     pressed?: boolean;
+    tooltip?: boolean;
+    anchorClassName?: string;
     className?: string;
     children: ReactNode;
   } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label" | "title">
->(function LightboxButton({ label, pressed, className, children, ...rest }, ref) {
-  return (
+>(function LightboxButton({ label, pressed, tooltip = true, anchorClassName, className, children, ...rest }, ref) {
+  const button = (
     <button
       ref={ref}
       type="button"
       aria-label={label}
-      title={label}
       {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
       className={cn(
         "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-white/80 hover:bg-white/15 hover:text-white disabled:pointer-events-none disabled:opacity-40",
@@ -629,4 +643,5 @@ const LightboxButton = forwardRef<
       {children}
     </button>
   );
+  return tooltip ? <Tooltip label={label} anchorClassName={anchorClassName}>{button}</Tooltip> : button;
 });
