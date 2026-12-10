@@ -248,6 +248,108 @@ function closeOnNotification(row: { status: SubagentStatus; endedAt?: string }, 
   row.endedAt = ts;
 }
 
+/** Antigravity's checklist tool — fallback when an ACP stream does not also emit a `plan` event. */
+const AGY_STEPS_TOOL = "update_steps";
+
+function agyStepStatus(raw: unknown): "pending" | "in_progress" | "completed" {
+  if (raw === "in_progress") return "in_progress";
+  if (raw === "done" || raw === "completed") return "completed";
+  return "pending";
+}
+
+/**
+ * Parse Antigravity's `update_steps` input (`{ steps: [{ title, status }] }`) into raw plan
+ * entries, matching `crates/cadre-adapter/src/plan.rs` (`plan_entries` + `agy_step_status`).
+ *
+ * Returns `undefined` when `steps` is missing or any item lacks a string `title` — rejecting the
+ * whole list rather than shortening it, so a malformed call leaves the last good plan standing.
+ * An empty array returns `[]` because a cleared checklist is a valid replacement.
+ */
+function extractUpdateStepsEntries(input: Record<string, unknown>): Record<string, unknown>[] | undefined {
+  let rawSteps = input.steps;
+  if (typeof rawSteps === "string") {
+    try {
+      rawSteps = JSON.parse(rawSteps) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(rawSteps)) return undefined;
+  const out: Record<string, unknown>[] = [];
+  for (const item of rawSteps) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return undefined;
+    const title = (item as Record<string, unknown>).title;
+    if (typeof title !== "string") return undefined;
+    out.push({
+      content: title,
+      status: agyStepStatus((item as Record<string, unknown>).status),
+      priority: "medium",
+    });
+  }
+  return out;
+}
+
+function planEntriesFromEvent(event: SessionEventMsg): unknown[] | undefined {
+  const kind = event.event.kind;
+  if (kind === "plan") {
+    const raw = dataOf(event).entries;
+    return Array.isArray(raw) ? raw : undefined;
+  }
+  if (kind === "tool_call") {
+    const data = dataOf(event);
+    if (data.name !== AGY_STEPS_TOOL) return undefined;
+    const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
+    return extractUpdateStepsEntries(input);
+  }
+  return undefined;
+}
+
+function normalizePlanEntries(entries: readonly unknown[]): BoardPlanEntry[] {
+  return entries.map((raw) => {
+    const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    return {
+      content: text(entry.content, 200) ?? "",
+      status: typeof entry.status === "string" && entry.status !== "" ? entry.status : "pending",
+      priority: typeof entry.priority === "string" && entry.priority !== "" ? entry.priority : "medium",
+    };
+  });
+}
+
+/**
+ * The current plan to show inline while a turn is running, or `undefined` when nothing should be
+ * drawn in the live activity area.
+ *
+ * Uses the same session-wide plan extraction as {@link agentBoard} (including Antigravity's
+ * `update_steps` fallback), with one extra rule for live relevance: a checklist that was already
+ * 100% completed in an *earlier* turn (before the newest `user_message`) is hidden during a new
+ * turn so stale finished work does not clutter an unrelated prompt. A checklist that still has
+ * unfinished items carries across turns, and one updated in the current turn stays visible until
+ * the turn settles so the reader sees the final step check off.
+ */
+export function runningPlan(events: readonly SessionEventMsg[]): BoardPlanEntry[] | undefined {
+  let entries: unknown[] | undefined;
+  let updatedInCurrentTurn = false;
+
+  for (const event of events) {
+    if (isSubagentEvent(event)) continue;
+    if (event.event.kind === "user_message") {
+      updatedInCurrentTurn = false;
+      continue;
+    }
+    const next = planEntriesFromEvent(event);
+    if (next !== undefined) {
+      entries = next;
+      updatedInCurrentTurn = true;
+    }
+  }
+
+  if (entries === undefined || entries.length === 0) return undefined;
+  const plan = normalizePlanEntries(entries);
+  const { done, total } = planProgress(plan);
+  if (!updatedInCurrentTurn && done === total) return undefined;
+  return plan;
+}
+
 /**
  * The board's contents, or `{subagents: [], shells: []}` with no plan when there is nothing to draw.
  *
@@ -332,6 +434,11 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
     if (kind === "tool_call") {
       const data = dataOf(event);
       const input = typeof data.input === "object" && data.input !== null ? (data.input as Record<string, unknown>) : {};
+      if (data.name === AGY_STEPS_TOOL) {
+        const next = extractUpdateStepsEntries(input);
+        if (next !== undefined) entries = next;
+        continue;
+      }
       if (data.name === BASH_TOOL) {
         const toolCallId = idOf(data);
         const command = typeof input.command === "string" ? input.command : "";
@@ -424,15 +531,7 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
   }
 
   if (entries === undefined) return { subagents, shells };
-  const plan = entries.map((raw) => {
-    const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-    return {
-      content: text(entry.content, 200) ?? "",
-      status: typeof entry.status === "string" && entry.status !== "" ? entry.status : "pending",
-      priority: typeof entry.priority === "string" && entry.priority !== "" ? entry.priority : "medium",
-    };
-  });
-  return { plan, subagents, shells };
+  return { plan: normalizePlanEntries(entries), subagents, shells };
 }
 
 /** A child as the join needs it: its session, and the parent's call when the vendor recorded one. */

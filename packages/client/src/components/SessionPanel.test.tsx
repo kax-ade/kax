@@ -2511,6 +2511,80 @@ describe("SessionPanel - agent activity", () => {
     expect(screen.queryByLabelText("plan and sub-agents")).toBeNull();
     expect(document.querySelector("[data-testid='agent-board'], [data-testid='subagent-strip']")).toBeNull();
   });
+
+  it("shows the running plan inline while a turn is active, and hides it once idle", () => {
+    const store = createSessionStore(); seed(store, "alive"); working(store);
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 10, ts: "2026-06-09T10:00:10Z",
+      event: {
+        kind: "plan",
+        data: {
+          entries: [
+            { content: "Inspect events", status: "completed", priority: "medium" },
+            { content: "Render live plan", status: "in_progress", priority: "medium" },
+          ],
+        },
+      },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByTestId("running-plan").textContent).toContain("Render live plan");
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.event", sessionId: "s-1", seq: 11, ts: "2026-06-09T10:00:15Z",
+        event: { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
+      });
+    });
+    expect(screen.queryByTestId("running-plan")).toBeNull();
+  });
+
+  it("shows the running plan for an active unprobed Antigravity mirror and hides it once ended", () => {
+    const store = createSessionStore();
+    seed(store, "dead", { vendor: "gemini", status: "running", tracked: false });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: {
+        kind: "plan",
+        data: { entries: [{ content: "Live mirror step", status: "in_progress", priority: "medium" }] },
+      },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByTestId("running-plan").textContent).toContain("Live mirror step");
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "ended",
+        summary: { sessionId: "s-1", machineId: "local", vendor: "gemini", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 1, state: "dead", tracked: false },
+      });
+    });
+    expect(screen.queryByTestId("running-plan")).toBeNull();
+  });
+
+  it("shows the running plan for an occupied mirrored session while its round is unsettled, and hides it once settled", () => {
+    const store = createSessionStore();
+    seed(store, "occupied", { vendor: "claude", status: "running" });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 1, ts: "2026-06-09T10:00:01Z",
+      event: { kind: "user_message", data: { text: "implement the change" } },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 2, ts: "2026-06-09T10:00:02Z",
+      event: {
+        kind: "plan",
+        data: { entries: [{ content: "Occupied mirror step", status: "in_progress", priority: "medium" }] },
+      },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByTestId("running-plan").textContent).toContain("Occupied mirror step");
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.event", sessionId: "s-1", seq: 3, ts: "2026-06-09T10:00:10Z",
+        event: { kind: "status", data: { phase: "turn_duration", durationMs: 9000 } },
+      });
+    });
+    expect(screen.queryByTestId("running-plan")).toBeNull();
+  });
 });
 
 /**
