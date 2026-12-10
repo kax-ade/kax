@@ -252,27 +252,28 @@ function RailButton({
   return (
     <div className="relative flex w-full justify-center">
       {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary-ink" aria-hidden /> : null}
-      <button
-        type="button"
-        aria-label={ariaLabel}
-        title={title ?? ariaLabel}
-        aria-current={active}
-        className={cn(
-          "flex h-10 w-10 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
-          // A keyboard ring, unlike the selection: that is marked by the bar and the fill, but the
-          // rail had no focus indicator at all, so tabbing through it showed nothing. Inset, because
-          // the workspace stack scrolls and clips a ring drawn outside its first and last buttons.
-          FOCUS_RING_ROW,
-          // No ring: the selected workspace is already marked twice over - the primary bar to its
-          // left, drawn above, and the fill - and a third marker was the one outline left on a
-          // shell that separates by fill everywhere else. The heavier hover is for the same reason
-          // as the `+` above: the resting fill *is* `accent`, so `hover:bg-accent` would be dead.
-          active && "bg-accent text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]",
-        )}
-        onClick={onClick}
-      >
-        {children}
-      </button>
+      <Tooltip label={title ?? ariaLabel} side="right">
+        <button
+          type="button"
+          aria-label={ariaLabel}
+          aria-current={active}
+          className={cn(
+            "flex h-10 w-10 items-center justify-center rounded-full bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+            // A keyboard ring, unlike the selection: that is marked by the bar and the fill, but the
+            // rail had no focus indicator at all, so tabbing through it showed nothing. Inset, because
+            // the workspace stack scrolls and clips a ring drawn outside its first and last buttons.
+            FOCUS_RING_ROW,
+            // No ring: the selected workspace is already marked twice over - the primary bar to its
+            // left, drawn above, and the fill - and a third marker was the one outline left on a
+            // shell that separates by fill everywhere else. The heavier hover is for the same reason
+            // as the `+` above: the resting fill *is* `accent`, so `hover:bg-accent` would be dead.
+            active && "bg-accent text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]",
+          )}
+          onClick={onClick}
+        >
+          {children}
+        </button>
+      </Tooltip>
     </div>
   );
 }

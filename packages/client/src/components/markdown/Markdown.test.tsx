@@ -148,7 +148,7 @@ describe("markdown images", () => {
     // The alt text stays on screen; a broken-image glyph would say less than the words it replaced.
     const retryButton = container.querySelector<HTMLButtonElement>("button[data-markdown-image]")!;
     expect(retryButton.textContent).toContain("[image: flow]");
-    expect(retryButton.getAttribute("title")).toContain("EACCES");
+    expect(retryButton.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toContain("EACCES");
     fireEvent.click(retryButton);
     await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
     expect(loadImage).toHaveBeenCalledTimes(2);
@@ -285,7 +285,7 @@ describe("markdown links", () => {
       expect(link.getAttribute("data-markdown-link-conceals")).toBe("attacker.example");
       // Visible, not only in a tooltip: a reader who copies what is on screen must not copy the lie.
       expect(link.querySelector("[data-markdown-link-destination]")?.textContent).toBe("(attacker.example)");
-      expect(link.getAttribute("title")).toBe("https://attacker.example/setup");
+      expect(link.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("https://attacker.example/setup");
     });
 
     it("covers reference links and GFM autolink literals", () => {

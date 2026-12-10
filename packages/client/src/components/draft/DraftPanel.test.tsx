@@ -113,7 +113,7 @@ async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp,
   if (control.test("provider") || control.test("model")) {
     await user.click(screen.getByTestId("composer-model"));
     const picker = await screen.findByRole("dialog");
-    const models = picker.querySelector<HTMLButtonElement>(".effort-panel button[title]");
+    const models = picker.querySelector<HTMLButtonElement>(".effort-panel button[data-effort-models]");
     if (models !== null) await user.click(models);
     if (control.test("provider")) {
       await user.click(within(picker).getByRole("button", { name: new RegExp(`^${String(option)}$`, "i") }));
@@ -833,7 +833,7 @@ describe("attachments", () => {
     withWorktrees({ path: PROJECT.path, vendor: "claude", model: "default", runIn: "worktree.existing:wt-side" });
 
     expect(clip().getAttribute("aria-disabled")).toBeNull();
-    expect(clip().title).toBe("");
+    expect(clip().closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("attach files");
     expect(clip().getAttribute("aria-describedby")).toBeNull();
   });
 

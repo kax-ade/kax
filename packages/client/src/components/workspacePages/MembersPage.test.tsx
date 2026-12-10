@@ -169,7 +169,10 @@ describe("MembersPage roster", () => {
     expect(select("role for Bea").disabled).toBe(true);
     const remove = button("remove Bea");
     expect(remove.disabled).toBe(true);
-    expect(remove.title).toBe("Only the workspace owner and admins can remove people.");
+    expect(remove.getAttribute("title")).toBeNull();
+    expect(remove.closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe(
+      "Only the workspace owner and admins can remove people.",
+    );
 
     await userEvent.setup().click(remove);
     expect(seeded.stubs.removeWorkspaceMember).not.toHaveBeenCalled();

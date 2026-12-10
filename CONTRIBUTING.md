@@ -367,6 +367,11 @@ Colours, type sizes and label recipes come from the design tokens described in
 fails on a new arbitrary pixel font size (`text-[10px]`), on a raw Tailwind palette colour
 (`bg-emerald-500`), and on a hex colour inside a utility class.
 
+Do not use native HTML `title` attributes in UI components. Use `<Tooltip>` or `<FilePathTooltip>`
+(`packages/client/src/components/ui/tooltip.tsx`) for visible hover explanations, or omit them when
+redundant (keep `aria-label` / `aria-describedby` for screen readers; only `<iframe title="...">` is
+exempt). `packages/client/src/components/noNativeTitles.test.ts` enforces this across UI packages.
+
 ## Components
 
 One vocabulary across the board field, the labels, and the commit scope. The scope names the

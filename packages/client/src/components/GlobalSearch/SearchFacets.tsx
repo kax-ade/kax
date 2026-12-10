@@ -19,6 +19,7 @@ import { useT } from "../../i18n/index.js";
 import type { Facet, Facets } from "../../search/results.js";
 import { EYEBROW } from "../ui/typography.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 export interface SearchFacetsProps {
   facets: Facets;
@@ -65,7 +66,9 @@ function Group({
             onClick={() => onApply(tokenKey, facet.value)}
             className={`inline-flex max-w-[18ch] items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground hover:bg-accent ${FOCUS_RING}`}
           >
-            <span className="truncate" title={facet.label}>{facet.label}</span>
+            <Tooltip label={facet.label} anchorClassName="min-w-0">
+              <span className="min-w-0 truncate">{facet.label}</span>
+            </Tooltip>
             <span className="text-muted-foreground">{facet.count}</span>
           </button>
         ))}

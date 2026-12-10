@@ -208,25 +208,10 @@ export function MachineSection({
           rows' `text-xs` regular puts the weight where the hierarchy is, without either of them
           growing the row. The whole contrast is carried here rather than by thinning the titles,
           which at 12px only made them look washed out. */}
+      <Tooltip label={!host.known ? t("session.chatList.machineLivenessUnknown") : undefined} anchorClassName="block">
       <h3
         ref={rowRef}
         className={`${SECTION_LABEL} group group/disclosure flex items-center gap-1.5 px-2 py-1`}
-        /*
-          **The one liveness claim left on the row**, and it is here because the category above it
-          cannot make it. A machine the roster never described (`known: false`) sits under OFFLINE
-          because that is where the reader looks for machines they cannot start work on -- but
-          "offline" is a report, and nobody reported anything about this one. The heading is a
-          coarser sentence than the truth, so the row keeps the finer one.
-
-          It was the `MachineStatusDot` tooltip until the dot came off this row (2026-09-02), which
-          is a regression this attribute repairs rather than a new idea: the split was designed with
-          the promise that the row would go on saying "liveness unknown", and for a few hours it did
-          not. `title` rather than `aria-label` deliberately -- the accessible name of a heading
-          comes from its content, so this reaches a screen reader as a *description* and leaves
-          `getByRole("heading", { name })` alone.
-
-        */
-        title={!host.known ? t("session.chatList.machineLivenessUnknown") : undefined}
         onKeyDown={menu ? (event) => {
           if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
           event.preventDefault();
@@ -301,15 +286,16 @@ export function MachineSection({
 
             `text-left` because a button centres its text and the row does not. */}
         {menu ? (
-          <button
-            type="button"
-            aria-label={t("session.chatList.machineSettingsAria", { machine: host.name })}
-            title={t("session.chatList.machineSettingsTitle")}
-            className={cn("min-w-0 rounded text-left hover:text-foreground hover:underline", HIT_TARGET_24, FOCUS_RING)}
-            onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "general" })}
-          >
-            <span className="block truncate">{host.name}</span>
-          </button>
+          <Tooltip label={t("session.chatList.machineSettingsTitle")} anchorClassName="min-w-0">
+            <button
+              type="button"
+              aria-label={t("session.chatList.machineSettingsAria", { machine: host.name })}
+              className={cn("min-w-0 rounded text-left hover:text-foreground hover:underline", HIT_TARGET_24, FOCUS_RING)}
+              onClick={() => openMachineSettings({ machineId: host.machineId, machineName: host.name, section: "general" })}
+            >
+              <span className="block truncate">{host.name}</span>
+            </button>
+          </Tooltip>
         ) : (
           <span className="min-w-0 truncate">{host.name}</span>
         )}
@@ -361,21 +347,21 @@ export function MachineSection({
           /* Wrapped, not labelled directly: a lucide icon takes no `title`, and an `aria-label` on a
              bare `<svg>` labels a node assistive tech may skip. The same span-around-glyph shape
              `ThisMachineIcon` and `MachinePermissionIcon` use, for the reason they state. */
-          <span
-            role="img"
-            aria-label={t("session.chatList.sessionCountLoading")}
-            title={t("session.chatList.sessionCountLoading")}
-            className="inline-flex shrink-0 text-muted-foreground"
-          >
-            <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
-          </span>
+          <Tooltip label={t("session.chatList.sessionCountLoading")} anchorClassName="shrink-0">
+            <span
+              role="img"
+              aria-label={t("session.chatList.sessionCountLoading")}
+              className="inline-flex shrink-0 text-muted-foreground"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+            </span>
+          </Tooltip>
         ) : (
-          <span
-            className="shrink-0 tabular-nums"
-            title={t("session.chatList.sessionCountTitle", { count: String(count) })}
-          >
-            {count}
-          </span>
+          <Tooltip label={t("session.chatList.sessionCountTitle", { count: String(count) })} anchorClassName="shrink-0">
+            <span className="shrink-0 tabular-nums">
+              {count}
+            </span>
+          </Tooltip>
         )}
         {addSlot ?? <MachineNewChatButton machineId={host.machineId} name={host.name} known={host.known} />}
         {menu ? (
@@ -389,6 +375,7 @@ export function MachineSection({
           />
         ) : null}
       </h3>
+      </Tooltip>
       {/* Unmounted rather than hidden while collapsed: these rows carry per-session subscriptions and
           a hidden list that still re-renders on every transcript event is the cost a fold exists to
           avoid. */}

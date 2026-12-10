@@ -34,6 +34,7 @@ import { useGitDiff, useGitSummary } from "../git/useGitView.js";
 import { diffToFileDiffs, VCS_COMMIT_PREFIX, VCS_WORKTREE_PREFIX } from "../git/gitModel.js";
 import { CommandPreviewView } from "./CommandPreview.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 export { useSessionEdits };
 
@@ -231,8 +232,12 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
                 <DropdownMenuRadioGroup value={selected} onValueChange={choose}>
                   {commits.length ? commits.map((commit) => (
                     <DropdownMenuRadioItem indicator="check-end" key={commit.sha} value={"diff:" + VCS_COMMIT_PREFIX + commit.sha}>
-                      <span className="min-w-0 flex-1 truncate" title={commit.subject}>{commit.subject || commit.shortSha}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground" title={commit.at}>{relativeTime(commit.at)}</span>
+                      <Tooltip label={commit.subject} anchorClassName="min-w-0 flex-1">
+                        <span className="min-w-0 flex-1 truncate">{commit.subject || commit.shortSha}</span>
+                      </Tooltip>
+                      <Tooltip label={commit.at} anchorClassName="shrink-0">
+                        <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(commit.at)}</span>
+                      </Tooltip>
                     </DropdownMenuRadioItem>
                   )) : <DropdownMenuLabel>{t(gitSummary.load === "loading" ? "summary.git.loading" : "session.review.noCommits")}</DropdownMenuLabel>}
                 </DropdownMenuRadioGroup>
@@ -294,7 +299,6 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
                   type="button"
                   onClick={toggle}
                   aria-expanded={!isCollapsed}
-                  title={file.path}
                   /*
                     The hover tint is **layered over** `bg-background`, not swapped for it: `--accent`
                     is translucent, so `hover:bg-accent` made this sticky header see-through and the
@@ -310,10 +314,12 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
                   ) : (
                     <ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="min-w-0 truncate font-mono">
-                    <span className="text-muted-foreground">{dir}</span>
-                    <span className="font-medium">{name}</span>
-                  </span>
+                  <FilePathTooltip label={file.path} anchorClassName="min-w-0">
+                    <span className="min-w-0 truncate font-mono">
+                      <span className="text-muted-foreground">{dir}</span>
+                      <span className="font-medium">{name}</span>
+                    </span>
+                  </FilePathTooltip>
                   <ChangeBadge file={file} cwd={cwd} />
                   {file.rewritten && <RewrittenBadge />}
                   <DiffCounts added={file.added} removed={file.removed} className="ml-1 shrink-0" />
@@ -339,10 +345,12 @@ function BranchPicker({ refs, value, label, onPick }: { refs: readonly string[];
   const search = useRef<HTMLInputElement>(null);
   const matches = [...new Set([value, ...refs])].filter((ref) => shortRef(ref).toLowerCase().includes(query.trim().toLowerCase()));
   return <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
-    <PopoverTrigger aria-label={label} title={shortRef(value)} className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2.5 font-medium hover:bg-accent">
-      <span className="truncate">{shortRef(value)}</span>
-      <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    </PopoverTrigger>
+    <Tooltip label={shortRef(value)} anchorClassName="min-w-0">
+      <PopoverTrigger aria-label={label} className="inline-flex h-7 min-w-0 max-w-full items-center gap-1 rounded-full px-2.5 font-medium hover:bg-accent">
+        <span className="truncate">{shortRef(value)}</span>
+        <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+    </Tooltip>
     <PopoverContent align="end" initialFocus={search} className="w-72 max-w-[calc(100vw-1rem)] p-1.5" aria-label={label}>
       <label className="flex items-center gap-2 px-2 py-1.5">
         <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -352,13 +360,15 @@ function BranchPicker({ refs, value, label, onPick }: { refs: readonly string[];
       <div className="max-h-64 overflow-y-auto scrollbar-monaco">
         {matches.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("session.review.noBranches")}</p>}
         {matches.map((ref) => (
-          <button type="button" key={ref} aria-pressed={ref === value} title={ref}
-            className={cn("flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent", FOCUS_RING_INSET)}
-            onClick={() => { onPick(ref); setOpen(false); }}>
-            <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">{shortRef(ref)}</span>
-            {ref === value && <Check aria-hidden className="size-3.5 shrink-0" />}
-          </button>
+          <Tooltip key={ref} label={ref} anchorClassName="block w-full">
+            <button type="button" aria-pressed={ref === value}
+              className={cn("flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent", FOCUS_RING_INSET)}
+              onClick={() => { onPick(ref); setOpen(false); }}>
+              <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate">{shortRef(ref)}</span>
+              {ref === value && <Check aria-hidden className="size-3.5 shrink-0" />}
+            </button>
+          </Tooltip>
         ))}
       </div>
     </PopoverContent>
@@ -378,9 +388,11 @@ function ChangeBadge({ file, cwd }: { file: FileDiff; cwd: string | undefined })
   // Shrinkable and bounded: a rename names a whole path, which must not push the file's own name and
   // counts out of a narrow panel. The full path stays on hover.
   return (
-    <span title={label} className={cn("min-w-0 max-w-40 shrink truncate text-xs", tone)}>
-      {label}
-    </span>
+    <Tooltip label={label} anchorClassName="min-w-0 max-w-40 shrink">
+      <span className={cn("min-w-0 truncate text-xs", tone)}>
+        {label}
+      </span>
+    </Tooltip>
   );
 }
 

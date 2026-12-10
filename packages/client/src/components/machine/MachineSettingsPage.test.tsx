@@ -1094,7 +1094,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     expect(await screen.findByText("/home/u/.npm/bin/claude")).toBeTruthy();
     expect(screen.getByText("v2.1.218")).toBeTruthy();
     // The full banner remains on hover without repeating the same version in another row.
-    expect(screen.getByTitle("2.1.218 (Claude Code)").textContent).toBe("v2.1.218");
+    expect(screen.getByText("v2.1.218").closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe("2.1.218 (Claude Code)");
     expect(screen.queryByText("2.1.218 (Claude Code)")).toBeNull();
   });
 

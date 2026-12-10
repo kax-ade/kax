@@ -4,6 +4,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 import { relativeTime } from "../session-list.js";
 import { formatBytes, idleWorktrees, totalBytes, type IdleWorktree } from "./idleWorktrees.js";
 
@@ -141,9 +142,11 @@ export function IdleWorktreesDialog({
                         <span className="flex-1" />
                         <span className="shrink-0 tabular-nums text-muted-foreground" data-idle-worktree-size="">{sizeOf(row)}</span>
                       </span>
-                      <span dir="rtl" className="block truncate text-left font-mono text-2xs text-muted-foreground" title={row.worktree.path}>
-                        {row.worktree.path}
-                      </span>
+                      <FilePathTooltip label={row.worktree.path} anchorClassName="block min-w-0">
+                        <span dir="rtl" className="block truncate text-left font-mono text-2xs text-muted-foreground">
+                          {row.worktree.path}
+                        </span>
+                      </FilePathTooltip>
                       <span className="block text-2xs text-muted-foreground">
                         {row.worktree.lastActivityAt !== undefined
                           ? t("project.worktrees.lastActivity", { when: relativeTime(row.worktree.lastActivityAt) })

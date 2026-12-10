@@ -12,6 +12,7 @@ import { useState } from "react";
 import { cn } from "../../lib/utils.js";
 import { FileActionsToolbar } from "../transcript/fileActions.js";
 import { useFileLinkHost } from "../transcript/fileLinks.js";
+import { Tooltip } from "../ui/tooltip.js";
 import type { ImageSource } from "./source.js";
 
 export function TileFileActions({ source }: { source: ImageSource }) {
@@ -21,7 +22,6 @@ export function TileFileActions({ source }: { source: ImageSource }) {
   if (host.machineId.toLowerCase() !== source.machineId.toLowerCase()) return null;
   return (
     <span
-      title={failure}
       className={cn(
         "absolute left-1 top-1 z-10 hidden group-hover:block group-focus-within:block",
         failure !== undefined && "block",
@@ -34,9 +34,11 @@ export function TileFileActions({ source }: { source: ImageSource }) {
         className="flex"
       />
       {failure !== undefined ? (
-        <span role="status" className="mt-1 block max-w-48 rounded bg-background/95 px-1.5 py-0.5 text-2xs text-destructive shadow">
-          {failure}
-        </span>
+        <Tooltip label={failure} anchorClassName="mt-1 block max-w-48">
+          <span role="status" className="block max-w-48 rounded bg-background/95 px-1.5 py-0.5 text-2xs text-destructive shadow">
+            {failure}
+          </span>
+        </Tooltip>
       ) : null}
     </span>
   );

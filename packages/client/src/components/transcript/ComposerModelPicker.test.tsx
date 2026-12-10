@@ -8,6 +8,7 @@ import { createSessionStore } from "../../store/store.js";
 import { rememberEndpointModels, resetEndpointModelsCache } from "../useEndpointModels.js";
 import { SessionPanel } from "../SessionPanel.js";
 import { SWITCH_PENDING_MS } from "./ComposerModelPicker.js";
+import { tooltipLabel } from "../../test-support/tooltipLabel.js";
 
 /**
  * The composer's model picker, driven through `SessionPanel` rather than in isolation.
@@ -149,7 +150,7 @@ const APPROVALS = /Approvals for this conversation/;
 async function openModels(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByLabelText(PICKER));
   const panel = document.querySelector(".effort-panel");
-  await user.click(panel!.querySelector<HTMLButtonElement>("button[title]")!);
+  await user.click(panel!.querySelector<HTMLButtonElement>("button[data-effort-models]")!);
 }
 
 /**
@@ -378,9 +379,7 @@ await openModels(user);
     const id = within(opus).getByTestId("model-id");
     expect(id.textContent).toBe("claude-opus-5");
     // The id shares a line with the label: both live in the same first-line row.
-    expect(id.closest("[data-testid='model-id-line']")!.parentElement!.parentElement).toBe(
-      within(opus).getByText("Opus 5").parentElement,
-    );
+    expect(within(opus).getByText("Opus 5").parentElement!.contains(id)).toBe(true);
     // No description, no second line: the column holds the first line only.
     expect(within(opus).getByText("Opus 5").parentElement!.parentElement!.childElementCount).toBe(1);
 
@@ -580,7 +579,7 @@ await openModels(user);
     expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet 5");
     const hint = screen.getByTestId("composer-model-next-turn");
     expect(hint.textContent).toBe("Takes effect next turn");
-    expect(hint.getAttribute("title")).toContain("Sonnet 5");
+    expect(tooltipLabel(hint)).toContain("Sonnet 5");
   });
 
   /**

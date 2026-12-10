@@ -199,7 +199,7 @@ describe("MachineSection folding", () => {
     expect(screen.queryByTestId("row")).toBeNull();
     const folded = screen.getByRole("button", { name: /expand box-m-1/i });
     expect(folded.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTitle("3 sessions").textContent).toBe("3");
+    expect(document.querySelector('[data-tooltip-label="3 sessions"]')?.textContent).toBe("3");
   });
 
   it("renders the rows again when the machine is unfolded", async () => {

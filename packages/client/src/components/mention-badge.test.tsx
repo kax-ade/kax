@@ -100,21 +100,26 @@ function renderList(store: ReturnType<typeof createSessionStore>) {
 beforeEach(() => localStorage.clear());
 
 describe("mention badge", () => {
+  const queryBadge = (label?: string) =>
+    label === undefined
+      ? document.querySelector('[data-tooltip-label*="unanswered mention"]')
+      : document.querySelector(`[data-tooltip-label="${label}"]`);
+
   it("draws nothing when nobody has been mentioned", () => {
     renderList(seeded());
-    expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
+    expect(queryBadge()).toBeNull();
   });
 
   it("draws nothing for a session where somebody *else* was mentioned", () => {
     // The map is broadcast for everyone in the session, so filtering it to this reader is the
     // client's job. Without that filter every viewer sees every badge.
     renderList(seeded({ "u-a": 3 }));
-    expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
+    expect(queryBadge()).toBeNull();
   });
 
   it("draws the count when this reader is the one being asked", () => {
     renderList(seeded({ "u-b": 2 }));
-    expect(screen.getByTitle("2 unanswered mentions").textContent).toBe("2");
+    expect(queryBadge("2 unanswered mentions")?.textContent).toBe("2");
   });
 
   it("says the count in the row's own label, not only in the pixels", () => {
@@ -128,7 +133,7 @@ describe("mention badge", () => {
 
   it("stops counting precisely past nine", () => {
     renderList(seeded({ "u-b": 42 }));
-    expect(screen.getByTitle("42 unanswered mentions").textContent).toBe("9+");
+    expect(queryBadge("42 unanswered mentions")?.textContent).toBe("9+");
   });
 
   it("clears when the daemon sends an emptied map", () => {
@@ -136,12 +141,12 @@ describe("mention badge", () => {
     // told to clear, so a client that ignores it leaves the count on screen for ever.
     const store = seeded({ "u-b": 2 });
     renderList(store);
-    expect(screen.getByTitle("2 unanswered mentions")).toBeDefined();
+    expect(queryBadge("2 unanswered mentions")).not.toBeNull();
 
     act(() => {
       store.getState().applyEvent({ type: "mention.state", sessionId: "s-1", pending: {} });
     });
-    expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
+    expect(queryBadge()).toBeNull();
   });
 
   it("drops its badges when the connection goes away, so the reseed is authoritative", () => {
@@ -150,10 +155,10 @@ describe("mention badge", () => {
     // nothing able to clear it. Raised by an independent review.
     const store = seeded({ "u-b": 2 });
     renderList(store);
-    expect(screen.getByTitle("2 unanswered mentions")).toBeDefined();
+    expect(queryBadge("2 unanswered mentions")).not.toBeNull();
 
     act(() => store.getState().clearMentions());
-    expect(screen.queryByTitle(/unanswered mention/)).toBeNull();
+    expect(queryBadge()).toBeNull();
   });
 
   /**

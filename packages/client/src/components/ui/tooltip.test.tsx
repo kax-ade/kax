@@ -270,6 +270,21 @@ describe("Tooltip", () => {
     // timer is still queued here and the assertion fails.
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("renders children unwrapped when label is undefined or empty", () => {
+    const { rerender } = render(
+      <Tooltip label={undefined}>
+        <button type="button">Plain</button>
+      </Tooltip>,
+    );
+    expect(screen.getByRole("button", { name: "Plain" }).closest("[data-tooltip-anchor]")).toBeNull();
+
+    rerender(
+      <Tooltip label="">
+        <button type="button">Plain</button>
+      </Tooltip>,
+    );
+    expect(screen.getByRole("button", { name: "Plain" }).closest("[data-tooltip-anchor]")).toBeNull();
+  });
 });
 
 describe("the anchor", () => {

@@ -3,6 +3,7 @@ import { cn } from "../lib/utils.js";
 import { useMachinePermission } from "./MachinePermissionIcon.js";
 import { relativeTime } from "./session-list.js";
 import { ROW_BADGE_CLASS } from "./ThisMachineBadge.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The two marks a machine row wears beside its name: **how reachable it is**, and **whether it is
@@ -146,13 +147,15 @@ export function CachedBadge({ seeded, takenAt }: {
   const t = useT();
   if (!seeded) return null;
   return (
-    <span
-      className={cn(ROW_BADGE_CLASS, "bg-accent text-muted-foreground")}
-      title={takenAt === undefined
+    <Tooltip
+      label={takenAt === undefined
         ? t("connection.relayOffline.noSnapshot")
         : t("connection.relayOffline.cachedMarkTitle", { when: relativeTime(new Date(takenAt).toISOString()) })}
+      anchorClassName="shrink-0"
     >
-      {t("connection.relayOffline.cachedMark")}
-    </span>
+      <span className={cn(ROW_BADGE_CLASS, "bg-accent text-muted-foreground")}>
+        {t("connection.relayOffline.cachedMark")}
+      </span>
+    </Tooltip>
   );
 }

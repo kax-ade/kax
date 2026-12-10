@@ -695,16 +695,20 @@ export function SearchBar({
               <span
                 key={`${chip.start}-${chip.text}`}
                 data-cadre-search-chip
-                // The full label as the tooltip when nothing is wrong: the chip truncates, and the suffix of a
-                // machine or session name is often what tells two apart.
-                title={problem ? describeTokenProblem(problem, t) : `${chip.key}:${chipLabel(chip, roster) || chip.text}`}
                 className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-2xs ${
                   problem
                     ? "bg-destructive/15 text-destructive"
                     : "bg-secondary text-secondary-foreground"
                 }`}
               >
-                <span className="min-w-0 truncate">{chip.key}:{chipLabel(chip, roster) || "…"}</span>
+                {/* The full label as the tooltip when nothing is wrong: the chip truncates, and the suffix of a
+                    machine or session name is often what tells two apart. */}
+                <Tooltip
+                  label={problem ? describeTokenProblem(problem, t) : `${chip.key}:${chipLabel(chip, roster) || chip.text}`}
+                  anchorClassName="min-w-0"
+                >
+                  <span className="min-w-0 truncate">{chip.key}:{chipLabel(chip, roster) || "…"}</span>
+                </Tooltip>
                 <Tooltip label={t("search.tokens.removeAria", { token: chip.text })}><button
                   type="button"
                   aria-label={t("search.tokens.removeAria", { token: chip.text })}

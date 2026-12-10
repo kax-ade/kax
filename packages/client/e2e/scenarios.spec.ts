@@ -202,7 +202,11 @@ test("sidebar chat list groups by project, dates rows and keeps paths off them",
   expect(dotBox.x + dotBox.width).toBeLessThanOrEqual(titleBox.x);
   // The dot is decorative now, with the status stated in words in the row's own accessible name:
   // an `aria-label` on the button **replaces** its children, so labelling the dot did not expose it.
-  await expect(dot).toHaveAttribute("title", "running session");
+  await expect(dot).not.toHaveAttribute("title");
+  await expect(first.locator("[data-session-status-dot] [data-tooltip-anchor]").first()).toHaveAttribute(
+    "data-tooltip-label",
+    "running session",
+  );
   await expect(first).toHaveAttribute("aria-label", /running/);
   await expect(chats.getByLabel("read-only")).toHaveCount(0);
 
@@ -912,7 +916,11 @@ test("the switcher moves between two identities on the same server", async ({ pa
 
   // Where you are now, both halves of it.
   await expect(corner).toHaveText("W");
-  await expect(corner).toHaveAttribute("title", "relay.test · Wilhelmina Featherstonehaugh");
+  await expect(corner).not.toHaveAttribute("title");
+  await expect(corner.locator("xpath=ancestor::*[@data-tooltip-anchor][1]")).toHaveAttribute(
+    "data-tooltip-label",
+    "relay.test · Wilhelmina Featherstonehaugh",
+  );
   // And what is on offer there: that membership's own workspace, and *not* the one you came from -
   // gone from the stack rather than merely unselected, because the rail lists one server at a time.
   const rail = page.getByRole("navigation", { name: "workspaces" });

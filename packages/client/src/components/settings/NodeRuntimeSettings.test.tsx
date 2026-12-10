@@ -130,7 +130,8 @@ describe("the Node runtime section", () => {
     await typePath(user, "/missing/node");
     const details = screen.getByTestId("node-runtime-status");
     expect(details.textContent).toContain("Not checked");
-    expect(details.querySelector('[title="/missing/node"]')?.textContent).toBe("/missing/node");
+    expect(details.querySelector("dd.break-all")?.textContent).toBe("/missing/node");
+    expect(details.querySelector("dd.break-all")?.getAttribute("title")).toBeNull();
     expect(details.querySelector("dd.font-mono")?.textContent).toBe("—");
     expect(controller.writeMachineNode).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
@@ -168,7 +169,7 @@ describe("the Node runtime section", () => {
     expect(radio("bundled").checked).toBe(true);
     expect(radio("bundled").disabled).toBe(false);
     expect(screen.queryByText("Saved.")).toBeNull();
-    expect(screen.getByTestId("node-runtime-status").querySelector(`[title="${MANAGED.managed!.path}"]`)?.textContent).toBe(MANAGED.managed!.path);
+    expect(screen.getByTestId("node-runtime-status").querySelector("dd.break-all")?.textContent).toBe(MANAGED.managed!.path);
   });
 
   it("shows auto-detected path and version and keeps the editor inside the Path choice", async () => {
@@ -314,7 +315,7 @@ describe("the Node runtime section", () => {
   it("says which Node is in use and where it came from", async () => {
     await mount();
     expect((await status()).getAttribute("aria-label")).toBe("Using the system Node v22.12.0 at /opt/homebrew/bin/node");
-    expect(screen.getByTestId("node-runtime-status").querySelector('[title="/opt/homebrew/bin/node"]')?.textContent).toBe("/opt/homebrew/bin/node");
+    expect(screen.getByTestId("node-runtime-status").querySelector("dd.break-all")?.textContent).toBe("/opt/homebrew/bin/node");
     expect(screen.queryByText("Source", { exact: true })).toBeNull();
     // Nothing configured, so System is the selected row (design 2026-09-06 §4.1).
     await waitFor(() => { expect(radio("system").checked).toBe(true); });

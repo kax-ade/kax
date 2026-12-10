@@ -266,17 +266,18 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   let noticeNode: ReactNode = null;
   if (notice !== undefined) {
     noticeNode = (
-      <span
-        role={notice.kind}
-        title={notice.text}
-        data-testid="enhance-notice"
-        className={cn(
-          "min-w-0 max-w-[18rem] truncate text-xs",
-          notice.kind === "alert" ? "text-destructive" : "text-muted-foreground",
-        )}
-      >
-        {notice.text}
-      </span>
+      <Tooltip label={notice.text} anchorClassName="min-w-0 max-w-[18rem]">
+        <span
+          role={notice.kind}
+          data-testid="enhance-notice"
+          className={cn(
+            "min-w-0 max-w-[18rem] truncate text-xs",
+            notice.kind === "alert" ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {notice.text}
+        </span>
+      </Tooltip>
     );
   }
   return (

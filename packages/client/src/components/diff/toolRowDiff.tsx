@@ -115,9 +115,11 @@ function ChangeLabel({ edit, cwd }: { edit: ToolFileEdit; cwd: string | undefine
         : t("session.review.renamedFrom", { path: edit.oldPath ? displayPath(edit.oldPath, cwd) : "" });
   const tone = edit.change === "added" ? "text-ok" : edit.change === "deleted" ? "text-destructive" : "text-warn";
   return (
-    <span title={label} className={cn("min-w-0 max-w-40 shrink truncate", tone)}>
-      {label}
-    </span>
+    <Tooltip label={label} anchorClassName="min-w-0 max-w-40 shrink">
+      <span className={cn("min-w-0 truncate", tone)}>
+        {label}
+      </span>
+    </Tooltip>
   );
 }
 

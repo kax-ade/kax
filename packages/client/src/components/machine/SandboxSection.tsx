@@ -123,7 +123,7 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
           </div>
         </div>}
         </div>
-        <p className="w-full truncate whitespace-nowrap text-xs text-muted-foreground" title={t(status?.ready ? "settings.quickSetup.sandboxReady" : "settings.quickSetup.sandboxNeedsSetup")}>{t(status?.ready ? "settings.quickSetup.sandboxReady" : "settings.quickSetup.sandboxNeedsSetup")}</p>
+        <p className="w-full truncate whitespace-nowrap text-xs text-muted-foreground">{t(status?.ready ? "settings.quickSetup.sandboxReady" : "settings.quickSetup.sandboxNeedsSetup")}</p>
         <div className="w-full">
           {busy ? <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{removing ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxSettingUp")}</p> : ready ? <p role="status" className="text-xs text-ok">{t("settings.quickSetup.sandboxSuccess")}</p> : message ? <p role="alert" className="flex w-full flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-destructive"><span className="min-w-0 break-words">{message}</span>{daemon.sandboxLogs ? <a href="#sandbox-detail-logs" className="shrink-0 text-primary-ink underline underline-offset-2" onClick={toggleLogs}>{t("settings.quickSetup.sandboxShowLogs")}</a> : null}</p> : null}
           {showLogs && logsLoading ? <p role="status" className="mt-2 text-xs text-muted-foreground">{t("settings.quickSetup.sandboxSettingUp")}</p> : null}

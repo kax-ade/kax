@@ -39,6 +39,7 @@ import { dataPartName } from "./rounds.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -1049,11 +1050,14 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
     ? FileText
     : LEVEL_ICON[data.level];
   const important = data.level === "warn" || data.level === "error";
+  const icon = (
+    <span className="shrink-0">
+      <Icon aria-hidden data-log-icon className={cn("h-3.5 w-3.5", LEVEL_CLASS[data.level])} />
+    </span>
+  );
   const header = (
     <>
-      <span title={severity} className="shrink-0">
-        <Icon aria-hidden data-log-icon className={cn("h-3.5 w-3.5", LEVEL_CLASS[data.level])} />
-      </span>
+      {body === undefined ? <Tooltip label={severity} anchorClassName="shrink-0">{icon}</Tooltip> : icon}
       <span className={cn("shrink-0", important ? LEVEL_CLASS[data.level] : "sr-only")}>{`${severity}: `}</span>
       <span data-log-label className={body === undefined || note !== undefined || important ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 truncate"}>
         {prose}
@@ -1067,24 +1071,25 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
           {header}
         </div>
       ) : (
-        <button
-          type="button"
-          data-log-header
-          ref={anchor.ref}
-          aria-expanded={open}
-          {...(open ? { "aria-controls": bodyId } : {})}
-          title={prose}
-          onClick={() => anchor.hold(() => setOpen((was) => !was))}
-          className={cn(
-            "flex w-full min-w-0 gap-1.5 rounded-sm px-1 py-0.5 text-left hover:bg-accent/60 hover:text-foreground",
-            note === undefined && !important ? "items-center" : "items-start",
-            FOCUS_RING_ROW,
-          )}
-        >
-          {header}
-          <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")} />
-          <span aria-hidden className="flex-1" />
-        </button>
+        <Tooltip label={prose} anchorClassName="flex w-full min-w-0">
+          <button
+            type="button"
+            data-log-header
+            ref={anchor.ref}
+            aria-expanded={open}
+            {...(open ? { "aria-controls": bodyId } : {})}
+            onClick={() => anchor.hold(() => setOpen((was) => !was))}
+            className={cn(
+              "flex w-full min-w-0 gap-1.5 rounded-sm px-1 py-0.5 text-left hover:bg-accent/60 hover:text-foreground",
+              note === undefined && !important ? "items-center" : "items-start",
+              FOCUS_RING_ROW,
+            )}
+          >
+            {header}
+            <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")} />
+            <span aria-hidden className="flex-1" />
+          </button>
+        </Tooltip>
       )}
       {body !== undefined ? <DisclosureBody open={open}>
         <div id={bodyId} data-log-card className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40 px-3 py-2 font-mono">

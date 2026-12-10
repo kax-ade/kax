@@ -27,6 +27,7 @@
 
 import type { ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { Tooltip } from "./ui/tooltip.js";
 import { UserProfile } from "./UserProfile.js";
 import { cn } from "../lib/utils.js";
 
@@ -77,21 +78,22 @@ export function UserCard({
 }) {
   return (
     <Popover>
-      <PopoverTrigger
-        type="button"
-        aria-label={label}
-        {...(title === undefined ? {} : { title })}
-        // `text-left` and `align-baseline`: a trigger wrapping an inline run inside a paragraph must
-        // not become a block or shift the line it sits on.
-        className={cn("text-left align-baseline", className)}
-        onClick={(event) => {
-          // The row underneath is often clickable too — a chat row, a permissions row. Asking who
-          // somebody is should not also open their conversation.
-          event.stopPropagation();
-        }}
-      >
-        {children}
-      </PopoverTrigger>
+      <Tooltip label={title} anchorClassName="align-baseline">
+        <PopoverTrigger
+          type="button"
+          aria-label={label}
+          // `text-left` and `align-baseline`: a trigger wrapping an inline run inside a paragraph must
+          // not become a block or shift the line it sits on.
+          className={cn("text-left align-baseline", className)}
+          onClick={(event) => {
+            // The row underneath is often clickable too — a chat row, a permissions row. Asking who
+            // somebody is should not also open their conversation.
+            event.stopPropagation();
+          }}
+        >
+          {children}
+        </PopoverTrigger>
+      </Tooltip>
       {/* **Named**, because Radix gives popover content `role="dialog"` and a dialog with no
           accessible name is announced as just "dialog" once focus moves into it -- the reader has
           opened something about a person and is not told which person. The trigger's own label does

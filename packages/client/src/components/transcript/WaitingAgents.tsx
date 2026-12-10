@@ -14,6 +14,7 @@ import { truncateForTooltip } from "../../lib/tooltip.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { formatElapsed } from "./elapsed.js";
 import { backgroundAgents } from "./waiting-agents.js";
 import type { SubagentStatus } from "./board.js";
@@ -124,9 +125,11 @@ export function WaitingAgents({
                     has to be able to say which agent failed. */}
                 <span className={cn("shrink-0", agent.status === "failed" && "text-destructive")}>{statusWord(agent.status, t)}</span>
                 {/* Every string here is model output: text, never markup. */}
-                <span className="min-w-0 flex-1 truncate text-foreground" title={truncateForTooltip(agent.name)}>
-                  {agent.name}
-                </span>
+                <Tooltip label={truncateForTooltip(agent.name)} anchorClassName="min-w-0 flex-1">
+                  <span className="min-w-0 flex-1 truncate text-foreground">
+                    {agent.name}
+                  </span>
+                </Tooltip>
                 <span className="shrink-0 tabular-nums">
                   {agent.durationMs === undefined ? null : formatElapsed(agent.durationMs, t)}
                 </span>

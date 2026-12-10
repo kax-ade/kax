@@ -5,6 +5,7 @@ import { AppProvider, useController, useSessionState, useStoreApi } from "../../
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog.js";
 import { Button } from "../ui/button.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { Item, ItemGroup } from "../ui/item.js";
 import { Stepper, StepperNav, StepperItem, StepperTrigger } from "../ui/stepper.js";
 import { AppearanceSettings } from "../settings/AppearanceSettings.js";
@@ -313,7 +314,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
         <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-2 px-6 py-4 sm:px-10">
           {index > 0 ? <Button variant="ghost" disabled={closing || sandboxBusy} onClick={() => navigate(pages[index - 1]!)}><ArrowLeft aria-hidden />{t("settings.quickSetup.back")}</Button> : null}
           <span className="min-w-0 flex-1 text-xs text-muted-foreground" role="status">{closing ? t("settings.quickSetup.closing") : !done[page] && !state.settled && !state.error && state.connected ? t("settings.quickSetup.checking") : ""}</span>
-          {runtimeError !== undefined ? <span role="alert" aria-label={t("settings.quickSetup.runtimeError")} title={runtimeError} className="flex h-9 items-center gap-2 text-sm text-destructive"><CircleAlert className="size-4 shrink-0" aria-hidden />{t("settings.quickSetup.runtimeError")}</span>
+          {runtimeError !== undefined ? <Tooltip label={runtimeError}><span role="alert" aria-label={t("settings.quickSetup.runtimeError")} className="flex h-9 items-center gap-2 text-sm text-destructive"><CircleAlert className="size-4 shrink-0" aria-hidden />{t("settings.quickSetup.runtimeError")}</span></Tooltip>
             : lastPage ? <><Button variant="outline" disabled={!ready || closing || sandboxBusy || !allDone || mutationBusy || importer.busy} onClick={() => void exit(true)}>{t(target === "full" ? "settings.quickSetup.workspace" : "settings.quickSetup.finish")}</Button>{target === "full" && canChat ? <Button disabled={closing || sandboxBusy || mutationBusy || importer.busy} onClick={() => void exit(true, true)}>{t(existingDraft ? "settings.quickSetup.resumeDraft" : "workspace.home.newChat")}</Button> : null}</> : <Button disabled={!ready || closing || sandboxBusy || !done[page] || missingPrerequisite !== undefined || mutationBusy || importer.busy} onClick={() => navigate(pages[index + 1]!)}>{t("settings.quickSetup.next")}<ArrowRight aria-hidden /></Button>}
         </div>
       </footer>

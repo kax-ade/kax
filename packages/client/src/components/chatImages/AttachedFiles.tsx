@@ -16,7 +16,7 @@ import { FileText, FileX } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
-import { FilePathTooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import type { CadreAttachment } from "../transcript/convert.js";
 import { useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
@@ -119,25 +119,26 @@ export function AttachedFiles({ attachments, className }: { attachments: readonl
             ) : (
               <FileText aria-hidden className="h-3.5 w-3.5 shrink-0" />
             )}
-            {base64 === undefined ? (
-              <span className="min-w-0 truncate" title={detail}>
-                {name} — {t(missingKey(attachment.missing ?? ""))}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className={cn("min-w-0 truncate text-foreground underline-offset-2 hover:underline", FOCUS_RING)}
-                title={detail}
-                aria-label={t("session.images.saveFile", { name })}
-                onClick={() => {
-                  void import("../../platform/studio-export.js").then(({ saveStudioExport }) =>
-                    saveStudioExport(name, attachment.mediaType, decodeBase64(base64)),
-                  );
-                }}
-              >
-                {name}
-              </button>
-            )}
+            <Tooltip label={detail} anchorClassName="inline-flex min-w-0">
+              {base64 === undefined ? (
+                <span className="min-w-0 truncate">
+                  {name} — {t(missingKey(attachment.missing ?? ""))}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={cn("min-w-0 truncate text-foreground underline-offset-2 hover:underline", FOCUS_RING)}
+                  aria-label={t("session.images.saveFile", { name })}
+                  onClick={() => {
+                    void import("../../platform/studio-export.js").then(({ saveStudioExport }) =>
+                      saveStudioExport(name, attachment.mediaType, decodeBase64(base64)),
+                    );
+                  }}
+                >
+                  {name}
+                </button>
+              )}
+            </Tooltip>
           </li>
         );
       })}

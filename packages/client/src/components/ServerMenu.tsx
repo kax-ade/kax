@@ -18,6 +18,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * The rail's bottom-left corner: which server you are on, and the way onto another.
@@ -87,23 +88,27 @@ export function ServerMenu() {
   return (
     <>
       <DropdownMenu onOpenChange={setMenuOpen}>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            // "servers", not "accounts": the corner switches servers, and there is no account in
-            // this model to name. Three unit tests, a rail test and an e2e reach it by this name.
-            aria-label={t("connection.serverMenu.triggerAria")}
-            title={activeServer
-              ? `${relayLabel(activeServer.relayUrl)} · ${activeServer.displayName}`
-              : t("connection.serverMenu.triggerTitleNone")}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            {/* The shown server's initial, so the corner names your account without being opened.
-                `@` now means only one thing - nothing joined - rather than doubling as "you are on
-                Local", which is what made a hop to this machine look like being signed out. */}
-            {activeServer ? initial(activeServer.displayName) : "@"}
-          </button>
-        </DropdownMenuTrigger>
+        <Tooltip
+          label={activeServer
+            ? `${relayLabel(activeServer.relayUrl)} · ${activeServer.displayName}`
+            : t("connection.serverMenu.triggerTitleNone")}
+          side="right"
+        >
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              // "servers", not "accounts": the corner switches servers, and there is no account in
+              // this model to name. Three unit tests, a rail test and an e2e reach it by this name.
+              aria-label={t("connection.serverMenu.triggerAria")}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              {/* The shown server's initial, so the corner names your account without being opened.
+                  `@` now means only one thing - nothing joined - rather than doubling as "you are on
+                  Local", which is what made a hop to this machine look like being signed out. */}
+              {activeServer ? initial(activeServer.displayName) : "@"}
+            </button>
+          </DropdownMenuTrigger>
+        </Tooltip>
         {/* `collisionPadding` because this menu is anchored in the *bottom* corner and grows upward
             with every server joined: at Radix's default of 0, three servers put `Sign out`
             flush against the window edge. It also shortens

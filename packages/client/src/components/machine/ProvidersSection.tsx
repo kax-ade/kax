@@ -33,6 +33,7 @@ import { modelFamily } from "../modelFamily.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Switch } from "../ui/switch.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import {
   itemForValue,
   NOTHING_ITEM,
@@ -1347,7 +1348,7 @@ function ExecutableSection({
                     value={candidate}
                     title={name}
                     titleHint={candidate === "path" ? hint ?? undefined : undefined}
-                    detail={candidate === method && executable?.path ? <span className="block truncate font-mono" title={executable.path}>{executable.version ? `v${executable.version} · ` : ""}{executable.path}</span> : hint ?? undefined}
+                    detail={candidate === method && executable?.path ? <FilePathTooltip label={executable.path} anchorClassName="block min-w-0"><span className="block truncate font-mono">{executable.version ? `v${executable.version} · ` : ""}{executable.path}</span></FilePathTooltip> : hint ?? undefined}
                     editor={candidate === "path" ? (
                       <ExecutablePathEditor
                         version={pathVersion}
@@ -1599,7 +1600,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
         <p className="text-xs text-destructive">{t("machine.providers.executable.notFound", { vendor: label })}</p>
       ) : (
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 flex-1 break-all font-mono text-xs" title={executable.path}>
+          <span className="min-w-0 flex-1 break-all font-mono text-xs">
             {executable.path}
           </span>
           {executable.version === undefined ? (
@@ -1609,18 +1610,22 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
               </span>
             ) : null
           ) : (
-            <span className="shrink-0 text-2xs text-muted-foreground" title={executable.raw}>
-              {t("machine.providers.executable.version", { version: executable.version })}
-            </span>
+            <Tooltip label={executable.raw} anchorClassName="shrink-0">
+              <span className="shrink-0 text-2xs text-muted-foreground">
+                {t("machine.providers.executable.version", { version: executable.version })}
+              </span>
+            </Tooltip>
           )}
         </div>
       )}
       {/* The `--version` line verbatim where it says more than the number — `claude` names the
           product in it — and only when it is not simply the version repeated. */}
       {executable.raw !== undefined && executable.version === undefined ? (
-        <p className="truncate text-xs text-muted-foreground" title={executable.raw}>
-          {executable.raw}
-        </p>
+        <Tooltip label={executable.raw} anchorClassName="block min-w-0">
+          <p className="truncate text-xs text-muted-foreground">
+            {executable.raw}
+          </p>
+        </Tooltip>
       ) : null}
       {rejected ? (
         <p className="text-xs text-destructive">
@@ -2355,12 +2360,14 @@ function ActiveAuthCard({
           />
         </dl>
         {file.paths.length === 0 ? null : (
-          <p className="truncate text-xs text-muted-foreground" title={file.paths.join(", ")}>
-            {t("machine.providers.auth.settingsFilePath", {
-              paths: file.paths.join(", "),
-              count: file.paths.length,
-            })}
-          </p>
+          <FilePathTooltip label={file.paths.join(", ")} anchorClassName="block min-w-0">
+            <p className="truncate text-xs text-muted-foreground">
+              {t("machine.providers.auth.settingsFilePath", {
+                paths: file.paths.join(", "),
+                count: file.paths.length,
+              })}
+            </p>
+          </FilePathTooltip>
         )}
       </>
     );
@@ -2507,9 +2514,11 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
         })}
       </dl>
       {reference.path === undefined ? null : (
-        <p className="truncate text-xs text-muted-foreground" title={reference.path}>
-          {t("machine.providers.auth.referencePath", { path: reference.path })}
-        </p>
+        <FilePathTooltip label={reference.path} anchorClassName="block min-w-0">
+          <p className="truncate text-xs text-muted-foreground">
+            {t("machine.providers.auth.referencePath", { path: reference.path })}
+          </p>
+        </FilePathTooltip>
       )}
     </>
   );
@@ -2730,18 +2739,19 @@ function ModelsGroup({
           `busy` still disables it, because a write in flight is computed from the list on screen and
           a refresh replaces that list underneath it.
         */}
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          disabled={refreshing || busy}
-          onClick={onRefresh}
-          title={t("machine.providers.models.refreshWhy", { vendor: label })}
-          // Hoverable while disabled: the title is what says why Refresh cannot run.
-          className="shrink-0 text-muted-foreground disabled:pointer-events-auto disabled:cursor-not-allowed"
-        >
-          {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
-        </Button>
+        <Tooltip label={t("machine.providers.models.refreshWhy", { vendor: label })} anchorClassName="shrink-0">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={refreshing || busy}
+            onClick={onRefresh}
+            // Hoverable while disabled: the tooltip is what says why Refresh cannot run.
+            className="shrink-0 text-muted-foreground disabled:pointer-events-auto disabled:cursor-not-allowed"
+          >
+            {t(refreshing ? "machine.providers.models.refreshing" : "machine.providers.models.refresh")}
+          </Button>
+        </Tooltip>
       </div>
       <p className="text-xs text-muted-foreground">
         {t("machine.providers.models.lead", { machine: machineName, vendor: label })}
@@ -2826,44 +2836,48 @@ function ModelsGroup({
                   </span>
                   <span className="flex shrink-0 flex-wrap items-center justify-end gap-1 text-2xs text-muted-foreground">
                     {entry.longContext ? (
-                      <span title={t("machine.providers.models.longContextTitle", { vendor: label })}>
-                        {t("machine.providers.models.longContextBadge")}
-                      </span>
+                      <Tooltip label={t("machine.providers.models.longContextTitle", { vendor: label })}>
+                        <span>
+                          {t("machine.providers.models.longContextBadge")}
+                        </span>
+                      </Tooltip>
                     ) : null}
                     {(() => {
                       // Another vendor's id, served by an aggregating proxy (#1373): said, not hidden.
                       const family = crossFamily(entry);
                       return family === undefined ? null : (
-                        <span
-                          data-model-family={family}
-                          title={t("machine.providers.models.familyBadgeTitle", { vendor: label })}
-                          className="rounded-full border border-primary-ink/40 px-1.5 py-px text-primary-ink"
-                        >
-                          {t(FAMILY_BADGE_KEYS[family])}
-                        </span>
+                        <Tooltip label={t("machine.providers.models.familyBadgeTitle", { vendor: label })}>
+                          <span
+                            data-model-family={family}
+                            className="rounded-full border border-primary-ink/40 px-1.5 py-px text-primary-ink"
+                          >
+                            {t(FAMILY_BADGE_KEYS[family])}
+                          </span>
+                        </Tooltip>
                       );
                     })()}
                     {entry.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        data-model-tag={tag}
-                        title={tagTitle(tag)}
-                        className="rounded-full border border-border px-1.5 py-px"
-                      >
-                        {t(TAG_KEYS[tag].label)}
-                      </span>
+                      <Tooltip key={tag} label={tagTitle(tag)}>
+                        <span
+                          data-model-tag={tag}
+                          className="rounded-full border border-border px-1.5 py-px"
+                        >
+                          {t(TAG_KEYS[tag].label)}
+                        </span>
+                      </Tooltip>
                     ))}
                   </span>
                   {hideable(entry) ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      title={t("machine.providers.models.hideTitle", { vendor: label })}
-                      aria-label={t("machine.providers.models.hideAria", { id: entry.key, vendor: label })}
-                      onClick={() => setHiddenModels(machineId, vendor, [...hiddenModelKeys, entry.key])}
-                    >
-                      {t("machine.providers.models.hide")}
-                    </Button>
+                    <Tooltip label={t("machine.providers.models.hideTitle", { vendor: label })}>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label={t("machine.providers.models.hideAria", { id: entry.key, vendor: label })}
+                        onClick={() => setHiddenModels(machineId, vendor, [...hiddenModelKeys, entry.key])}
+                      >
+                        {t("machine.providers.models.hide")}
+                      </Button>
+                    </Tooltip>
                   ) : null}
                   {entry.customIds.length === 0 ? null : (
                     <Button

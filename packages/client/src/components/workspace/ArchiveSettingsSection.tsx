@@ -25,6 +25,7 @@ import {
 } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 type StorageChoice = "distributed" | "relay:raw" | "relay:encrypted";
 
@@ -509,22 +510,25 @@ export function ArchiveSettingsSection({
                       <Eye aria-hidden className="h-3.5 w-3.5" />
                       View
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      aria-label={`Fork archive ${archive.sessionId}`}
-                      disabled={rowMode === "raw" ? allMachines.length === 0 : pinnedTargetMachines.length === 0}
-                      title={
+                    <Tooltip
+                      label={
                         rowMode !== "raw" && pinnedTargetMachines.length === 0
                           ? "Connect to a target machine first so its signing key is pinned before forking an encrypted archive."
                           : undefined
                       }
-                      onClick={() => setForkingArchive(archive)}
                     >
-                      <GitFork aria-hidden className="h-3.5 w-3.5" />
-                      Fork
-                    </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Fork archive ${archive.sessionId}`}
+                        disabled={rowMode === "raw" ? allMachines.length === 0 : pinnedTargetMachines.length === 0}
+                        onClick={() => setForkingArchive(archive)}
+                      >
+                        <GitFork aria-hidden className="h-3.5 w-3.5" />
+                        Fork
+                      </Button>
+                    </Tooltip>
                     {isOwner ? (
                       <Button
                         type="button"

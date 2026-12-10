@@ -15,6 +15,7 @@ import { usePlatform } from "../../platform/context.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
+import { Tooltip } from "../ui/tooltip.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
@@ -271,9 +272,11 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
   const target = (href ?? "").trim();
   if (!OPENABLE.test(target)) {
     return (
-      <span className={className} title={target || undefined} data-markdown-link="inert">
-        {children}
-      </span>
+      <Tooltip label={target || undefined}>
+        <span className={className} data-markdown-link="inert">
+          {children}
+        </span>
+      </Tooltip>
     );
   }
   const open = (event: { preventDefault(): void }) => {
@@ -301,7 +304,6 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
       className={cn(className, FOCUS_RING)}
       data-markdown-link="external"
       data-markdown-link-conceals={concealed}
-      title={concealed ? target : undefined}
       onClick={open}
       onAuxClick={open}
     >
@@ -315,7 +317,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
       ) : null}
     </a>
   );
-  return concealed ? anchor : <ChatLinkPreview href={target}>{anchor}</ChatLinkPreview>;
+  return concealed ? <Tooltip label={target}>{anchor}</Tooltip> : <ChatLinkPreview href={target}>{anchor}</ChatLinkPreview>;
 }
 
 /**
@@ -396,21 +398,24 @@ function ImagePlaceholder({
   );
   if (!onActivate) {
     return (
-      <span className={className} title={src} data-markdown-image="">
-        {body}
-      </span>
+      <Tooltip label={src}>
+        <span className={className} data-markdown-image="">
+          {body}
+        </span>
+      </Tooltip>
     );
   }
   return (
-    <button
-      type="button"
-      className={cn(className, "hover:text-foreground", FOCUS_RING_ALWAYS)}
-      title={src}
-      data-markdown-image=""
-      onClick={onActivate}
-    >
-      {body}
-    </button>
+    <Tooltip label={src}>
+      <button
+        type="button"
+        className={cn(className, "hover:text-foreground", FOCUS_RING_ALWAYS)}
+        data-markdown-image=""
+        onClick={onActivate}
+      >
+        {body}
+      </button>
+    </Tooltip>
   );
 }
 
@@ -526,7 +531,6 @@ function Image({
       <img
         src={painted.url}
         alt={label}
-        title={title || raw}
         data-markdown-image="painted"
         data-markdown-image-source={target.kind}
         className="my-2 max-w-full rounded"

@@ -145,7 +145,8 @@ describe("ThisMachineBadge and ThisMachineIcon", () => {
       </AppProvider>,
     );
     const glyph = screen.getByRole("img", { name: "this machine" });
-    expect(glyph.getAttribute("title")).toBe("this machine");
+    expect(glyph.getAttribute("title")).toBeNull();
+    expect(glyph.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("this machine");
     // No visible text - if this ever renders words it is the badge, and the row has no width for it.
     expect(glyph.textContent).toBe("");
   });

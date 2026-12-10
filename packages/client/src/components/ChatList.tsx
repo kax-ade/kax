@@ -483,13 +483,9 @@ function useAddProjectControl(): {
  * "pinned sessions", so a screen reader hears the qualifier in the name of the region.
  */
 function BandHeading({ label }: { label: string }) {
-  const t = useT();
   return (
-    // `title` on the paragraph rather than on the glyph: lucide icons render an `<svg>` and take no
-    // `title` prop, and the tooltip belongs to the whole heading anyway.
     <p
       aria-hidden
-      title={t("session.chatList.pinnedBandTitle")}
       className={`${EYEBROW} flex items-center gap-1 px-2 pt-1`}
     >
       <Pin className="h-2.5 w-2.5" />
@@ -515,11 +511,12 @@ function BandHeading({ label }: { label: string }) {
 function StatusDot({ status }: { status: string }) {
   const t = useT();
   return (
-    <span
-      aria-hidden
-      title={t("session.chatList.statusTitle", { status })}
-      className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[status] ?? "bg-muted-foreground")}
-    />
+    <Tooltip label={t("session.chatList.statusTitle", { status })} anchorClassName="shrink-0">
+      <span
+        aria-hidden
+        className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[status] ?? "bg-muted-foreground")}
+      />
+    </Tooltip>
   );
 }
 
@@ -557,25 +554,27 @@ function RowMenuItem({
   const reasonId = useId();
   const blocked = reason !== undefined;
   return (
-    <DropdownMenuItem
-      aria-label={label}
-      {...(blocked ? { title: reason, "aria-disabled": true, "aria-describedby": reasonId } : {})}
-      className={cn(blocked && "cursor-default opacity-40")}
-      onSelect={(event) => {
-        if (blocked) {
-          event.preventDefault();
-          return;
-        }
-        onSelect?.();
-      }}
-    >
-      {children}
-      {blocked ? (
-        <span id={reasonId} className="sr-only">
-          {reason}
-        </span>
-      ) : null}
-    </DropdownMenuItem>
+    <Tooltip label={reason} side="right" anchorClassName="block">
+      <DropdownMenuItem
+        aria-label={label}
+        {...(blocked ? { "aria-disabled": true, "aria-describedby": reasonId } : {})}
+        className={cn(blocked && "cursor-default opacity-40")}
+        onSelect={(event) => {
+          if (blocked) {
+            event.preventDefault();
+            return;
+          }
+          onSelect?.();
+        }}
+      >
+        {children}
+        {blocked ? (
+          <span id={reasonId} className="sr-only">
+            {reason}
+          </span>
+        ) : null}
+      </DropdownMenuItem>
+    </Tooltip>
   );
 }
 
@@ -1016,10 +1015,12 @@ export const SessionRow = memo(function SessionRow({
           }
         }}
       >
-        <span data-session-provider title={VENDOR_LABELS[session.vendor]} className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
-          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={rowStatus(session)} /></span>
-          <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
-        </span>
+        <Tooltip label={VENDOR_LABELS[session.vendor]} anchorClassName="shrink-0">
+          <span data-session-provider className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
+            <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={rowStatus(session)} /></span>
+            <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
+          </span>
+        </Tooltip>
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
         {/* The only elastic cell on the row: everything on either side of it is `shrink-0`, so a
             long title is truncated rather than pushing the time off the end of a narrow sidebar.
@@ -1075,13 +1076,14 @@ export const SessionRow = memo(function SessionRow({
             question waiting for you is a fact about *you*, not about the session. Overloading it
             would make a healthy session with a question look broken. */}
         {badge !== undefined ? (
-          <span
-            aria-hidden
-            title={t("session.chatList.mentionBadgeTitle", { count: mentions })}
-            className="shrink-0 rounded-full bg-primary px-1.5 text-2xs font-medium leading-4 tabular-nums text-primary-foreground"
-          >
-            {badge}
-          </span>
+          <Tooltip label={t("session.chatList.mentionBadgeTitle", { count: mentions })} anchorClassName="shrink-0">
+            <span
+              aria-hidden
+              className="shrink-0 rounded-full bg-primary px-1.5 text-2xs font-medium leading-4 tabular-nums text-primary-foreground"
+            >
+              {badge}
+            </span>
+          </Tooltip>
         ) : null}
         {/*
           The clock **yields to the actions**, rather than the row reserving room for both.

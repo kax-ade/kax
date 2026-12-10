@@ -11,6 +11,7 @@ import { selectActiveRelayUrl, type ActiveWorkspace } from "../../store/context.
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { describeWorkspaceWriteError } from "./errors.js";
 
 /** What each role may do, in the fewest words that distinguish them. */
@@ -141,15 +142,16 @@ export function GeneralSection({
             disabled={!canManage || workspace.local}
             onChange={(event) => setName(event.target.value)}
           />
-          <Button
-            type="submit"
-            variant="outline"
-            aria-label="rename workspace"
-            disabled={busy || !canManage || !changed}
-            title={canManage ? undefined : "Only the workspace owner and admins can rename it."}
-          >
-            Rename
-          </Button>
+          <Tooltip label={canManage ? undefined : "Only the workspace owner and admins can rename it."}>
+            <Button
+              type="submit"
+              variant="outline"
+              aria-label="rename workspace"
+              disabled={busy || !canManage || !changed}
+            >
+              Rename
+            </Button>
+          </Tooltip>
         </div>
         {error ? (
           <p role="alert" aria-label="rename error" className="text-xs text-destructive">
@@ -256,9 +258,11 @@ export function GeneralSection({
       {workspace.createdAt ? (
         <div className="grid gap-1">
           <span className="text-xs font-medium">Created</span>
-          <span className="text-sm" title={workspace.createdAt}>
-            {formatDate(workspace.createdAt)}
-          </span>
+          <Tooltip label={workspace.createdAt} anchorClassName="w-fit">
+            <span className="text-sm">
+              {formatDate(workspace.createdAt)}
+            </span>
+          </Tooltip>
         </div>
       ) : null}
     </div>

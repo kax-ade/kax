@@ -22,6 +22,7 @@ import { Children, useEffect, useState, type ReactNode } from "react";
 import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
 import { PluginIcon } from "../pluginIcon.js";
 import { Button } from "../ui/button.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { useT } from "../../i18n/index.js";
 import { enginesAdmit } from "../../plugins/pluginUpdates.js";
 import type { RegistryClient, RegistryError } from "../../plugins/registryClient.js";
@@ -242,9 +243,11 @@ export function PluginCatalogList({
         came for -- with news about a service they did not ask about.
       */}
       {state.kind === "failed" ? (
-        <p data-testid="plugin-catalog-unreachable" title={state.error.message} className="text-sm text-muted-foreground">
-          {t("workspace.pluginStore.catalogUnreachable")}
-        </p>
+        <Tooltip label={state.error.message} anchorClassName="block min-w-0">
+          <p data-testid="plugin-catalog-unreachable" className="text-sm text-muted-foreground">
+            {t("workspace.pluginStore.catalogUnreachable")}
+          </p>
+        </Tooltip>
       ) : null}
       {state.kind === "loading" ? (
         <p data-testid="plugin-catalog-loading" className="text-sm text-muted-foreground">{t("workspace.pluginStore.catalogLoading")}</p>

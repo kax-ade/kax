@@ -114,22 +114,23 @@ export function PermissionModePicker({
       ? t("session.permissions.autoUnsupported", { vendor: name })
       : t("session.permissions.planUnsupported", { vendor: name });
 
+  const triggerTooltip = draft
+    ? t("spawn.draft.changePermissionsTooltip")
+    : disabledWhy
+      ?? (off
+        ? t("session.permissions.bypassWhy")
+        : reviewed
+          ? t("session.permissions.autoWhy")
+          : known
+            ? undefined
+            : t("session.permissions.unknownDetail"));
+
   const trigger = (
     <SelectTrigger
       data-testid="composer-permission-mode"
       hideChevron={draft}
       aria-label={draft ? undefined : `${t("session.permissions.aria")}: ${label(current)}`}
       aria-labelledby={draft ? valueId : undefined}
-      title={draft ? undefined :
-        disabledWhy
-        ?? (off
-          ? t("session.permissions.bypassWhy")
-          : reviewed
-            ? t("session.permissions.autoWhy")
-            : known
-              ? undefined
-              : t("session.permissions.unknownDetail"))
-      }
       className={cn(COMPOSER_PILL, off && "text-destructive", !known && "text-warn")}
     >
       <Icon className={COMPOSER_PILL_ICON} aria-hidden />
@@ -140,7 +141,7 @@ export function PermissionModePicker({
   );
   return (
     <Select dropUp value={current} disabled={disabled} onValueChange={onChange}>
-      {draft ? <Tooltip label={t("spawn.draft.changePermissionsTooltip")}>{trigger}</Tooltip> : trigger}
+      <Tooltip label={triggerTooltip}>{trigger}</Tooltip>
       <SelectContent>
         {PERMISSION_MODES.map((value) => {
           const unsupported = vendor !== undefined && !permissionModeSupported(vendor, value);

@@ -24,6 +24,7 @@ import { SECTION_LABEL } from "../ui/typography.js";
 import { ConfigurationChoice } from "./ConfigurationChoice.js";
 import { ExecutablePathEditor } from "./ExecutablePathEditor.js";
 import { ItemGroup } from "../ui/item.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import { bundledAction, nodeSourceStates, samePath, selectedNodeSource, type NodeSource } from "./nodeSource.js";
 
 /** How the "In use" line names where the running Node came from. */
@@ -331,13 +332,15 @@ export function NodeRuntimeSettings({
         <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 leading-4 [&>dt]:h-4 [&>dd]:h-4 [&>dd]:truncate">
           <dt className="text-muted-foreground">{t("settings.quickSetup.runtimeStatus")}</dt><dd>{t(uncheckedPath ? "settings.quickSetup.runtimeUnchecked" : node ? "settings.quickSetup.available" : "settings.quickSetup.runtimeUnavailable")}</dd>
           <dt className="text-muted-foreground">{t("settings.quickSetup.version")}</dt><dd className="font-mono">{node?.version ?? "—"}</dd>
-          <dt className="text-muted-foreground">{t("settings.quickSetup.executable")}</dt><dd className="break-all font-mono" title={selected === "custom" ? trimmed : node?.path}>{(selected === "custom" ? trimmed : node?.path) || "—"}</dd>
+          <dt className="text-muted-foreground">{t("settings.quickSetup.executable")}</dt><dd className="break-all font-mono">{(selected === "custom" ? trimmed : node?.path) || "—"}</dd>
         </dl>
         <div className="h-8 min-w-0" data-testid="node-runtime-diagnostics">
-          <p role={error !== undefined ? "alert" : undefined} aria-label={error !== undefined ? t("settings.connection.nodeErrorAria") : undefined}
-            title={diagnostics.join(" ")} className={`line-clamp-2 break-words leading-4 ${notice !== undefined && error === undefined ? "text-muted-foreground" : nodeTooOld ? "text-warn" : "text-destructive"}`}>
-            {diagnostics.map((message, i) => <span key={i}>{message}{i < diagnostics.length - 1 ? " " : ""}</span>)}
-          </p>
+          <Tooltip label={diagnostics.join(" ") || undefined} anchorClassName="block min-w-0">
+            <p role={error !== undefined ? "alert" : undefined} aria-label={error !== undefined ? t("settings.connection.nodeErrorAria") : undefined}
+              className={`line-clamp-2 break-words leading-4 ${notice !== undefined && error === undefined ? "text-muted-foreground" : nodeTooOld ? "text-warn" : "text-destructive"}`}>
+              {diagnostics.map((message, i) => <span key={i}>{message}{i < diagnostics.length - 1 ? " " : ""}</span>)}
+            </p>
+          </Tooltip>
         </div>
       </div>
 
@@ -364,7 +367,7 @@ export function NodeRuntimeSettings({
                     value={state.source}
                     title={t(SOURCE_TITLE_KEYS[state.source])}
                     titleHint={t(SOURCE_HINT_KEYS[state.source])}
-                    detail={state.located ? <span className="block truncate font-mono" title={state.located.path}>{`v${state.located.version} · ${state.located.path}`}</span> : <span className="font-mono">{state.source === "bundled" ? `v${resolution.managedVersion} · —` : "—"}</span>}
+                    detail={state.located ? <FilePathTooltip label={state.located.path} anchorClassName="block min-w-0"><span className="block truncate font-mono">{`v${state.located.version} · ${state.located.path}`}</span></FilePathTooltip> : <span className="font-mono">{state.source === "bundled" ? `v${resolution.managedVersion} · —` : "—"}</span>}
                     checked={here}
                     disabled={locked || !state.selectable}
                     onChange={() => {

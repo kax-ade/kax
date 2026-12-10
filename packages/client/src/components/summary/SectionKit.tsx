@@ -16,6 +16,7 @@ import { truncateForTooltip } from "../../lib/tooltip.js";
 import { FOCUS_RING_INSET, FOCUS_RING_ROW } from "../ui/focus.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { DisclosureChevron, RevealMoreButton } from "../ui/ListDisclosure.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { useSectionFold } from "./useSummaryPrefs.js";
 import type { SummarySectionId } from "./summaryModel.js";
 
@@ -191,6 +192,7 @@ export function Row({
 }) {
   const body = cn("flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-1 text-left text-xs", className);
   const attrs = Object.fromEntries(Object.entries(data ?? {}).map(([key, value]) => [`data-${key}`, value]));
+  const tooltip = title === undefined ? undefined : truncateForTooltip(title);
   if (onOpen === undefined) {
     // The tooltip too: a row that opens nothing is still truncated, and hovering is how its whole
     // text is read.
@@ -199,25 +201,27 @@ export function Row({
         data-testid={testId}
         {...attrs}
         aria-current={ariaCurrent}
-        title={title === undefined ? undefined : truncateForTooltip(title)}
         className={body}
       >
-        {children}
+        <Tooltip label={tooltip} anchorClassName="flex w-full min-w-0 items-center gap-2">
+          {children}
+        </Tooltip>
       </li>
     );
   }
   return (
     <li aria-current={ariaCurrent}>
-      <button
-        type="button"
-        data-testid={testId}
-        {...attrs}
-        title={title === undefined ? undefined : truncateForTooltip(title)}
-        onClick={onOpen}
-        className={cn(body, "hover:bg-accent", FOCUS_RING_ROW)}
-      >
-        {children}
-      </button>
+      <Tooltip label={tooltip} anchorClassName="flex w-full min-w-0">
+        <button
+          type="button"
+          data-testid={testId}
+          {...attrs}
+          onClick={onOpen}
+          className={cn(body, "hover:bg-accent", FOCUS_RING_ROW)}
+        >
+          {children}
+        </button>
+      </Tooltip>
     </li>
   );
 }

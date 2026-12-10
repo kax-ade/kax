@@ -35,7 +35,7 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { FRAME, TileStatus, retryable, useFailureText, type TileSize } from "./ChatImages.js";
 import { useImage, type GalleryImage } from "./source.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 export function ChatVideo({
   video,
@@ -59,23 +59,27 @@ export function ChatVideo({
 
   if (quiet && state.status === "error") {
     return (
-      <span
-        data-chat-video="error"
-        data-chat-video-quiet=""
-        title={video.source.kind === "file" ? `${video.source.path} - ${state.detail}` : state.detail}
-        className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground"
+      <FilePathTooltip
+        label={video.source.kind === "file" ? `${video.source.path} - ${state.detail}` : state.detail}
+        anchorClassName="max-w-full"
       >
-        <span className="truncate">{failureText(state, video.machineName ?? "", "video")}</span>
-        {retryable(state.reason) ? (
-          <button
-            type="button"
-            onClick={() => setAttempt((n) => n + 1)}
-            className={cn("rounded-sm text-foreground underline underline-offset-2", FOCUS_RING)}
-          >
-            {t("session.images.retry")}
-          </button>
-        ) : null}
-      </span>
+        <span
+          data-chat-video="error"
+          data-chat-video-quiet=""
+          className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground"
+        >
+          <span className="truncate">{failureText(state, video.machineName ?? "", "video")}</span>
+          {retryable(state.reason) ? (
+            <button
+              type="button"
+              onClick={() => setAttempt((n) => n + 1)}
+              className={cn("rounded-sm text-foreground underline underline-offset-2", FOCUS_RING)}
+            >
+              {t("session.images.retry")}
+            </button>
+          ) : null}
+        </span>
+      </FilePathTooltip>
     );
   }
 
@@ -96,7 +100,6 @@ export function ChatVideo({
             preload="metadata"
             loop={loop}
             aria-label={label}
-            title={video.name}
             data-chat-video-element=""
             onError={() => state.markBroken("unplayable")}
             className="block h-full max-w-full bg-black object-contain"

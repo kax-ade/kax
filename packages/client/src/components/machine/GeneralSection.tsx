@@ -8,6 +8,7 @@ import { useRelayOffline } from "../relayOffline.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * Why the rename is disabled, or `undefined` when it is not — **four refusals, not one**.
@@ -239,15 +240,16 @@ export function GeneralSection({
               setName(event.target.value);
             }}
           />
-          <Button
-            type="submit"
-            variant="outline"
-            aria-label={t("machine.settings.renameAria")}
-            disabled={blocked !== undefined || busy || !changed}
-            title={blocked === undefined ? undefined : t(blocked.key)}
-          >
-            {t("machine.settings.rename")}
-          </Button>
+          <Tooltip label={blocked === undefined ? undefined : t(blocked.key)}>
+            <Button
+              type="submit"
+              variant="outline"
+              aria-label={t("machine.settings.renameAria")}
+              disabled={blocked !== undefined || busy || !changed}
+            >
+              {t("machine.settings.rename")}
+            </Button>
+          </Tooltip>
           {/*
             Shown only when there is an override to drop. A permanently visible Reset on a machine
             that is already following its default would be a control whose only effect is to say
@@ -458,15 +460,16 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
           disabled={locked}
           onChange={(event) => setValue(event.target.value)}
         />
-        <Button
-          type="submit"
-          variant="outline"
-          aria-label={t("machine.settings.defaultNameSaveAria")}
-          disabled={locked}
-          title={mayEdit ? undefined : t("machine.settings.defaultNameDenied")}
-        >
-          {t("machine.settings.defaultNameSave")}
-        </Button>
+        <Tooltip label={mayEdit ? undefined : t("machine.settings.defaultNameDenied")}>
+          <Button
+            type="submit"
+            variant="outline"
+            aria-label={t("machine.settings.defaultNameSaveAria")}
+            disabled={locked}
+          >
+            {t("machine.settings.defaultNameSave")}
+          </Button>
+        </Tooltip>
       </form>
       <span className="text-xs text-muted-foreground">{t("machine.settings.defaultNameHint")}</span>
       {/* Said on the page, not only in the button's `title` -- the same argument the rename makes. */}

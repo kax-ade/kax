@@ -301,14 +301,20 @@ describe("WorkspaceSettingsPage role gate", () => {
       expect((screen.getByLabelText("workspace name") as HTMLInputElement).disabled).toBe(true);
       const rename = button("rename workspace");
       expect(rename.disabled).toBe(true);
-      expect(rename.title).toBe("Only the workspace owner and admins can rename it.");
+      expect(rename.getAttribute("title")).toBeNull();
+      expect(rename.closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe(
+        "Only the workspace owner and admins can rename it.",
+      );
       await user.click(rename);
       expect(seeded.stubs.renameWorkspace).not.toHaveBeenCalled();
 
       await user.click(rail("Invite"));
       const create = button("create invite");
       expect(create.disabled).toBe(true);
-      expect(create.title).toBe("Only the workspace owner and admins can invite people.");
+      expect(create.getAttribute("title")).toBeNull();
+      expect(create.closest("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).toBe(
+        "Only the workspace owner and admins can invite people.",
+      );
       expect(select("invite role").disabled).toBe(true);
       expect(
         screen.getByText(

@@ -148,7 +148,9 @@ export function QueueStrip({
           return (
           <li key={entry.id} className="flex flex-col gap-1 text-xs">
             <div className="flex min-h-6 items-center gap-2">
-              <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-muted-foreground" title={entry.name}>{entry.name}</span>
+              <Tooltip label={entry.name} anchorClassName="min-w-0 max-w-[40%] shrink-0">
+                <span className="min-w-0 truncate font-medium text-muted-foreground">{entry.name}</span>
+              </Tooltip>
               {/*
                 **The attribution, while the message waits — #1110.**
 
@@ -162,9 +164,11 @@ export function QueueStrip({
               */}
               {entry.replyCommandRunId === undefined ? null : <span className="shrink-0 text-2xs text-muted-foreground">{t("misc.replyCommand.queuedResult")}</span>}
               {entry.pluginOrigin === undefined ? null : (
-                <span className="min-w-0 max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={entry.pluginOrigin.pluginId}>
-                  {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}
-                </span>
+                <Tooltip label={entry.pluginOrigin.pluginId} anchorClassName="min-w-0 max-w-[40%] shrink-0">
+                  <span className="min-w-0 truncate text-2xs text-muted-foreground">
+                    {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}
+                  </span>
+                </Tooltip>
               )}
               {/* Untrusted: somebody typed it. Rendered as text, collapsed and clipped (expandable below). */}
               {!expanded ? (

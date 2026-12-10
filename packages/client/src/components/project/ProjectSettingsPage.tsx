@@ -17,6 +17,7 @@ import { ProjectOwnerSection, ProjectPermissionsSection, useProjectPeople } from
 import { X } from "lucide-react";
 import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 import { SETTINGS_DIALOG_SIZE } from "../settings/dialogSize.js";
 import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
 import { useSessionState } from "../../react/context.js";
@@ -130,7 +131,9 @@ export function ProjectEditPanel({
       <nav aria-label={t("project.settings.navAria")} className="settings-rail h-full min-h-0 scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
         {/* The project's name heads the rail: it is the one place that says *which* project, and it is
             what a reader watches change when a rename lands. */}
-        <div className="truncate px-2 pb-2 text-sm font-semibold" title={entry.path ?? entry.key}>{entry.name}</div>
+        <FilePathTooltip label={entry.path ?? entry.key} anchorClassName="block min-w-0">
+          <div className="truncate px-2 pb-2 text-sm font-semibold">{entry.name}</div>
+        </FilePathTooltip>
         {SECTIONS.map((s) => (
           <button
             key={s.id}

@@ -3,6 +3,7 @@ import { useT } from "../i18n/index.js";
 import { DEFAULT_MODEL_ID, nameModel, splitModifier } from "./modelIdentity.js";
 import type { EndpointModels } from "./useEndpointModels.js";
 import type { ModelOption } from "./useAvailableModels.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **The id beside a model's name, in a menu** — the text that answers "which Opus?".
@@ -95,10 +96,12 @@ export function ModelIdLine({
     for a screen reader, its text — rather than a third line.
   */
   return (
-    <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line" title={note === undefined ? full : `${full} · ${note}`}>
-      {/* The id itself is never translated and never wrapped in prose: it is the string a reader
-          copies into a config file, and a sentence around it makes that harder for no gain. */}
-      <span data-testid="model-id">{alias}</span>
+    <span className="text-2xs text-muted-foreground/70 group-data-[highlighted]:text-accent-foreground/70" data-testid="model-id-line">
+      <Tooltip label={note === undefined ? full : `${full} · ${note}`} anchorClassName="min-w-0">
+        {/* The id itself is never translated and never wrapped in prose: it is the string a reader
+            copies into a config file, and a sentence around it makes that harder for no gain. */}
+        <span data-testid="model-id">{alias}</span>
+      </Tooltip>
       <span className="sr-only">{`${alias === full ? "" : ` · ${full}`}${note === undefined ? "" : ` · ${note}`}`}</span>
     </span>
   );

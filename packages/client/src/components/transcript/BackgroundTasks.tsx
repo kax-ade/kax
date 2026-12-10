@@ -16,6 +16,7 @@ import { FOCUS_RING_ROW } from "../ui/focus.js";
 import { useSessionState } from "../../react/context.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { formatElapsed } from "./elapsed.js";
 import { backgroundTasks, unsettled, type BackgroundTaskStatus } from "./background-tasks.js";
 import { stalledMinutes } from "./stall.js";
@@ -147,15 +148,17 @@ export function BackgroundTasks({ events }: { events: readonly SessionEventMsg[]
                 <span className="shrink-0 opacity-70">
                   {t(task.kind === "shell" ? "session.backgroundTasks.kindShell" : "session.backgroundTasks.kindJob")}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-foreground" title={truncateForTooltip(task.error ?? task.label)}>
-                  {task.label}
-                  {task.error === undefined ? null : <span className="text-destructive">{` — ${task.error}`}</span>}
-                  {task.status === "stuck" && task.heardAt !== undefined && !Number.isNaN(Date.parse(task.heardAt)) ? (
-                    <span className="text-warn">
-                      {` — ${t("session.backgroundTasks.quietFor", { minutes: stalledMinutes(Math.max(0, now - Date.parse(task.heardAt))) })}`}
-                    </span>
-                  ) : null}
-                </span>
+                <Tooltip label={truncateForTooltip(task.error ?? task.label)} anchorClassName="min-w-0 flex-1">
+                  <span className="min-w-0 flex-1 truncate text-foreground">
+                    {task.label}
+                    {task.error === undefined ? null : <span className="text-destructive">{` — ${task.error}`}</span>}
+                    {task.status === "stuck" && task.heardAt !== undefined && !Number.isNaN(Date.parse(task.heardAt)) ? (
+                      <span className="text-warn">
+                        {` — ${t("session.backgroundTasks.quietFor", { minutes: stalledMinutes(Math.max(0, now - Date.parse(task.heardAt))) })}`}
+                      </span>
+                    ) : null}
+                  </span>
+                </Tooltip>
                 <span className="shrink-0 tabular-nums">{elapsed === undefined ? null : formatElapsed(elapsed, t)}</span>
               </li>
             );

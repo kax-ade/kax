@@ -90,15 +90,16 @@ export function SubagentHeader({
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="shrink-0">{t("session.subagents.headerOf")}</span>
-        <button
-          type="button"
-          data-testid="subagent-header-parent"
-          onClick={onOpenParent}
-          className={`max-w-[45%] shrink-0 truncate rounded-sm font-medium text-foreground underline-offset-2 hover:underline ${FOCUS_RING}`}
-          title={truncateForTooltip(parentTitle)}
-        >
-          {parentTitle}
-        </button>
+        <Tooltip label={truncateForTooltip(parentTitle)} anchorClassName="max-w-[45%] min-w-0 shrink-0">
+          <button
+            type="button"
+            data-testid="subagent-header-parent"
+            onClick={onOpenParent}
+            className={`max-w-full truncate rounded-sm font-medium text-foreground underline-offset-2 hover:underline ${FOCUS_RING}`}
+          >
+            {parentTitle}
+          </button>
+        </Tooltip>
         {run?.agentType !== undefined || run?.nickname !== undefined ? (
           <>
             <span aria-hidden>·</span>
@@ -109,9 +110,11 @@ export function SubagentHeader({
           <>
             <span aria-hidden>·</span>
             {/* Model output: text. The whole brief on hover. */}
-            <span className="min-w-0 truncate" title={truncateForTooltip(run.prompt ?? run.description)}>
-              {run.description}
-            </span>
+            <Tooltip label={truncateForTooltip(run.prompt ?? run.description)} anchorClassName="min-w-0">
+              <span className="min-w-0 truncate">
+                {run.description}
+              </span>
+            </Tooltip>
           </>
         ) : null}
       </div>
@@ -123,50 +126,53 @@ export function SubagentHeader({
         </span>
       ) : null}
       {controls.stop ? (
-        <button
-          type="button"
-          data-testid="subagent-stop"
-          aria-label={t("session.subagents.stopAria")}
-          title={t("session.subagents.stopAria")}
-          onClick={() => controller.stopSubagent(parentSessionId, run!.subagentId!)}
-          className={`flex shrink-0 items-center gap-1 rounded-sm text-destructive hover:underline ${FOCUS_RING}`}
-        >
-          <Square aria-hidden className="size-3" />
-          {t("session.subagents.stop")}
-        </button>
+        <Tooltip label={t("session.subagents.stopAria")} anchorClassName="shrink-0">
+          <button
+            type="button"
+            data-testid="subagent-stop"
+            aria-label={t("session.subagents.stopAria")}
+            onClick={() => controller.stopSubagent(parentSessionId, run!.subagentId!)}
+            className={`flex shrink-0 items-center gap-1 rounded-sm text-destructive hover:underline ${FOCUS_RING}`}
+          >
+            <Square aria-hidden className="size-3" />
+            {t("session.subagents.stop")}
+          </button>
+        </Tooltip>
       ) : null}
       {controls.background ? (
+        <Tooltip label={t("session.subagents.backgroundAria")} anchorClassName="shrink-0">
+          <button
+            type="button"
+            data-testid="subagent-background"
+            aria-label={t("session.subagents.backgroundAria")}
+            onClick={() => controller.backgroundSubagent(parentSessionId, run!.toolCallId)}
+            className={`flex shrink-0 items-center gap-1 rounded-sm hover:text-foreground ${FOCUS_RING}`}
+          >
+            <SquareArrowDown aria-hidden className="size-3.5" />
+            {t("session.subagents.background")}
+          </button>
+        </Tooltip>
+      ) : null}
+      <Tooltip label={askBlocked !== undefined ? t(askBlocked) : t("session.subagents.askParentAria")} anchorClassName="shrink-0">
         <button
           type="button"
-          data-testid="subagent-background"
-          aria-label={t("session.subagents.backgroundAria")}
-          title={t("session.subagents.backgroundAria")}
-          onClick={() => controller.backgroundSubagent(parentSessionId, run!.toolCallId)}
-          className={`flex shrink-0 items-center gap-1 rounded-sm hover:text-foreground ${FOCUS_RING}`}
+          data-testid="subagent-ask-parent"
+          /*
+            `aria-disabled` and a guarded click rather than `disabled`, so the reason stays reachable
+            by keyboard - the choice `WorkspaceNav` documents.
+          */
+          {...(askBlocked !== undefined ? { "aria-disabled": true, "aria-describedby": askReasonId } : {})}
+          aria-label={t("session.subagents.askParentAria")}
+          onClick={askParent}
+          className={cn(
+            `flex shrink-0 items-center gap-1 rounded-sm ${FOCUS_RING}`,
+            askBlocked !== undefined ? "cursor-default opacity-50" : "hover:text-foreground",
+          )}
         >
-          <SquareArrowDown aria-hidden className="size-3.5" />
-          {t("session.subagents.background")}
+          <MessageSquareShare aria-hidden className="size-3.5" />
+          {t("session.subagents.askParent")}
         </button>
-      ) : null}
-      <button
-        type="button"
-        data-testid="subagent-ask-parent"
-        /*
-          `aria-disabled` and a guarded click rather than `disabled`, so the reason stays reachable
-          by keyboard - the choice `WorkspaceNav` documents.
-        */
-        {...(askBlocked !== undefined ? { "aria-disabled": true, "aria-describedby": askReasonId } : {})}
-        title={askBlocked !== undefined ? t(askBlocked) : t("session.subagents.askParentAria")}
-        aria-label={t("session.subagents.askParentAria")}
-        onClick={askParent}
-        className={cn(
-          `flex shrink-0 items-center gap-1 rounded-sm ${FOCUS_RING}`,
-          askBlocked !== undefined ? "cursor-default opacity-50" : "hover:text-foreground",
-        )}
-      >
-        <MessageSquareShare aria-hidden className="size-3.5" />
-        {t("session.subagents.askParent")}
-      </button>
+      </Tooltip>
       {askBlocked !== undefined ? (
         <span id={askReasonId} className="sr-only">{t(askBlocked)}</span>
       ) : null}

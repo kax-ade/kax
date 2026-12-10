@@ -113,11 +113,13 @@ export function DraftFolderPicker({ groups, project, folder, disabled, online, m
             const selected = group.key === project?.key;
             const Icon = selected ? Check : FolderKanban;
             return (
-              <button key={group.key} type="button" aria-pressed={selected} className={ROW} title={group.name}
-                onClick={() => { onPickProject(group.key); onMenu(undefined); }}>
-                <Icon className="size-3.5 shrink-0" aria-hidden />
-                <span className="flex-1 truncate">{group.name}</span>
-              </button>
+              <Tooltip key={group.key} label={group.name} anchorClassName="block w-full">
+                <button type="button" aria-pressed={selected} className={ROW}
+                  onClick={() => { onPickProject(group.key); onMenu(undefined); }}>
+                  <Icon className="size-3.5 shrink-0" aria-hidden />
+                  <span className="flex-1 truncate">{group.name}</span>
+                </button>
+              </Tooltip>
             );
           })}
         </div>

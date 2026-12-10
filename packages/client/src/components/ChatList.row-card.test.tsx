@@ -350,7 +350,7 @@ describe("the session row's card", () => {
  * nothing holds it. Both vendors, because the rule is about occupancy, not about whose file it is.
  */
 describe("a mirrored row's status", () => {
-  const statusOf = () => row().querySelector("[data-session-status-dot] span")?.getAttribute("title");
+  const statusOf = () => row().querySelector("[data-session-status-dot] [data-tooltip-label]")?.getAttribute("data-tooltip-label");
 
   it.each(["claude", "codex"] as const)("shows a %s mirror a live process holds as running, even when it reads ended", (vendor) => {
     mount({ ...session, vendor, status: "ended", state: "occupied", tracked: false });

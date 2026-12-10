@@ -3,6 +3,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveEndpoint } from "../../store/context.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 const DOT: Record<string, string> = {
   connected: "text-ok",
@@ -79,12 +80,14 @@ export function ConnectionSection() {
             Only while that connection is down. This says *why the endpoint cannot be reached*, and a
             live one has been reached; "Connected ... not joined" would contradict itself. */}
         {notJoined && connection !== "connected" ? (
-          <span
-            className="text-xs text-warn"
-            title="You are not on a server for this endpoint. Join one from the corner of the rail."
+          <Tooltip
+            label="You are not on a server for this endpoint. Join one from the corner of the rail."
+            anchorClassName="w-fit"
           >
-            not joined
-          </span>
+            <span className="text-xs text-warn">
+              not joined
+            </span>
+          </Tooltip>
         ) : null}
         {connection === "connected" && transportMode ? (
           <span
