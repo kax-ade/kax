@@ -27,10 +27,12 @@
  * client that guessed wrong cannot run anything by omission.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import type { TFunction } from "i18next";
 import { Check, Copy, ExternalLink, FolderOpen, PanelRight } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
+import type { ContentAction } from "../ContentContextMenu.js";
 import { buttonVariants, Button } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
 import {
@@ -93,8 +95,157 @@ export function hasNativeShell(isTauri: () => boolean): boolean {
 }
 
 /** Did the daemon refuse because opening would run the file? */
-function isExecutableRefusal(error: unknown): boolean {
+export function isExecutableRefusal(error: unknown): boolean {
   return (error as { denied?: unknown } | undefined)?.denied === "executable";
+}
+
+/** Actions registered by a right-clicked `FileLink` for `ContentContextMenu`. */
+export interface FileLinkContextTarget {
+  readonly path: string;
+  readonly native: NativeFileActions | undefined;
+  readonly openInCadre: () => void;
+  readonly onFailure: (message: string | undefined) => void;
+  readonly onConfirmRun: () => void;
+}
+
+const fileLinkTargets = new WeakMap<Event, FileLinkContextTarget>();
+
+/** Attach this file link's actions to a `contextmenu` event so `ContentContextMenu` can show them. */
+export function registerFileLinkContextTarget(
+  event: ReactMouseEvent<HTMLElement>,
+  target: FileLinkContextTarget,
+): void {
+  fileLinkTargets.set(event.nativeEvent, target);
+}
+
+/** Build the right-click menu groups for a `FileLink`, or `undefined` when another surface was clicked. */
+export function fileLinkContextActions(
+  event: MouseEvent,
+  t: TFunction,
+): { path: string; groups: ContentAction[][] } | undefined {
+  const target = fileLinkTargets.get(event);
+  if (!target) return undefined;
+  const { path, native, openInCadre, onFailure, onConfirmRun } = target;
+  const blocked = native?.unavailable;
+  const report = (error: unknown) =>
+    onFailure(
+      t("session.transcript.fileOpenFailed", {
+        reason: error instanceof Error ? error.message : String(error),
+      }),
+    );
+
+  const primary: ContentAction[] = [
+    {
+      label: t("session.transcript.fileActionOpenInCadre"),
+      icon: PanelRight,
+      actionId: "cadre",
+      run: () => openInCadre(),
+    },
+  ];
+  if (native !== undefined) {
+    primary.push(
+      {
+        label: t("session.transcript.fileActionReveal"),
+        icon: FolderOpen,
+        actionId: "reveal",
+        disabled: blocked !== undefined,
+        title: blocked,
+        run: () => {
+          if (blocked !== undefined) return;
+          onFailure(undefined);
+          void native.reveal(path).catch(report);
+        },
+      },
+      {
+        label: t("session.transcript.fileActionOpenDefault"),
+        icon: ExternalLink,
+        actionId: "open",
+        disabled: blocked !== undefined,
+        title: blocked,
+        run: () => {
+          if (blocked !== undefined) return;
+          onFailure(undefined);
+          void native.open(path, false).catch((error: unknown) => {
+            if (isExecutableRefusal(error)) onConfirmRun();
+            else report(error);
+          });
+        },
+      },
+    );
+  }
+
+  const secondary: ContentAction[] = [
+    {
+      label: t("session.transcript.fileActionCopyPath"),
+      icon: Copy,
+      actionId: "copy",
+      run: () => {
+        void (navigator.clipboard?.writeText(path) ?? Promise.reject(new Error("no clipboard"))).catch(() =>
+          onFailure(t("session.transcript.fileActionCopyFailed")),
+        );
+      },
+    },
+  ];
+
+  return { path, groups: [primary, secondary] };
+}
+
+/** Confirmation dialog shown before opening an executable with its default OS program. */
+export function FileRunConfirmDialog({
+  path,
+  open,
+  onClose,
+  onReveal,
+  onRun,
+}: {
+  path: string;
+  open: boolean;
+  onClose: () => void;
+  onReveal: () => void;
+  onRun: () => void;
+}) {
+  const t = useT();
+  if (!open) return null;
+  const name = baseName(path);
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent data-cadre-file-run-confirm={path}>
+        <DialogHeader>
+          <DialogTitle>{t("session.transcript.fileRunTitle", { name })}</DialogTitle>
+          <DialogDescription>{t("session.transcript.fileRunBody", { name })}</DialogDescription>
+        </DialogHeader>
+        {/* The path as text, whole: the decision is about *this* file, and a name alone can be
+            the same as a harmless one somewhere else. */}
+        <code className="block break-all rounded bg-muted px-2 py-1 text-xs">{path}</code>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            {t("session.transcript.fileRunCancel")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              onClose();
+              onReveal();
+            }}
+          >
+            {t("session.transcript.fileRunReveal")}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            data-cadre-file-run-accept=""
+            onClick={() => {
+              onClose();
+              onRun();
+            }}
+          >
+            {t("session.transcript.fileRunConfirm")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 const ACTION = cn(
@@ -234,45 +385,13 @@ export function FileActionsToolbar({
           </button>
         </Tooltip>
       </span>
-      {confirming ? (
-        <Dialog open onOpenChange={(next) => { if (!next) setConfirming(false); }}>
-          <DialogContent data-cadre-file-run-confirm={path}>
-            <DialogHeader>
-              <DialogTitle>{t("session.transcript.fileRunTitle", { name })}</DialogTitle>
-              <DialogDescription>{t("session.transcript.fileRunBody", { name })}</DialogDescription>
-            </DialogHeader>
-            {/* The path as text, whole: the decision is about *this* file, and a name alone can be
-                the same as a harmless one somewhere else. */}
-            <code className="block break-all rounded bg-muted px-2 py-1 text-xs">{path}</code>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setConfirming(false)}>
-                {t("session.transcript.fileRunCancel")}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setConfirming(false);
-                  reveal();
-                }}
-              >
-                {t("session.transcript.fileRunReveal")}
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                data-cadre-file-run-accept=""
-                onClick={() => {
-                  setConfirming(false);
-                  open(true);
-                }}
-              >
-                {t("session.transcript.fileRunConfirm")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      <FileRunConfirmDialog
+        path={path}
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        onReveal={reveal}
+        onRun={() => open(true)}
+      />
     </>
   );
 }

@@ -4,17 +4,21 @@ import type { TFunction } from "i18next";
 import { useT } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { imageContextActions } from "./chatImages/imageContextActions.js";
+import { fileLinkContextActions } from "./transcript/fileActions.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "./ui/dropdown-menu.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 export interface ContentAction {
   label: string;
   icon: LucideIcon;
   disabled?: boolean;
+  title?: string;
+  actionId?: string;
   run: () => void | Promise<void>;
 }
 
@@ -118,6 +122,7 @@ interface OpenMenu {
   x: number;
   y: number;
   groups: ContentAction[][];
+  fileActionsPath?: string | undefined;
   dialog: HTMLElement | null;
   returnFocus: HTMLElement | null;
 }
@@ -140,7 +145,8 @@ export function ContentContextMenu() {
       if (event.shiftKey && event.button === 2) return;
       const field = target.closest(FIELD + ", " + EDITABLE);
       if (fieldsOnly !== Boolean(field)) return;
-      const groups = (fieldsOnly ? undefined : imageContextActions(event, target, t)) ?? textActions(target, t);
+      const fileMenu = fieldsOnly ? undefined : fileLinkContextActions(event, t);
+      const groups = fileMenu?.groups ?? (fieldsOnly ? undefined : imageContextActions(event, target, t)) ?? textActions(target, t);
       if (!groups) return;
       event.preventDefault();
       const keyboard = event.button !== 2 && !event.clientX && !event.clientY;
@@ -150,6 +156,7 @@ export function ContentContextMenu() {
         x: rect?.left ?? event.clientX,
         y: rect?.bottom ?? event.clientY,
         groups,
+        fileActionsPath: fileMenu?.path,
         dialog: target.closest('[role="dialog"], [role="alertdialog"]'),
         returnFocus: document.activeElement instanceof HTMLElement && document.activeElement !== document.body
           ? document.activeElement : null,
@@ -181,23 +188,38 @@ export function ContentContextMenu() {
         align="start"
         sideOffset={2}
         aria-label={t("common.contextMenu.label")}
+        data-cadre-file-actions={menu.fileActionsPath}
         finalFocus={(interaction) => interaction === "keyboard" && menu.returnFocus?.isConnected ? menu.returnFocus : false}
       >
         {menu.groups.map((group, index) => (
           <Fragment key={group[0]?.label}>
             {index > 0 ? <DropdownMenuSeparator /> : null}
-            {group.map(({ label, icon: Icon, disabled, run }) => (
-              <DropdownMenuItem key={label} disabled={disabled} onClick={() => {
-                try {
-                  void Promise.resolve(run()).catch((error: unknown) =>
-                    reportWorkbenchProblem(t("common.contextMenu.failed", { action: label }), error));
-                } catch (error) {
-                  reportWorkbenchProblem(t("common.contextMenu.failed", { action: label }), error);
-                }
-              }}>
-                <Icon aria-hidden />{label}
-              </DropdownMenuItem>
-            ))}
+            {group.map(({ label, icon: Icon, disabled, title, actionId, run }) => {
+              const item = (
+                <DropdownMenuItem
+                  key={label}
+                  disabled={disabled}
+                  aria-description={title}
+                  data-cadre-file-action={actionId}
+                  onClick={() => {
+                    if (disabled) return;
+                    try {
+                      void Promise.resolve(run()).catch((error: unknown) =>
+                        reportWorkbenchProblem(t("common.contextMenu.failed", { action: label }), error));
+                    } catch (error) {
+                      reportWorkbenchProblem(t("common.contextMenu.failed", { action: label }), error);
+                    }
+                  }}
+                >
+                  <Icon aria-hidden />{label}
+                </DropdownMenuItem>
+              );
+              return disabled && title ? (
+                <Tooltip key={label} label={title} side="right" anchorClassName="block">
+                  {item}
+                </Tooltip>
+              ) : item;
+            })}
           </Fragment>
         ))}
       </DropdownMenuContent>
