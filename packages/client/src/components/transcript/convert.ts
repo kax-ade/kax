@@ -5,6 +5,7 @@ import { isSubagentEvent } from "../../store/subagents.js";
 import { commandInput, commandMetadata, linkCodexCommands, readCodexCommand, type CodexCommand } from "./codexCommands.js";
 import { foldCodexCellWaits } from "./codexCellWaits.js";
 import { planCodexProcessRows } from "./codexProcesses.js";
+import { planAntigravityTaskResults, type AntigravityTaskResult } from "./agyTasks.js";
 import {
   DEFAULT_LOG_LEVEL,
   levelOf,
@@ -484,10 +485,17 @@ type ToolCallPartDraft = {
  * event stamps, which is real for a live session and a replayed log alike. A gap that comes out
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
-function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
+function stampOutcome(
+  part: ToolCallPartDraft,
+  d: Record<string, unknown>,
+  callTs: string | undefined,
+  resultTs: string,
+  nativeOutput = false,
+): void {
   const meta: Record<string, NonNullable<ToolCallPartDraft["providerMetadata"]>[string][string]> = {
     ...(part.providerMetadata?.["cadre"] ?? {}),
   };
+  if (nativeOutput) meta["nativeOutput"] = true;
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
   // A screenshot or generated picture an archive carried beside the result; `turnImages` draws it.
   const attachments = attachmentsOf(d);
@@ -511,7 +519,7 @@ type CallRecord = {
   /** A result already paired with this call. */
   consumed: boolean;
   /** A result that arrived *before* its call, applied when the call is emitted. */
-  pendingResult?: { result: unknown; isError: boolean; data: Record<string, unknown>; ts: string };
+  pendingResult?: { result: unknown; isError: boolean; data: Record<string, unknown>; ts: string; nativeOutput?: boolean };
   /** The `tool_call` event's stamp, for the duration `stampOutcome` works out. */
   callTs?: string;
   /** Paired and correlated as usual, but never rendered. See {@link HIDDEN_TOOLS}. */
@@ -1286,6 +1294,7 @@ const EMPTY_PROCESSES = {
   hidden: EMPTY_NUMBER_SET,
   results: new Map<number, { result: unknown; isError: boolean }>(),
 };
+const EMPTY_AGY_TASKS: ReadonlyMap<number, AntigravityTaskResult> = new Map();
 
 export function eventsToMessages(
   allEvents: readonly SessionEventMsg[],
@@ -1293,11 +1302,13 @@ export function eventsToMessages(
   minLevel: LogLevel = DEFAULT_LOG_LEVEL,
 ): ConverterMessage[] {
   // Single pre-scan: filter subagent events (reusing `allEvents` directly when none are present)
-  // and detect whether any Codex/approval/plan pre-passes have matching inputs.
+  // and detect whether any Codex/Antigravity/approval/plan pre-passes have matching inputs.
   let filtered: SessionEventMsg[] | undefined;
   let hasExecTool = false;
   let hasCodexCommandStatus = false;
   let hasCodexProcessTool = false;
+  let hasRunCommand = false;
+  let hasSystemMessage = false;
   let hasApprovalResolved = false;
   let hasPlan = false;
   let hasHiddenTool = false;
@@ -1322,11 +1333,15 @@ export function eventsToMessages(
           || name === "functions.write_stdin"
         ) {
           hasCodexProcessTool = true;
+        } else if (name === "run_command") {
+          hasRunCommand = true;
         }
         if (HIDDEN_TOOLS.has(name)) hasHiddenTool = true;
       }
     } else if (kind === "status") {
-      if (dataOf(event).phase === "codex_command_completed") hasCodexCommandStatus = true;
+      const phase = dataOf(event).phase;
+      if (phase === "codex_command_completed") hasCodexCommandStatus = true;
+      else if (phase === "system_message") hasSystemMessage = true;
     } else if (kind === "approval_resolved") {
       hasApprovalResolved = true;
     } else if (kind === "plan") {
@@ -1337,6 +1352,7 @@ export function eventsToMessages(
   const waits = hasExecTool ? foldCodexCellWaits(events) : EMPTY_WAITS;
   const nativeCommands = hasExecTool || hasCodexCommandStatus ? linkCodexCommands(events, waits) : EMPTY_NATIVE_COMMANDS;
   const processes = hasCodexProcessTool ? planCodexProcessRows(events, waits.outputs) : EMPTY_PROCESSES;
+  const agyTasks = hasRunCommand && hasSystemMessage ? planAntigravityTaskResults(events) : EMPTY_AGY_TASKS;
   const automatic = hasApprovalResolved ? automaticallyApproved(events) : EMPTY_STRING_SET;
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
@@ -1556,7 +1572,7 @@ export function eventsToMessages(
           part.isError = record.pendingResult.isError;
           // The result came first, so its stamp is earlier than this one and no gap is worked out;
           // the wire's own exit code and duration still apply.
-          stampOutcome(part, record.pendingResult.data, undefined, record.pendingResult.ts);
+          stampOutcome(part, record.pendingResult.data, undefined, record.pendingResult.ts, record.pendingResult.nativeOutput);
         }
         record.part = part;
         record.runId = runId;
@@ -1574,8 +1590,23 @@ export function eventsToMessages(
         // only because `result === undefined` is how the library spells "still running"; an
         // explicit `null` is a real value and is passed through.
         const projected = processes.results.get(index);
-        const result = projected ? projected.result : waits.outputs.get(index) ?? (d.output === undefined ? "" : d.output);
-        const isError = projected ? projected.isError : d.isError === true;
+        const agyTask = agyTasks.get(index);
+        const result = projected
+          ? projected.result
+          : agyTask
+            ? agyTask.output
+            : waits.outputs.get(index) ?? (d.output === undefined ? "" : d.output);
+        const isError = projected ? projected.isError : agyTask ? agyTask.isError : d.isError === true;
+        const outcomeData = projected
+          ? { attachments: d.attachments }
+          : agyTask
+            ? {
+                attachments: d.attachments,
+                ...(agyTask.exitCode !== undefined ? { exitCode: agyTask.exitCode } : {}),
+                ...(agyTask.durationMs !== undefined ? { durationMs: agyTask.durationMs } : {}),
+              }
+            : d;
+        const outcomeTs = agyTask?.completedTs ?? event.ts;
         const wireId = rawToolCallId(d);
         const record = takeCall(wireId);
 
@@ -1591,7 +1622,7 @@ export function eventsToMessages(
             isError,
             providerMetadata: ORPHAN_METADATA,
           };
-          stampOutcome(part, d, undefined, event.ts);
+          stampOutcome(part, outcomeData, undefined, outcomeTs, agyTask !== undefined);
           out.push(assistantMessage(id(), [part]));
           break;
         }
@@ -1602,13 +1633,13 @@ export function eventsToMessages(
 
         if (!record.part) {
           // The call is later in the array; attach the result when it is emitted.
-          record.pendingResult = { result, isError, data: d, ts: event.ts };
+          record.pendingResult = { result, isError, data: outcomeData, ts: outcomeTs, nativeOutput: agyTask !== undefined };
           break;
         }
 
         // The part is emitted by reference, so stamping it after the push still reaches the render.
         // The projected Codex result includes the process's outcome across every continuation.
-        stampOutcome(record.part, projected ? { attachments: d.attachments } : d, record.callTs, event.ts);
+        stampOutcome(record.part, outcomeData, record.callTs, outcomeTs, agyTask !== undefined);
 
         if (record.runId === runId) {
           out.push({ role: "tool", toolCallId: record.toolCallId, result, isError });

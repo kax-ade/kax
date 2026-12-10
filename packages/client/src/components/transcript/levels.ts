@@ -158,12 +158,13 @@ const DEBUG_PHASES: ReadonlySet<string> = new Set([
 /**
  * Raw payloads: the vendor's own bytes, kept reachable and never in the way.
  *
- * All but the last are injection kinds `mirror::human_input` strips out of a user turn. When a turn
+ * All but the last two are injection kinds `mirror::human_input` strips out of a user turn. When a turn
  * is injection end to end, `mirror::transcript::human_turn` reclassifies it to a status carrying
  * **the payload verbatim** — which is what made these the loudest rows on the screen and why they
- * sit at the bottom of the ladder rather than merely below `info`. `turn/completed` is the last, and
- * is here because `codex_app_server::normalize` puts the entire notification params object in
- * `detail`.
+ * sit at the bottom of the ladder rather than merely below `info`. `system_message` is Antigravity's
+ * equivalent (`gemini_tail/normalize.rs`, carrying background-task notifications, subagent messages,
+ * and system notices that the CLI hides by default). `turn/completed` is the last, and is here
+ * because `codex_app_server::normalize` puts the entire notification params object in `detail`.
  *
  * **`interrupted` is the one injection kind that is not here**, and the asymmetry is the point: the
  * other six are context a vendor fed the model, while an interruption is a thing a *person did to
@@ -173,6 +174,7 @@ const DEBUG_PHASES: ReadonlySet<string> = new Set([
  */
 const TRACE_PHASES: ReadonlySet<string> = new Set([
   "system_reminder",
+  "system_message",
   "task_notification",
   "local_command_caveat",
   "local_command_stdout",
@@ -327,6 +329,7 @@ const PHASE_LABELS: Readonly<Record<string, MessageKey>> = {
   local_command_stdout: "session.transcript.log.localCommandOutput",
   task_notification: "session.transcript.log.taskNotification",
   system_reminder: "session.transcript.log.systemReminder",
+  system_message: "session.transcript.log.systemMessage",
   wire_drift: "session.transcript.log.wireDrift",
   mcp_config_skipped: "session.transcript.log.mcpSkipped",
   fs_writes_disabled: "session.transcript.log.fsWritesDisabled",

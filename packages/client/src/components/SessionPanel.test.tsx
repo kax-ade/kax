@@ -903,6 +903,37 @@ describe("SessionPanel", () => {
       expect(headers().some((row) => row.includes("cancelled"))).toBe(true);
     });
 
+    it("keeps an unprobed mirrored Antigravity session live while its transcript is active and settles once ended", () => {
+      // VendorLiveness has no probe for gemini, so an active Antigravity CLI mirror reports
+      // state: "dead" alongside status: "running" until DEFAULT_IDLE flips status to "ended".
+      const store = createSessionStore();
+      seed(store, "dead", { vendor: "gemini", status: "running" });
+      work(store, 1);
+      show(store);
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
+      expect(document.querySelector("[data-round-running]")).not.toBeNull();
+
+      act(() => {
+        store.getState().applyEvent({
+          type: "session.lifecycle",
+          sessionId: "s-1",
+          change: "ended",
+          summary: {
+            sessionId: "s-1",
+            machineId: "local",
+            vendor: "gemini",
+            cwd: "/x",
+            name: "x",
+            status: "ended",
+            startedAt: "2026-06-09T10:00:00Z",
+            lastSeq: 2,
+            state: "dead",
+          },
+        });
+      });
+      expect(headers().some((row) => row.includes("cancelled"))).toBe(true);
+    });
+
     it("does not call a round cancelled while it waits on a permission", () => {
       // `requires_action` is not `running`, and the header used to read that as ended — over the
       // very prompt asking the reader to decide.

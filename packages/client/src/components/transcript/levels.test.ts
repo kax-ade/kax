@@ -37,10 +37,11 @@ describe("levelOf", () => {
    * The four phases the whole change is for: 1,421 rows across the corpus, several of them printing
    * the vendor's payload verbatim into a human conversation.
    */
-  it("files the four measured noise phases at or below debug", () => {
+  it("files the measured noise phases at or below debug", () => {
     expect(status({ phase: "task_notification", detail: "<task-notification>…" })).toBe("trace");
     expect(status({ phase: "local_command_stdout", detail: "<local-command-stdout>…" })).toBe("trace");
     expect(status({ phase: "system_reminder", detail: "…" })).toBe("trace");
+    expect(status({ phase: "system_message", detail: "<SYSTEM_MESSAGE>…</SYSTEM_MESSAGE>" })).toBe("trace");
     expect(status({ phase: "turn/completed", detail: { usage: {} } })).toBe("trace");
     for (const phase of ["init", "hook_started", "hook_response", "thinking_tokens", "item_completed"]) {
       expect(status({ phase })).toBe("debug");
@@ -249,6 +250,7 @@ describe("carriesDetail", () => {
 describe("phaseLabelKey", () => {
   it("labels the measured phases and leaves the rest to the vendor's own word", () => {
     expect(phaseLabelKey("interrupted")).toBe("session.transcript.log.interrupted");
+    expect(phaseLabelKey("system_message")).toBe("session.transcript.log.systemMessage");
     expect(phaseLabelKey("compact_boundary")).toBe("session.transcript.log.compactBoundary");
     expect(phaseLabelKey("fs_writes_disabled")).toBe("session.transcript.log.fsWritesDisabled");
     // The daemon resumed a conversation whose folder was deleted somewhere else; a reader is told.

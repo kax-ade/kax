@@ -820,9 +820,16 @@ export function SessionPanel({
    * reads "idle" there whatever the occupant's process is doing. The header must not infer
    * `cancelled` from that silence, which is what it did: a human's live Claude session, nine tool
    * uses into a round, read "cooked for 8m 6s, 9 tool uses, cancelled" with its work folded away.
-   * `dead` counts as known, because a process that is gone has stopped whatever it was doing.
+   * `dead` counts as known when a liveness probe actually checked the process (Claude/Codex) or
+   * CADRE executed it; for an unprobed Antigravity (`gemini`) mirror, `VendorLiveness` has no
+   * probe so `state` is always `dead` even while `agy` is actively writing (`status === "running"`).
+   * There, `status !== "running"` (flipped to `ended` after `DEFAULT_IDLE`) is the honest signal
+   * that the external session went away.
    */
-  const roundSettled = useMemo(() => dead || lifecycleKnown(events), [dead, events]);
+  const unprobedMirrorRunning =
+    dead && session?.tracked !== true && session?.vendor === "gemini" && status === "running";
+  const roundDead = dead && !unprobedMirrorRunning;
+  const roundSettled = useMemo(() => roundDead || lifecycleKnown(events), [roundDead, events]);
   /**
    * Is the newest round still open — which is a wider question than `turnRunning`, and the one the
    * round header asks. A turn blocked on a permission request has not ended: the agent is waiting on
@@ -834,16 +841,17 @@ export function SessionPanel({
    * last block and the header still read "cooked for 8m 6s", frozen, while the occupant's `claude`
    * worked on — so a person watching a terminal session in CADRE saw one tool call at a time and a
    * stopwatch that never moved. The transcript's silence is not evidence the round ended; the one
-   * thing that is evidence is the process going away, which `dead` says (a mirror flips to `ended`
-   * after `DEFAULT_IDLE` without a write). Until then the honest rendering is the live one: every
-   * step shown, the clock ticking. A round that in fact finished on a still-live mirror reads as
-   * running for at most that idle horizon, which is the price of never folding live work away.
+   * thing that is evidence is the process going away, which `roundDead` says (a probed process
+   * exiting, or an unprobed mirror flipping to `ended` after `DEFAULT_IDLE` without a write). Until
+   * then the honest rendering is the live one: every step shown, the clock ticking. A round that in
+   * fact finished on a still-live mirror reads as running for at most that idle horizon, which is
+   * the price of never folding live work away.
    *
-   * `dead` closes it whatever the last edge said: a process that is gone is waiting on nobody, and a
-   * turn whose last word was `requires_action` before it died would otherwise hold the header open
-   * for good.
+   * `roundDead` closes it whatever the last edge said: a process that is gone is waiting on nobody,
+   * and a turn whose last word was `requires_action` before it died would otherwise hold the header
+   * open for good.
    */
-  const roundOpen = !dead && (activity.kind !== "idle" || !roundSettled);
+  const roundOpen = !roundDead && (activity.kind !== "idle" || !roundSettled);
   /**
    * What is waiting to be sent to this session's agent.
    *

@@ -145,8 +145,8 @@ function ToolCallRow({
   const args = useMemo(() => parseArgs(argsText), [argsText]);
   const description = useMemo(() => describeTool(toolName, args, providerMetadata, result), [toolName, args, providerMetadata, result]);
   const outcome = useMemo(
-    () => toolOutcome(description.activities ? "other" : description.kind, result, isError, providerMetadata),
-    [description, result, isError, providerMetadata],
+    () => toolOutcome(description.activities ? "other" : description.kind, result, isError, providerMetadata, toolName),
+    [description, result, isError, providerMetadata, toolName],
   );
   const { failed, exitCode, durationMs, output } = outcome;
   const unresolved = outcome.running && round.settled === true && !round.running;

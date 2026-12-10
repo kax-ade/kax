@@ -1615,6 +1615,7 @@ export const session = {
       localCommandOutput: "コマンド出力",
       taskNotification: "バックグラウンドタスクからの報告",
       systemReminder: "挿入されたリマインダー",
+      systemMessage: "システムメッセージ",
       /**
        * The vendor's reply shape stopped matching what this build was written against. A warning
        * rather than an error because the driver continues by design — `version.rs` records why: we
