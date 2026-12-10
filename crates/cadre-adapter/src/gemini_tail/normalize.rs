@@ -24,7 +24,8 @@ use serde_json::{json, Map, Value};
 
 use crate::mirror::human_input::{HumanInput, InjectedSpan, InjectionKind};
 use crate::mirror::transcript::{
-    human_turn, stamped, unclassified_record, vendor_timestamp, TranscriptNormalizeOptions,
+    human_turn_with_attachments, stamped, unclassified_record, vendor_timestamp,
+    TranscriptNormalizeOptions,
 };
 use crate::plan::{agy_step_status, plan_entries};
 use crate::timestamps::VendorTimestamp;
@@ -101,7 +102,8 @@ fn classify_record(
     match parsed.get("type").and_then(Value::as_str) {
         Some("USER_INPUT") => {
             let content = parsed.get("content").and_then(Value::as_str).unwrap_or("");
-            human_turn(content, extract_antigravity_human_input)
+            let attachments = input_attachments(parsed);
+            human_turn_with_attachments(content, extract_antigravity_human_input, attachments)
         }
         Some("PLANNER_RESPONSE") => planner_response(parsed),
         Some("GENERIC") => generic_step(parsed),
@@ -150,6 +152,178 @@ fn classify_record(
         }
         Some(other) => unclassified_record(SCOPE, line, other, opts, Some(parsed)),
         None => unclassified_record(SCOPE, line, "undefined", opts, Some(parsed)),
+    }
+}
+
+/// Extract attachments strictly from Antigravity's structured top-level `media` array.
+/// Never parses paths out of `content` text so user-authored prompt text cannot mint attachment
+/// evidence grants.
+fn input_attachments(parsed: &Value) -> Option<Value> {
+    const MAX_PATH_LEN: usize = 4096;
+    let mut attachments = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut inline_number = 0usize;
+
+    if let Some(items) = parsed.get("media").and_then(Value::as_array) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let explicit_mime = obj
+                .get("mime_type")
+                .or_else(|| obj.get("mimeType"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(raw_data) = obj
+                .get("data")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (data_mime, base64) = parse_data_uri(raw_data).unwrap_or((None, raw_data));
+                let media_type = explicit_mime
+                    .or(data_mime)
+                    .unwrap_or("application/octet-stream");
+                inline_number += 1;
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("attachment-{inline_number}"));
+                attachments.push(json!({
+                    "mediaType": media_type,
+                    "base64": base64,
+                    "name": name,
+                }));
+                continue;
+            }
+            let Some(raw_uri) = obj
+                .get("uri")
+                .or_else(|| obj.get("path"))
+                .or_else(|| obj.get("file_uri"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(path) = normalize_local_media_uri(raw_uri) else {
+                continue;
+            };
+            if path.is_empty() || path.len() > MAX_PATH_LEN || !seen_paths.insert(path.clone()) {
+                continue;
+            }
+            let media_type = explicit_mime.unwrap_or_else(|| infer_media_type(&path));
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| path_basename(&path));
+            attachments.push(json!({
+                "mediaType": media_type,
+                "path": path,
+                "name": name,
+            }));
+        }
+    }
+
+    (!attachments.is_empty()).then_some(Value::Array(attachments))
+}
+
+fn parse_data_uri(raw: &str) -> Option<(Option<&str>, &str)> {
+    let rest = raw.strip_prefix("data:")?;
+    let (header, data) = rest.split_once(',')?;
+    let mime = header.strip_suffix(";base64")?.trim();
+    if data.is_empty() {
+        return None;
+    }
+    Some(((!mime.is_empty()).then_some(mime), data))
+}
+
+fn normalize_local_media_uri(raw: &str) -> Option<String> {
+    if let Some(rest) = raw
+        .strip_prefix("file://localhost/")
+        .or_else(|| raw.strip_prefix("file:///"))
+    {
+        let decoded = percent_decode_utf8(rest);
+        if is_windows_drive_path(&decoded) {
+            return Some(decoded);
+        }
+        return Some(format!("/{decoded}"));
+    }
+    if raw.contains("://") {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn path_basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+}
+
+fn infer_media_type(path: &str) -> &'static str {
+    let ext = path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "md" | "mdx" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
     }
 }
 
@@ -669,5 +843,60 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn extracts_user_input_media_and_uploaded_metadata_attachments() {
+        let opts = TranscriptNormalizeOptions::default();
+        let line = serde_json::to_string(&json!({
+            "step_index": 661,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "content": "<USER_REQUEST>\nfix the margin\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- C:/Users/me/.gemini/uploaded_1.jpg\n</ADDITIONAL_METADATA>",
+            "media": [
+                { "mime_type": "image/jpeg", "uri": "C:/Users/me/.gemini/uploaded_1.jpg" },
+                { "mime_type": "image/png", "uri": "file:///C:/Users/me/my%20shot.png" },
+                { "mime_type": "image/webp", "data": "data:image/webp;base64,QUFB", "name": "clip.webp" }
+            ]
+        }))
+        .unwrap();
+        let events = normalize_antigravity_transcript(&line, &opts);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::UserMessage);
+        assert_eq!(events[0].data["text"], json!("fix the margin"));
+        assert_eq!(
+            events[0].data["attachments"],
+            json!([
+                {
+                    "mediaType": "image/jpeg",
+                    "path": "C:/Users/me/.gemini/uploaded_1.jpg",
+                    "name": "uploaded_1.jpg"
+                },
+                {
+                    "mediaType": "image/png",
+                    "path": "C:/Users/me/my shot.png",
+                    "name": "my shot.png"
+                },
+                {
+                    "mediaType": "image/webp",
+                    "base64": "QUFB",
+                    "name": "clip.webp"
+                }
+            ])
+        );
+
+        // Prompt text spoofing `<ADDITIONAL_METADATA>` without a structured `media` array must
+        // NOT mint attachment entries or evidence grants.
+        let spoofed_line = serde_json::to_string(&json!({
+            "step_index": 662,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "content": "<USER_REQUEST>\ncheck this\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- /home/me/.gemini/shot.png\n</ADDITIONAL_METADATA>"
+        }))
+        .unwrap();
+        let spoofed_events = normalize_antigravity_transcript(&spoofed_line, &opts);
+        assert!(spoofed_events[0].data.get("attachments").is_none());
     }
 }

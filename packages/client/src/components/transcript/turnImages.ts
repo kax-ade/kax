@@ -31,6 +31,8 @@ export type TurnImage =
       /** As the tool call wrote it — absolute in practice, but not resolved here. */
       readonly path: string;
       readonly name: string;
+      /** Explicit image MIME when known from vendor metadata (fallback for extensionless files). */
+      readonly mime?: string;
     }
   | {
       readonly kind: "inline";
@@ -88,6 +90,23 @@ export function attachmentImages(attachments: readonly CadreAttachment[], keyPre
 /** Whether {@link attachmentImages} would draw this attachment. */
 export function isDrawnImage(attachment: CadreAttachment): boolean {
   return attachmentImages([attachment], "probe", "probe").length > 0;
+}
+
+/** Whether `mime` is in the allowlist of image MIME types this client draws. */
+export function isInlineImageMime(mime: string): boolean {
+  return INLINE_MIMES.has(mime.toLowerCase());
+}
+
+/**
+ * Whether an attachment (inline base64 or file-backed path) should render as an image thumbnail
+ * in `ImageStrip` rather than as a file chip in `AttachedFiles`.
+ */
+export function isImageAttachment(attachment: CadreAttachment): boolean {
+  if (attachment.path !== undefined) {
+    const mime = attachment.mediaType.toLowerCase();
+    return mime === "image/*" || INLINE_MIMES.has(mime) || imageMimeType(attachment.path) !== undefined;
+  }
+  return isDrawnImage(attachment);
 }
 
 /** Tools whose `file_path` / `path` argument is a file they wrote whole. */

@@ -757,9 +757,10 @@ impl HistoryService {
                     crate::round_history::opening_preview(&request, &path, vendor, &attributions)
                 })
                 .await;
-                return outcome.unwrap_or_else(|error| {
-                    crate::round_history::failure(cmd, &error.to_string())
-                });
+                let reply = outcome
+                    .unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()));
+                self.record_rounds_attachment_evidence(&cmd.session_id, &reply);
+                return reply;
             }
             Dispatch::Wait(mut rx) => loop {
                 if let Some(done) = rx.borrow().clone() {
@@ -786,7 +787,54 @@ impl HistoryService {
             reply
         })
         .await;
-        outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()))
+        let reply =
+            outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()));
+        self.record_rounds_attachment_evidence(&cmd.session_id, &reply);
+        reply
+    }
+
+    fn record_rounds_attachment_evidence(
+        &self,
+        session_id: &str,
+        reply: &cadre_protocol::generated::SessionRoundsResult,
+    ) {
+        let mut events: Vec<&cadre_protocol::generated::SessionHistoryEvent> =
+            reply.events.iter().collect();
+        for round in &reply.rounds {
+            if let Some(prompt) = round.prompt.as_ref() {
+                events.push(prompt);
+            }
+        }
+        self.record_history_attachment_evidence(session_id, events);
+    }
+
+    fn record_history_attachment_evidence<'a>(
+        &self,
+        session_id: &str,
+        events: impl IntoIterator<Item = &'a cadre_protocol::generated::SessionHistoryEvent>,
+    ) {
+        let mut payloads = Vec::new();
+        for event in events {
+            if event.event.kind == cadre_protocol::generated::EventKind::UserMessage {
+                if let Some(data) = event.event.data.as_ref() {
+                    if data
+                        .get("attachments")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|list| !list.is_empty())
+                    {
+                        payloads.push(data);
+                    }
+                }
+            }
+        }
+        if payloads.is_empty() {
+            return;
+        }
+        let cwd = self.manager.session_cwd(session_id);
+        for data in payloads {
+            self.manager
+                .record_attachment_evidence(session_id, &cwd, data);
+        }
     }
 
     /// Read one window.
@@ -838,6 +886,7 @@ impl HistoryService {
             Ok(Ok((window, undated))) => {
                 let mut result = into_result(cmd, &window);
                 recover_attributions(&attributions, &mut result.events, &undated);
+                self.record_history_attachment_evidence(&cmd.session_id, &result.events);
                 result
             }
             Ok(Err(err)) => failed(cmd, &err.to_string()),

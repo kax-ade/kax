@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::mirror::human_input::extract_codex_human_input;
 use crate::mirror::transcript::{
-    human_turn, human_turn_with_attachments, stamped, unclassified_record, vendor_timestamp,
+    human_turn_with_attachments, stamped, unclassified_record, vendor_timestamp,
     TranscriptNormalizeOptions,
 };
 use crate::types::NormalizedEvent;
@@ -148,7 +148,11 @@ fn event_msg(
             // project's whole AGENTS.md wrapped in `<agents-instructions>` and end with the one line
             // the person actually typed.
             let text = payload.get("message").and_then(Value::as_str).unwrap_or("");
-            human_turn(text, extract_codex_human_input)
+            human_turn_with_attachments(
+                text,
+                extract_codex_human_input,
+                user_message_attachments(payload),
+            )
         }
         Some("item_completed") => {
             /*
@@ -485,6 +489,60 @@ pub(crate) fn text_of_content(content: Option<&Value>) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+fn user_message_attachments(payload: &Value) -> Option<Value> {
+    const MAX_PATH_LEN: usize = 4096;
+    let mut attachments = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut image_number = 0usize;
+
+    if let Some(paths) = payload.get("local_images").and_then(Value::as_array) {
+        for value in paths {
+            let Some(path) = value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= MAX_PATH_LEN)
+            else {
+                continue;
+            };
+            if seen_paths.insert(path.to_owned()) {
+                attachments.push(json!({ "mediaType": "image/*", "path": path }));
+            }
+        }
+    }
+
+    if let Some(images) = payload.get("images").and_then(Value::as_array) {
+        for value in images {
+            let Some(raw) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if let Some((header, base64)) = raw.split_once(',') {
+                if let Some(media_type) = header
+                    .strip_prefix("data:")
+                    .and_then(|s| s.strip_suffix(";base64"))
+                {
+                    if !base64.is_empty() {
+                        image_number += 1;
+                        attachments.push(json!({
+                            "mediaType": media_type,
+                            "base64": base64,
+                            "name": format!("image-{image_number}"),
+                        }));
+                        continue;
+                    }
+                }
+            }
+            if raw.len() <= MAX_PATH_LEN
+                && !raw.contains("://")
+                && seen_paths.insert(raw.to_owned())
+            {
+                attachments.push(json!({ "mediaType": "image/*", "path": raw }));
+            }
+        }
+    }
+
+    (!attachments.is_empty()).then_some(Value::Array(attachments))
 }
 
 fn input_attachments(content: Option<&Value>) -> Option<Value> {
@@ -1002,5 +1060,28 @@ mod tests {
             normalize(json!({ "type": "compacted", "payload": { "message": "we did X" } }));
         assert_eq!(events[0].kind, EventKind::Status);
         assert_eq!(events[0].data["detail"], json!("we did X"));
+    }
+
+    #[test]
+    fn event_msg_user_message_extracts_local_and_inline_images() {
+        let events = normalize(json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "user_message",
+                "message": "look at these",
+                "local_images": ["C:/Temp/paste.png"],
+                "images": ["data:image/jpeg;base64,QUFB"]
+            }
+        }));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::UserMessage);
+        assert_eq!(events[0].data["text"], json!("look at these"));
+        assert_eq!(
+            events[0].data["attachments"],
+            json!([
+                { "mediaType": "image/*", "path": "C:/Temp/paste.png" },
+                { "mediaType": "image/jpeg", "base64": "QUFB", "name": "image-1" }
+            ])
+        );
     }
 }
