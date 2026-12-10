@@ -516,6 +516,15 @@
   max-width: var(--tab-max-width);
 }
 
+/* VS Code's `iconlabel.css` gives `.monaco-icon-label::before` `width: 16px; padding-right: 6px;`
+   assuming the browser default `content-box` (22px total: 16px icon + 6px gap). Tailwind Preflight
+   sets `box-sizing: border-box` on `*, ::before, ::after`, which folds the 6px padding into the
+   16px box so file and codicon glyphs sit flush against the filename on editor tabs and
+   breadcrumbs. Restoring `content-box` gives back VS Code's intended icon-to-label gap. */
+.monaco-workbench .monaco-icon-label::before {
+  box-sizing: content-box;
+}
+
 /* Panels. `overflow: hidden` on `.cadre-part-host` (above) is what actually clips
    the children to the radius; without it a scrollbar or a selection paints back
    over the rounded corner. The part *slots* keep their own definite box - this
