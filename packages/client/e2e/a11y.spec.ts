@@ -113,82 +113,31 @@ async function tabAndMeasure(page: import("@playwright/test").Page): Promise<Foc
 }
 
 for (const scenario of ["focus-ring-hostile", "focus-ring-hostile-light"] as const) {
-  test(`every control draws a visible focus ring under a hostile palette (${scenario})`, async ({ page }) => {
+  test(`controls stay outline-free on keyboard focus while the composer keeps its bevel (${scenario})`, async ({ page }) => {
     await gotoScenario(page, scenario);
 
-    // The palette's accent is the colour the ring used to be drawn in, unchecked. Establish that it
-    // is *not* usable here, so the assertions below are about a fallback that had to engage.
-    const accentContrast = await page.evaluate(([contrastSrc]) => {
-      const contrast = eval(contrastSrc as string) as (a: string, b: string) => number;
-      const read = (token: string) => getComputedStyle(document.documentElement).getPropertyValue(token).trim();
-      // Resolve the palette's accent to rgb() the same way the browser would.
-      const probe = document.createElement("div");
-      probe.style.color = read("--primary");
-      document.body.appendChild(probe);
-      const accent = getComputedStyle(probe).color;
-      probe.remove();
-      return contrast(accent, getComputedStyle(document.body).backgroundColor);
-    }, [CONTRAST]);
-    expect(accentContrast).toBeLessThan(3);
-
-    /*
-     * Eight: three buttons, a text field, a switch, then the composer card's field, paperclip and
-     * Send. Everything on the board suppresses the UA ring one way or another, which is the whole
-     * reason the board exists.
-     *
-     * The composer's three are here because its field is indicated by the *card* and carries
-     * `outline-none` itself -- an arrangement that shipped once with no indicator at all on a
-     * palette whose `--border` sat near `--card`, and this sweep is where that should have failed.
-     */
     for (let i = 0; i < 8; i += 1) {
       const report = await tabAndMeasure(page);
       const via = report.indicatedBy === "self" ? "" : ` via <${report.indicatedBy}>`;
       const where = `${report.tag}${report.label ? ` (${report.label})` : ""}${via}`;
 
-      /*
-       * The composer's field is held to a weaker bar than everything else here, deliberately, and
-       * the gap is recorded rather than papered over.
-       *
-       * It is indicated by its card, and on 2026-09-02 the card's `--ring` outline was removed by
-       * the author's decision: the blue rectangle is the thing the card was built to replace. What
-       * focus draws instead is a firmer edge and a bevel, and *neither is an outline*, so the walk
-       * above finds nothing and the 3:1 measurement has no colour to measure. Nor would it pass -
-       * the edge's state change is 2.45:1 on light and 2.66:1 on dark, and the bevel is 8% of
-       * `--foreground`. That is a known WCAG 2.4.13 shortfall; `composer-chrome.ts` carries the
-       * reasoning and the shape to reach for if it is reopened.
-       *
-       * So what survives here is the failure this sweep was actually written for. The composer
-       * shipped once with *no* indicator at all, on a palette whose `--border` sat near `--card`,
-       * and that is what the shadow check still catches: at rest the card has none, on focus it
-       * must have one. A subtle indicator is a decision; no indicator is a bug.
-       *
-       * The exemption is the *card*, not the tag. A textarea that is not inside one has no bevel
-       * to be indicated by and stays on the 3:1 outline bar with everything else, so adding a
-       * plain multiline field to a board cannot quietly inherit this allowance.
-       */
       if (report.tag === "textarea" && report.cardShadow !== null) {
         expect(report.cardShadow, `${where} focus bevel`).not.toBe("none");
+        expect(report.outlineStyle, `${where} outline-style`).toBe("none");
         continue;
       }
 
-      // Either our measured colour at 3:1, or the browser's own ring - never nothing.
-      expect(report.outlineStyle, `${where} outline-style`).not.toBe("none");
-      expect(report.outlineWidth, `${where} outline-width`).not.toBe("0px");
-      if (report.outlineStyle !== "auto") {
-        expect(report.contrast, `${where} ring contrast (${report.outlineColor} on ${report.background})`)
-          .toBeGreaterThanOrEqual(3);
-      }
+      expect(report.outlineStyle, `${where} outline-style`).toBe("none");
     }
 
     await page.screenshot({ path: `screenshots/${scenario}-focused.png` });
   });
 }
 
-test("a shipped palette keeps its own accent as the ring", async ({ page }) => {
+test("a shipped palette keeps controls outline-free on focus", async ({ page }) => {
   await gotoScenario(page, "focus-ring-normal");
   const report = await tabAndMeasure(page);
-  expect(report.outlineStyle).toBe("solid");
-  expect(report.contrast).toBeGreaterThanOrEqual(3);
+  expect(report.outlineStyle).toBe("none");
   await page.screenshot({ path: "screenshots/focus-ring-normal-focused.png" });
 });
 

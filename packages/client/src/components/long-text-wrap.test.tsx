@@ -74,8 +74,9 @@ describe("the app-wide text defaults", () => {
     expect(css()).toMatch(/\n\s*body\s*\{\s*overflow-wrap:\s*break-word;\s*\}/);
   });
 
-  // The vendor's `button:focus` outranks a plugin placeholder's own ring inside the workbench.
-  it("restores the shared ring on a plugin placeholder's actions inside the workbench", () => {
-    expect(css()).toContain(".monaco-workbench-part [data-cadre-plugin-placeholder] button:focus-visible");
+  // The vendor's `button:focus` outline is suppressed across all workbench parts (including plugin
+  // placeholders) so buttons rely on non-border hover/focus/active styling instead.
+  it("suppresses the vendor button focus outline across workbench parts", () => {
+    expect(css()).toMatch(/html \.monaco-workbench-part button:focus[\s\S]*?outline:\s*none;/);
   });
 });

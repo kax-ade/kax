@@ -62,7 +62,7 @@ export function ContextMeter({ events }: { events: readonly SessionEventMsg[] })
         tabIndex={0}
         data-testid="context-meter"
         data-level={level}
-        className={`inline-flex shrink-0 items-center gap-1.5 rounded px-1 text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring ${LEVEL_CLASS[level]}`}
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded px-1 text-xs tabular-nums outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:bg-row-hover focus-visible:text-foreground ${LEVEL_CLASS[level]}`}
       >
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" className="-rotate-90">
           <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />

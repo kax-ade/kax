@@ -43,67 +43,36 @@ describe("composer focus outline", () => {
     expect(theme).toMatch(/\["--primary-ink",\s*"focusBorder"\]/);
   });
 
-  it("is un-applied for the composer card, on the hook the card carries", () => {
+  it("is un-applied across workbench parts, including composer controls and toolbar hover", () => {
     expect(COMPOSER_CARD.split(/\s+/)).toContain("cadre-composer-card");
     const css = ours();
+    expect(css).toMatch(/html \.monaco-workbench-part textarea:focus[\s\S]*?outline:\s*none;/);
+    expect(css).toMatch(/html \.monaco-workbench-part button:focus[\s\S]*?outline:\s*none;/);
+    expect(css).toMatch(/html \.monaco-workbench-part \[tabindex="0"\]:focus[\s\S]*?outline:\s*none;/);
     expect(css).toMatch(
-      /\.monaco-workbench-part \.cadre-composer-card textarea:focus\s*\{\s*outline:\s*none;\s*\}/,
-    );
-    // Mouse focus on the paperclip and Send, which carry `FOCUS_RING` and so draw nothing of their
-    // own on a click. Scoped to `button` and off the Radix triggers -- see the next case.
-    expect(css).toMatch(
-      /\.monaco-workbench-part \.cadre-composer-card button:focus:not\(:focus-visible\):not\(\[data-state\]\)\s*\{\s*outline:\s*none;\s*\}/,
+      /html \.monaco-workbench-part \.monaco-action-bar:not\(\.vertical\) \.action-item \.action-label:hover:not\(\.disabled\)[\s\S]*?outline:\s*none;/,
     );
   });
 
   /*
-   * The card draws no ring of its own, and this is what pins that it stays that way.
-   *
-   * A `--ring` outline lived here until 2026-09-02 and was taken out deliberately: the blue
-   * rectangle is the thing this card exists to replace, so raising one on every click defeated the
-   * shape it was built for. A firmer edge and a bevel are the whole indicator now, and that is a
-   * known WCAG 2.4.13
-   * shortfall -- the state change is 2.45:1 on light and 2.66:1 on dark against a 3:1 bar, and
-   * unbounded below on a palette whose `--border` sits near `--card`. Accepted, not overlooked;
-   * `composer-chrome.ts` carries the reasoning.
-   *
-   * So this case guards against the ring returning by reflex: a later pass that reads the 2.4.13
-   * note and "fixes" it with an outline fails here and goes and reads why first. If that gap is
-   * reopened the shape to reach for is a `--ring`-coloured edge, not a second rectangle.
+   * The card draws no ring of its own, and keeps its firmer edge and inner bevel on focus.
    */
-  it("draws no outline of its own, so focus never raises a rectangle", () => {
+  it("draws no outline of its own, while keeping the focus edge and bevel", () => {
     expect(COMPOSER_CARD).not.toContain("outline");
-    // And the two halves that carry it instead are actually in the string rather than merely
-    // described. `composer-edge.spec.ts` measures what the browser does with them.
     expect(COMPOSER_CARD).toContain(
       "has-[textarea:focus]:border-[color-mix(in_srgb,var(--input)_85%,var(--foreground))]",
     );
     expect(COMPOSER_CARD).toContain("has-[textarea:focus]:shadow-[inset_0_1px_2px_");
   });
 
-  /*
-   * `box-shadow` is not a colour, so `transition-colors` would leave the bevel to snap in against
-   * an edge that eases over 150ms -- the exact mismatch a reader registers as a flicker even when
-   * they cannot say which property did it.
-   */
   it("transitions the bevel as well as the edge", () => {
     expect(COMPOSER_CARD).toContain("transition-[border-color,box-shadow]");
     expect(COMPOSER_CARD.split(/\s+/)).not.toContain("transition-colors");
   });
 
-  it("restores our own ring on the Radix triggers rather than deleting theirs", () => {
+  it("does not re-introduce focus outlines on Radix triggers or workbench pane buttons", () => {
     const css = ours();
-    /*
-     * `COMPOSER_PILL` is a `SelectTrigger` and carries `FOCUS_RING_ALWAYS` because a closing menu
-     * hands focus back without setting `:focus-visible` (`ui/focus.ts` says so). A blanket
-     * `:focus:not(:focus-visible)` reset inside the card is (0,4,0) and cancels precisely that, so
-     * the control that had just taken focus showed nothing at all.
-     */
-    expect(css).not.toMatch(
-      /\.cadre-composer-card :focus:not\(:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/,
-    );
-    expect(css).toMatch(
-      /\.monaco-workbench-part \.cadre-composer-card \[data-state\]:focus\s*\{[^}]*outline:\s*2px var\(--ring-style, solid\) var\(--ring, currentColor\)/,
-    );
+    expect(css).not.toMatch(/\.cadre-composer-card \[data-state\]:focus\s*\{[^}]*outline:\s*\d+px/);
+    expect(css).not.toMatch(/\[data-markdown-mode-button\]:focus[^{]*\{[^}]*outline:\s*\d+px/);
   });
 });

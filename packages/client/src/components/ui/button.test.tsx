@@ -30,11 +30,11 @@ it("sizes xs to the compact picker's height, in text-xs", () => {
   expect(xs.split(/\s+/)).toContain("text-xs");
 });
 
-it("renders xs at the compact height, with the shared focus ring and a real disabled state", () => {
+it("renders xs at the compact height, without interactive outlines and with a real disabled state", () => {
   render(<Button size="xs" disabled>Dismiss</Button>);
   const button = screen.getByRole("button", { name: "Dismiss" });
-  expect(button.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-7", "text-xs"]));
+  expect(button.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-7", "text-xs", "outline-none"]));
   expect(button.className).not.toContain("h-9");
-  expect(button.className).toContain("focus-visible:[outline:");
+  expect(button.className).not.toContain("focus-visible:[outline:");
   expect(button).toHaveProperty("disabled", true);
 });

@@ -16,6 +16,7 @@ import { RelayCheckStep } from "./signin/RelayCheckStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 import { AwaitApproval } from "./signin/AwaitApproval.js";
 import { Button } from "./ui/button.js";
+import { FOCUS_RING } from "./ui/focus.js";
 
 /**
  * Joining a server: name it, prove who you are, enrol this device.
@@ -476,7 +477,7 @@ function Line({ onClick, label }: { onClick: () => void; label: string }) {
     <p className="pt-1 text-center text-xs text-muted-foreground">
       <button
         type="button"
-        className="rounded underline underline-offset-4 hover:text-foreground focus-visible:[outline:2px_var(--ring-style,solid)_var(--ring,currentColor)] focus-visible:[outline-offset:2px]"
+        className={`rounded underline underline-offset-4 transition-colors hover:text-foreground focus-visible:font-medium focus-visible:text-foreground ${FOCUS_RING}`}
         onClick={onClick}
       >
         {label}

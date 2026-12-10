@@ -522,20 +522,18 @@ for (const mode of MODES) {
     await nav.screenshot({ path: `screenshots/accent-settings-nav-${mode}.png` });
   });
 
-  test(`the focus ring is drawn on the same controls (${mode})`, async ({ page }) => {
-    // Not a duplicate of `a11y.spec.ts`, which measures the ring under *hostile* palettes: this is
-    // the shipped palette, and it exists so the ring can be seen in both modes beside the hover
-    // states above - the four states that were invisible are all on this board or the next.
+  test(`focused controls stay outline-free and show non-border feedback on the shipped palette (${mode})`, async ({ page }) => {
     await gotoScenarioInMode(page, "focus-ring-normal", mode);
     const button = page.getByRole("button", { name: "Primary", exact: true });
-    await button.focus();
-    const outline = await button.evaluate((element) => {
+    const restBg = await button.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await page.keyboard.press("Tab");
+    await expect(button).toBeFocused();
+    const focused = await button.evaluate((element) => {
       const style = getComputedStyle(element);
-      return { style: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor };
+      return { style: style.outlineStyle, bg: style.backgroundColor };
     });
-    expect(outline.style).toBe("solid");
-    expect(outline.width).toBe("1px");
-    expect(outline.color).not.toBe("rgba(0, 0, 0, 0)");
+    expect(focused.style).toBe("none");
+    expect(focused.bg).not.toBe(restBg);
 
     await page.screenshot({ path: `screenshots/palette-focus-ring-${mode}.png` });
   });

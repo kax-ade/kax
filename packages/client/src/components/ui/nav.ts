@@ -11,4 +11,7 @@ import { FOCUS_RING_ROW } from "./focus.js";
 export const NAV_ROW = `w-full rounded-md py-1 pr-2 text-left text-xs ${FOCUS_RING_ROW}`;
 
 /** The row's state: the selected page, or a hoverable sibling. */
-export const navRowState = (here: boolean): string => (here ? "bg-background font-medium" : "hover:bg-background/60");
+export const navRowState = (here: boolean): string =>
+  here
+    ? "bg-background font-medium focus-visible:bg-background"
+    : "hover:bg-background/60 focus-visible:bg-background/60 active:bg-background/80";

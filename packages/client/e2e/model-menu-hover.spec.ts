@@ -2,13 +2,10 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 /**
- * A menu row under the pointer is highlighted by its fill alone; the focus ring is for the keyboard.
- *
- * Base UI focuses whichever row the pointer is over, and Chromium counts that programmatic focus as
- * `:focus-visible` even after a mouse click — so without the hover rule every hovered row wore the
- * keyboard's ring on top of the highlight.
+ * Model menu rows communicate pointer hover and keyboard focus through surface highlight fill,
+ * never an interactive outline.
  */
-test("a hovered model row has no focus ring, and a keyboard-highlighted one does", async ({ page }) => {
+test("hovered and keyboard-highlighted model rows stay outline-free", async ({ page }) => {
   await gotoScenario(page, "session-model-picker-endpoint");
   await page.keyboard.press("Escape");
   await page.getByTestId("composer-model").click();
@@ -18,16 +15,17 @@ test("a hovered model row has no focus ring, and a keyboard-highlighted one does
   await hovered.hover();
   await expect(hovered).toHaveAttribute("data-highlighted", "");
   expect(await hovered.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
+  await expect.poll(() => hovered.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
 
   await page.keyboard.press("ArrowUp");
   const keyed = page.getByRole("option", { name: /^Sonnet/ });
   await expect(keyed).toHaveAttribute("data-highlighted", "");
   await expect(keyed).toBeFocused();
-  expect(await keyed.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
-  expect(await keyed.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth))).toBeGreaterThan(0);
+  expect(await keyed.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
+  await expect.poll(() => keyed.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
 
-  // Back onto the row the pointer still rests on: the keyboard put it there, so it wears the ring.
   await page.keyboard.press("ArrowDown");
   await expect(hovered).toBeFocused();
-  expect(await hovered.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+  expect(await hovered.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
+  await expect.poll(() => hovered.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
 });

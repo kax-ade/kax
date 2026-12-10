@@ -3,7 +3,7 @@ import { ArrowRight, Check, ChevronDown, ChevronRight, GitBranch, Search } from 
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
-import { FOCUS_RING_INSET } from "../ui/focus.js";
+import { FOCUS_RING_FIELD, FOCUS_RING_INSET } from "../ui/focus.js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -355,7 +355,7 @@ function BranchPicker({ refs, value, label, onPick }: { refs: readonly string[];
       <label className="flex items-center gap-2 px-2 py-1.5">
         <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <input ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("session.review.searchBranches")}
-          aria-label={t("session.review.searchBranches")} className={cn("w-full rounded-sm bg-transparent text-sm", FOCUS_RING_INSET)} />
+          aria-label={t("session.review.searchBranches")} className={cn("w-full rounded-sm bg-transparent text-sm", FOCUS_RING_FIELD)} />
       </label>
       <div className="max-h-64 overflow-y-auto scrollbar-monaco">
         {matches.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("session.review.noBranches")}</p>}

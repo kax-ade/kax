@@ -55,11 +55,15 @@
   z-index: 2;
   width: 132px;
   background: linear-gradient(var(--accent), var(--accent)), var(--popover);
+  color: var(--foreground);
+  font-weight: var(--font-weight-medium, 500);
   box-shadow: 0 2px 8px #0002;
 }
 .model-provider-choice:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  outline: none;
+}
+.model-provider-choice:active {
+  filter: brightness(0.92);
 }
 .model-provider-cell:hover .model-provider-name,
 .model-provider-choice:focus-visible .model-provider-name { opacity: 1; }
@@ -170,9 +174,12 @@
   touch-action: none;
   cursor: pointer;
 }
+.effort-dial:hover {
+  filter: brightness(1.04);
+}
 .effort-dial:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline: none;
+  filter: brightness(1.08);
 }
 .effort-stop {
   position: absolute;

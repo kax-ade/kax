@@ -27,7 +27,7 @@ export function ExecutablePathEditor({ version, path, disabled, pathLabel, place
         placeholder={placeholder}
         value={path}
         disabled={disabled}
-        className="h-7 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 py-0 font-mono text-xs text-foreground hover:border-muted-foreground focus-visible:border-ring"
+        className="h-7 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 py-0 font-mono text-xs text-foreground"
         onChange={(event) => onChange(event.target.value)}
       />
       <Tooltip label={browseTitle}><Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0 rounded-sm"

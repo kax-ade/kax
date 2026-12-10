@@ -23,9 +23,9 @@ const buttonVariants = cva(
           confirmation.
         */
         default:
-          "surface-pop bg-primary text-primary-foreground shadow hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)]",
+          "surface-pop bg-primary text-primary-foreground shadow hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] focus-visible:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] active:bg-[color-mix(in_srgb,var(--primary)_78%,#000)]",
         destructive:
-          "surface-pop bg-destructive text-destructive-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--destructive)_88%,#000)]",
+          "surface-pop bg-destructive text-destructive-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--destructive)_88%,#000)] focus-visible:bg-[color-mix(in_srgb,var(--destructive)_88%,#000)] active:bg-[color-mix(in_srgb,var(--destructive)_78%,#000)]",
         // "outline" keeps its name and loses its outline: the variant's job is a button that is
         // present without competing with `default`, and a fill one step off the surface says that
         // as well as a ring did. `bg-accent` rather than `bg-background` because the latter is
@@ -33,11 +33,11 @@ const buttonVariants = cva(
         outline:
           // Its own text colour, not an inherited one: inside a muted container (a placeholder, a
           // note) an inherited `muted-foreground` on `bg-accent` fell below 4.5:1.
-          "surface-pop bg-accent text-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground",
+          "surface-pop bg-accent text-foreground shadow-sm hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground focus-visible:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] focus-visible:text-accent-foreground active:bg-[color-mix(in_srgb,var(--foreground)_20%,transparent)]",
         secondary:
-          "surface-pop bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary-ink underline-offset-4 hover:underline",
+          "surface-pop bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80 focus-visible:bg-secondary/80 active:bg-secondary/70",
+        ghost: "hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground active:bg-row-selected active:text-foreground",
+        link: "text-primary-ink underline-offset-4 hover:underline focus-visible:underline active:opacity-75",
       },
       size: {
         default: "h-9 px-4 py-2",
