@@ -109,10 +109,11 @@ describe("an animated GIF in a chat turn", () => {
       width: 3, height: 1, pixels: [color, color, color], delayCs: 2,
     })), { loop: false });
     const props = {
-      label: "walk", name: "walk.gif", size: "inline" as const, onOpen: () => {},
+      label: "walk", size: "inline" as const, onOpen: () => {},
       fallback: <span>Fallback image</span>,
     };
     const { container, rerender } = render(<GifPlayer {...props} bytes={original} gif={parseGif(original)} />);
+    expect(container.querySelector("[data-chat-image-open]")?.getAttribute("title")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     expect(player(container).dataset.chatGif).toBe("playing");
     fireEvent.change(screen.getByRole("slider", { name: "Seek" }), { target: { value: "2" } });
@@ -135,7 +136,7 @@ describe("an animated GIF in a chat turn", () => {
     const original = animated();
     const replacement = animated({ loop: false });
     const props = {
-      label: "walk", name: "walk.gif", size: "inline" as const, onOpen: () => {},
+      label: "walk", size: "inline" as const, onOpen: () => {},
       fallback: <span>Fallback image</span>,
     };
     const { rerender } = render(<GifPlayer {...props} bytes={original} gif={parseGif(original)} />);

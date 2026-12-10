@@ -44,6 +44,19 @@ test.describe.serial("chat images", () => {
     // Reserved space: an inline tile is its fixed height whatever the image's shape.
     const box = await page.locator("[data-chat-image-size=inline][data-chat-image=ready]").first().boundingBox();
     expect(box?.height).toBe(240);
+
+    // Image tiles do not attach a native browser `title` hover popup.
+    await expect(page.locator("[data-chat-image=ready] button[data-chat-image-open]").first()).not.toHaveAttribute("title");
+
+    // Ready thumbnails hug their image tightly without extra vertical letterbox bars.
+    const thumb = strip.locator("[data-chat-image-size=thumb][data-chat-image=ready]").first();
+    const [thumbBox, imgBox] = await Promise.all([
+      thumb.boundingBox(),
+      thumb.locator("[data-chat-image-img]").boundingBox(),
+    ]);
+    expect(thumbBox).not.toBeNull();
+    expect(imgBox).not.toBeNull();
+    expect(Math.abs((thumbBox!.height - 2) - imgBox!.height)).toBeLessThanOrEqual(2);
   });
 
   test("the lightbox opens over the app, walks the turn's images and closes", async ({ page }) => {
@@ -74,8 +87,10 @@ test.describe.serial("chat images", () => {
 
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    // Focus goes back to the tile that opened it.
-    await expect(strip.locator("[data-chat-image=ready] button:not([data-chat-image-panel])").first()).toBeFocused();
+    // Focus goes back to the tile that opened it without painting an inset button outline.
+    const trigger = strip.locator("[data-chat-image=ready] button[data-chat-image-open]").first();
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveCSS("outline-style", "none");
   });
 
   test("Open in new tab makes an image tab in the right group", async ({ page }) => {
