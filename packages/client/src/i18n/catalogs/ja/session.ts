@@ -2052,7 +2052,6 @@ export const session = {
     loadingLaterRounds: "後の会話を読み込み中…",
     retryDetails: "再試行",
     laterRounds: "後の会話",
-    previewShortened: "回答のプレビュー",
     durationSeconds: "{{count}} 秒",
     durationMinutes: "{{minutes}} 分 {{seconds}} 秒",
     durationHours: "{{hours}} 時間 {{minutes}} 分",

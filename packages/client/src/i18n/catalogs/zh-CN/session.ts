@@ -1206,7 +1206,6 @@ export const session = {
     loadingLaterRounds: "正在加载更晚的对话…",
     retryDetails: "重试",
     laterRounds: "更晚的对话",
-    previewShortened: "回复预览",
     /** The units are the conventional Chinese ones rather than the Latin letters. */
     durationSeconds: "{{count}} 秒",
     durationMinutes: "{{minutes}} 分 {{seconds}} 秒",

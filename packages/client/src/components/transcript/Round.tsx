@@ -204,7 +204,6 @@ export const RoundBlock = memo(function RoundBlock({
         />
       ) : null}
       <RoundContext.Provider value={roundContextValue}>
-        {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
         {needsDetail && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
           <p role="status" className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
             <LoaderCircle aria-hidden className="size-3.5 shrink-0 motion-safe:animate-spin" />

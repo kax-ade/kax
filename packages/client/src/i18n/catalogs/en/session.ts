@@ -2063,7 +2063,6 @@ export const session = {
     loadingLaterRounds: "Loading later conversations…",
     retryDetails: "Retry",
     laterRounds: "Later conversations",
-    previewShortened: "Response preview",
     durationSeconds: "{{count}}s",
     durationMinutes: "{{minutes}}m {{seconds}}s",
     durationHours: "{{hours}}h {{minutes}}m",
