@@ -47,6 +47,17 @@ test("Antigravity tool rows render in CADRE format with shell cards and inline d
   await failToggle.hover();
   await expect(failToggle.locator("[data-tool-failed]")).toHaveText("Exit code 1");
 
+  // Background run_command folds its SYSTEM_MESSAGE completion into the card and leaves no system_message rows inline
+  await expect(page.locator("[data-log-row]")).toHaveCount(0);
+  await expect(page.locator("[data-tool-run]")).toHaveCount(1);
+  const bgCmd = page.locator('[data-tool-call="run_command"]').nth(2);
+  await expect(bgCmd).toHaveAttribute("data-tool-state", "ok");
+  await bgCmd.locator("button[data-tool-toggle]").click();
+  await expect(bgCmd.locator("[data-tool-card]")).toContainText("✓ 42 tests passed");
+  await expect(bgCmd.locator("[data-tool-card]")).not.toContainText("Tool is running as a background task");
+  await expect(bgCmd.locator("[data-tool-card]")).not.toContainText("Log: file:///");
+  await expect(bgCmd).toContainText("1m 07s");
+
   await page.mouse.move(1099, 1);
   await page.screenshot({ path: "screenshots/agy-tool-rows.png", animations: "disabled" });
 });

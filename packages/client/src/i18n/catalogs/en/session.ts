@@ -1626,6 +1626,7 @@ export const session = {
       localCommandOutput: "Command output",
       taskNotification: "Background task reported in",
       systemReminder: "Injected reminder",
+      systemMessage: "System message",
       /**
        * The vendor's reply shape stopped matching what this build was written against. A warning
        * rather than an error because the driver continues by design — `version.rs` records why: we

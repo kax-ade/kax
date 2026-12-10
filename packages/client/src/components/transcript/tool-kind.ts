@@ -437,12 +437,9 @@ export function parseShellOutput(
 }
 
 /**
- * Strip Antigravity's `Created At:` / `Completed At:` bookkeeping prefix and `run_command`'s
- * `Command exited with code N.` envelope when reading un-normalized or archived tool output.
+ * Strip Antigravity's leading `Created At:` / `Completed At:` / `Duration:` bookkeeping lines.
  */
-function parseAntigravityOutput(
-  raw: string,
-): { output: string; exitCode?: number; durationMs?: number } | undefined {
+function stripAntigravityHeader(raw: string): { rest: string; durationMs?: number; stripped: boolean } {
   let rest = raw;
   let createdMs: number | undefined;
   let completedMs: number | undefined;
@@ -477,6 +474,29 @@ function parseAntigravityOutput(
     createdMs !== undefined && completedMs !== undefined && completedMs >= createdMs
       ? completedMs - createdMs
       : undefined;
+  return { rest, ...(durationMs !== undefined ? { durationMs } : {}), stripped };
+}
+
+/**
+ * Extract the task id from an Antigravity backgrounded-tool result:
+ * `Tool is running as a background task with task id: <id>`.
+ */
+export function extractAntigravityBackgroundTaskId(raw: string): string | undefined {
+  const { rest } = stripAntigravityHeader(raw);
+  const nl = rest.indexOf("\n");
+  const first = (nl === -1 ? rest : rest.slice(0, nl)).replace(/\r$/u, "");
+  const match = /^Tool is running as a background task with task id:\s*(\S+)$/u.exec(first);
+  return match?.[1];
+}
+
+/**
+ * Strip Antigravity's `Created At:` / `Completed At:` bookkeeping prefix and `run_command`'s
+ * `Command exited with code N.` envelope when reading un-normalized or archived tool output.
+ */
+function parseAntigravityOutput(
+  raw: string,
+): { output: string; exitCode?: number; durationMs?: number } | undefined {
+  const { rest, durationMs, stripped } = stripAntigravityHeader(raw);
   const direct = parseAntigravityCommandExit(rest);
   if (direct) {
     return {
@@ -505,7 +525,7 @@ function parseAntigravityOutput(
   return { output: rest, ...(durationMs !== undefined ? { durationMs } : {}) };
 }
 
-function parseAntigravityCommandExit(raw: string): { exitCode: number; output: string } | undefined {
+export function parseAntigravityCommandExit(raw: string): { exitCode: number; output: string } | undefined {
   const nl = raw.indexOf("\n");
   const first = (nl === -1 ? raw : raw.slice(0, nl)).replace(/\r$/u, "");
   const match = /^Command exited with code (-?\d+)\.$/u.exec(first);
@@ -573,6 +593,7 @@ export function toolOutcome(
   result: unknown,
   isError: boolean | undefined,
   providerMetadata: unknown,
+  toolName?: string,
 ): ToolOutcome {
   let structured = record(result);
   if (!structured && typeof result === "string") {
@@ -591,8 +612,10 @@ export function toolOutcome(
   const exit = commandResult?.exit_code;
   const exitCode = meta.exitCode ?? (typeof exit === "number" && Number.isInteger(exit) ? exit : undefined) ?? parsed.exitCode;
   const durationMs = meta.durationMs ?? (commandResult ? Math.round((commandResult.wall_time_seconds as number) * 1000) : undefined) ?? parsed.durationMs ?? meta.elapsedMs;
+  const agyBackgroundRunning = !nativeOutput && toolName === "run_command"
+    && extractAntigravityBackgroundTaskId(raw) !== undefined;
   const running = result === undefined || (exitCode === undefined && !isError
-    && (commandResult?.session_id !== undefined || parsed.processSessionId !== undefined));
+    && (commandResult?.session_id !== undefined || parsed.processSessionId !== undefined || agyBackgroundRunning));
   return {
     running,
     // A parsed "Script failed" only when nothing better is known: an exit code off the wire or out of
@@ -788,7 +811,7 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
       if (!order.includes(verb)) order.push(verb);
       if (kind !== "shell" || verb !== "ran") allShell = false;
     }
-    const outcome = toolOutcome(description.activities ? "other" : description.kind, raw.result, raw.isError === true, raw.providerMetadata);
+    const outcome = toolOutcome(description.activities ? "other" : description.kind, raw.result, raw.isError === true, raw.providerMetadata, name);
     if (outcome.running) inFlight = true;
     if (outcome.failed) failed = true;
     if (description.activities) {

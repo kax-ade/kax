@@ -342,6 +342,13 @@ describe("parseShellOutput", () => {
     expect(parseShellOutput(trunc, false).output).toContain("body\n");
     expect(parseShellOutput(trunc, false).output).not.toContain("Command exited with code");
   });
+
+  it("marks an unfolded Antigravity background run_command as running while leaving other tools settled", () => {
+    const bg = "Tool is running as a background task with task id: conv-1/task-34\nTask logs are available at: file:///tmp/task-34.log";
+    expect(toolOutcome("shell", bg, false, undefined, "run_command")).toMatchObject({ running: true, failed: false, output: bg });
+    expect(toolOutcome("shell", bg, false, undefined, "Bash")).toMatchObject({ running: false, failed: false, output: bg });
+    expect(toolOutcome("other", bg, false, undefined, "schedule")).toMatchObject({ running: false, failed: false, output: bg });
+  });
 });
 
 describe("toolOutcome", () => {

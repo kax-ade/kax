@@ -13251,10 +13251,14 @@ export const SCENARIOS: Scenario[] = [
         { kind: "tool_result", data: { toolCallId: "agy-step-6", output: "Search results summary.", isError: false } },
         { kind: "tool_call", data: { toolCallId: "agy-step-7", name: "call_mcp_tool", input: { ServerName: "overleaf", ToolName: "list_files", Arguments: {} } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-7", output: '["main.tex"]', isError: false } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-8", name: "invoke_subagent", input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find tool usages" } } },
-        { kind: "tool_result", data: { toolCallId: "agy-step-8", output: 'Created the following subagent:\n{"conversationId":"26a80345-360a-4f80-b392-31d0de3dd2fd"}', isError: false } },
         { kind: "tool_call", data: { toolCallId: "agy-step-9", name: "run_command", input: { CommandLine: "cargo test -p cadre-adapter", WaitMsBeforeAsync: 10000, toolSummary: "Run adapter tests" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-9", output: "error[E0308]: mismatched types\n", isError: true, exitCode: 1, durationMs: 2400 } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-10", name: "run_command", input: { CommandLine: "pnpm --filter @cadre/client test", WaitMsBeforeAsync: 5000, toolSummary: "Run client tests" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-10", output: "Tool is running as a background task with task id: conv-agy/task-10\nTask Description: pnpm --filter @cadre/client test\nTask logs are available at: file:///tmp/task-10.log", isError: false } },
+        { kind: "status", data: { phase: "system_message", detail: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T05:40:00Z sender=conv-agy/task-10 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 60s: pnpm --filter @cadre/client test\n</SYSTEM_MESSAGE>" } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-8", name: "invoke_subagent", input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find tool usages" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-8", output: 'Created the following subagent:\n{"conversationId":"26a80345-360a-4f80-b392-31d0de3dd2fd"}', isError: false } },
+        { kind: "status", data: { phase: "system_message", detail: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T05:40:07Z sender=conv-agy/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-agy/task-10\" finished with result:\nDuration: 1m7s\nCommand exited with code 0.\n\nCommand output:\n✓ 42 tests passed\n\nLog: file:///tmp/task-10.log\n</SYSTEM_MESSAGE>" } },
         { kind: "assistant_text", data: { text: "Updated the files and ran the checks." } },
       ], { vendor: "gemini" });
       return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);

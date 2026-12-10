@@ -866,6 +866,7 @@ export const session = {
       localCommandOutput: "命令输出",
       taskNotification: "后台任务已回报",
       systemReminder: "注入的提醒",
+      systemMessage: "系统消息",
       wireDrift: "厂商返回结构已变化",
       mcpSkipped: "部分 MCP 服务未加载",
       fsWritesDisabled: "此工作目录已禁用文件写入。",
