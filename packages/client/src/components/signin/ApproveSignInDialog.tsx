@@ -13,6 +13,7 @@ import {
 } from "../../relay/phone-login.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
+import { FOCUS_RING_FIELD } from "../ui/focus.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
 
 interface BarcodeDetectorLike {
@@ -362,7 +363,7 @@ export function ApproveSignInDialog({
                   if (error) setError(null);
                 }}
                 placeholder={t("signin.approve.inputPlaceholder")}
-                className="h-10 w-full rounded-md border border-border bg-background px-3 font-mono text-base outline-none focus:border-ring"
+                className={`h-10 w-full rounded-md border border-border bg-background px-3 font-mono text-base transition-colors hover:bg-row-hover/50 ${FOCUS_RING_FIELD}`}
               />
             </div>
 

@@ -15,7 +15,7 @@ import { HIT_TARGET_24 } from "./hit-target.js";
  * PROJECTS `+` stays visible while there are no projects, since the empty-state sentence under it
  * tells a first-run reader to press it.
  */
-export const HEADING_ACTION = `relative flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`;
+export const HEADING_ACTION = `relative flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground active:bg-row-selected ${HIT_TARGET_24} ${FOCUS_RING}`;
 
 /**
  * Hidden until the heading (`group`) is hovered or the control is focused, and always shown where

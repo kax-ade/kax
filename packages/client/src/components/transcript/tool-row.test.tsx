@@ -437,7 +437,9 @@ describe("a tool row", () => {
     const button = header(container);
     expect(button.tagName).toBe("BUTTON");
     expect(button.getAttribute("type")).toBe("button");
-    expect(button.className).toContain("focus-visible:[outline");
+    expect(button.className).toContain("outline-none");
+    expect(button.className).toContain("focus-visible:bg-row-hover");
+    expect(button.className).not.toContain("[outline:");
     button.focus();
     expect(document.activeElement).toBe(button);
   });

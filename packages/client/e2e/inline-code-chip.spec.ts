@@ -245,12 +245,8 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
     await expect(fence.locator("..").getByRole("button", { name: "Copy code", exact: true })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(fence).toBeFocused();
-    // The app's own slim ring, rather than the browser's default `auto` outline,
-    // which would pass a "not none" check with the class removed.
-    expect(await fence.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset };
-    })).toEqual({ style: "solid", width: "1px", offset: "1px" });
+    // Focusable and keyboard-scrollable without drawing an interactive outline.
+    expect(await fence.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("End");
     await expect.poll(() => fence.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);

@@ -26,6 +26,7 @@ import type { SessionSummary } from "@cadre/protocol";
 import { SessionProviderIcon } from "../components/ProviderIcon.js";
 import { InstallHint } from "./InstallHint.js";
 import { Tooltip } from "../components/ui/tooltip.js";
+import { FOCUS_RING_FIELD } from "../components/ui/focus.js";
 
 /**
  * **The phone shell**, modelled on ChatGPT's mobile app: the conversation fills the screen, and
@@ -248,7 +249,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("mobile.drawer.searchPlaceholder")}
             aria-label={t("mobile.drawer.searchPlaceholder")}
-            className="mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-base outline-none focus:border-ring"
+            className={`mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-base transition-colors hover:bg-row-hover/50 ${FOCUS_RING_FIELD}`}
           />
         </div>
         <div className="px-4 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">{t("mobile.drawer.chats")}</div>

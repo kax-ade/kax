@@ -23,7 +23,7 @@ for (const width of [390, 1280]) {
       expect(await rows.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).borderBottomColor))).toEqual(Array(3).fill("rgba(0, 0, 0, 0)"));
       for (const source of ["system", "custom", "bundled"]) {
         const row = runtime.locator(`[data-node-source="${source}"]`);
-        const hint = row.locator("label span.truncate.text-muted-foreground[title]");
+        const hint = row.locator("label span.truncate.text-muted-foreground");
         await expect(hint).toBeVisible();
         expect((await hint.boundingBox())!.y).toBeCloseTo((await row.getByRole("radio").boundingBox())!.y - 2, 0);
       }
@@ -41,9 +41,9 @@ for (const width of [390, 1280]) {
       await path.focus();
       const focus = await path.evaluate((node) => {
         const style = getComputedStyle(node);
-        return { border: style.borderTopWidth, outline: style.outlineWidth, offset: style.outlineOffset };
+        return { border: style.borderTopWidth, outlineStyle: style.outlineStyle };
       });
-      expect(focus).toEqual({ border: "1px", outline: "1px", offset: "-1px" });
+      expect(focus).toEqual({ border: "1px", outlineStyle: "none" });
       const checked = runtime.getByRole("radio", { name: /^Path/ });
       const radioPaint = () => checked.evaluate((node) => {
         const style = getComputedStyle(node);

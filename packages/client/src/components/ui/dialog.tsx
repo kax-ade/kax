@@ -56,7 +56,7 @@ const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(({
       {...props}
     >
       {children}
-      {showCloseButton ? <DialogClose className={cn(`absolute right-4 top-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 disabled:pointer-events-none ${HIT_TARGET_24_POSITIONED}`, FOCUS_RING_ALWAYS)}><X className="h-4 w-4" /><span className="sr-only">{t("misc.dialog.close")}</span></DialogClose> : null}
+      {showCloseButton ? <DialogClose className={cn(`absolute right-4 top-4 rounded-sm opacity-70 transition-[opacity,background-color,color] hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:bg-accent focus-visible:opacity-100 active:bg-row-selected disabled:pointer-events-none ${HIT_TARGET_24_POSITIONED}`, FOCUS_RING_ALWAYS)}><X className="h-4 w-4" /><span className="sr-only">{t("misc.dialog.close")}</span></DialogClose> : null}
     </DialogPrimitive.Popup>
   </DialogPortal>;
 });

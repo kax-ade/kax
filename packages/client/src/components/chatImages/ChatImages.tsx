@@ -167,8 +167,7 @@ export function ChatImageTile({
       data-chat-image={state.status}
       data-chat-image-size={size}
       className={cn(
-        "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top",
-        "has-[[data-chat-image-open]:focus-visible]:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] has-[[data-chat-image-open]:focus-visible]:[outline-offset:1px]",
+        "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top transition-[filter,opacity] hover:brightness-95 dark:hover:brightness-105 has-[[data-chat-image-open]:focus-visible]:brightness-95 dark:has-[[data-chat-image-open]:focus-visible]:brightness-105 has-[[data-chat-image-open]:active]:opacity-85",
         size === "thumb" && state.status === "ready" ? "max-h-24 min-w-20 max-w-64 self-start" : FRAME[size],
         // Room for the GIF's control bar under a small picture: its seek bar needs a usable length.
         gif !== undefined && size === "inline" && "min-w-60",
@@ -633,9 +632,8 @@ const LightboxButton = forwardRef<
       aria-label={label}
       {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
       className={cn(
-        "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-white/80 hover:bg-white/15 hover:text-white disabled:pointer-events-none disabled:opacity-40",
+        "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/15 hover:text-white focus-visible:bg-white/15 focus-visible:text-white active:bg-white/25 disabled:pointer-events-none disabled:opacity-40",
         FOCUS_RING_ALWAYS,
-        "[--ring:white]",
         className,
       )}
       {...rest}

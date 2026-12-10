@@ -39,7 +39,7 @@ function itemForValue(value: string) { return `id:${value}`; }
 function valueForItem(item: string) { return item === NOTHING_ITEM ? "" : item.startsWith("id:") ? item.slice(3) : item; }
 
 const selectTriggerVariants = cva(
-  `flex w-full items-center justify-between whitespace-nowrap rounded-sm border border-input bg-background data-[placeholder]:text-muted-foreground ${FOCUS_RING_FIELD_ALWAYS} disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1`,
+  `flex w-full items-center justify-between whitespace-nowrap rounded-sm border border-input bg-background transition-colors hover:bg-row-hover hover:text-foreground active:bg-row-selected data-[placeholder]:text-muted-foreground ${FOCUS_RING_FIELD_ALWAYS} disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1`,
   { variants: { size: { default: "h-8 px-2 py-1 text-sm", sm: "h-8 w-auto gap-1.5 px-2 text-xs", xs: "h-7 w-auto gap-1.5 px-2 text-xs" } }, defaultVariants: { size: "default" } },
 );
 const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectPrimitive.Trigger.Props & VariantProps<typeof selectTriggerVariants> & { hideChevron?: boolean }>(({ className, children, size, hideChevron, ...props }, ref) => {
@@ -93,7 +93,7 @@ const SelectItem = React.forwardRef<HTMLDivElement, SelectPrimitive.Item.Props &
   const descriptionId = React.useId();
   const twoLine = aside !== undefined;
   const describedBy = twoLine ? [aside === null ? undefined : asideId, description === undefined ? undefined : descriptionId].filter(Boolean).join(" ") : "";
-  return <SelectPrimitive.Item ref={ref} label={textValue} aria-labelledby={labelId} {...(describedBy === "" ? {} : { "aria-describedby": describedBy })} className={cn(`group relative flex w-full cursor-default select-none items-center rounded-sm border-b border-divider py-2 pl-2 pr-8 text-sm outline-none last:border-b-0 data-[selected]:bg-accent/50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET} [[data-input=pointer]_&]:[outline:none]`, className)} {...props}>
+  return <SelectPrimitive.Item ref={ref} label={textValue} aria-labelledby={labelId} {...(describedBy === "" ? {} : { "aria-describedby": describedBy })} className={cn(`group relative flex w-full cursor-default select-none items-center rounded-sm border-b border-divider py-2 pl-2 pr-8 text-sm outline-none transition-colors last:border-b-0 data-[selected]:bg-accent/50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`, className)} {...props}>
   <span className="absolute right-2 flex h-3.5 w-3.5 items-center justify-center"><SelectPrimitive.ItemIndicator><Check className="h-4 w-4" /></SelectPrimitive.ItemIndicator></span>
   {twoLine
     ? <span className="flex min-w-0 flex-1 flex-col">

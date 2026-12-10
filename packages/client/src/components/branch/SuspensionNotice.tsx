@@ -12,7 +12,7 @@ export function SuspensionNotice({ sessionId, disabled }: { sessionId: string; d
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" data-testid="suspended-composer" disabled={disabled}
-      className="relative z-20 col-start-1 row-start-1 flex min-h-16 items-center justify-center gap-2 rounded-t-xl bg-card px-4 py-3 text-center text-xs text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2"
+      className="relative z-20 col-start-1 row-start-1 flex min-h-16 items-center justify-center gap-2 rounded-t-xl bg-card px-4 py-3 text-center text-xs text-muted-foreground outline-none transition-colors hover:bg-row-hover hover:text-foreground focus-visible:bg-row-hover focus-visible:text-foreground active:bg-row-selected"
       onClick={() => setOpen(true)}>
       <Play className="size-4 shrink-0" aria-hidden />{t(rewound ? "session.rewind.suspended" : "session.providerFork.suspended")}
     </button>

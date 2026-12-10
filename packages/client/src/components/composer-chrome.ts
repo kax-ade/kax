@@ -154,7 +154,7 @@ export const COMPOSER_TOOLBAR = "flex flex-wrap items-center gap-1 px-2 pb-2";
  */
 export const COMPOSER_PILL = cn(
   "h-7 w-auto max-w-[16rem] gap-1 rounded-full px-2.5 text-xs shadow-none",
-  "border-transparent bg-transparent hover:bg-accent data-[popup-open]:bg-accent",
+  "border-transparent bg-transparent hover:bg-accent hover:text-foreground active:bg-row-selected data-[popup-open]:bg-accent",
 );
 
 /** The leading icon inside a {@link COMPOSER_PILL}, sized and dimmed to match the label beside it. */
@@ -167,8 +167,8 @@ export const COMPOSER_PILL_ICON = "mr-1 h-3.5 w-3.5 shrink-0 opacity-70";
  * ghost until hovered for the reason the pills are -- this row is chrome under a field.
  */
 export const COMPOSER_ICON_BUTTON = cn(
-  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground",
-  "hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
+  "hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground active:bg-row-selected disabled:pointer-events-none disabled:opacity-40",
   FOCUS_RING,
 );
 

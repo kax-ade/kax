@@ -86,12 +86,10 @@ test.describe("the agent activity line", () => {
      */
     expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 
-    // The focus indicator, since the fill went away: nothing here sets `outline-none`, so the UA
-    // ring is still what a keyboard user sees, and asserting it catches a future `outline-none`
-    // added without a `ring-` to replace it.
+    // Controls stay outline-free on focus and use non-border state cues instead.
     await stop.focus();
     const outline = await stop.evaluate((el) => getComputedStyle(el).outlineStyle);
-    expect(outline).not.toBe("none");
+    expect(outline).toBe("none");
   });
 
   /**

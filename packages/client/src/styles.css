@@ -265,11 +265,37 @@
     input[type="radio"] { appearance: auto; }
     input[type="radio"]::before { content: none; }
   }
-  /* And the same keyboard ring as every other control (`FOCUS_RING`), rather than each engine's own:
-     the native controls on the settings pages were the one place focus looked different. */
-  input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible {
-    outline: 1px var(--ring-style, solid) var(--ring, currentColor);
-    outline-offset: 1px;
+  /* Interactive controls use colour, background, or typography shifts instead of focus outlines. */
+  button:focus,
+  button:focus-visible,
+  a:focus,
+  a:focus-visible,
+  input:focus,
+  input:focus-visible,
+  textarea:focus,
+  textarea:focus-visible,
+  select:focus,
+  select:focus-visible,
+  summary:focus,
+  summary:focus-visible,
+  [tabindex]:focus,
+  [tabindex]:focus-visible {
+    outline: none;
+  }
+
+  /* Native form controls stay outline-free and use subtle surface/tint feedback instead. */
+  input[type="radio"]:not(:disabled):hover,
+  input[type="radio"]:focus-visible {
+    background-color: var(--row-hover);
+  }
+  input[type="radio"]:not(:disabled):active {
+    background-color: var(--row-selected);
+  }
+  input[type="checkbox"]:not(:disabled):hover,
+  input[type="checkbox"]:focus-visible,
+  input[type="range"]:not(:disabled):hover,
+  input[type="range"]:focus-visible {
+    filter: brightness(1.08);
   }
 
   html, body, #root { height: 100%; }
@@ -374,99 +400,49 @@
 }
 
 /* ---------------------------------------------------------------------------
-   VS Code's keyboard-focus outline, un-applied inside the composer.
+   VS Code's workbench focus and hover outlines, suppressed app-wide.
 
-   `vs/workbench/browser/media/style.css` ships, verbatim:
+   `vs/workbench/browser/media/style.css` draws a 1px `--vscode-focusBorder` outline on any
+   focused control under `.monaco-workbench-part` (at specificity 0,2,1–0,3,1, outranking
+   Tailwind's `.outline-none`) and a 1px dashed `--vscode-toolbar-hoverOutline` on hovered
+   `.monaco-action-bar` buttons. `editorgroupview.css` also outlines empty active editor groups
+   on `:focus`.
 
-       .monaco-workbench-part textarea:focus,
-       .monaco-workbench-part button:focus,
-       .monaco-workbench-part input[type="text"]:focus, ... {
-         outline-width: 1px; outline-style: solid; outline-offset: -1px;
-         outline-color: var(--vscode-focusBorder);
-       }
-
-   Three facts make that our problem rather than the library's. `monaco-workbench-part`
-   is added to every Part (`part.classList.add("part", "monaco-workbench-part", ...)`),
-   so it is an ancestor of every React pane we render into the editor part.
-   `--vscode-focusBorder` is mapped from `--primary` in `workbench/theme.ts`, i.e. the
-   palette accent, i.e. blue. And at (0,2,1) it outranks both Tailwind's `.outline-none`
-   (0,1,0) and our own `FOCUS_RING` (0,2,0) - so in the desktop shell it, not
-   `composer-chrome.ts`, decided what the composer did on focus.
-
-   What that painted: a 1px blue rectangle on the *textarea's* own box, which carries no
-   radius (the card holds the `rounded-xl`), inset 1px. Square corners inside a rounded
-   card, in the accent colour, on every click into the field - and unreachable from any
-   class on the card, which is why three passes over the composer's styles did not shift
-   it.
-
-   It is also invisible to the test suites: scenarios mount components with no workbench
-   part above them, so nothing here reproduces in Playwright or vitest. Treat a screenshot
-   from the running app as the only evidence about this rule.
-
-   Three rules, because "un-apply the vendor outline" and "leave a focus indicator on
-   every control" are not the same instruction, and an earlier pass here conflated them.
-
-   (1) The field. Its outline goes for good, mouse *and* keyboard - the indicator is the
-   card's own edge and bevel, on the box that carries the radius. `COMPOSER_CARD` firms that
-   edge and adds a `box-shadow` at `has-[textarea:focus]`, so this rule takes a square
-   rectangle away from something that is still indicated; it is not a suppression on its own.
-   It is also what keeps the blue rectangle gone: delete this rule and the vendor's outline
-   returns on the field, which is the whole reason the card was reshaped. The card itself
-   draws no outline (see `composer-chrome.ts`), so those two are the only indicators here - a
-   deliberate WCAG 2.4.13 trade, recorded there.
-
-   (2) Plain buttons - the paperclip and Send, which carry `FOCUS_RING`, i.e. a
-   `:focus-visible` variant. On a mouse click `:focus-visible` does not match, our ring does
-   not draw, and the vendor's does; this quiets that. `:not([data-state])` keeps it off the
-   Radix triggers, which is what (3) is for.
-
-   (3) The Radix triggers - `COMPOSER_PILL`'s `SelectTrigger`, which carries
-   `FOCUS_RING_ALWAYS` precisely because a closing menu hands focus back without setting
-   `:focus-visible` (see `ui/focus.ts`). A blanket `:focus:not(:focus-visible)` reset -
-   which is what stood here - is (0,4,0) and cancels exactly the case that variant exists
-   to cover, so the control that had just taken focus showed nothing. This restores our own
-   measured ring instead of merely deleting the vendor's.
-
-   It is also invisible to the test suites: scenarios mount components with no workbench
-   part above them, so nothing here reproduces in Playwright or vitest. Treat a screenshot
-   from the running app as the only evidence about this rule, and note that
-   `composer-focus.test.ts` pins these selectors as *strings* for that reason.
+   CADRE communicates hover, focus, and press through colour, background tint, typography, and
+   the composer card's focus edge/bevel (`composer-chrome.ts`) rather than interactive outlines.
+   Prefixing with `html` adds (0,0,1) specificity so these overrides win across every workbench
+   part and scenario mount.
    --------------------------------------------------------------------------- */
-.monaco-workbench-part .cadre-composer-card textarea:focus {
-  outline: none;
-}
-.monaco-workbench-part .cadre-composer-card button:focus:not(:focus-visible):not([data-state]) {
+html .monaco-workbench-part [tabindex="0"]:focus,
+html .monaco-workbench-part [tabindex="-1"]:focus,
+html .monaco-workbench-part .synthetic-focus,
+html .monaco-workbench-part select:focus,
+html .monaco-workbench-part input[type="button"]:focus,
+html .monaco-workbench-part input[type="text"]:focus,
+html .monaco-workbench-part button:focus,
+html .monaco-workbench-part textarea:focus,
+html .monaco-workbench-part input[type="search"]:focus,
+html .monaco-workbench-part input[type="checkbox"]:focus,
+html .monaco-workbench .part.editor > .content:not(.empty) .editor-group-container.empty.active:focus {
   outline: none;
 }
 
-.monaco-workbench-part button[data-project-fold]:focus:not(:focus-visible) {
+/* Replace VS Code's dashed toolbar hover outline with clean surface/foreground state changes. */
+html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .action-label:hover:not(.disabled),
+html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .action-label:focus-visible:not(.disabled) {
   outline: none;
+  background-color: var(--row-hover);
+  color: var(--foreground);
 }
-/* Chat image tiles wrap their open button in an `overflow-hidden rounded-md` frame; the vendor's
-   `button:focus` drew a square inset outline whose corners were clipped off by that frame and
-   stayed painted after mouse clicks or lightbox return-focus. The outer tile draws the rounded
-   keyboard ring on `:focus-visible` instead. */
-.monaco-workbench-part [data-chat-image] button[data-chat-image-open]:focus {
-  outline: none;
+html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .action-label:active:not(.disabled) {
+  background-color: var(--row-selected);
 }
-.monaco-workbench-part .cadre-composer-card [data-state]:focus {
-  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
-  outline-offset: 2px;
-}
-/* (4) The same restoration for our own controls in the other panes the vendor rule reaches: the
-   markdown mode switch (which carries `FOCUS_RING_ALWAYS`) and the preview pane's actions (which
-   carry `FOCUS_RING` / `FOCUS_RING_ROW`), and a plugin tab's placeholder actions. The vendor's
-   `button:focus` outranks all of them and drew its thin inset line in their place. */
-.monaco-workbench-part [data-markdown-mode-button]:focus,
-.monaco-workbench-part [data-cadre-preview-empty] button:focus-visible:not([data-testid="preview-subagent-row"]),
-.monaco-workbench-part [data-cadre-plugin-placeholder] button:focus-visible {
-  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
-  outline-offset: 2px;
-}
-/* ...and the preview's list rows keep the inset ring (`FOCUS_RING_ROW`), inside their own row. */
-.monaco-workbench-part [data-cadre-preview-empty] [data-testid="preview-subagent-row"]:focus-visible {
-  outline: 2px var(--ring-style, solid) var(--ring, currentColor);
-  outline-offset: -2px;
+
+/* Subtle non-border hover and keyboard-focus highlight on inactive editor tabs. */
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab:not(.active):hover,
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab:not(.active):focus-visible {
+  background-color: var(--row-hover);
+  color: var(--foreground);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1037,8 +1013,12 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   color: var(--foreground);
 }
 .cadre-tree-item:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: -1px;
+  outline: none;
+  background: var(--row-hover);
+  color: var(--foreground);
+}
+.cadre-tree-item:active {
+  background: var(--row-selected);
 }
 
 /* Settings can be a narrow workbench pane as well as a dialog. */

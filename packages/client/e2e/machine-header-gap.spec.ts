@@ -106,7 +106,7 @@ test("the project heading's blank falls between the name and the right-hand clus
   expect(trailing).toBeLessThan(blank);
 });
 
-test("clicking a project title does not draw the keyboard focus outline", async ({ page }) => {
+test("clicking or tabbing to a project title does not draw a focus outline", async ({ page }) => {
   await gotoScenario(page, "start-page-local-upgraded");
   const title = page.locator(".part.sidebar [data-project-fold]").first();
   await title.click();
@@ -116,5 +116,5 @@ test("clicking a project title does not draw the keyboard focus outline", async 
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(title).toBeFocused();
-  await expect(title).not.toHaveCSS("outline-style", "none");
+  await expect(title).toHaveCSS("outline-style", "none");
 });
