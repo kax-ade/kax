@@ -1,11 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { describe, expect, it, vi } from "vitest";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { roundSlot } from "../../store/roundMemory.js";
+import type { RoundHistoryState } from "./roundHistory.js";
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
 
 /**
@@ -534,5 +535,64 @@ describe("the newest round of a conversation whose liveness is unknown", () => {
     expect(groupToggle?.getAttribute("data-tool-toggle")).toBe("false");
     expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(0);
     expect(container.querySelectorAll("[data-tool-card]")).toHaveLength(0);
+  });
+});
+
+describe("indexed round preview", () => {
+  it("does not render a Response preview label for a truncated indexed round summary", () => {
+    const sid = "s-truncated-preview";
+    const prompt: SessionRoundSummaryMsg["head"] = {
+      seq: 0, ts: "2026-09-01T10:00:00.000Z",
+      event: { kind: "user_message", data: { userId: "u", name: "You", text: "summarize the log" } },
+    };
+    const response: SessionRoundSummaryMsg["head"] = {
+      seq: 3, ts: "2026-09-01T10:02:04.000Z",
+      event: { kind: "assistant_text", data: { text: "Here is the summary." } },
+    };
+    const roundEvents: SessionEventMsg[] = [
+      { type: "session.event", sessionId: sid, ...prompt },
+      { type: "session.event", sessionId: sid, ...response },
+    ];
+    const summary: SessionRoundSummaryMsg = {
+      id: "r-1",
+      head: prompt,
+      tail: response,
+      prompt,
+      response,
+      startedAt: prompt.ts,
+      endedAt: response.ts,
+      toolCalls: 1,
+      complete: true,
+      truncated: true,
+      outcome: "done",
+    };
+    const history: RoundHistoryState = {
+      initialLoading: false,
+      events: roundEvents,
+      historyEvents: roundEvents,
+      liveEvents: [],
+      rounds: [{ key: summary.id, index: 0, prompt: "summarize the log", outcome: "done" }],
+      summaries: new Map([[`${sid}:0:0`, summary]]),
+      byId: new Map([[summary.id, summary]]),
+      loading: new Set(),
+      errors: new Map(),
+      loaded: new Set(),
+      hasLater: false,
+      advance: vi.fn(),
+      reveal: vi.fn(),
+      followLatest: vi.fn(),
+      extend: vi.fn(),
+      expand: vi.fn(),
+      retry: vi.fn(),
+    };
+    render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <TranscriptRuntimeProvider events={roundEvents} sessionId={sid} roundHistory={history}>
+          <TranscriptThread running={false} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+    expect(screen.getByText("Here is the summary.")).toBeDefined();
+    expect(screen.queryByText(/response preview/i)).toBeNull();
   });
 });
