@@ -18,16 +18,20 @@ async function sentOpenNative(page: import("@playwright/test").Page) {
   );
 }
 
-test("a hovered path offers the four actions, and Show in folder asks the daemon for that file", async ({ page }) => {
+test("a right-clicked path offers the four actions, and Show in folder asks the daemon for that file", async ({ page }) => {
   await gotoScenario(page, "session-file-actions");
-  const toolbar = page.locator(`[data-cadre-file-actions="${README}"]`);
-  await expect(toolbar).toHaveCount(0);
+  const menu = page.locator(`[data-cadre-file-actions="${README}"]`);
+  await expect(menu).toHaveCount(0);
 
+  // Hovering shows no floating toolbar icons.
   await page.locator(`[data-cadre-file-link="${README}"]`).hover();
-  await expect(toolbar).toBeVisible();
-  await expect(toolbar.locator("[data-cadre-file-action]")).toHaveCount(4);
+  await expect(menu).toHaveCount(0);
 
-  await toolbar.locator('[data-cadre-file-action="reveal"]').click();
+  await page.locator(`[data-cadre-file-link="${README}"]`).click({ button: "right" });
+  await expect(menu).toBeVisible();
+  await expect(menu.locator("[data-cadre-file-action]")).toHaveCount(4);
+
+  await menu.locator('[data-cadre-file-action="reveal"]').click();
   await expect.poll(() => sentOpenNative(page)).toEqual([
     expect.objectContaining({ action: "reveal", path: README, sessionId: "session-claude" }),
   ]);
@@ -35,7 +39,7 @@ test("a hovered path offers the four actions, and Show in folder asks the daemon
 
 test("opening a script asks first, and runs it only once the person agrees", async ({ page }) => {
   await gotoScenario(page, "session-file-actions");
-  await page.locator(`[data-cadre-file-link="${SCRIPT}"]`).hover();
+  await page.locator(`[data-cadre-file-link="${SCRIPT}"]`).click({ button: "right" });
   await page.locator(`[data-cadre-file-actions="${SCRIPT}"] [data-cadre-file-action="open"]`).click();
 
   const dialog = page.getByRole("dialog");
@@ -62,7 +66,7 @@ test("an image tile only shows Open in new tab on hover", async ({ page }) => {
 
 test("a session on another machine greys the native pair and sends nothing", async ({ page }) => {
   await gotoScenario(page, "session-file-actions-remote");
-  await page.locator(`[data-cadre-file-link="${README}"]`).hover();
+  await page.locator(`[data-cadre-file-link="${README}"]`).click({ button: "right" });
   const reveal = page.locator(`[data-cadre-file-actions="${README}"] [data-cadre-file-action="reveal"]`);
   await expect(reveal).toHaveAttribute("aria-disabled", "true");
   // Forced: Playwright treats `aria-disabled` as not clickable, and the point is that a click anyway

@@ -47,7 +47,14 @@ import { FilePathTooltip } from "../ui/tooltip.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { isTauri } from "../../theme/tauriThemes.js";
 import { selectLocalMachineId } from "../../store/context.js";
-import { FileActionsToolbar, hasNativeShell, nativeAvailability, type NativeFileActions } from "./fileActions.js";
+import {
+  FileRunConfirmDialog,
+  hasNativeShell,
+  isExecutableRefusal,
+  nativeAvailability,
+  registerFileLinkContextTarget,
+  type NativeFileActions,
+} from "./fileActions.js";
 
 /** Everything a link needs that a transcript can answer once. */
 export interface FileLinkHost {
@@ -620,13 +627,7 @@ export function FileLink({
   const [failure, setFailure] = useState<string | undefined>();
   const [offerRegisterFolder, setOfferRegisterFolder] = useState(false);
   const [registeringFolder, setRegisteringFolder] = useState(false);
-  /*
-    The toolbar is mounted the first time the link is hovered or focused, and then kept: a
-    transcript names hundreds of paths, and four buttons each that nobody pointed at would be most
-    of its DOM. Kept rather than unmounted on leave, because the "run it?" dialog belongs to the
-    toolbar and must outlive the pointer leaving the words.
-  */
-  const [armed, setArmed] = useState(false);
+  const [confirmingRun, setConfirmingRun] = useState(false);
 
   useEffect(() => {
     if (unverified || host === undefined || key === undefined || candidates.length === 0) return;
@@ -730,7 +731,7 @@ export function FileLink({
       const resolvedFallback =
         candidates[0] !== undefined ? formatFileTargetPath(candidates[0], target) : fallbackTooltip;
       return (
-        <FilePathTooltip label={resolvedFallback} side="bottom" anchorClassName="inline" dismissOnPointerLeave>
+        <FilePathTooltip label={resolvedFallback} side="top" anchorClassName="inline" dismissOnPointerLeave>
           <span data-cadre-file-mention={resolvedFallback}>{children}</span>
         </FilePathTooltip>
       );
@@ -807,49 +808,79 @@ export function FileLink({
       .finally(() => setRegisteringFolder(false));
   };
 
-  /*
-    **The link and its toolbar share one inline wrapper**, and the toolbar is a sibling of the
-    button, never inside it: a button inside a button is invalid, and a reader's click on "Show in
-    folder" must not also open the editor. It floats above the words (`bottom-full`) and is drawn
-    only while the wrapper is hovered or holds focus, so keyboard users reach it by tabbing on from
-    the link, and a transcript with a hundred paths adds no tab stops until one is focused. The
-    `pb-1` is transparent padding that bridges the gap, so the pointer can travel from the words to
-    the buttons without leaving the hover.
-  */
+  const revealNative = () => {
+    const native = host.native;
+    if (native === undefined || native.unavailable !== undefined) return;
+    setFailure(undefined);
+    void native.reveal(absolute).catch((error: unknown) => {
+      surfaceFailure(
+        t("session.transcript.fileOpenFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+        error,
+      );
+    });
+  };
+
+  const openNative = (allowExecutable: boolean) => {
+    const native = host.native;
+    if (native === undefined || native.unavailable !== undefined) return;
+    setFailure(undefined);
+    void native.open(absolute, allowExecutable).catch((error: unknown) => {
+      if (!allowExecutable && isExecutableRefusal(error)) {
+        setConfirmingRun(true);
+        return;
+      }
+      surfaceFailure(
+        t("session.transcript.fileOpenFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+        error,
+      );
+    });
+  };
+
   return (
-    <span
-      data-cadre-file-link-wrap=""
-      className="group/file relative inline"
-      onPointerEnter={() => setArmed(true)}
-      onFocus={() => setArmed(true)}
-    >
-    <FilePathTooltip label={tooltipLabel} side="bottom" anchorClassName="inline" dismissOnPointerLeave>
-      <button
-        type="button"
-        data-cadre-file-link={absolute}
-        data-cadre-file-scope={scope}
-        data-cadre-file-unverified={unverified ? "" : undefined}
-        onClick={click}
-        /* `-my-0.5 py-0.5` and no horizontal padding, for the reason `MentionedText` records: a
-           trigger inside a paragraph must not re-space the paragraph, and padding beside a word read
-           as a double space because the text run after it already begins with the writer's own. */
-        className={cn(
-          "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
-          FOCUS_RING,
-          "text-inherit",
-          failure ? "decoration-destructive" : "",
-        )}
-      >
-        {children}
-        {outside ? (
-          // Inside the button so a line wrap cannot separate the mark from the path it qualifies -
-          // the same reason `Link`'s concealed-destination note sits inside its anchor.
-          <span aria-hidden data-cadre-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
-            ↗
-          </span>
-        ) : null}
-      </button>
-    </FilePathTooltip>
+    <span data-cadre-file-link-wrap="" className="relative inline">
+      <FilePathTooltip label={tooltipLabel} side="top" anchorClassName="inline" dismissOnPointerLeave>
+        <button
+          type="button"
+          data-cadre-file-link={absolute}
+          data-cadre-file-scope={scope}
+          data-cadre-file-unverified={unverified ? "" : undefined}
+          onClick={click}
+          onContextMenu={(event) => {
+            registerFileLinkContextTarget(event, {
+              path: absolute,
+              native: host.native,
+              openInCadre: click,
+              onFailure: (message) => {
+                if (message === undefined) setFailure(undefined);
+                else surfaceFailure(message);
+              },
+              onConfirmRun: () => setConfirmingRun(true),
+            });
+          }}
+          /* `-my-0.5 py-0.5` and no horizontal padding, for the reason `MentionedText` records: a
+             trigger inside a paragraph must not re-space the paragraph, and padding beside a word read
+             as a double space because the text run after it already begins with the writer's own. */
+          className={cn(
+            "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
+            FOCUS_RING,
+            "text-inherit",
+            failure ? "decoration-destructive" : "",
+          )}
+        >
+          {children}
+          {outside ? (
+            // Inside the button so a line wrap cannot separate the mark from the path it qualifies -
+            // the same reason `Link`'s concealed-destination note sits inside its anchor.
+            <span aria-hidden data-cadre-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
+              ↗
+            </span>
+          ) : null}
+        </button>
+      </FilePathTooltip>
       {offerRegisterFolder && host.registerProject ? (
         <button
           type="button"
@@ -866,20 +897,13 @@ export function FileLink({
           {failure}
         </span>
       ) : null}
-      {armed ? (
-        <span className="absolute bottom-full left-0 z-30 hidden pb-1 group-focus-within/file:block group-hover/file:block">
-          <FileActionsToolbar
-            path={absolute}
-            native={host.native}
-            openInCadre={click}
-            onFailure={(message) => {
-              if (message === undefined) setFailure(undefined);
-              else surfaceFailure(message);
-            }}
-            className="flex w-max"
-          />
-        </span>
-      ) : null}
+      <FileRunConfirmDialog
+        path={absolute}
+        open={confirmingRun}
+        onClose={() => setConfirmingRun(false)}
+        onReveal={revealNative}
+        onRun={() => openNative(true)}
+      />
     </span>
   );
 }

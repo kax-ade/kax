@@ -64,14 +64,17 @@ test.describe.serial("file paths in a conversation", () => {
     await link.hover();
     const tooltip = page.locator('[role="tooltip"]', { hasText: "C:/work/cadre/docs/BUDGETS.md:1" });
     await expect(tooltip).toBeVisible();
-    await expect(tooltip).toHaveAttribute("data-side", "bottom");
-    // Ensure the full-path tooltip below does not overlap the floating actions toolbar above.
-    const toolbar = page.locator('[data-cadre-file-actions="C:/work/cadre/docs/BUDGETS.md"]');
-    await expect(toolbar).toBeVisible();
-    const [tooltipBox, toolbarBox] = await Promise.all([tooltip.boundingBox(), toolbar.boundingBox()]);
-    expect(tooltipBox).not.toBeNull();
-    expect(toolbarBox).not.toBeNull();
-    expect(tooltipBox!.y).toBeGreaterThanOrEqual(toolbarBox!.y + toolbarBox!.height);
+    await expect(tooltip).toHaveAttribute("data-side", "top");
+    // No floating hover icons; actions live in the right-click context menu.
+    await expect(page.locator("[data-cadre-file-actions]")).toHaveCount(0);
+
+    await link.click({ button: "right" });
+    const menu = page.locator('[data-cadre-file-actions="C:/work/cadre/docs/BUDGETS.md"]');
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('[data-cadre-file-action="cadre"]')).toBeVisible();
+    await expect(menu.locator('[data-cadre-file-action="copy"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
 
     await link.click();
     const groups = page.locator(".editor-group-container");

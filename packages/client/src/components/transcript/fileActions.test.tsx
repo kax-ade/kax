@@ -16,6 +16,7 @@ import {
   type FileLinkHost,
 } from "./fileLinks.js";
 import { nativeAvailability, type NativeFileActions } from "./fileActions.js";
+import { ContentContextMenu } from "../ContentContextMenu.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
@@ -38,18 +39,22 @@ function nativeWith(overrides: Partial<NativeFileActions> = {}): NativeFileActio
 
 async function mountLink(host: FileLinkHost) {
   const view = render(
-    <FileLinkProvider sessionId="s-1" host={host}>
-      <FileLink target={{ path: "src/walk_loop.gif" }}>src/walk_loop.gif</FileLink>
-    </FileLinkProvider>,
+    <>
+      <FileLinkProvider sessionId="s-1" host={host}>
+        <FileLink target={{ path: "src/walk_loop.gif" }}>src/walk_loop.gif</FileLink>
+      </FileLinkProvider>
+      <ContentContextMenu />
+    </>,
   );
   await waitFor(() => expect(view.container.querySelector("[data-cadre-file-link]")).not.toBeNull());
-  // The toolbar is mounted on first hover; the wrapper is what is hovered.
-  fireEvent.pointerEnter(view.container.querySelector("[data-cadre-file-link-wrap]")!);
+  // Right-click opens the context menu with the file actions (no floating hover toolbar).
+  fireEvent.contextMenu(view.container.querySelector("[data-cadre-file-link]")!);
+  await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
   return view;
 }
 
-function action(container: HTMLElement, name: string): HTMLElement {
-  const found = container.querySelector<HTMLElement>(`[data-cadre-file-action="${name}"]`);
+function action(name: string): HTMLElement {
+  const found = document.body.querySelector<HTMLElement>(`[data-cadre-file-action="${name}"]`);
   if (!found) throw new Error(`no ${name} action`);
   return found;
 }
@@ -90,24 +95,30 @@ describe("nativeAvailability", () => {
   });
 });
 
-describe("FileLink toolbar", () => {
-  it("is not in the DOM until the link is hovered or focused", async () => {
+describe("FileLink context menu", () => {
+  it("shows no floating hover icons, and opens the file actions only on right-click", async () => {
     const view = render(
-      <FileLinkProvider sessionId="s-1" host={hostWith(nativeWith())}>
-        <FileLink target={{ path: "src/a.ts" }}>src/a.ts</FileLink>
-      </FileLinkProvider>,
+      <>
+        <FileLinkProvider sessionId="s-1" host={hostWith(nativeWith())}>
+          <FileLink target={{ path: "src/a.ts" }}>src/a.ts</FileLink>
+        </FileLinkProvider>
+        <ContentContextMenu />
+      </>,
     );
     await waitFor(() => expect(view.container.querySelector("[data-cadre-file-link]")).not.toBeNull());
-    expect(view.container.querySelector("[data-cadre-file-actions]")).toBeNull();
-    fireEvent.focus(view.container.querySelector("[data-cadre-file-link]")!);
-    expect(view.container.querySelector("[data-cadre-file-actions]")).not.toBeNull();
+    const link = view.container.querySelector("[data-cadre-file-link]")!;
+    fireEvent.pointerEnter(link);
+    fireEvent.focus(link);
+    expect(document.body.querySelector("[data-cadre-file-actions]")).toBeNull();
+    fireEvent.contextMenu(link);
+    await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
   });
 
-  it("keeps the default click on the link: it opens in Cadre, and so does the toolbar's first button", async () => {
+  it("keeps the default click on the link: it opens in Cadre, and so does the context menu's first item", async () => {
     const host = hostWith(nativeWith());
     const { container } = await mountLink(host);
+    fireEvent.click(action("cadre"));
     fireEvent.click(container.querySelector("[data-cadre-file-link]")!);
-    fireEvent.click(action(container, "cadre"));
     expect(host.open).toHaveBeenCalledTimes(2);
     expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre/src/walk_loop.gif", undefined);
     expect(host.native!.reveal).not.toHaveBeenCalled();
@@ -116,8 +127,10 @@ describe("FileLink toolbar", () => {
   it("shows the file in its folder and opens it with the default program, by its absolute path", async () => {
     const native = nativeWith();
     const { container } = await mountLink(hostWith(native));
-    fireEvent.click(action(container, "reveal"));
-    fireEvent.click(action(container, "open"));
+    fireEvent.click(action("reveal"));
+    fireEvent.contextMenu(container.querySelector("[data-cadre-file-link]")!);
+    await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
+    fireEvent.click(action("open"));
     expect(native.reveal).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif");
     expect(native.open).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif", false);
   });
@@ -125,29 +138,29 @@ describe("FileLink toolbar", () => {
   it("copies the absolute path", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const { container } = await mountLink(hostWith(nativeWith()));
+    await mountLink(hostWith(nativeWith()));
     await act(async () => {
-      fireEvent.click(action(container, "copy"));
+      fireEvent.click(action("copy"));
     });
     expect(writeText).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif");
   });
 
   it("hides the native actions when the host has none (a browser tab)", async () => {
-    const { container } = await mountLink(hostWith(undefined));
-    expect(container.querySelector('[data-cadre-file-action="reveal"]')).toBeNull();
-    expect(container.querySelector('[data-cadre-file-action="open"]')).toBeNull();
-    expect(container.querySelector('[data-cadre-file-action="copy"]')).not.toBeNull();
-    expect(container.querySelector('[data-cadre-file-action="cadre"]')).not.toBeNull();
+    await mountLink(hostWith(undefined));
+    expect(document.body.querySelector('[data-cadre-file-action="reveal"]')).toBeNull();
+    expect(document.body.querySelector('[data-cadre-file-action="open"]')).toBeNull();
+    expect(document.body.querySelector('[data-cadre-file-action="copy"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-cadre-file-action="cadre"]')).not.toBeNull();
   });
 
   it("greys them out with the reason, and does nothing when pressed, for a file on another machine", async () => {
     const native = nativeWith({ unavailable: "workstation is not this computer" });
-    const { container } = await mountLink(hostWith(native));
-    const reveal = action(container, "reveal");
+    await mountLink(hostWith(native));
+    const reveal = action("reveal");
     expect(reveal.getAttribute("aria-disabled")).toBe("true");
     expect(reveal.getAttribute("aria-description")).toBe("workstation is not this computer");
     fireEvent.click(reveal);
-    fireEvent.click(action(container, "open"));
+    fireEvent.click(action("open"));
     expect(native.reveal).not.toHaveBeenCalled();
     expect(native.open).not.toHaveBeenCalled();
   });
@@ -162,9 +175,9 @@ describe("FileLink toolbar", () => {
       }
     });
     const native = nativeWith({ open });
-    const { container } = await mountLink(hostWith(native));
+    await mountLink(hostWith(native));
     await act(async () => {
-      fireEvent.click(action(container, "open"));
+      fireEvent.click(action("open"));
     });
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("walk_loop.gif");
@@ -181,9 +194,9 @@ describe("FileLink toolbar", () => {
         throw new FsRequestError("would run", { code: "EACCES", denied: "executable" });
       }),
     });
-    const { container } = await mountLink(hostWith(native));
+    await mountLink(hostWith(native));
     await act(async () => {
-      fireEvent.click(action(container, "open"));
+      fireEvent.click(action("open"));
     });
     await screen.findByRole("dialog");
     await act(async () => {
@@ -204,7 +217,7 @@ describe("FileLink toolbar", () => {
     });
     const { container } = await mountLink(hostWith(native));
     await act(async () => {
-      fireEvent.click(action(container, "reveal"));
+      fireEvent.click(action("reveal"));
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(

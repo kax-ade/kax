@@ -267,20 +267,21 @@ for (const id of SCENARIO_IDS) {
       await page.screenshot({ path: `screenshots/${id}-named.png`, fullPage: false });
     }
     if (id === "session-file-actions" || id === "session-file-actions-remote") {
-      // The toolbar on a path, then the image's tab action, then the "Run it?" ask.
+      // The context menu on a path, then the image's tab action, then the "Run it?" ask.
       const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]');
-      await link.hover();
+      await link.click({ button: "right" });
       await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/README.md"]').waitFor();
       if (id === "session-file-actions-remote") {
-        await page.locator('[data-cadre-file-actions] [data-cadre-file-action="reveal"]').first().hover();
+        await page.locator('[data-cadre-file-actions] [data-cadre-file-action="reveal"]').first().hover({ force: true });
         await page.getByRole("tooltip").waitFor();
       }
       await page.screenshot({ path: `screenshots/${id}-link.png`, fullPage: false });
+      await page.keyboard.press("Escape");
       if (id === "session-file-actions") {
         await page.locator("[data-chat-image=ready]").first().hover();
         await page.screenshot({ path: `screenshots/${id}-tile.png`, fullPage: false });
         const script = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/run_demo.bat"]');
-        await script.hover();
+        await script.click({ button: "right" });
         await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/run_demo.bat"] [data-cadre-file-action="open"]').click();
         await page.getByRole("dialog").waitFor();
         await page.screenshot({ path: `screenshots/${id}-run.png`, fullPage: false });
