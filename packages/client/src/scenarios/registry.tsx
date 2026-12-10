@@ -10921,6 +10921,64 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-running-plan",
+    title: "Session - running plan with steps",
+    description:
+      "An Antigravity turn in flight with an active multi-step plan rendered inline above the activity line.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+      const sessionId = seedActiveTranscript(
+        store,
+        "session-running-plan",
+        [
+          { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Show the current plan with steps while running." }, ts: ago(20) },
+          { kind: "state_update", data: { state: "running" }, ts: ago(19) },
+          {
+            kind: "tool_call",
+            data: {
+              toolCallId: "agy-step-2",
+              name: "update_steps",
+              input: {
+                steps: [
+                  { title: "Inspect Antigravity plan events", status: "done" },
+                  { title: "Render the live plan checklist below the transcript", status: "in_progress" },
+                  { title: "Add unit and Playwright coverage", status: "pending" },
+                  { title: "Verify screenshots and restart the dev pair", status: "pending" },
+                ],
+              },
+            },
+            ts: ago(15),
+          },
+          {
+            kind: "plan",
+            data: {
+              entries: [
+                { content: "Inspect Antigravity plan events", status: "completed", priority: "medium" },
+                { content: "Render the live plan checklist below the transcript", status: "in_progress", priority: "medium" },
+                { content: "Add unit and Playwright coverage", status: "pending", priority: "medium" },
+                { content: "Verify screenshots and restart the dev pair", status: "pending", priority: "medium" },
+              ],
+            },
+            ts: ago(15),
+          },
+          { kind: "tool_result", data: { toolCallId: "agy-step-2", output: "OK", isError: false }, ts: ago(14) },
+          {
+            kind: "tool_call",
+            data: {
+              toolCallId: "agy-step-3",
+              name: "edit_file",
+              input: { Path: "D:\\cadre\\packages\\client\\src\\components\\transcript\\RunningPlan.tsx" },
+            },
+            ts: ago(8),
+          },
+        ],
+        { vendor: "gemini" },
+      );
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
     id: "session-background-tasks",
     title: "Session - background tasks and where each stands (#1387)",
     description:

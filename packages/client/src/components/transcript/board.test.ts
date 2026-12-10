@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { agentBoard, attachSubagentSessions, joinSubagents, planProgress, stripOwnsSubagentRow } from "./board.js";
+import { agentBoard, attachSubagentSessions, joinSubagents, planProgress, runningPlan, stripOwnsSubagentRow } from "./board.js";
 
 const SESSION = "s-1";
 
@@ -428,5 +428,104 @@ describe("agentBoard and a subagent's events (#1033)", () => {
         agentId: "26a80345-360a-4f80-b392-31d0de3dd2fd",
       },
     ]);
+  });
+});
+
+describe("Antigravity update_steps fallback and runningPlan", () => {
+  const updateSteps = (seq: number, steps: unknown) =>
+    evt(seq, "tool_call", { toolCallId: `agy-${seq}`, name: "update_steps", input: { steps } });
+
+  it("extracts a plan from unpromoted update_steps tool calls (array or JSON string)", () => {
+    const board = agentBoard([
+      updateSteps(1, [
+        { title: "Inspect code", status: "done" },
+        { title: "Implement fix", status: "in_progress" },
+        { title: "Verify", status: "pending" },
+        { title: "Optional", status: "skipped" },
+      ]),
+    ]);
+    expect(board.plan).toEqual([
+      { content: "Inspect code", status: "completed", priority: "medium" },
+      { content: "Implement fix", status: "in_progress", priority: "medium" },
+      { content: "Verify", status: "pending", priority: "medium" },
+      { content: "Optional", status: "pending", priority: "medium" },
+    ]);
+
+    const fromString = agentBoard([
+      updateSteps(2, JSON.stringify([{ title: "From string", status: "in_progress" }])),
+    ]);
+    expect(fromString.plan).toEqual([
+      { content: "From string", status: "in_progress", priority: "medium" },
+    ]);
+  });
+
+  it("leaves the last good plan standing on a malformed update_steps call, and honours an empty list", () => {
+    const kept = agentBoard([
+      updateSteps(1, [{ title: "Good step", status: "in_progress" }]),
+      updateSteps(2, [{ title: "Keep?" }, { status: "pending" }]),
+    ]);
+    expect(kept.plan).toEqual([{ content: "Good step", status: "in_progress", priority: "medium" }]);
+
+    const cleared = agentBoard([
+      updateSteps(1, [{ title: "Good step", status: "in_progress" }]),
+      updateSteps(2, []),
+    ]);
+    expect(cleared.plan).toEqual([]);
+  });
+
+  it("returns the current plan while running, including unfinished plans across turns", () => {
+    expect(runningPlan([evt(1, "user_message", { text: "hi" })])).toBeUndefined();
+
+    const active = runningPlan([
+      evt(1, "user_message", { text: "fix it" }),
+      plan(2, [
+        { content: "Read files", status: "completed", priority: "medium" },
+        { content: "Write patch", status: "in_progress", priority: "medium" },
+      ]),
+      evt(3, "user_message", { text: "continue" }),
+    ]);
+    expect(active).toEqual([
+      { content: "Read files", status: "completed", priority: "medium" },
+      { content: "Write patch", status: "in_progress", priority: "medium" },
+    ]);
+  });
+
+  it("keeps a completed plan during the turn that finished it, and hides it on a later unrelated turn", () => {
+    const sameTurn = runningPlan([
+      evt(1, "user_message", { text: "ship it" }),
+      plan(2, [
+        { content: "Build", status: "completed", priority: "medium" },
+        { content: "Test", status: "completed", priority: "medium" },
+      ]),
+    ]);
+    expect(sameTurn).toHaveLength(2);
+
+    const nextTurn = runningPlan([
+      evt(1, "user_message", { text: "ship it" }),
+      plan(2, [
+        { content: "Build", status: "completed", priority: "medium" },
+        { content: "Test", status: "completed", priority: "medium" },
+      ]),
+      evt(3, "user_message", { text: "now explain something else" }),
+    ]);
+    expect(nextTurn).toBeUndefined();
+  });
+
+  it("hides a cleared plan and ignores subagent plan updates", () => {
+    expect(
+      runningPlan([
+        plan(1, [{ content: "One", status: "in_progress", priority: "medium" }]),
+        plan(2, []),
+      ]),
+    ).toBeUndefined();
+
+    const subagentPlan: SessionEventMsg = {
+      ...plan(1, [{ content: "Subagent step", status: "in_progress", priority: "medium" }]),
+      event: {
+        kind: "plan",
+        data: { entries: [{ content: "Subagent step", status: "in_progress", priority: "medium" }], subagentId: "child-1" },
+      },
+    };
+    expect(runningPlan([subagentPlan])).toBeUndefined();
   });
 });

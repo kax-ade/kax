@@ -46,6 +46,7 @@ import { SubagentComposer, SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
 import { BackgroundTasks } from "./transcript/BackgroundTasks.js";
 import { ScreenControl } from "./transcript/ScreenControl.js";
+import { RunningPlan } from "./transcript/RunningPlan.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
@@ -852,6 +853,15 @@ export function SessionPanel({
    * open for good.
    */
   const roundOpen = !roundDead && (activity.kind !== "idle" || !roundSettled);
+  /**
+   * Whether the inline running plan should show at the foot of the transcript: any live turn on a
+   * CADRE-managed session (`alive`, which always emits `state_update` -> `activity.kind !== "idle"`),
+   * or an unsettled round on a live mirrored session (`occupied` for probed Claude/Codex mirrors, or
+   * `unprobedMirrorRunning` for Antigravity mirrors — neither has `alive === true`, and neither emits
+   * `state_update`). An idle `alive` session with no `state_update` yet keeps its plan in the
+   * Summary card alone.
+   */
+  const planRunning = !roundDead && (activity.kind !== "idle" || (!alive && !roundSettled));
   /**
    * What is waiting to be sent to this session's agent.
    *
@@ -2098,6 +2108,7 @@ export function SessionPanel({
               <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
               <BackgroundTasks events={events} />
               <ScreenControl events={events} />
+              <RunningPlan events={events} active={planRunning} />
               {!dead && <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />}
             </>
           }
