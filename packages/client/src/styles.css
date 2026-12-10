@@ -442,6 +442,13 @@
 .monaco-workbench-part button[data-project-fold]:focus:not(:focus-visible) {
   outline: none;
 }
+/* Chat image tiles wrap their open button in an `overflow-hidden rounded-md` frame; the vendor's
+   `button:focus` drew a square inset outline whose corners were clipped off by that frame and
+   stayed painted after mouse clicks or lightbox return-focus. The outer tile draws the rounded
+   keyboard ring on `:focus-visible` instead. */
+.monaco-workbench-part [data-chat-image] button[data-chat-image-open]:focus {
+  outline: none;
+}
 .monaco-workbench-part .cadre-composer-card [data-state]:focus {
   outline: 2px var(--ring-style, solid) var(--ring, currentColor);
   outline-offset: 2px;
@@ -1071,7 +1078,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
 /* On fine pointers the prompt actions float; touch keeps its actions in flow. */
 @media (hover: hover) and (pointer: fine) {
   [data-round-prompt] {
-    padding-bottom: 1.75rem;
+    padding-bottom: 2rem;
   }
   [data-message-actions="user"].message-hover-only {
     position: absolute;
@@ -1079,8 +1086,9 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
     right: 0;
     z-index: 20;
     max-width: 100%;
+    padding-top: 0.25rem;
     border-radius: 0.375rem;
-    background: var(--background);
+    background: transparent;
     pointer-events: none;
   }
   [data-response-details].message-hover-only { display: none; }

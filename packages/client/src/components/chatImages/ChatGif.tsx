@@ -29,7 +29,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
-import { FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import type { TileSize } from "./ChatImages.js";
 import { GifCompositor, isGif, nextFrame, parseGif, playable, timeline, type GifIndex } from "./gif.js";
 import type { LoadedImage } from "./source.js";
@@ -83,7 +82,6 @@ export function GifPlayer({
   bytes,
   gif,
   label,
-  name,
   size,
   onOpen,
   onContextMenu,
@@ -93,7 +91,6 @@ export function GifPlayer({
   gif: GifIndex;
   /** What a screen reader hears for the picture: the alt text, else the file name. */
   label: string;
-  name: string;
   size: TileSize;
   onOpen: () => void;
   onContextMenu?: React.MouseEventHandler<HTMLButtonElement>;
@@ -188,11 +185,15 @@ export function GifPlayer({
     <span data-chat-gif={playing ? "playing" : "paused"} data-chat-gif-frame={frame} className="contents">
       <button
         type="button"
+        data-chat-image-open=""
         onClick={onOpen}
         onContextMenu={onContextMenu}
         aria-label={t("session.images.open", { name: label })}
-        title={name}
-        className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
+        className={cn(
+          "flex max-w-full items-center justify-center outline-none",
+          size !== "thumb" && "h-full",
+          size === "row" && "w-full",
+        )}
       >
         <canvas
           ref={setCanvas}
@@ -201,7 +202,10 @@ export function GifPlayer({
           role="img"
           aria-label={label}
           data-chat-gif-canvas=""
-          className="block max-h-full max-w-full object-contain"
+          className={cn(
+            "block max-w-full object-contain",
+            size === "thumb" ? "max-h-[calc(6rem-2px)]" : "max-h-full",
+          )}
         />
       </button>
       <span

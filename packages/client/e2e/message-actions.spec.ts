@@ -48,6 +48,8 @@ test("user actions reveal over the message without reserving space or reflowing"
   await row.locator("xpath=..").locator('[data-turn="user"]').hover();
   await row.hover();
   await expect(row).toHaveCSS("opacity", "1");
+  await expect(row).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(row).toHaveCSS("padding-top", "4px");
   expect(await row.boundingBox()).toEqual(bounds);
   const sent = row.locator("[data-message-sent]");
   await expect(sent).toHaveText(/\d+:\d+/);

@@ -134,15 +134,19 @@ export function ChatImageTile({
     state.status === "ready" ? (
       <button
         type="button"
+        data-chat-image-open=""
         onClick={onOpen}
         onContextMenu={(event) => contextMenu(event, undefined, onOpenInPanel && ready
           ? () => onOpenInPanel(pinned(image, ready))
           : undefined)}
         aria-label={t("session.images.open", { name: label })}
-        title={image.name}
         // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
-        // picture is still a click on it.
-        className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
+        // picture is still a click on it. Focus indication is drawn on the outer rounded tile.
+        className={cn(
+          "flex max-w-full items-center justify-center outline-none",
+          size !== "thumb" && "h-full",
+          size === "row" && "w-full",
+        )}
       >
         <img
           src={state.image.url}
@@ -150,7 +154,10 @@ export function ChatImageTile({
           draggable={false}
           data-chat-image-img=""
           onError={() => state.markBroken()}
-          className="block max-h-full max-w-full object-contain"
+          className={cn(
+            "block max-w-full object-contain",
+            size === "thumb" ? "max-h-[calc(6rem-2px)]" : "max-h-full",
+          )}
         />
       </button>
     ) : null;
@@ -161,7 +168,8 @@ export function ChatImageTile({
       data-chat-image-size={size}
       className={cn(
         "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top",
-        FRAME[size],
+        "has-[[data-chat-image-open]:focus-visible]:[outline:1px_var(--ring-style,solid)_var(--ring,currentColor)] has-[[data-chat-image-open]:focus-visible]:[outline-offset:1px]",
+        size === "thumb" && state.status === "ready" ? "max-h-24 min-w-20 max-w-64 self-start" : FRAME[size],
         // Room for the GIF's control bar under a small picture: its seek bar needs a usable length.
         gif !== undefined && size === "inline" && "min-w-60",
       )}
@@ -174,7 +182,6 @@ export function ChatImageTile({
               bytes={state.image.bytes}
               gif={gif}
               label={label}
-              name={image.name}
               size={size}
               onOpen={onOpen}
               onContextMenu={(event) => contextMenu(event, undefined, onOpenInPanel && ready

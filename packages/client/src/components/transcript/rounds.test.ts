@@ -430,12 +430,43 @@ describe("planAgentRun", () => {
     expect(splitRounds([user("u", "check"), agent("work", work), agent("steer", [steer])])[0]?.closingMessageId).toBe("work");
   });
 
-  it("treats plans and ordinary log rows as work to be folded away", () => {
+  it("omits invisible plan parts and treats ordinary log rows as work to be folded away", () => {
     const plan = planAgentRun(
       [data(DATA_PART.plan), log("info"), log("debug"), text("done")],
       true,
     );
-    expect(plan.slice(0, 3).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
+    expect(plan).toEqual([
+      { kind: "part", index: 1, visibility: "intermediate" },
+      { kind: "part", index: 2, visibility: "intermediate" },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
+  });
+
+  it("does not split a tool run across an invisible plan part", () => {
+    expect(
+      planAgentRun(
+        [tool("Bash"), tool("Read"), data(DATA_PART.plan, { entries: [] }), tool("Edit")],
+        false,
+      ),
+    ).toEqual([{ kind: "tool-run", indices: [0, 1, 3], tools: ["Bash", "Read", "Edit"] }]);
+  });
+
+  it("keeps the grouped tool run and closing answer intact when plan parts appear before or after the tail", () => {
+    expect(
+      planAgentRun(
+        [
+          tool("Bash"),
+          data(DATA_PART.plan, { entries: [] }),
+          tool("Read"),
+          text("All done."),
+          data(DATA_PART.plan, { entries: [] }),
+        ],
+        true,
+      ),
+    ).toEqual([
+      { kind: "tool-run", indices: [0, 2], tools: ["Bash", "Read"] },
+      { kind: "part", index: 3, visibility: "tail" },
+    ]);
   });
 
   /**

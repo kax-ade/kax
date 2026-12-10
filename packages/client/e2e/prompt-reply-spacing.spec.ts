@@ -18,15 +18,22 @@ for (const width of [390, 1280]) {
       const measure = () => round.evaluate((element) => {
         const bubble = element.querySelector('[data-turn="user"]')!.getBoundingClientRect();
         const actions = element.querySelector('[data-message-actions="user"]')!.getBoundingClientRect();
+        const copy = element.querySelector('[data-message-actions="user"] [data-testid="message-copy"]')!.getBoundingClientRect();
         const label = element.querySelector("[data-round-label]")!.getBoundingClientRect();
-        return { gap: label.top - bubble.bottom, actionHeight: actions.height,
-          actionTop: actions.top - bubble.bottom, afterActions: label.top - actions.bottom };
+        return {
+          gap: label.top - bubble.bottom,
+          actionHeight: actions.height,
+          actionTop: actions.top - bubble.bottom,
+          controlsTop: copy.top - bubble.bottom,
+          afterActions: label.top - actions.bottom,
+        };
       });
-      await expect.poll(async () => (await measure()).gap).toBeGreaterThanOrEqual(28);
+      await expect.poll(async () => (await measure()).gap).toBeGreaterThanOrEqual(32);
       const geometry = await measure();
-      expect(geometry.gap).toBeLessThan(36);
-      expect(geometry.actionHeight).toBe(24);
+      expect(geometry.gap).toBeLessThan(40);
+      expect(geometry.actionHeight).toBe(28);
       expect(Math.abs(geometry.actionTop)).toBeLessThan(1);
+      expect(geometry.controlsTop).toBeGreaterThanOrEqual(4);
       expect(geometry.afterActions).toBeGreaterThanOrEqual(4);
 
       const actions = round.locator('[data-message-actions="user"]');

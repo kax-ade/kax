@@ -245,6 +245,13 @@ const ALWAYS_VISIBLE: ReadonlySet<string> = new Set<string>([DATA_PART.timeDivid
 const LOG_PART = strippedName(DATA_PART.log);
 
 /**
+ * The promoted plan part (`TodoWrite` / `update_steps`). `PlanPart` renders `null` because the
+ * checklist lives in the Summary card (#1063), so `planAgentRun` ignores it rather than splitting
+ * consecutive tool calls into two runs separated by an empty gap.
+ */
+const PLAN_PART = strippedName(DATA_PART.plan);
+
+/**
  * The levels a machinery row has to survive a fold at.
  *
  * This used to be four part types on {@link ALWAYS_VISIBLE} — `error` and the three permission rows
@@ -314,11 +321,19 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
   const slots: RunSlot[] = [];
   let index = 0;
   while (index < parts.length) {
+    if (isPlanPart(parts[index])) {
+      index += 1;
+      continue;
+    }
     // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
     if (isToolCall(parts[index])) {
       const tools: string[] = [];
       const calls: number[] = [];
       while (index < parts.length) {
+        if (isPlanPart(parts[index])) {
+          index += 1;
+          continue;
+        }
         if (isToolCall(parts[index])) {
           const name = toolNameOf(parts[index]);
           if (name !== undefined && !tools.includes(name)) tools.push(name);
@@ -598,6 +613,10 @@ function toolCallIdOf(part: unknown): string[] {
 
 function isToolCall(part: unknown): boolean {
   return partTypeOf(part) === "tool-call";
+}
+
+function isPlanPart(part: unknown): boolean {
+  return dataPartName(part) === PLAN_PART;
 }
 
 /**
