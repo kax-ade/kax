@@ -54,4 +54,23 @@ describe("DiffBlock", () => {
       await changeLocale("en");
     }
   });
+
+  it("omits the empty line-number gutter on unpositioned edits and uses popover surface in preview mode", () => {
+    const unpositioned: DiffHunk = {
+      lines: [
+        { kind: "context", text: "const a = 1;" },
+        { kind: "add", text: "const b = 2;" },
+      ],
+      positioned: false,
+    };
+    const previewUnpositioned = render(<DiffBlock path="a.ts" edits={[{ hunks: [unpositioned] }]} preview />);
+    expect(previewUnpositioned.container.querySelector("[data-diff-old-line]")).toBeNull();
+    expect(previewUnpositioned.container.querySelector("[data-diff-new-line]")).toBeNull();
+
+    const previewPositioned = render(<DiffBlock path="a.ts" edits={[{ hunks: [hunk("a\nb", "a\nc")] }]} preview />);
+    const stickyGutter = previewPositioned.container.querySelector('[data-diff-line="add"] > span.sticky')!;
+    expect(stickyGutter.className).toContain("bg-popover");
+    expect(stickyGutter.className).not.toContain("bg-background");
+    expect(stickyGutter.querySelector(".grid")!.className).toContain("h-full");
+  });
 });

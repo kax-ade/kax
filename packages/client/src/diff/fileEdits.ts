@@ -360,6 +360,21 @@ export function writeChangeKind(input: unknown, result?: Record<string, unknown>
   return structuredPatch(result?.["patch"]) !== undefined || (/updated/i.test(output) && !/created/i.test(output)) ? "modified" : "added";
 }
 
+const AGY_SINGLE_REPLACEMENT_LINE = /\bMade 1 replacement in .* starting at line (\d+)\b/u;
+
+function agyStartLine(pair: Record<string, unknown>, singleResultOutput: string | undefined): number | undefined {
+  const fromInput = pair["StartLine"];
+  if (typeof fromInput === "number" && Number.isSafeInteger(fromInput) && fromInput >= 1) return fromInput;
+  if (singleResultOutput !== undefined) {
+    const match = AGY_SINGLE_REPLACEMENT_LINE.exec(singleResultOutput);
+    if (match) {
+      const line = Number(match[1]);
+      if (Number.isSafeInteger(line) && line >= 1) return line;
+    }
+  }
+  return undefined;
+}
+
 function agyEdit(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
   const path = text(input["Path"]) ?? text(input["TargetFile"]) ?? text(input["path"]) ?? text(input["file_path"]);
   if (!path) return [];
@@ -373,15 +388,24 @@ function agyEdit(call: CallRecord, input: Record<string, unknown>, base: EditBas
   const pairs = rawPairs !== undefined
     ? rawPairs.map(record).filter((e) => e !== undefined)
     : [input];
-  const hunks = pairs.map((pair): DiffHunk => ({
-    lines: unpositioned(
-      diffLines(
-        text(pair["Target"]) ?? text(pair["TargetContent"]) ?? text(pair["old_string"]) ?? "",
-        text(pair["Replacement"]) ?? text(pair["ReplacementContent"]) ?? text(pair["new_string"]) ?? "",
-      ),
-    ),
-    positioned: false,
-  }));
+  const singleResultOutput = rawPairs === undefined ? text(call.result?.["output"]) : undefined;
+  const hunks = pairs.map((pair): DiffHunk => {
+    const oldText = text(pair["Target"]) ?? text(pair["TargetContent"]) ?? text(pair["old_string"]) ?? "";
+    const newText = text(pair["Replacement"]) ?? text(pair["ReplacementContent"]) ?? text(pair["new_string"]) ?? "";
+    const startLine = agyStartLine(pair, singleResultOutput);
+    if (startLine !== undefined) {
+      return {
+        lines: diffLines(oldText, newText, { oldStart: startLine, newStart: startLine }),
+        positioned: true,
+        oldStart: startLine,
+        oldLines: splitLines(oldText).length,
+      };
+    }
+    return {
+      lines: unpositioned(diffLines(oldText, newText)),
+      positioned: false,
+    };
+  });
   return [finish({ ...base, path, change: "modified", binary: false, hunks })];
 }
 
