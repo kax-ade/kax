@@ -396,6 +396,74 @@ describe("markdown links", () => {
     expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
   });
 
+  it("keeps filename-only display and full-path tooltip for Antigravity, Claude, and Codex file links", async () => {
+    const { FileLinkProvider, resetVerifiedFiles } = await import("../transcript/fileLinks.js");
+    const { waitFor } = await import("@testing-library/react");
+    resetVerifiedFiles();
+
+    const open = vi.fn(async () => {});
+    const host = {
+      machineId: "m-1",
+      machineName: "workstation",
+      scope: { cwd: "D:/cadre", roots: [{ kind: "project" as const, path: "D:/cadre" }], pathStyle: "windows" as const },
+      open,
+      stat: vi.fn(async () => true),
+    };
+
+    const markdown = [
+      "Antigravity: [DiffBlock.tsx](file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20)",
+      "Claude: [fileEdits.ts](packages/client/src/diff/fileEdits.ts#L42)",
+      "Codex: [App.tsx](D:\\cadre\\packages\\client\\src\\App.tsx:7)",
+    ].join("\n");
+
+    const { container } = render(
+      <FileLinkProvider sessionId="s-vendor-links" host={host}>
+        <MarkdownContent text={markdown} />
+      </FileLinkProvider>,
+    );
+
+    await waitFor(() => expect(container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(3));
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+
+    const links = [...container.querySelectorAll<HTMLButtonElement>("[data-cadre-file-link]")];
+    expect(links.map((node) => node.textContent)).toEqual(["DiffBlock.tsx", "fileEdits.ts", "App.tsx"]);
+
+    const anchors = [...container.querySelectorAll<HTMLElement>("[data-tooltip-anchor]")];
+    expect(anchors.map((node) => node.getAttribute("data-tooltip-label"))).toEqual([
+      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx:10",
+      "D:/cadre/packages/client/src/diff/fileEdits.ts:42",
+      "D:/cadre/packages/client/src/App.tsx:7",
+    ]);
+
+    fireEvent.click(links[0]!);
+    fireEvent.click(links[1]!);
+    fireEvent.click(links[2]!);
+    expect(open).toHaveBeenNthCalledWith(1, "m-1", "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx", {
+      line: 10,
+    });
+    expect(open).toHaveBeenNthCalledWith(2, "m-1", "D:/cadre/packages/client/src/diff/fileEdits.ts", {
+      line: 42,
+    });
+    expect(open).toHaveBeenNthCalledWith(3, "m-1", "D:/cadre/packages/client/src/App.tsx", {
+      line: 7,
+    });
+  });
+
+  it("keeps the full-path hover tooltip on shortened file links even without a live session host", () => {
+    const { container } = mount(
+      "See [DiffBlock.tsx](file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20).",
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+    expect(container.textContent).toBe("See DiffBlock.tsx.");
+    const anchor = container.querySelector("[data-tooltip-anchor]");
+    expect(anchor?.getAttribute("data-tooltip-label")).toBe(
+      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx:10",
+    );
+  });
+
   /**
    * The denylist, enumerated.
    *

@@ -141,10 +141,13 @@ describe("FileLink", () => {
     const anchor = link(container);
     expect(anchor.getAttribute("data-cadre-file-scope")).toBe("outside");
     expect(anchor.querySelector("[data-cadre-file-outside]")).not.toBeNull();
-    // The mark is only honest if it names the folder and the machine - "outside this project" on
-    // its own tells the reader less than the path already did.
-    expect(anchor.getAttribute("title")).toContain("/tmp/scratch");
-    expect(anchor.getAttribute("title")).toContain("workstation");
+    // The mark is only honest if it names the full path, folder and machine - "outside this project"
+    // on its own tells the reader less than the path already did.
+    const tooltipAnchor = anchor.closest("[data-tooltip-anchor]");
+    expect(tooltipAnchor?.getAttribute("data-tooltip-label")).toContain("/tmp/scratch/report.md");
+    expect(tooltipAnchor?.getAttribute("data-tooltip-label")).toContain("/tmp/scratch");
+    expect(tooltipAnchor?.getAttribute("data-tooltip-label")).toContain("workstation");
+    expect(anchor.getAttribute("title")).toBeNull();
   });
 
   it("leaves a file inside the project unmarked", async () => {
@@ -713,8 +716,51 @@ describe("FileLink", () => {
     await waitFor(() => expect(hasLink(container)).toBe(true));
     fireEvent.click(link(container));
     await waitFor(() =>
-      expect(link(container).getAttribute("title")).toContain("Could not read"),
+      expect(link(container).closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toContain(
+        "Could not read",
+      ),
     );
+  });
+
+  it("shows a styled full-path tooltip on hover and keyboard focus without a duplicate native title", async () => {
+    const { container } = mount("src/App.tsx:42", hostWith());
+    await waitFor(() => expect(hasLink(container)).toBe(true));
+    const anchor = link(container);
+    expect(anchor.getAttribute("title")).toBeNull();
+    const tooltipAnchor = anchor.closest("[data-tooltip-anchor]")!;
+    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/cadre/src/App.tsx:42");
+
+    fireEvent.pointerEnter(tooltipAnchor);
+    await waitFor(() =>
+      expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/cadre/src/App.tsx:42"),
+    );
+
+    fireEvent.pointerLeave(tooltipAnchor);
+    await waitFor(() => expect(document.body.querySelector("[role=tooltip]")).toBeNull());
+
+    // Keyboard focus (`:focus-visible`) opens the tooltip immediately without hovering.
+    const origMatches = anchor.matches.bind(anchor);
+    vi.spyOn(anchor, "matches").mockImplementation((sel) =>
+      sel === ":focus-visible" ? true : origMatches(sel),
+    );
+    fireEvent.focus(anchor);
+    expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/cadre/src/App.tsx:42");
+  });
+
+  it("keeps the resolved full-path tooltip when a file does not exist", async () => {
+    const host = hostWith({ stat: vi.fn(async () => false) });
+    const { container } = render(
+      <FileLinkProvider sessionId="s-missing-tooltip" host={host}>
+        <FileLink target={{ path: "src/deleted.ts", line: 9 }} fallbackTooltip="src/deleted.ts:9">
+          deleted.ts
+        </FileLink>
+      </FileLinkProvider>,
+    );
+    await waitFor(() => expect(host.stat).toHaveBeenCalled());
+    expect(hasLink(container)).toBe(false);
+    const tooltipAnchor = container.querySelector("[data-tooltip-anchor]")!;
+    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/cadre/src/deleted.ts:9");
+    expect(container.textContent).toBe("deleted.ts");
   });
 
   it("renders a path it cannot resolve as text", () => {

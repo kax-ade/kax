@@ -4555,7 +4555,12 @@ function workbenchScenario(
         ? [
             {
               kind: "assistant_text" as const,
-              data: { text: "The change is in packages/client/src/sample.ts:2 - have a look." },
+              data: {
+                text: [
+                  "The change is in packages/client/src/sample.ts:2 - have a look.",
+                  "Also see [BUDGETS.md](file:///C:/work/cadre/docs/BUDGETS.md#L1-L5) for the layout rules.",
+                ].join("\n\n"),
+              },
             },
           ]
         : []),

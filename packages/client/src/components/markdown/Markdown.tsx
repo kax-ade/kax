@@ -26,7 +26,13 @@ import {
   remarkSoftBreaks,
   remarkWindowsBackslashes,
 } from "./plugins.js";
-import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
+import {
+  concealsFileTarget,
+  filePathSpans,
+  formatFileTargetPath,
+  parseFileLinkUrl,
+  parseFileRef,
+} from "../transcript/filePaths.js";
 import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
@@ -1008,9 +1014,13 @@ function componentsFor(variant: MarkdownVariant): Components {
       const target = parseFileRef(raw);
       if (target === undefined) return <>{props.children}</>;
       const label = flatten(props.children).trim();
-      const conceals = label.length > 0 && label !== raw.trim();
+      const conceals = concealsFileTarget(label, raw, target);
+      const fallbackTooltip =
+        !conceals && label.length > 0 && label !== raw.trim()
+          ? formatFileTargetPath(target.path, target)
+          : undefined;
       return (
-        <FileLink target={target}>
+        <FileLink target={target} fallbackTooltip={fallbackTooltip}>
           {props.children}
           {conceals ? (
             // Inside the link, so a line wrap or a stylesheet that only knows about `a` cannot
@@ -1065,7 +1075,7 @@ const CHAT_PLUGINS = [
   remarkWindowsBackslashes,
   remarkHtmlAsText,
   remarkSoftBreaks,
-  remarkFilePaths(filePathSpans),
+  remarkFilePaths(filePathSpans, parseFileLinkUrl),
   remarkImageRows,
   // Last: it reads the file paths and images the two before it settled. See `videoMentions.ts`.
   remarkVideoMentions(mentionedVideoPath),

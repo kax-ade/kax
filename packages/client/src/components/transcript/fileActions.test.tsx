@@ -207,9 +207,12 @@ describe("FileLink toolbar", () => {
       fireEvent.click(action(container, "reveal"));
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(container.querySelector("[data-cadre-file-link]")?.getAttribute("title")).toContain(
-      "path is not inside any root",
-    );
+    expect(
+      container
+        .querySelector("[data-cadre-file-link]")
+        ?.closest("[data-tooltip-anchor]")
+        ?.getAttribute("data-tooltip-label"),
+    ).toContain("path is not inside any root");
   });
 });
 

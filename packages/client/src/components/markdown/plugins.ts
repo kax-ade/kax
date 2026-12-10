@@ -427,6 +427,9 @@ export const FILE_PATH_ATTRIBUTE = "data-cadre-path";
 /** The one thing this plugin needs to know, injected so `plugins.ts` stays free of the grammar. */
 export type FilePathMatcher = (text: string) => { start: number; end: number }[];
 
+/** Resolve a markdown link's destination to a normalized file path, or `undefined` to leave it alone. */
+export type FileLinkMatcher = (url: string) => string | undefined;
+
 /**
  * Mark file paths in prose, so `Markdown.tsx` can draw them as links.
  *
@@ -462,7 +465,7 @@ export type FilePathMatcher = (text: string) => { start: number; end: number }[]
  * so the walk never reaches into it.
  */
 export const remarkFilePaths =
-  (match: FilePathMatcher): MdPlugin =>
+  (match: FilePathMatcher, matchLink?: FileLinkMatcher): MdPlugin =>
   () =>
   (tree) => {
     const mark = (text: string): MdNode => ({
@@ -480,11 +483,24 @@ export const remarkFilePaths =
         const child = children[index]!;
         if (child.type === "link") {
           const url = child.url ?? "";
-          if (match(url).some((span) => span.start === 0 && span.end === url.length)) {
+          const matched =
+            matchLink !== undefined
+              ? matchLink(url)
+              : match(url).some((span) => span.start === 0 && span.end === url.length)
+                ? url
+                : undefined;
+          if (matched !== undefined) {
             children[index] = {
               type: "cadreFilePath",
-              // `data-cadre-from` tells a reader the path is a (percent-encoded) destination, not words.
-              data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: url, "data-cadre-from": "link" } },
+              // When `matchLink` supplies the decoded path, omit `data-cadre-from: "link"` so
+              // downstream readers (`videoMentions.ts`) do not decode percent-escapes a second time.
+              data: {
+                hName: FILE_PATH_TAG,
+                hProperties:
+                  matchLink !== undefined
+                    ? { [FILE_PATH_ATTRIBUTE]: matched }
+                    : { [FILE_PATH_ATTRIBUTE]: matched, "data-cadre-from": "link" },
+              },
               children: child.children ?? [],
             };
           }

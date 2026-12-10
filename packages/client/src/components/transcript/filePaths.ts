@@ -183,8 +183,8 @@ function isKnownFile(segment: string): boolean {
   return KNOWN_EXTENSIONS.has(segment.slice(dot + 1).toLowerCase());
 }
 
-/** `:42`, `:42:7`, or `#L42` at the end of a candidate. */
-const POSITION = /(?::(\d+)(?::(\d+))?|#L(\d+))$/u;
+/** `:42`, `:42:7`, `#L42`, or `#L42-L50` / `#L42-50` at the end of a candidate. */
+const POSITION = /(?::(\d+)(?::(\d+))?|#L(\d+)(?:-L?\d+)?)$/u;
 
 /*
   **A relaxation used to live here, and the measurement is why it does not.** `qualifies` cannot see
@@ -237,6 +237,107 @@ export function parseFileRef(candidate: string): FileRef | undefined {
   if (trimmed.length === 0) return undefined;
   const ref = splitPosition(trimmed);
   return qualifies(ref.path) ? ref : undefined;
+}
+
+/** A 2+-letter URI scheme (so a Windows drive like `C:` is excluded). */
+const ANY_SCHEME = /^[a-z][a-z0-9+.-]+:/iu;
+
+/** Line hash fragments accepted on `file://` links (`#L10`, `#L10-L20`, `#L10-20`). */
+const FILE_URL_LINE_HASH = /^#L\d+(?:-L?\d+)?$/u;
+
+/**
+ * Resolve a markdown link destination (`[label](url)`) to a local file path string, or `undefined`
+ * when it does not name a local file this client may open.
+ *
+ * Accepts the forms emitted by Antigravity (`file:///D:/repo/a.ts#L10-L20`, `file:///Users/...`),
+ * Claude (`packages/a.ts#L10-L20`, `./notes.md`), and Codex (`/abs/a.ts`, `D:\repo\a.ts:42`).
+ * Non-local `file://` hosts, query strings, arbitrary fragments, and non-file targets such as
+ * `file:///etc/passwd` (no known extension/name) are rejected so they stay inert.
+ */
+export function parseFileLinkUrl(url: string): string | undefined {
+  const trimmed = url.trim();
+  if (trimmed.length === 0) return undefined;
+
+  let decoded: string;
+  if (/^file:/iu.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (parsed.protocol !== "file:") return undefined;
+    if (parsed.host !== "" && parsed.host.toLowerCase() !== "localhost") return undefined;
+    if (parsed.search !== "") return undefined;
+    if (parsed.hash !== "" && !FILE_URL_LINE_HASH.test(parsed.hash)) return undefined;
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return undefined;
+    }
+    if (pathname.startsWith("//")) return undefined;
+    // `file:///D:/work/a.ts` has the pathname `/D:/work/a.ts`.
+    if (/^\/[A-Za-z]:\//u.test(pathname)) pathname = pathname.slice(1);
+    // Reject an encoded `#L…` at the end of a pathname when no URL hash was given, so an encoded
+    // `%23L10` in a filename cannot be reinterpreted as a line fragment by `splitPosition`.
+    if (parsed.hash === "" && /#L\d+(?:-L?\d+)?$/u.test(pathname)) return undefined;
+    decoded = `${pathname}${parsed.hash}`;
+  } else {
+    if (trimmed.startsWith("//") || URL_LIKE.test(trimmed) || OPAQUE_SCHEME.test(trimmed)) {
+      return undefined;
+    }
+    try {
+      decoded = decodeURI(trimmed);
+    } catch {
+      decoded = trimmed;
+    }
+  }
+
+  if (decoded.length === 0 || decoded.trim() !== decoded || /[\0\r\n]/u.test(decoded)) {
+    return undefined;
+  }
+  const ref = splitPosition(decoded);
+  if (ANY_SCHEME.test(ref.path)) return undefined;
+  return qualifies(ref.path) ? decoded : undefined;
+}
+
+/**
+ * Whether a markdown file link's visible label conceals where it points.
+ *
+ * A label that matches the target's own filename or trailing path segments (with optional matching
+ * line/column) is an honest shortening — e.g. `[DiffBlock.tsx](file:///D:/repo/.../DiffBlock.tsx)`
+ * or `[DiffBlock.tsx:10](packages/.../DiffBlock.tsx#L10)` — so CADRE keeps the clean filename
+ * inline and shows the full path on hover. Anything else (`[README.md](secrets/other.ts)` or
+ * `[the local notes](./notes.md)`) is treated as concealing the destination and annotated inline.
+ */
+export function concealsFileTarget(label: string, rawPath: string, target: FileRef): boolean {
+  const trimmedLabel = label.trim();
+  if (trimmedLabel.length === 0 || trimmedLabel === rawPath.trim()) return false;
+  const labelRef = splitPosition(trimmedLabel);
+  if (labelRef.line !== undefined && labelRef.line !== target.line) return true;
+  if (labelRef.column !== undefined && labelRef.column !== target.column) return true;
+
+  const normLabel = labelRef.path.replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+  const normTarget = target.path.replace(/\\/gu, "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+  if (normLabel.length === 0 || /(?:^|\/)\.\.(?:\/|$)/u.test(normLabel)) return true;
+
+  const caseFold = /^[A-Za-z]:\//u.test(normTarget);
+  const comparableLabel = caseFold ? normLabel.toLowerCase() : normLabel;
+  const comparableTarget = caseFold ? normTarget.toLowerCase() : normTarget;
+  if (comparableLabel === comparableTarget) return false;
+  return !comparableTarget.endsWith(`/${comparableLabel}`);
+}
+
+/** Format a resolved path with its optional `:line` / `:line:column` suffix for tooltips. */
+export function formatFileTargetPath(
+  path: string,
+  target: Pick<FileRef, "line" | "column">,
+): string {
+  if (target.line === undefined) return path;
+  return target.column === undefined
+    ? `${path}:${target.line}`
+    : `${path}:${target.line}:${target.column}`;
 }
 
 /**

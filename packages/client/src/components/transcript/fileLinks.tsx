@@ -34,7 +34,7 @@ import { useOptionalController, useOptionalSessionState } from "../../react/cont
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { fileExists as fileExists_, openFilePath as openFilePath_, type FilePosition } from "../openFilePath.js";
-import { segmentPaths, type FileRef } from "./filePaths.js";
+import { formatFileTargetPath, segmentPaths, type FileRef } from "./filePaths.js";
 import {
   classifyPath,
   containingFolder,
@@ -43,6 +43,7 @@ import {
   type ScopeRoot,
 } from "./pathScope.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { isTauri } from "../../theme/tauriThemes.js";
 import { selectLocalMachineId } from "../../store/context.js";
@@ -576,10 +577,13 @@ export const MISSING_RECHECK_MS = MISSING_TTL_MS;
 export function FileLink({
   target,
   unverified = false,
+  fallbackTooltip,
   children,
 }: {
   target: FileRef;
   unverified?: boolean;
+  /** Full path tooltip to show even when the file cannot be verified/opened (e.g. archived or deleted). */
+  fallbackTooltip?: string;
   children: ReactNode;
 }) {
   const t = useT();
@@ -721,18 +725,30 @@ export function FileLink({
     candidate is what opens.
   */
   const absolute = unverified ? candidates[0] : (settled ?? undefined);
-  if (absolute === undefined || host === undefined) return <>{children}</>;
+  if (absolute === undefined || host === undefined) {
+    if (fallbackTooltip !== undefined) {
+      const resolvedFallback =
+        candidates[0] !== undefined ? formatFileTargetPath(candidates[0], target) : fallbackTooltip;
+      return (
+        <FilePathTooltip label={resolvedFallback} side="bottom" anchorClassName="inline" dismissOnPointerLeave>
+          <span data-cadre-file-mention={resolvedFallback}>{children}</span>
+        </FilePathTooltip>
+      );
+    }
+    return <>{children}</>;
+  }
 
   const scope = classifyPath(absolute, host.scope);
   const outside = scope === "outside";
-  const title = failure
+  const fullPath = formatFileTargetPath(absolute, target);
+  const tooltipLabel = failure
     ? failure
     : outside
-      ? t("session.transcript.fileOutside", {
+      ? `${fullPath} · ${t("session.transcript.fileOutside", {
           folder: containingFolder(absolute),
           machine: host.machineName,
-        })
-      : t("session.transcript.fileOpen", { path: absolute });
+        })}`
+      : fullPath;
 
   const surfaceFailure = (message: string, error?: unknown) => {
     setFailure(message);
@@ -807,32 +823,33 @@ export function FileLink({
       onPointerEnter={() => setArmed(true)}
       onFocus={() => setArmed(true)}
     >
-    <button
-      type="button"
-      data-cadre-file-link={absolute}
-      data-cadre-file-scope={scope}
-      data-cadre-file-unverified={unverified ? "" : undefined}
-      title={title}
-      onClick={click}
-      /* `-my-0.5 py-0.5` and no horizontal padding, for the reason `MentionedText` records: a
-         trigger inside a paragraph must not re-space the paragraph, and padding beside a word read
-         as a double space because the text run after it already begins with the writer's own. */
-      className={cn(
-        "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
-        FOCUS_RING,
-        "text-inherit",
-        failure ? "decoration-destructive" : "",
-      )}
-    >
-      {children}
-      {outside ? (
-        // Inside the button so a line wrap cannot separate the mark from the path it qualifies -
-        // the same reason `Link`'s concealed-destination note sits inside its anchor.
-        <span aria-hidden data-cadre-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
-          ↗
-        </span>
-      ) : null}
-    </button>
+    <FilePathTooltip label={tooltipLabel} side="bottom" anchorClassName="inline" dismissOnPointerLeave>
+      <button
+        type="button"
+        data-cadre-file-link={absolute}
+        data-cadre-file-scope={scope}
+        data-cadre-file-unverified={unverified ? "" : undefined}
+        onClick={click}
+        /* `-my-0.5 py-0.5` and no horizontal padding, for the reason `MentionedText` records: a
+           trigger inside a paragraph must not re-space the paragraph, and padding beside a word read
+           as a double space because the text run after it already begins with the writer's own. */
+        className={cn(
+          "-my-0.5 rounded py-0.5 text-left underline decoration-dotted underline-offset-2 hover:decoration-solid",
+          FOCUS_RING,
+          "text-inherit",
+          failure ? "decoration-destructive" : "",
+        )}
+      >
+        {children}
+        {outside ? (
+          // Inside the button so a line wrap cannot separate the mark from the path it qualifies -
+          // the same reason `Link`'s concealed-destination note sits inside its anchor.
+          <span aria-hidden data-cadre-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
+            ↗
+          </span>
+        ) : null}
+      </button>
+    </FilePathTooltip>
       {offerRegisterFolder && host.registerProject ? (
         <button
           type="button"

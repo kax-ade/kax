@@ -52,4 +52,32 @@ test.describe.serial("file paths in a conversation", () => {
     await expect(page.locator(".tabs-container .tab", { hasText: /sample\.ts/ })).toHaveCount(1);
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
   });
+
+  test("a file:// filename link keeps filename-only display, shows the full path on hover, and opens in the right group", async ({ page }) => {
+    await gotoScenario(page, "buddy-file-link");
+
+    const link = page.locator('[data-cadre-file-link="C:/work/cadre/docs/BUDGETS.md"]');
+    await expect(link).toHaveCount(1);
+    await expect(link).toHaveText("BUDGETS.md");
+    await expect(link.locator("[data-cadre-file-destination]")).toHaveCount(0);
+
+    await link.hover();
+    const tooltip = page.locator('[role="tooltip"]', { hasText: "C:/work/cadre/docs/BUDGETS.md:1" });
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveAttribute("data-side", "bottom");
+    // Ensure the full-path tooltip below does not overlap the floating actions toolbar above.
+    const toolbar = page.locator('[data-cadre-file-actions="C:/work/cadre/docs/BUDGETS.md"]');
+    await expect(toolbar).toBeVisible();
+    const [tooltipBox, toolbarBox] = await Promise.all([tooltip.boundingBox(), toolbar.boundingBox()]);
+    expect(tooltipBox).not.toBeNull();
+    expect(toolbarBox).not.toBeNull();
+    expect(tooltipBox!.y).toBeGreaterThanOrEqual(toolbarBox!.y + toolbarBox!.height);
+
+    await link.click();
+    const groups = page.locator(".editor-group-container");
+    await expect(groups).toHaveCount(2);
+    // Session stays alone in its group; BUDGETS.md opens in the companion group.
+    await expect(groups.filter({ has: page.locator(".tabs-container .tab", { hasText: /BUDGETS\.md/ }) })).toHaveCount(1);
+    await expect(groups.filter({ hasNot: page.locator(".tabs-container .tab", { hasText: /BUDGETS\.md/ }) }).locator(".tab")).toHaveCount(1);
+  });
 });
