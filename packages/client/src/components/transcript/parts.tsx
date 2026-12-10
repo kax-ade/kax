@@ -19,7 +19,7 @@ import { CappedBlock, TranscriptToolCall } from "./ToolCall.js";
 import { useFileLinkHost } from "./fileLinks.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
-import { attachmentImages, baseName, isDrawnImage, splitAttachmentImages, type TurnImage } from "./turnImages.js";
+import { attachmentImages, baseName, isDrawnImage, isImageAttachment, isInlineImageMime, splitAttachmentImages, type TurnImage } from "./turnImages.js";
 import { AttachedFiles } from "../chatImages/AttachedFiles.js";
 import { useViewer, isLocalInstallId, type ViewerIdentity } from "./viewer.js";
 import {
@@ -636,16 +636,43 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const attachmentsKey = useAuiState(selectAttachmentsKey);
   const carried = useMemo(() => (attachmentsKey === "" ? [] : (ATTACHMENTS_BY_KEY.get(attachmentsKey) ?? [])), [attachmentsKey]);
   const carriedImages = useMemo(() => attachmentImages(carried, `carried:${attachmentsKey}`, t("session.images.attachments")), [carried, attachmentsKey, t]);
-  const carriedFiles = useMemo(() => carried.filter((attachment) => attachment.path === undefined && !isDrawnImage(attachment)), [carried]);
-  const attached = useMemo<TurnImage[]>(
-    () => [
-      ...[...new Set([...split.paths, ...carried.flatMap((attachment) => attachment.path === undefined ? [] : [attachment.path])])]
-        .map((path): TurnImage => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
-      ...carriedImages,
-    ],
-    [split.paths, carried, carriedImages],
-  );
+  const attached = useMemo<TurnImage[]>(() => {
+    const fileImages: TurnImage[] = [];
+    const seenPaths = new Set<string>();
+    for (const path of split.paths) {
+      if (seenPaths.has(path)) continue;
+      seenPaths.add(path);
+      fileImages.push({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) });
+    }
+    for (const attachment of carried) {
+      if (attachment.path === undefined || !isImageAttachment(attachment)) continue;
+      if (seenPaths.has(attachment.path)) continue;
+      seenPaths.add(attachment.path);
+      const mime = isInlineImageMime(attachment.mediaType) ? attachment.mediaType.toLowerCase() : undefined;
+      fileImages.push({
+        kind: "file",
+        key: `attachment:${attachment.path}`,
+        path: attachment.path,
+        name: attachment.name ?? baseName(attachment.path),
+        ...(mime === undefined ? {} : { mime }),
+      });
+    }
+    return [...fileImages, ...carriedImages];
+  }, [split.paths, carried, carriedImages]);
   const attachedImages = useGalleryImages(attached);
+  // Any carried attachment that did not resolve into a rendered image thumbnail (e.g. non-image
+  // files, extensionless `image/*`, offline archive without a host, or unresolvable paths) stays
+  // visible as a file chip rather than disappearing.
+  const carriedFiles = useMemo(() => {
+    const drawnFileKeys = new Set(
+      attachedImages.filter((image) => image.source.kind === "file").map((image) => image.key),
+    );
+    return carried.filter((attachment) =>
+      attachment.path !== undefined
+        ? !drawnFileKeys.has(`attachment:${attachment.path}`)
+        : !isDrawnImage(attachment),
+    );
+  }, [carried, attachedImages]);
   const showBubble = text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0);
   function toggleContent() {
     const node = userContentRef.current;

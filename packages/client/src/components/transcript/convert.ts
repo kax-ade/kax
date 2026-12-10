@@ -444,7 +444,7 @@ export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachm
     const a = entry as Record<string, unknown>;
     if (typeof a["mediaType"] !== "string" || a["mediaType"].length === 0) continue;
     const base64 = typeof a["base64"] === "string" ? a["base64"] : undefined;
-    const path = a["mediaType"] === "image/*" && typeof a["path"] === "string" && a["path"].length > 0 && a["path"].length <= 4096
+    const path = typeof a["path"] === "string" && a["path"].length > 0 && a["path"].length <= 4096
       ? a["path"] : undefined;
     const missing = typeof a["missing"] === "string" && a["missing"].length > 0 ? a["missing"].slice(0, 32) : undefined;
     if ([base64, missing, path].filter((value) => value !== undefined).length !== 1) continue;
@@ -1684,11 +1684,11 @@ export function eventsToMessages(
           ...(close?.outcome === undefined ? {} : { outcome: close.outcome }),
         } satisfies CadreRoundSpan;
         // `fullText` is present only when the payload sent to the model differed from what the
-        // person typed - a slash command expanded, or a whole AGENTS.md prepended. Carrying it
-        // lets the bubble show the human's words while the transcript still holds, exactly, what
-        // the agent received. `injected` may legitimately be empty: a rewritten slash command
-        // strips nothing, so the toggle must not be gated on it.
-        if (typeof d.fullText === "string" && d.fullText.length > 0) {
+        // person typed - a slash command expanded, Antigravity metadata tags, or a whole AGENTS.md
+        // prepended. Treated as debug info so normal transcripts show only the human's words and
+        // attached thumbnails, while switching log level to `debug` / `trace` reveals the raw
+        // model payload.
+        if (typeof d.fullText === "string" && d.fullText.length > 0 && showsAt("debug", minLevel)) {
           custom["sent"] = {
             fullText: d.fullText,
             injected: Array.isArray(d.injected) ? (d.injected as CadreSentPayload["injected"]) : [],

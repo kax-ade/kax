@@ -1597,6 +1597,31 @@ impl SessionManager {
         });
     }
 
+    /// Record daemon-observed user attachment paths from a vendor `UserMessage` payload for
+    /// read-only owner evidence grants.
+    pub fn record_attachment_evidence(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        data: &serde_json::Value,
+    ) {
+        self.inner.with_state(|state| {
+            state.record_attachment_evidence(session_id, cwd, data);
+        });
+    }
+
+    /// Working directory recorded for `session_id`, or empty when unknown.
+    #[must_use]
+    pub fn session_cwd(&self, session_id: &str) -> String {
+        self.inner.with_state(|state| {
+            state
+                .summaries
+                .get(session_id)
+                .map(|s| s.cwd.clone())
+                .unwrap_or_default()
+        })
+    }
+
     /// Direct O(1) lookup of a session's parent id (for `session.taskOutput` authorization) without
     /// materialising the full roster.
     #[must_use]

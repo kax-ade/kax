@@ -2235,3 +2235,32 @@ describe("a steer (#1443)", () => {
     expect(prompt.metadata.custom.round.promptIndex).toBe(0);
   });
 });
+
+describe("attached file paths and debug fullText gating", () => {
+  it("preserves file-backed attachments with concrete image and document MIME types", () => {
+    const attachments = [
+      { mediaType: "image/jpeg", path: "C:/Users/me/.gemini/uploaded_1.jpg", name: "uploaded_1.jpg" },
+      { mediaType: "application/pdf", path: "/work/docs/spec.pdf", name: "spec.pdf" },
+    ];
+    const [message] = eventsToMessages([evt(0, "user_message", { text: "see attached", attachments })], SESSION);
+    expect((message as AnyMessage).metadata.custom.attachments).toEqual(attachments);
+  });
+
+  it("hides fullText at default info level and includes it at debug and trace levels", () => {
+    const events = [
+      evt(0, "user_message", {
+        text: "fix this",
+        fullText: "<USER_REQUEST>\nfix this\n</USER_REQUEST>\n<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>",
+        injected: [{ kind: "system_reminder", chars: 60 }],
+      }),
+    ];
+    const atInfo = eventsToMessages(events, SESSION, "info")[0] as AnyMessage;
+    const atDefault = eventsToMessages(events, SESSION)[0] as AnyMessage;
+    const atDebug = eventsToMessages(events, SESSION, "debug")[0] as AnyMessage;
+    const atTrace = eventsToMessages(events, SESSION, "trace")[0] as AnyMessage;
+    expect(atDefault.metadata.custom.sent).toBeUndefined();
+    expect(atInfo.metadata.custom.sent).toBeUndefined();
+    expect(atDebug.metadata.custom.sent?.fullText).toContain("<USER_REQUEST>");
+    expect(atTrace.metadata.custom.sent?.fullText).toContain("<USER_REQUEST>");
+  });
+});

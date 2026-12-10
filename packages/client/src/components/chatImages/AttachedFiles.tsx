@@ -16,7 +16,12 @@ import { FileText, FileX } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 import type { CadreAttachment } from "../transcript/convert.js";
+import { useFileLinkHost } from "../transcript/fileLinks.js";
+import { resolveFilePath } from "../transcript/pathScope.js";
+import { baseName } from "../transcript/turnImages.js";
+import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { decodeBase64 } from "./source.js";
 
 /** The reasons the producer names (`crates/cadre-adapter/src/media.rs`), and one for anything newer. */
@@ -55,16 +60,55 @@ function extensionOf(mediaType: string): string {
 
 export function AttachedFiles({ attachments, className }: { attachments: readonly CadreAttachment[]; className?: string }) {
   const t = useT();
+  const host = useFileLinkHost();
   if (attachments.length === 0) return null;
   return (
     <ul data-attached-files aria-label={t("session.images.files")} className={cn("flex flex-wrap gap-1.5", className)}>
       {attachments.map((attachment, index) => {
         const fallback = attachment.mediaType.startsWith("image/") ? t("session.images.imageFallback") : t("session.images.fileFallback");
-        const name = attachment.name ?? `${fallback}.${extensionOf(attachment.mediaType)}`;
+        const path = attachment.path;
+        const name = attachment.name ?? (path !== undefined ? baseName(path) : `${fallback}.${extensionOf(attachment.mediaType)}`);
         const detail = [attachment.mediaType, attachment.size === undefined ? undefined : formatSize(attachment.size)]
           .filter((part) => part !== undefined)
           .join(" · ");
         const base64 = attachment.base64;
+        if (path !== undefined) {
+          const resolved = host === undefined ? undefined : resolveFilePath({ path }, host.scope);
+          const tooltipPath = resolved ?? path;
+          return (
+            <li
+              key={attachment.id ?? `path:${path}`}
+              className="flex max-w-full items-center gap-1.5 rounded-md bg-accent px-2 py-1 text-xs text-muted-foreground"
+            >
+              <FileText aria-hidden className="h-3.5 w-3.5 shrink-0" />
+              <FilePathTooltip label={tooltipPath} side="bottom" anchorClassName="inline-flex min-w-0" dismissOnPointerLeave>
+                {host !== undefined && resolved !== undefined ? (
+                  <button
+                    type="button"
+                    data-attached-file-path={resolved}
+                    className={cn("min-w-0 truncate text-foreground underline-offset-2 hover:underline", FOCUS_RING)}
+                    onClick={() => {
+                      void host.open(host.machineId, resolved).catch((error: unknown) => {
+                        reportWorkbenchProblem(
+                          t("session.transcript.fileOpenFailed", {
+                            reason: error instanceof Error ? error.message : String(error),
+                          }),
+                          error,
+                        );
+                      });
+                    }}
+                  >
+                    {name}
+                  </button>
+                ) : (
+                  <span data-attached-file-path={tooltipPath} className="min-w-0 truncate text-foreground">
+                    {name}
+                  </span>
+                )}
+              </FilePathTooltip>
+            </li>
+          );
+        }
         return (
           <li
             key={attachment.id ?? `${index}:${name}`}

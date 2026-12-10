@@ -2580,6 +2580,15 @@ impl State {
                     .unwrap_or_default();
                 self.record_tool_evidence(session_id, &cwd, payload);
             }
+        } else if event.kind == EventKind::UserMessage {
+            if let Some(payload) = emitted.event.data.as_ref() {
+                let cwd = self
+                    .summaries
+                    .get(session_id)
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_default();
+                self.record_attachment_evidence(session_id, &cwd, payload);
+            }
         }
         self.on_emitted(session_id, emitted);
         if pending {
@@ -2593,8 +2602,18 @@ impl State {
     /// Record daemon-observed file paths from a vendor `ToolCall` payload into this session's
     /// bounded evidence-grant list (#996 §3).
     pub fn record_tool_evidence(&mut self, session_id: &str, cwd: &str, data: &Value) {
+        self.record_evidence_paths(session_id, harvest_tool_call_evidence_paths(data, cwd));
+    }
+
+    /// Record daemon-observed file attachment paths from a vendor `UserMessage` payload into this
+    /// session's bounded read-only evidence-grant list so thumbnails/files stored outside project
+    /// roots (e.g. `~/.gemini/.../.user_uploaded/` or Codex `local_image`) can be read by the owner.
+    pub fn record_attachment_evidence(&mut self, session_id: &str, cwd: &str, data: &Value) {
+        self.record_evidence_paths(session_id, harvest_attachment_evidence_paths(data, cwd));
+    }
+
+    fn record_evidence_paths(&mut self, session_id: &str, extracted: Vec<String>) {
         const MAX_PER_SESSION: usize = 512;
-        let extracted = harvest_tool_call_evidence_paths(data, cwd);
         if extracted.is_empty() {
             return;
         }
@@ -4960,6 +4979,44 @@ pub fn harvest_tool_call_evidence_paths(data: &Value, session_cwd: &str) -> Vec<
     out
 }
 
+/// Extract file-backed user attachment paths from a normalized `UserMessage` payload for
+/// daemon-side read-only evidence grants.
+#[must_use]
+pub fn harvest_attachment_evidence_paths(data: &Value, session_cwd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(attachments) = data.get("attachments").and_then(Value::as_array) else {
+        return out;
+    };
+    for attachment in attachments {
+        let Some(raw) = attachment
+            .as_object()
+            .and_then(|obj| obj.get("path"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 4096 {
+            continue;
+        }
+        let p = std::path::Path::new(trimmed);
+        let resolved = if p.is_absolute() {
+            trimmed.to_string()
+        } else if !session_cwd.is_empty() {
+            std::path::Path::new(session_cwd)
+                .join(p)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            continue;
+        };
+        if !out.contains(&resolved) {
+            out.push(resolved);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod identity_of_tests {
     use super::*;
@@ -5020,6 +5077,31 @@ mod identity_of_tests {
             "/work",
         )
         .is_empty());
+    }
+
+    #[test]
+    fn harvest_attachment_evidence_extracts_file_paths_only() {
+        assert_eq!(
+            harvest_attachment_evidence_paths(
+                &serde_json::json!({
+                    "text": "look",
+                    "attachments": [
+                        { "mediaType": "image/jpeg", "path": "/Users/me/.gemini/shot.jpg" },
+                        { "mediaType": "image/png", "base64": "QUFB" },
+                        { "mediaType": "application/pdf", "path": "docs/spec.pdf" },
+                        { "mediaType": "image/jpeg", "path": "/Users/me/.gemini/shot.jpg" }
+                    ]
+                }),
+                "/work",
+            ),
+            vec![
+                "/Users/me/.gemini/shot.jpg".to_string(),
+                std::path::Path::new("/work")
+                    .join("docs/spec.pdf")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+        );
     }
 }
 

@@ -29,7 +29,7 @@ import { resolveFilePath } from "./pathScope.js";
 import type { Round } from "./rounds.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import type { GalleryImage } from "../chatImages/source.js";
-import type { TurnImage } from "./turnImages.js";
+import { isInlineImageMime, type TurnImage } from "./turnImages.js";
 import { imageMimeType } from "../markdown/images.js";
 import { TurnEditsCard } from "../diff/TurnEditsCard.js";
 
@@ -68,7 +68,10 @@ export function useGalleryImages(images: readonly TurnImage[]): GalleryImage[] {
     }
     if (host === undefined) continue;
     const path = resolveFilePath({ path: image.path }, host.scope);
-    const mime = path === undefined ? undefined : imageMimeType(path);
+    const mime =
+      path === undefined
+        ? undefined
+        : (imageMimeType(path) ?? (image.mime !== undefined && isInlineImageMime(image.mime) ? image.mime.toLowerCase() : undefined));
     if (path === undefined || mime === undefined) continue;
     out.push({
       key: image.key,

@@ -1875,6 +1875,109 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn attachment_evidence_grants_owner_read_only_for_exact_file() {
+        let state_dir = tempdir("attach-evidence-state");
+        let outside_dir = tempdir("attach-evidence-outside");
+        let attached = outside_dir.join("uploaded_media_1.jpg");
+        let sibling = outside_dir.join("untouched_sibling.jpg");
+        let secret = state_dir.join("user.json");
+        std::fs::write(&attached, b"jpg-bytes").unwrap();
+        std::fs::write(&sibling, b"other-bytes").unwrap();
+        std::fs::write(&secret, b"secret").unwrap();
+
+        let manager = manager();
+        let authz = create_fs_authorizer(&projects(&state_dir), &manager, &state_dir);
+        let (local, _) = context("c-local");
+        let owner = cadre_fs::requester_of(FsContext::of(&local).as_ref());
+
+        assert!(matches!(
+            authz
+                .authorize(
+                    &owner,
+                    &attached.to_string_lossy(),
+                    cadre_fs::FsAccess::Read
+                )
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+
+        manager.record_attachment_evidence(
+            "s-1",
+            &outside_dir.to_string_lossy(),
+            &serde_json::json!({
+                "text": "fix this",
+                "attachments": [
+                    { "mediaType": "image/jpeg", "path": attached.to_string_lossy() },
+                    { "mediaType": "application/json", "path": secret.to_string_lossy() }
+                ]
+            }),
+        );
+
+        // Owner can read the exact attached file...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &attached.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Allowed { ref root, .. } if root.id == cadre_fs::EVIDENCE_FILE_ROOT_ID
+        ));
+        // ...cannot write to it...
+        assert!(matches!(
+            authz
+                .authorize(
+                    &owner,
+                    &attached.to_string_lossy(),
+                    cadre_fs::FsAccess::Write
+                )
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...cannot read an untouched sibling file...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &sibling.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...cannot read protected `~/.cadre` state files even if listed as an attachment...
+        assert!(matches!(
+            authz
+                .authorize(&owner, &secret.to_string_lossy(), cadre_fs::FsAccess::Read)
+                .await,
+            cadre_fs::FsDecision::Denied {
+                reason: cadre_fs::FsDenialReason::OutsideRoots,
+                ..
+            }
+        ));
+        // ...and a non-owner relay viewer never inherits attachment evidence grants.
+        let remote_observer = cadre_fs::FsRequester {
+            connection_id: "relay:m1:u-obs".into(),
+            identity: Some(cadre_fs::CallerIdentity {
+                user_id: "u-obs".into(),
+                name: "Obs".into(),
+            }),
+        };
+        assert!(matches!(
+            authz
+                .authorize(
+                    &remote_observer,
+                    &attached.to_string_lossy(),
+                    cadre_fs::FsAccess::Read
+                )
+                .await,
+            cadre_fs::FsDecision::Denied { .. }
+        ));
+    }
+
     /// #996 §3: device+inode identity containment catches a hard link inside a granted project
     /// pointing to a secret file inside `~/.cadre`, which `realpath` alone cannot detect.
     #[cfg(unix)]

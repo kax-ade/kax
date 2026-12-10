@@ -494,3 +494,101 @@ describe("a read the engine did not answer (#1376)", () => {
     expect(reader.read).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("user-attached files rendered as thumbnails and debug fullText", () => {
+  it("renders file-backed image attachments as thumbnails, non-image files as clickable chips, and hides full input until debug", async () => {
+    const { TranscriptRuntimeProvider, TranscriptThread } = await import("../transcript/Transcript.js");
+    const linkHost = host();
+    const reader = readerOf(async () => PNG);
+    const events = [
+      {
+        type: "session.event" as const,
+        sessionId: "s-1",
+        seq: 0,
+        ts: "2026-12-10T08:37:03Z",
+        event: {
+          kind: "user_message" as const,
+          data: {
+            text: "fix this bug",
+            fullText: "<USER_REQUEST>\nfix this bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>The user has uploaded 1 image(s)</ADDITIONAL_METADATA>",
+            injected: [{ kind: "system_reminder", chars: 96 }],
+            attachments: [
+              { mediaType: "image/jpeg", path: "/srv/work/.user_uploaded/shot.jpg", name: "shot.jpg" },
+              { mediaType: "application/pdf", path: "/srv/work/docs/spec.pdf", name: "spec.pdf" },
+            ],
+          },
+        },
+      },
+    ];
+
+    const { container, rerender } = render(
+      <ImageReaderProvider value={reader}>
+        <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="info">
+          <FileLinkProvider sessionId="s-1" host={linkHost}>
+            <TranscriptThread />
+          </FileLinkProvider>
+        </TranscriptRuntimeProvider>
+      </ImageReaderProvider>,
+    );
+
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledWith("m-remote", "/srv/work/.user_uploaded/shot.jpg");
+    expect(container.textContent).not.toContain("full input sent to the model");
+
+    const fileChip = container.querySelector<HTMLButtonElement>('[data-attached-file-path="/srv/work/docs/spec.pdf"]');
+    expect(fileChip).not.toBeNull();
+    expect(fileChip?.textContent).toBe("spec.pdf");
+    expect(fileChip?.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("/srv/work/docs/spec.pdf");
+    fireEvent.click(fileChip!);
+    expect(linkHost.open).toHaveBeenCalledWith("m-remote", "/srv/work/docs/spec.pdf");
+
+    // Switching to debug reveals the full input sent to the model disclosure.
+    rerender(
+      <ImageReaderProvider value={reader}>
+        <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="debug">
+          <FileLinkProvider sessionId="s-1" host={linkHost}>
+            <TranscriptThread />
+          </FileLinkProvider>
+        </TranscriptRuntimeProvider>
+      </ImageReaderProvider>,
+    );
+    await waitFor(() => expect(container.textContent).toContain("full input sent to the model"));
+  });
+
+  it("falls back to a file chip when a file-backed image attachment cannot resolve into a thumbnail", async () => {
+    const { TranscriptRuntimeProvider, TranscriptThread } = await import("../transcript/Transcript.js");
+    const linkHost = host();
+    const reader = readerOf(async () => PNG);
+    const events = [
+      {
+        type: "session.event" as const,
+        sessionId: "s-1",
+        seq: 0,
+        ts: "2026-12-10T08:37:03Z",
+        event: {
+          kind: "user_message" as const,
+          data: {
+            text: "check clipboard image",
+            // Extensionless `image/*` cannot be resolved to a concrete MIME by `useGalleryImages`.
+            attachments: [{ mediaType: "image/*", path: "/srv/work/.clipboard/blob-1", name: "blob-1" }],
+          },
+        },
+      },
+    ];
+
+    const { container } = render(
+      <ImageReaderProvider value={reader}>
+        <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="info">
+          <FileLinkProvider sessionId="s-1" host={linkHost}>
+            <TranscriptThread />
+          </FileLinkProvider>
+        </TranscriptRuntimeProvider>
+      </ImageReaderProvider>,
+    );
+
+    expect(container.querySelector("[data-chat-image-img]")).toBeNull();
+    const fallbackChip = container.querySelector<HTMLButtonElement>('[data-attached-file-path="/srv/work/.clipboard/blob-1"]');
+    expect(fallbackChip).not.toBeNull();
+    expect(fallbackChip?.textContent).toBe("blob-1");
+  });
+});

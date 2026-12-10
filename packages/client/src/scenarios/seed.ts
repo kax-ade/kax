@@ -1776,7 +1776,15 @@ export function chatImagesTranscript(codexClipboard = false): SeedTranscriptEven
         name: "You",
         text: "The relay drops the first frame - here is what I see. Chart it and make a mascot for the README."
           + (codexClipboard ? "" : `\n\n${CHAT_IMAGE_ATTACHMENT_PATH}`),
-        ...(codexClipboard ? { attachments: [{ mediaType: "image/*", path: CODEX_CLIPBOARD_PATH }] } : {}),
+        ...(codexClipboard
+          ? {
+              fullText:
+                "<USER_REQUEST>\nThe relay drops the first frame - here is what I see. Chart it and make a mascot for the README.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- "
+                + `${CODEX_CLIPBOARD_PATH}\n</ADDITIONAL_METADATA>`,
+              injected: [{ kind: "system_reminder", chars: 120 }],
+              attachments: [{ mediaType: "image/png", path: CODEX_CLIPBOARD_PATH, name: "clipboard.png" }],
+            }
+          : {}),
       },
     },
     { kind: "tool_call", data: { toolCallId: "toolu_shot", name: "mcp__playwright__browser_take_screenshot", input: {} } },
