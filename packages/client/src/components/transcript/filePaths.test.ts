@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { hasFilePath, parseFileRef, segmentPaths, trustedFileRef } from "./filePaths.js";
+import {
+  concealsFileTarget,
+  formatFileTargetPath,
+  hasFilePath,
+  parseFileLinkUrl,
+  parseFileRef,
+  segmentPaths,
+  trustedFileRef,
+} from "./filePaths.js";
 
 /** The link text of every path segment, in order — what a reader would see underlined. */
 function linked(text: string): string[] {
@@ -38,8 +46,10 @@ describe("parseFileRef", () => {
     expect(parseFileRef("src/App.tsx:42:7")).toEqual({ path: "src/App.tsx", line: 42, column: 7 });
   });
 
-  it("reads github's #L form", () => {
+  it("reads github's #L form and line ranges", () => {
     expect(parseFileRef("docs/design.md#L9")).toEqual({ path: "docs/design.md", line: 9 });
+    expect(parseFileRef("docs/design.md#L10-L20")).toEqual({ path: "docs/design.md", line: 10 });
+    expect(parseFileRef("docs/design.md#L10-20")).toEqual({ path: "docs/design.md", line: 10 });
   });
 
   it("drops the punctuation a sentence puts around a path", () => {
@@ -232,6 +242,73 @@ describe("trustedFileRef", () => {
 
   it("takes a home-relative path, which the grammar accepts too", () => {
     expect(trustedFileRef("~/notes.md")).toEqual({ path: "~/notes.md" });
+  });
+});
+
+describe("parseFileLinkUrl", () => {
+  it("resolves Antigravity file:// URLs on Windows and POSIX, including line ranges and spaces", () => {
+    expect(parseFileLinkUrl("file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx")).toBe(
+      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx",
+    );
+    expect(parseFileLinkUrl("file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20")).toBe(
+      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20",
+    );
+    expect(parseFileLinkUrl("file:///Users/me/my%20repo/notes.md#L5-12")).toBe(
+      "/Users/me/my repo/notes.md#L5-12",
+    );
+    expect(parseFileLinkUrl("file://localhost/work/cadre/src/App.tsx")).toBe("/work/cadre/src/App.tsx");
+  });
+
+  it("resolves Claude and Codex relative, POSIX, and Windows markdown link destinations", () => {
+    expect(parseFileLinkUrl("packages/client/src/components/diff/DiffBlock.tsx#L10-L20")).toBe(
+      "packages/client/src/components/diff/DiffBlock.tsx#L10-L20",
+    );
+    expect(parseFileLinkUrl("./notes.md")).toBe("./notes.md");
+    expect(parseFileLinkUrl("my%20dir/my%20notes.md")).toBe("my dir/my notes.md");
+    expect(parseFileLinkUrl("/work/cadre/src/App.tsx#L42")).toBe("/work/cadre/src/App.tsx#L42");
+    expect(parseFileLinkUrl("D:\\cadre\\packages\\client\\src\\App.tsx:42:7")).toBe(
+      "D:\\cadre\\packages\\client\\src\\App.tsx:42:7",
+    );
+  });
+
+  it("rejects non-file targets, remote file hosts, queries, non-line hashes, and schemes", () => {
+    expect(parseFileLinkUrl("file:///etc/passwd")).toBeUndefined();
+    expect(parseFileLinkUrl("file://evil.host/work/App.tsx")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/cadre/App.tsx?raw=1")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/cadre/notes.md#section")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/cadre/notes.md#L0")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/cadre/notes.md%23L10")).toBeUndefined();
+    expect(parseFileLinkUrl("https://example.com/App.tsx")).toBeUndefined();
+    expect(parseFileLinkUrl("command:workbench.action.open.ts")).toBeUndefined();
+    expect(parseFileLinkUrl("javascript:alert(1)")).toBeUndefined();
+  });
+});
+
+describe("concealsFileTarget", () => {
+  it("accepts a label that matches the target filename or trailing path segments", () => {
+    const target = { path: "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx", line: 10 };
+    expect(concealsFileTarget("DiffBlock.tsx", `${target.path}#L10-L20`, target)).toBe(false);
+    expect(concealsFileTarget("DiffBlock.tsx:10", `${target.path}#L10-L20`, target)).toBe(false);
+    expect(concealsFileTarget("DiffBlock.tsx#L10-L20", `${target.path}#L10-L20`, target)).toBe(false);
+    expect(concealsFileTarget("diff/DiffBlock.tsx", `${target.path}#L10-L20`, target)).toBe(false);
+    expect(concealsFileTarget("notes.md", "./notes.md", { path: "./notes.md" })).toBe(false);
+  });
+
+  it("flags labels that name a different file, arbitrary prose, partial names, or wrong lines", () => {
+    expect(concealsFileTarget("README.md", "secrets/other.ts", { path: "secrets/other.ts" })).toBe(true);
+    expect(concealsFileTarget("the local notes", "./notes.md", { path: "./notes.md" })).toBe(true);
+    expect(concealsFileTarget("Block.tsx", "src/DiffBlock.tsx", { path: "src/DiffBlock.tsx" })).toBe(true);
+    expect(
+      concealsFileTarget("DiffBlock.tsx:99", "src/DiffBlock.tsx#L10", { path: "src/DiffBlock.tsx", line: 10 }),
+    ).toBe(true);
+  });
+});
+
+describe("formatFileTargetPath", () => {
+  it("formats paths with optional line and column", () => {
+    expect(formatFileTargetPath("D:/cadre/App.tsx", {})).toBe("D:/cadre/App.tsx");
+    expect(formatFileTargetPath("D:/cadre/App.tsx", { line: 10 })).toBe("D:/cadre/App.tsx:10");
+    expect(formatFileTargetPath("D:/cadre/App.tsx", { line: 10, column: 4 })).toBe("D:/cadre/App.tsx:10:4");
   });
 });
 
