@@ -1,12 +1,19 @@
 import { expect, open, test } from "nsh/test";
 import { KaxClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
+import { parseSearchQuery } from "./src/components/pages/SearchPage";
+import { describeToolCall } from "./src/components/transcript/ToolRun";
 import {
   approvalNotificationId,
   parseApprovalNotificationSessionId,
 } from "./src/desktop";
 import { extractToolFileTarget, parseFileTarget } from "./src/links";
 import { DEFAULT_SETTINGS, nextThemePreference, normalizeSettings } from "./src/settings";
-import { emptyTranscriptState, reduceSessionEvent } from "./src/transcript";
+import {
+  buildTranscriptDisplay,
+  emptyTranscriptState,
+  reduceSessionEvent,
+} from "./src/transcript";
+import { formatTurnTimestamp } from "./src/ui/tokens";
 import {
   capSessionReferences,
   closeReferenceTab,
@@ -171,7 +178,7 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
     height: 900,
   });
 
-  expect(app.texts()).toContain("Kax");
+  expect(app.texts()).toContain("KAX");
   expect(app.texts()).toContain("Split Reference");
   expect(app.texts()).not.toContain("Reference beside your chat");
 
@@ -221,6 +228,9 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
       editorSoftWrap: true,
       defaultDiffLayout: "unified",
       notificationsEnabled: false,
+      autoRegisterFolders: false,
+      summaryCardDefaultOpen: false,
+      railAutoHide: true,
     }),
   ).toEqual({
     theme: "dark",
@@ -230,6 +240,9 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     editorSoftWrap: true,
     defaultDiffLayout: "unified",
     notificationsEnabled: false,
+    autoRegisterFolders: false,
+    summaryCardDefaultOpen: false,
+    railAutoHide: true,
   });
 
   expect(nextThemePreference("system")).toBe("dark");
@@ -241,33 +254,146 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
   expect(parseApprovalNotificationSessionId("unrelated")).toBeNull();
 });
 
-test("Phase 5 & 6 Headless UI opens Command Palette, Settings, and Plugins dialogs", async () => {
-  const app = await open("./App.tsx", {
-    platform: "windows",
-    width: 1520,
-    height: 900,
+test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, RoundNav, Search facets, and timestamps", () => {
+  let state = emptyTranscriptState();
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 1,
+    ts: "2026-12-12T10:15:00Z",
+    event: { kind: "user_message", data: { text: "Refactor App.tsx" } },
+  });
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 2,
+    event: {
+      kind: "plan",
+      data: {
+        steps: [
+          { content: "Read App.tsx", status: "completed" },
+          { content: "Update theme tokens", status: "in_progress" },
+        ],
+      },
+    },
+  });
+  state = reduceSessionEvent(
+    state,
+    {
+      type: "session.event",
+      sessionId: "s-vp",
+      seq: 3,
+      event: { kind: "tool_call", data: { id: "c1", name: "read_file", input: { path: "App.tsx" } } },
+    },
+    "C:\\repo",
+  );
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 4,
+    event: { kind: "tool_result", data: { toolCallId: "c1", output: "ok" } },
+  });
+  state = reduceSessionEvent(
+    state,
+    {
+      type: "session.event",
+      sessionId: "s-vp",
+      seq: 5,
+      event: { kind: "tool_call", data: { id: "c2", name: "edit_file", input: { path: "App.tsx" } } },
+    },
+    "C:\\repo",
+  );
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 6,
+    event: { kind: "tool_result", data: { toolCallId: "c2", output: "edited" } },
   });
 
-  // Command Palette opens, renders commands, and selecting "Open Settings" transitions into Settings
-  await app.press("id:open-command-palette-btn");
-  expect(app.texts()).toContain("↑↓ Navigate · Enter Run · Esc Close");
-  expect(app.texts()).toContain("Open Settings");
-  await app.press("Open Settings");
+  expect(state.plan.length).toBe(2);
+  expect(state.outputs.length).toBe(1);
+  expect(state.outputs[0].operation).toBe("edited");
 
-  // Settings dialog opens, updates font size, resets, and closes cleanly
+  const display = buildTranscriptDisplay(state);
+  expect(display.rounds.length).toBe(1);
+  expect(display.rounds[0].label).toBe("Refactor App.tsx");
+  // Consecutive tool_calls fold into a single tool_run item
+  const toolRuns = display.items.filter((i) => i.kind === "tool_run");
+  expect(toolRuns.length).toBe(1);
+  if (toolRuns[0].kind === "tool_run") {
+    expect(toolRuns[0].calls.length).toBe(2);
+    expect(describeToolCall(toolRuns[0].calls[0]).verb).toBe("Read");
+    expect(describeToolCall(toolRuns[0].calls[1]).verb).toBe("Edited");
+  }
+
+  expect(parseSearchQuery("vendor:claude machine:local status:approval refactor auth")).toEqual({
+    vendor: "claude",
+    machine: "local",
+    status: "approval",
+    terms: ["refactor", "auth"],
+  });
+
+  const now = new Date(2026, 11, 12, 16, 0, 0).getTime();
+  const todayIso = new Date(2026, 11, 12, 14, 32, 0).toISOString();
+  const yestIso = new Date(2026, 11, 11, 9, 5, 0).toISOString();
+  expect(formatTurnTimestamp(todayIso, now)).toBe("14:32");
+  expect(formatTurnTimestamp(yestIso, now)).toBe("Yesterday 09:05");
+});
+
+test("1:1 Visual Parity Headless UI: Sidebar collapse, all 5 Workspace Pages, dual-pane Settings & Machine dialogs, Command Palette", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1440,
+    height: 880,
+  });
+
+  // 1. Sidebar collapse & restore
+  await app.press("id:sidebar-collapse-btn");
+  await app.press("id:header-restore-sidebar-btn");
+
+  // 2. Navigate all 5 Workspace Pages via WorkspacePageHost
+  await app.press("id:nav-home-btn");
+  expect(app.texts()).toContain("ENVIRONMENT CHECK");
+  await app.press("id:sidebar-search-page-btn");
+  expect(app.texts()).toContain("Search conversations");
+  await app.press("id:search-facet-vendor:claude");
+  await app.press("id:nav-projects-btn");
+  expect(app.texts()).toContain("Projects");
+  await app.press("id:nav-archived-btn");
+  expect(app.texts()).toContain("Archived");
+  await app.press("id:nav-plugins-page-btn");
+  expect(app.texts()).toContain("Plugins & Native Extensions");
+  await app.press("id:workspace-page-close-btn");
+
+  // 2b. Centered DraftPanel (New chat)
+  await app.press("id:new-chat-btn");
+  expect(app.texts()).toContain("Start a new chat");
+  await app.press("id:cancel-draft-btn");
+
+  // 3. Command Palette -> Open App Settings -> navigate dual-pane SettingsModal
+  await app.press("id:open-command-palette-btn");
+  expect(app.texts()).toContain("Open App Settings");
+  await app.press("Open App Settings");
   expect(app.texts()).toContain("APPEARANCE");
-  expect(app.texts()).toContain("13px");
+  expect(app.texts()).toContain("Alaya Lab");
+  await app.press("id:settings-preset-quiet-editorial");
   await app.press("id:settings-font-inc");
   expect(app.texts()).toContain("14px");
+  await app.press("id:settings-nav-keybindings");
+  expect(app.texts()).toContain("KEYBOARD SHORTCUTS");
+  await app.press("id:settings-nav-about");
+  expect(app.texts()).toContain("ABOUT KAX");
   await app.press("id:settings-reset-btn");
-  expect(app.texts()).toContain("13px");
   await app.press("id:settings-close-btn");
 
-  // Plugins dialog opens and shows daemon roster + .nshpkg inventory sections
-  await app.press("id:open-plugins-btn");
-  expect(app.texts()).toContain("Plugins & Native Extensions");
-  expect(app.texts()).toContain("NATIVE UI PACKAGES (.nshpkg) & LOCAL DISK INVENTORY");
-  await app.press("id:plugins-close-btn");
+  // 4. Dual-pane MachineSettingsDialog
+  await app.press("id:nav-machine-settings-btn");
+  expect(app.texts()).toContain("MACHINE IDENTITY");
+  await app.press("id:machine-nav-daemon");
+  expect(app.texts()).toContain("DAEMON ENGINE");
+  await app.press("id:machine-nav-providers");
+  expect(app.texts()).toContain("DETECTED AGENT PROVIDERS & MODELS");
+  await app.press("id:machine-settings-close-btn");
 });
 
 test("connects to live local kaxd daemon, reads plugins, and opens/closes a PTY shell when daemon.lock exists", async () => {

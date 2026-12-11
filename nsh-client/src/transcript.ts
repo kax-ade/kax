@@ -1,16 +1,51 @@
 import { extractToolFileTarget } from "./links";
-import type { PendingApproval, RawSessionEvent, TranscriptEntry } from "./types";
+import type {
+  PendingApproval,
+  PlanStep,
+  PlanStepStatus,
+  RawSessionEvent,
+  SessionOutputItem,
+  TranscriptEntry,
+} from "./types";
+import { formatTurnTimestamp } from "./ui/tokens";
+
+export interface ToolResultDetail {
+  text: string;
+  isError: boolean;
+  exitCode?: number;
+}
 
 export interface SessionTranscriptState {
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
+  plan: PlanStep[];
+  outputs: SessionOutputItem[];
+  toolResults: Record<string, ToolResultDetail>;
+  activity: string | null;
   lastSeq: number;
 }
+
+export interface TranscriptRound {
+  id: string;
+  index: number;
+  label: string;
+  ts: string;
+  hasError: boolean;
+}
+
+export type TranscriptDisplayItem =
+  | { kind: "time_divider"; id: string; label: string }
+  | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
+  | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
 export function emptyTranscriptState(): SessionTranscriptState {
   return {
     entries: [],
     approvals: [],
+    plan: [],
+    outputs: [],
+    toolResults: {},
+    activity: null,
     lastSeq: 0,
   };
 }
@@ -54,9 +89,38 @@ function extractText(data: Record<string, unknown>): string {
   return "";
 }
 
+function normalizePlanStatus(raw: unknown): PlanStepStatus {
+  const s = asString(raw).toLowerCase();
+  if (s === "completed" || s === "done") return "completed";
+  if (s === "in_progress" || s === "running" || s === "active") return "in_progress";
+  return "pending";
+}
+
+function extractPlanSteps(raw: unknown): PlanStep[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: PlanStep[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const content = asString(obj.content) || asString(obj.title) || asString(obj.step);
+    if (!content) continue;
+    out.push({ content, status: normalizePlanStatus(obj.status) });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function detectFileOperation(toolName: string): "created" | "edited" | "deleted" | null {
+  const lower = toolName.toLowerCase();
+  if (lower.includes("write") || lower.includes("create")) return "created";
+  if (lower.includes("edit") || lower.includes("patch") || lower.includes("replace")) return "edited";
+  if (lower.includes("delete") || lower.includes("remove")) return "deleted";
+  return null;
+}
+
 /**
  * Pure reducer that folds a `session.event` frame into the session's
- * transcript entries and pending approval FIFO queue.
+ * transcript entries, pending approval FIFO queue, live plan checklist,
+ * edited file outputs, paired tool results, and activity status.
  */
 export function reduceSessionEvent(
   prev: SessionTranscriptState,
@@ -73,6 +137,10 @@ export function reduceSessionEvent(
   const data = (ev.event?.data ?? {}) as Record<string, unknown>;
   let entries = prev.entries;
   let approvals = prev.approvals;
+  let plan = prev.plan;
+  let outputs = prev.outputs;
+  let toolResults = prev.toolResults;
+  let activity = prev.activity;
 
   switch (kind) {
     case "user_message": {
@@ -89,6 +157,7 @@ export function reduceSessionEvent(
             text,
           },
         ];
+        activity = "Thinking...";
       }
       break;
     }
@@ -125,6 +194,7 @@ export function reduceSessionEvent(
             },
           ];
         }
+        activity = isDelta ? "Responding..." : null;
       }
       break;
     }
@@ -151,6 +221,17 @@ export function reduceSessionEvent(
             },
           ];
         }
+        activity = "Thinking...";
+      }
+      break;
+    }
+
+    case "plan":
+    case "plan_update":
+    case "todo": {
+      const parsed = extractPlanSteps(data.entries ?? data.steps ?? data.todos);
+      if (parsed) {
+        plan = parsed;
       }
       break;
     }
@@ -160,9 +241,46 @@ export function reduceSessionEvent(
         asString(data.tool) || asString(data.name) || asString(data.toolName) || "tool";
       const toolCallId =
         asString(data.id) || asString(data.toolCallId) || asString(data.callId);
+      const rawInputObj =
+        data.input && typeof data.input === "object"
+          ? (data.input as Record<string, unknown>)
+          : data.args && typeof data.args === "object"
+            ? (data.args as Record<string, unknown>)
+            : null;
       const input =
         data.input !== undefined ? formatJsonPreview(data.input) : formatJsonPreview(data.args);
       const target = extractToolFileTarget(data, baseDir);
+
+      // Update live plan if the tool call updates steps/todos
+      if (
+        rawInputObj &&
+        (toolName.toLowerCase().includes("plan") ||
+          toolName.toLowerCase().includes("todo") ||
+          toolName.toLowerCase().includes("steps"))
+      ) {
+        const extracted = extractPlanSteps(
+          rawInputObj.steps ?? rawInputObj.todos ?? rawInputObj.entries,
+        );
+        if (extracted) {
+          plan = extracted;
+        }
+      }
+
+      // Track file outputs for SummaryCard's Outputs section
+      const fileOp = detectFileOperation(toolName);
+      if (fileOp && target?.path) {
+        const existingIdx = outputs.findIndex((o) => o.path === target.path);
+        const item: SessionOutputItem = {
+          path: target.path,
+          operation: fileOp,
+          line: target.line,
+        };
+        outputs =
+          existingIdx >= 0
+            ? outputs.map((o, i) => (i === existingIdx ? item : o))
+            : [...outputs, item];
+      }
+
       entries = [
         ...entries,
         {
@@ -172,23 +290,53 @@ export function reduceSessionEvent(
           kind: "tool_call",
           title: toolName,
           toolName,
-          toolCallId: toolCallId || undefined,
+          toolCallId: toolCallId || `tc-${seq}`,
           filePath: target?.path,
           fileLine: target?.line,
           text: input || "(no arguments)",
         },
       ];
+      activity = `Running ${toolName}...`;
       break;
     }
 
     case "tool_result": {
       const toolName =
         asString(data.tool) || asString(data.name) || asString(data.toolName) || "result";
+      const toolCallId =
+        asString(data.toolCallId) || asString(data.callId) || asString(data.id);
       const output =
         asString(data.output) ||
         asString(data.content) ||
         formatJsonPreview(data.result ?? data.data);
       const isError = data.isError === true || data.error === true;
+      const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
+      const trimmed =
+        output.length > 4000
+          ? `${output.slice(0, 4000)}\n… (truncated)`
+          : output || "(empty output)";
+
+      // Pair with the matching tool_call (or most recent unpaired tool_call)
+      let pairKey = toolCallId;
+      if (!pairKey) {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i];
+          if (e.kind === "tool_call") {
+            const k = e.toolCallId || e.id;
+            if (!toolResults[k]) {
+              pairKey = k;
+              break;
+            }
+          }
+        }
+      }
+      if (pairKey) {
+        toolResults = {
+          ...toolResults,
+          [pairKey]: { text: trimmed, isError, exitCode },
+        };
+      }
+
       entries = [
         ...entries,
         {
@@ -198,11 +346,9 @@ export function reduceSessionEvent(
           kind: "tool_result",
           title: toolName,
           toolName,
+          toolCallId: pairKey || undefined,
           isError,
-          text:
-            output.length > 4000
-              ? `${output.slice(0, 4000)}\n… (truncated)`
-              : output || "(empty output)",
+          text: trimmed,
         },
       ];
       break;
@@ -258,6 +404,7 @@ export function reduceSessionEvent(
           },
         ];
       }
+      activity = `Waiting for approval (${toolName})`;
       break;
     }
 
@@ -266,6 +413,9 @@ export function reduceSessionEvent(
       const requestId = asString(data.requestId) || asString(data.id);
       if (requestId) {
         approvals = approvals.filter((a) => a.requestId !== requestId);
+      }
+      if (approvals.length === 0) {
+        activity = null;
       }
       break;
     }
@@ -286,6 +436,14 @@ export function reduceSessionEvent(
           },
         ];
       }
+      activity = null;
+      break;
+    }
+
+    case "turn_complete":
+    case "idle":
+    case "done": {
+      activity = null;
       break;
     }
 
@@ -293,6 +451,12 @@ export function reduceSessionEvent(
     case "transcript_line": {
       const text = extractText(data) || asString(data.phase) || asString(data.status);
       if (text) {
+        const lower = text.toLowerCase();
+        if (lower.includes("idle") || lower.includes("ready") || lower.includes("done")) {
+          activity = null;
+        } else {
+          activity = text;
+        }
         entries = [
           ...entries,
           {
@@ -314,6 +478,79 @@ export function reduceSessionEvent(
   return {
     entries,
     approvals,
+    plan,
+    outputs,
+    toolResults,
+    activity,
     lastSeq: Math.max(prev.lastSeq, seq),
   };
+}
+
+/**
+ * Transforms raw transcript entries into Kax's 1:1 visual display stream:
+ * - Centered time dividers above human turns (`docs/design-system.md`)
+ * - Paired tool results folded into their tool_call (not duplicated as noisy raw blocks)
+ * - Consecutive tool_calls grouped into a single quiet `tool_run` block
+ * - Round index metadata for `RoundNav` dot rail
+ */
+export function buildTranscriptDisplay(state: SessionTranscriptState): {
+  items: TranscriptDisplayItem[];
+  rounds: TranscriptRound[];
+} {
+  const items: TranscriptDisplayItem[] = [];
+  const rounds: TranscriptRound[] = [];
+  let pendingTools: TranscriptEntry[] = [];
+
+  function flushTools() {
+    if (pendingTools.length === 0) return;
+    items.push({
+      kind: "tool_run",
+      id: `run-${pendingTools[0].id}-${pendingTools.length}`,
+      calls: pendingTools,
+      results: state.toolResults,
+    });
+    pendingTools = [];
+  }
+
+  for (const entry of state.entries) {
+    if (entry.kind === "tool_call") {
+      pendingTools.push(entry);
+      continue;
+    }
+    // Paired tool_results are displayed inside their tool_call card; only render orphans.
+    if (entry.kind === "tool_result" && entry.toolCallId && state.toolResults[entry.toolCallId]) {
+      if (entry.isError && rounds.length > 0) {
+        rounds[rounds.length - 1].hasError = true;
+      }
+      continue;
+    }
+
+    flushTools();
+
+    if (entry.kind === "user") {
+      const stamp = formatTurnTimestamp(entry.ts);
+      if (stamp) {
+        items.push({ kind: "time_divider", id: `td-${entry.id}`, label: stamp });
+      }
+      const roundIdx = rounds.length;
+      rounds.push({
+        id: entry.id,
+        index: roundIdx,
+        label: entry.text.trim().slice(0, 60) || `Round ${roundIdx + 1}`,
+        ts: entry.ts,
+        hasError: false,
+      });
+      items.push({ kind: "entry", id: entry.id, entry, roundIndex: roundIdx });
+      continue;
+    }
+
+    if (entry.kind === "error" && rounds.length > 0) {
+      rounds[rounds.length - 1].hasError = true;
+    }
+
+    items.push({ kind: "entry", id: entry.id, entry });
+  }
+
+  flushTools();
+  return { items, rounds };
 }

@@ -22,12 +22,15 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
 - **`src/` & `App.tsx`** — Zero-npm `nsh` TSX UI:
   - `src/workspace.ts`: pure Session + Reference layout & memory state machine (I1–I4).
   - `src/links.ts`: file URL / `:line` & tool-call file path parser.
+  - `src/ui/tokens.ts` & `src/ui/icons.tsx`: Semantic design-system tokens (`EYEBROW`, `SECTION_LABEL`, `PAGE_TITLE`, `COMPOSER_CARD`, `SETTINGS_DIALOG_SIZE`, zero raw Tailwind palette colors), vector `KaxLogo`, and tinted Lucide-equivalent SVG icons.
   - `src/theme.ts`: All 4 built-in Kax palettes (`Alaya Lab` default, `Quiet Editorial`, `Technical Precision`, `Warm Refined`) mirrored 1:1 from `packages/client/src/theme/builtins/*.json` via `nsh.json` `"theme"` and `setTheme(...)`.
-  - `src/settings.ts`: `Storage`-persisted preferences (theme palette & color scheme, editor font size & soft wrap, default diff layout, sidebar width, approval notification preferences).
+  - `src/settings.ts`: `Storage`-persisted preferences (theme palette & color scheme, editor font size & soft wrap, default diff layout, sidebar width, approval alerts, auto-register folders, summary card default).
   - `src/desktop.ts`: native application menu & shortcuts (`Menu.setApplicationMenu`), OS approval notifications + dock/taskbar badge (`Notifications`), click-to-focus session routing, and window bounds restoration (`restoreBounds`).
-  - `src/components/WorkspaceRail.tsx`: 60px far-left rail matching Kax's Tauri `WorkspaceRail` (Local machine, online remote fleet machines, quick access to Palette / Plugins / Settings).
-  - `src/components/Sidebar.tsx`: 4-tab sidebar (`Chats` with search filter | `Files` | `Git` | `Fleet`) + footer utility bar (`Palette (⌘K)`, `Plugins`, `Settings`).
-  - `src/components/SessionColumn.tsx`: Session Column with centered `800px` (`50rem`) reading measure, docked composer card, `<TextView options={{ streaming: true }} />`, clickable file links, tool file quick-open, subagent chips, model & permission selectors, presence badges, and FIFO approvals.
+  - `src/components/WorkspaceRail.tsx`: 60px far-left rail matching Kax's Tauri `WorkspaceRail` (Local machine, online remote fleet machines, pending approval badge, Palette / Plugins / Settings).
+  - `src/components/Sidebar.tsx` & `ChatList.tsx`: `40px` `SidebarHead` with collapse toggle & `KaxLogo`, `MachineSwitcher` + `Search` button, `WorkspaceNav` (`New chat`, `Home`, `Projects`, `Machine settings`, `Archived`, `Plugins`), project-grouped `ChatList` (`SessionRow`), plus `Files` | `Git` | `Fleet` views.
+  - `src/components/pages/`: `WorkspacePageHost` overlay hosting `LocalHomePage`, `SearchPage` (faceted token grammar), `ProjectsPage`, `ArchivedPage`, and `PluginStorePage`.
+  - `src/components/SessionColumn.tsx`, `transcript/`, & `summary/`: `RoundNav` dot rail, centered `800px` (`50rem`) reading column, quiet collapsible `ToolCall`/`ToolRun` rows, inline `RunningPlan` + `ActivityLine`, responsive `288px` `SummaryCard` (`Goals`, `Subagents`, `Outputs`, `Git`), centered `DraftPanel` with Recent Folders, and unified `ComposerCard` with `/` slash commands & `@` file mentions.
+  - `src/components/SettingsModal.tsx` & `MachineSettingsDialog.tsx`: dual-pane `820×560` dialogs matching Kax's `SETTINGS_DIALOG_SIZE` (6 App Settings sections + 5 Machine Settings sections).
   - `src/components/ReferenceColumn.tsx`: Reference Column hosting `nsh/base` `<Editor>`, `<DiffView>`, `<Terminal>`, and Subagent inspection tabs.
   - `src/components/CommandPalette.tsx`, `SettingsModal.tsx`, `PluginsModal.tsx`: native `<Dialog>` overlays for `Mod+K` command palette (`<Command>`), persisted settings + `nsh/updater`, and daemon + `.nshpkg` plugin inspection.
 

@@ -11,6 +11,7 @@ import {
 import type { KaxStore } from "../store";
 import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
+import { Icon } from "../ui/icons";
 import {
   isTabDirty,
   type DiffReferenceTab,
@@ -41,8 +42,8 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
         </Text>
         <View class="flex-row items-center gap-1.5">
           {tab().origin === "relay" ? (
-            <View class="px-1.5 py-0.5 rounded bg-primary/15">
-              <Text class="text-primary text-[10px] font-medium">E2E Remote</Text>
+            <View class="px-1.5 py-0.5 rounded bg-accent">
+              <Text class="text-primary-ink text-[11px] font-medium">E2E Remote</Text>
             </View>
           ) : null}
           <View class="px-1.5 py-0.5 rounded bg-muted">
@@ -56,8 +57,8 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
               testID="save-file-btn"
               class={
                 dirty()
-                  ? "px-2.5 py-1 rounded bg-primary hover:bg-primary/90"
-                  : "px-2.5 py-1 rounded bg-muted"
+                  ? "px-2.5 py-1 rounded-md bg-primary hover:bg-primary/90"
+                  : "px-2.5 py-1 rounded-md bg-muted"
               }
               disabled={!dirty() || saving()}
               onPress={() => void store.saveFileTab(tab().id)}
@@ -82,7 +83,7 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
         </View>
       ) : tab().error ? (
         <View class="flex-1 items-center justify-center p-6">
-          <Text class="text-red-500 text-xs">{tab().error}</Text>
+          <Text class="text-destructive text-xs">{tab().error}</Text>
         </View>
       ) : (
         <Editor
@@ -143,7 +144,7 @@ function DiffTabView(props: { store: KaxStore; tab: () => DiffReferenceTab }) {
         </View>
       ) : tab().error ? (
         <View class="flex-1 items-center justify-center p-6">
-          <Text class="text-red-500 text-xs">{tab().error}</Text>
+          <Text class="text-destructive text-xs">{tab().error}</Text>
         </View>
       ) : !tab().patch.trim() ? (
         <View class="flex-1 items-center justify-center p-6 gap-1">
@@ -190,16 +191,16 @@ function TerminalTabView(props: { store: KaxStore; tab: () => TerminalReferenceT
           {`${tab().shell || "shell"} · ${tab().cwd}`}
         </Text>
         {tab().closed ? (
-          <View class="px-1.5 py-0.5 rounded bg-red-500/15">
-            <Text class="text-red-500 text-[11px]">
+          <View class="px-1.5 py-0.5 rounded bg-destructive/15">
+            <Text class="text-destructive text-[11px]">
               {tab().exitCode !== null && tab().exitCode !== undefined
                 ? `Exited (${tab().exitCode})`
                 : "Closed"}
             </Text>
           </View>
         ) : (
-          <View class="px-1.5 py-0.5 rounded bg-emerald-500/15">
-            <Text class="text-emerald-500 text-[11px]">
+          <View class="px-1.5 py-0.5 rounded bg-ok/15">
+            <Text class="text-ok text-[11px]">
               {tab().origin === "relay" ? "Remote PTY" : "Live PTY"}
             </Text>
           </View>
@@ -373,17 +374,21 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                   class="flex-row items-center gap-1"
                   onPress={() => store.selectReferenceTab(tab.id)}
                 >
-                  <Text class="text-muted-foreground text-[10px] font-mono">
-                    {tab.kind === "file"
-                      ? "F"
-                      : tab.kind === "diff"
-                        ? "Δ"
-                        : tab.kind === "terminal"
-                          ? ">_"
-                          : tab.kind === "subagent"
-                            ? "◎"
-                            : "◇"}
-                  </Text>
+                  <Icon
+                    name={
+                      tab.kind === "file"
+                        ? "fileCode"
+                        : tab.kind === "diff"
+                          ? "gitBranch"
+                          : tab.kind === "terminal"
+                            ? "terminal"
+                            : tab.kind === "subagent"
+                              ? "cpu"
+                              : "split"
+                    }
+                    size={12}
+                    tone={active() ? "foreground" : "muted"}
+                  />
                   <Text
                     class={
                       active()
