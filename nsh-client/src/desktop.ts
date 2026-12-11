@@ -47,15 +47,16 @@ export function setupDesktopIntegration(store: KaxStore) {
           {
             label: "Settings...",
             shortcut: "mod+,",
-            onSelect: () => store.settingsOpen.set(true),
+            onSelect: () => store.openSettings("appearance"),
+          },
+          {
+            label: "Machine Settings...",
+            onSelect: () => store.openMachineSettings(store.activeMachineId(), "general"),
           },
           {
             label: "Plugins...",
             shortcut: "mod+shift+p",
-            onSelect: () => {
-              store.refreshPlugins();
-              store.pluginsOpen.set(true);
-            },
+            onSelect: () => store.openWorkspacePage("plugins"),
           },
           { type: "separator" },
           { role: "hide" },
@@ -73,6 +74,16 @@ export function setupDesktopIntegration(store: KaxStore) {
             shortcut: "mod+n",
             disabled: !connected,
             onSelect: () => store.openNewChatDraft(),
+          },
+          {
+            label: "Search Conversations",
+            shortcut: "mod+shift+f",
+            onSelect: () => store.openWorkspacePage("search"),
+          },
+          {
+            label: "Toggle Sidebar",
+            shortcut: "mod+b",
+            onSelect: () => store.toggleSidebar(),
           },
           {
             label: "Open Terminal",

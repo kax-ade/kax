@@ -71,16 +71,54 @@ export function CommandPalette(props: { store: KaxStore }) {
       },
       {
         id: "action:settings",
-        label: "Open Settings",
+        label: "Open App Settings",
         keywords: ["preferences", "font", "notifications", "updates", "theme"],
         group: "Actions",
         shortcut: "mod+,",
       },
       {
+        id: "action:machine-settings",
+        label: "Open Machine Settings",
+        keywords: ["daemon", "engine", "providers", "permissions"],
+        group: "Actions",
+      },
+      {
+        id: "action:toggle-sidebar",
+        label: "Toggle Sidebar",
+        keywords: ["collapse", "hide", "show", "chats"],
+        group: "Actions",
+        shortcut: "mod+b",
+      },
+      {
+        id: "page:home",
+        label: "Open Home Page",
+        keywords: ["environment", "health", "check", "start"],
+        group: "Pages",
+      },
+      {
+        id: "page:search",
+        label: "Search Conversations",
+        keywords: ["find", "global", "filter", "history"],
+        group: "Pages",
+        shortcut: "mod+shift+f",
+      },
+      {
+        id: "page:projects",
+        label: "Open Projects Page",
+        keywords: ["repos", "folders", "worktrees"],
+        group: "Pages",
+      },
+      {
+        id: "page:archived",
+        label: "Open Archived Conversations",
+        keywords: ["done", "completed", "history"],
+        group: "Pages",
+      },
+      {
         id: "action:plugins",
         label: "Open Plugins & Native Extensions",
-        keywords: ["nshpkg", "extensions", "providers", "kaxd"],
-        group: "Actions",
+        keywords: ["nshpkg", "extensions", "providers", "kaxd", "store"],
+        group: "Pages",
         shortcut: "mod+shift+p",
       },
       {
@@ -172,11 +210,28 @@ export function CommandPalette(props: { store: KaxStore }) {
         store.cycleTheme();
         break;
       case "action:settings":
-        store.settingsOpen.set(true);
+        store.openSettings("appearance");
+        break;
+      case "action:machine-settings":
+        store.openMachineSettings(store.activeMachineId(), "general");
+        break;
+      case "action:toggle-sidebar":
+        store.toggleSidebar();
+        break;
+      case "page:home":
+        store.openWorkspacePage("home");
+        break;
+      case "page:search":
+        store.openWorkspacePage("search");
+        break;
+      case "page:projects":
+        store.openWorkspacePage("projects");
+        break;
+      case "page:archived":
+        store.openWorkspacePage("archived");
         break;
       case "action:plugins":
-        store.refreshPlugins();
-        store.pluginsOpen.set(true);
+        store.openWorkspacePage("plugins");
         break;
       case "nav:sessions":
         store.sidebarTab.set("sessions");

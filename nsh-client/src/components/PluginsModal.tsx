@@ -12,21 +12,21 @@ function formatBytes(bytes: number): string {
 function lifecycleBadgeClass(plugin: MachinePluginState): string {
   const st = (plugin.lifecycleState || "").toLowerCase();
   if (!plugin.enabled || st === "disabled") return "bg-muted";
-  if (st === "active" || st === "running") return "bg-emerald-500/15";
+  if (st === "active" || st === "running") return "bg-ok/15";
   if (st === "error" || st === "failed" || (plugin.blocked && plugin.blocked.length > 0)) {
-    return "bg-red-500/15";
+    return "bg-destructive/15";
   }
-  return "bg-primary/15";
+  return "bg-accent";
 }
 
 function lifecycleTextClass(plugin: MachinePluginState): string {
   const st = (plugin.lifecycleState || "").toLowerCase();
   if (!plugin.enabled || st === "disabled") return "text-muted-foreground";
-  if (st === "active" || st === "running") return "text-emerald-500";
+  if (st === "active" || st === "running") return "text-ok";
   if (st === "error" || st === "failed" || (plugin.blocked && plugin.blocked.length > 0)) {
-    return "text-red-500";
+    return "text-destructive";
   }
-  return "text-primary";
+  return "text-primary-ink";
 }
 
 /**
@@ -155,7 +155,7 @@ export function PluginsModal(props: { store: KaxStore }) {
                         </View>
 
                         {plugin.blocked && plugin.blocked.length > 0 ? (
-                          <Text class="text-red-500 text-[11px]">
+                          <Text class="text-destructive text-[11px]">
                             {`Blocked: ${plugin.blocked.join(", ")}`}
                           </Text>
                         ) : null}
@@ -197,15 +197,15 @@ export function PluginsModal(props: { store: KaxStore }) {
                     <View
                       class={
                         pkg.hasNativeUiPackage
-                          ? "px-2 py-0.5 rounded bg-emerald-500/15"
+                          ? "px-2 py-0.5 rounded bg-ok/15"
                           : "px-2 py-0.5 rounded bg-muted"
                       }
                     >
                       <Text
                         class={
                           pkg.hasNativeUiPackage
-                            ? "text-emerald-500 text-[10px] font-medium"
-                            : "text-muted-foreground text-[10px]"
+                            ? "text-ok text-[11px] font-medium"
+                            : "text-muted-foreground text-[11px]"
                         }
                       >
                         {pkg.hasNativeUiPackage ? ".nshpkg UI" : "Headless"}
