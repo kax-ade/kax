@@ -28,7 +28,7 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 
 import { TOOL_ROW_IMAGES } from "../chatImages/toolRowImages.js";
-import type { CadreAttachment } from "./convert.js";
+import type { KaxAttachment } from "./convert.js";
 import { TOOL_ROW_DIFF, TOOL_ROW_WRITE_DIFF } from "../diff/toolRowDiff.js";
 import { TOOL_ROW_COMMAND_PREVIEW } from "../diff/CommandPreview.js";
 import type { ToolKind } from "./tool-kind.js";
@@ -57,7 +57,7 @@ export interface ToolCallView {
   exitCode?: number;
   commandPreview?: CommandDetails;
   /** Media an archive carried beside the result: a screenshot, a generated picture. */
-  attachments?: readonly CadreAttachment[];
+  attachments?: readonly KaxAttachment[];
 }
 
 export interface ToolRowExtension {

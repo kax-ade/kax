@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WorkspaceRole } from "@cadre/protocol";
+import type { WorkspaceRole } from "@kax/protocol";
 import { workspaceRoleCapabilities, type WorkspaceCapability } from "./roleCapabilities.js";
 import { en } from "../../i18n/catalogs/en/index.js";
 

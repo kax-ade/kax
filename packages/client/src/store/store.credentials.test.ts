@@ -37,7 +37,7 @@ function machineStore() {
 }
 
 function persisted(): Record<string, unknown> {
-  return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+  return JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
 }
 
 /** Let the fire-and-forget write-through settle. */
@@ -67,7 +67,7 @@ describe("where the store persists credentials", () => {
    */
   it("clears the servers out of localStorage as soon as the migration succeeds", async () => {
     const { store: credentials } = machineStore();
-    localStorage.setItem("cadre.settings", JSON.stringify({ servers: [server("dee")] }));
+    localStorage.setItem("kax.settings", JSON.stringify({ servers: [server("dee")] }));
     adoptCredentials({ servers: [server("dee")], external: true });
     const store = createSessionStore({ servers: [server("dee")], credentials });
 
@@ -115,8 +115,8 @@ describe("where the store persists credentials", () => {
 
   it("logs the reason when the machine store could not be used", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    adoptCredentials({ servers: [], external: false, problem: "no cadre binary" });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("no cadre binary"));
+    adoptCredentials({ servers: [], external: false, problem: "no kax binary" });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("no kax binary"));
     warn.mockRestore();
   });
 });
@@ -306,7 +306,7 @@ describe("what the store writes through to the machine", () => {
     resetWorkbenchProblems();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    adoptCredentials({ servers: [], external: false, problem: "cadre accounts list exited with 2" });
+    adoptCredentials({ servers: [], external: false, problem: "kax accounts list exited with 2" });
     const problem = workbenchProblems().find((held) => held.id === CREDENTIAL_STORE_UNAVAILABLE);
     expect(problem?.detail).toContain("exited with 2");
     warn.mockRestore();

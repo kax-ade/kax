@@ -6,7 +6,7 @@ import {modelPreviewBytes} from "../plugins/gameModelBridge.js";
 import motionFixture from "./offlineMotionFixture.generated.json";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
- * A deterministic workspace of models for the cadre.3d-previewer scenarios.
+ * A deterministic workspace of models for the kax.3d-previewer scenarios.
  *
  * The viewer's frame is the product document: it asks the host for the workspace's models over the
  * bridge and draws them with three.js. A scenario that enabled the plugin and nothing else would
@@ -23,7 +23,7 @@ import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
  * and generating it is what lets the `.gltf`/`.bin` pair and the GLB be provably the same geometry.
  */
 
-import type { ViewerRendered } from "@cadre/3d-previewer-plugin/contract";
+import type { ViewerRendered } from "@kax/3d-previewer-plugin/contract";
 import { pluginWorkspace, type PluginWriteState } from "../plugins/hostInstall.js";
 import { registerThreeDPreviewerBridge } from "../plugins/threeDPreviewerBridge.js";
 import { workbenchFileSystem } from "../workbench/services.js";
@@ -142,7 +142,7 @@ function gltfDocument(
   bufferUri?: string,
 ): object {
   return {
-    asset: { version: "2.0", generator: "cadre scenario fixture" },
+    asset: { version: "2.0", generator: "kax scenario fixture" },
     scene: 0,
     scenes: [{ nodes: [0] }],
     nodes: [{ mesh: 0, name }],
@@ -192,7 +192,7 @@ function sceneFixtureGlb(): Uint8Array {
   const original = buildCubeGlb();
   const jsonSize = new DataView(original.buffer).getUint32(12,true);
   const document = JSON.parse(new TextDecoder().decode(original.slice(20,20+jsonSize)));
-  document.nodes = ["KeyChest/Lid","TreeTrunk","TreeCanopy"].map((path,index)=>({mesh:0,name:"CadreNode_"+[...new TextEncoder().encode(path)].map(b=>b.toString(16).padStart(2,"0")).join(""),translation:[index*2,index===2?2:0,0]}));
+  document.nodes = ["KeyChest/Lid","TreeTrunk","TreeCanopy"].map((path,index)=>({mesh:0,name:"KaxNode_"+[...new TextEncoder().encode(path)].map(b=>b.toString(16).padStart(2,"0")).join(""),translation:[index*2,index===2?2:0,0]}));
   document.scenes = [{nodes:[0,1,2]}];
   const json = new TextEncoder().encode(JSON.stringify(document)); const padded = json.length + pad4(json.length);
   const binChunk = original.slice(20+jsonSize); const output = new Uint8Array(20+padded+binChunk.length);
@@ -237,7 +237,7 @@ export function threeDPreviewerFixtureFiles(root: string, modelActions = false):
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_PNG}`]: robot.image,
     [`${root}/${THREE_D_PREVIEWER_FIXTURE_DECOY}`]: buildCubeGlb("skip"),
     [`${root}/.git/objects/skip.glb`]: buildCubeGlb("skip"),
-    [`${root}/.cadre/scene-assets/fixture.glb`]: sceneFixtureGlb(),
+    [`${root}/.kax/scene-assets/fixture.glb`]: sceneFixtureGlb(),
   };
 }
 
@@ -250,7 +250,7 @@ export interface ThreeDPreviewerFixtureHandle {
 declare global {
   interface Window {
     /** Published by {@link installThreeDPreviewerFixture}; absent in every scenario that does not. */
-    __cadreThreeDPreviewerFixture?: ThreeDPreviewerFixtureHandle;
+    __kaxThreeDPreviewerFixture?: ThreeDPreviewerFixtureHandle;
   }
 }
 
@@ -285,7 +285,7 @@ export function installThreeDPreviewerFixture(
     {path:"TreeTrunk",name:"TreeTrunk",type:"MeshInstance3D",meshes:1,visible:true,materials:["bark"]},
     {path:"TreeCanopy",name:"TreeCanopy",type:"MeshInstance3D",meshes:1,visible:true,materials:["leaves"]},
   ];
-  const sceneMethod = (method:string, handler:(params:unknown)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{handler}));
+  const sceneMethod = (method:string, handler:(params:unknown)=>unknown) => sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer","kax.3d-previewer.editor",method,{handler}));
   if (modelActions) {
     let history: {id:string;status:string;thing:string;before:string;after:string}[] = [];
     const retainedBlender = { id:"22222222-2222-4222-8222-222222222222", status:"ready", gameId:"fixture-game", sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB, sourceVersion:"fixture-model", size:buildCubeGlb().byteLength, sha256:"b".repeat(64), createdAt:1794182400, expiresAt:1794787200, options:{operation:"repair"}, report:{before:{triangles:12,height:1},after:{triangles:12,height:1}} };
@@ -311,13 +311,13 @@ export function installThreeDPreviewerFixture(
     let installPhase = "starting";
     let settleInstallation: ((value: unknown) => void) | undefined;
     const installMode = new URLSearchParams(window.location.search).get("blenderInstall");
-    const privateProgram = "/private/cadre/blender-toolchains/release-fixture/Blender.app/Contents/MacOS/Blender";
-    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.installation", {
+    const privateProgram = "/private/kax/blender-toolchains/release-fixture/Blender.app/Contents/MacOS/Blender";
+    sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", "blender.program.installation", {
       requiresWrite: true, handler: () => ({ ok: true, value: { supported: installMode !== "unsupported", revision: installRevision,
         busy: installBusy, interrupted: installMode === "interrupted", retainedCount: installed ? 1 : 0,
         installed: installed ? { executable: privateProgram } : null, progress: installBusy ? { phase: installPhase, bytes: 128 * 1048576, total: 346264899 } : null } }),
     }));
-    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.install", {
+    sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", "blender.program.install", {
       requiresWrite: true, effect: "gesture",
       prepare(raw) { const value = raw as { expectedInstall?: unknown }; if (!value || Object.keys(value).length !== 1 || value.expectedInstall !== installRevision) throw new Error("Refresh the scenario installation."); return { expectedInstall: value.expectedInstall, release: BLENDER_RELEASE }; },
       handler() {
@@ -334,12 +334,12 @@ export function installThreeDPreviewerFixture(
         });
       },
     }));
-    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "host.cancelBlenderInstall", {
+    sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", "host.cancelBlenderInstall", {
       handler() { settleInstallation?.({ ok: false, error: { message: "Scenario installation cancelled; owned-mount cleanup complete." } }); return { ok: true, value: { cancelled: true } }; },
     }));
     sceneDisposers.push(() => settleInstallation?.({ ok: false, error: { message: "Scenario closed" } }));
     // Deliberate frontend double: real native Blender output and save custody are checked separately.
-    for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+    for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", method, {
       requiresWrite:true, effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
       handler(raw) {
         if(method==="blender.program.discover")return {ok:true,value:programDiscovery()};
@@ -371,7 +371,7 @@ export function installThreeDPreviewerFixture(
     }));
 
     const resultPath = "assets/imported/models/model-actions-fixture.glb";
-    for (const method of ["model.read","model.library","model.preview","model.apply","model.replace","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
+    for (const method of ["model.read","model.library","model.preview","model.apply","model.replace","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("kax.3d-previewer","kax.3d-previewer.editor",method,{
       requiresWrite:["model.apply","model.replace","model.rollback"].includes(method),effect:["model.apply","model.replace","model.rollback"].includes(method)?"confirm":"read",
       handler(raw) {
         const input = raw as {path:string;source?:string;query?:string;offset?:number;actions?:string[];mode?:string};
@@ -403,13 +403,13 @@ export function installThreeDPreviewerFixture(
     }));
   }
   sceneMethod("scene.list",()=>({ok:true,value:{scenes:[{projectId:".",path:"res://scenes/garden.tscn",name:"garden.tscn",isMain:true}],truncated:false}}));
-  sceneMethod("scene.preview",()=>({ok:true,value:{file:".cadre/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
+  sceneMethod("scene.preview",()=>({ok:true,value:{file:".kax/scene-assets/fixture.glb",fingerprint:"fixture-v1",nodes:sceneNodes,total:4,next:null,warnings:[],groups:sceneGroups,scripts:[]}}));
   sceneMethod("scene.cancel",()=>({ok:true,value:{cancelled:true}}));
   sceneMethod("scene.capabilities",()=>({canWrite:true}));
   sceneMethod("scene.group.save",(raw)=>{const p=raw as {name:string; nodes:string[]; fingerprint:string; category?:string};sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
   if (fbxIntake) sceneDisposers.push(installFbxIntakeFixture(modelCalls));
-  window.__cadreThreeDPreviewerFixture = Object.freeze({
+  window.__kaxThreeDPreviewerFixture = Object.freeze({
     get modelCalls() { return [...modelCalls]; },
     get rendered(): readonly ViewerRendered[] {
       return [...rendered];
@@ -418,7 +418,7 @@ export function installThreeDPreviewerFixture(
   installed = () => {
     unregister();
     for (const dispose of sceneDisposers) dispose();
-    if (window.__cadreThreeDPreviewerFixture !== undefined) delete window.__cadreThreeDPreviewerFixture;
+    if (window.__kaxThreeDPreviewerFixture !== undefined) delete window.__kaxThreeDPreviewerFixture;
     installed = undefined;
   };
   return installed;

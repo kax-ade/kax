@@ -2,7 +2,7 @@
  * The `/` menu, driven through a real textarea.
  *
  * A plain `<textarea>` stands in for `ComposerPrimitive.Input` — carrying the same
- * `data-cadre-composer` attribute the menu finds it by — plus a keydown handler that records
+ * `data-kax-composer` attribute the menu finds it by — plus a keydown handler that records
  * whether a **submit** would have happened. That last part is the point: the composer is
  * `submitMode="enter"`, so the property this feature rests on is that Enter reaches the menu and not
  * the send path, and only a listener positioned like assistant-ui's can show that.
@@ -13,7 +13,7 @@ import { emptyCredentialStore } from "../../store/credentials.js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SlashCommand } from "@cadre/protocol";
+import type { SlashCommand } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -34,9 +34,9 @@ const webPlatform: Platform = {
 };
 
 const COMMANDS: SlashCommand[] = [
-  { name: "goal", source: "cadre" },
-  { name: "loop", source: "cadre" },
-  { name: "model", source: "cadre" },
+  { name: "goal", source: "kax" },
+  { name: "loop", source: "kax" },
+  { name: "model", source: "kax" },
   { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
   { name: "rewind", source: "vendor", argumentHint: "[n]" },
 ];
@@ -50,9 +50,9 @@ function mount(commands: readonly SlashCommand[] = COMMANDS) {
   render(
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-        <div data-cadre-composer-root>
+        <div data-kax-composer-root>
           <textarea
-            data-cadre-composer=""
+            data-kax-composer=""
             aria-label="Message"
             onKeyDown={(event) => {
               if (event.key === "Enter") onSubmit();
@@ -264,7 +264,7 @@ describe("the / menu", () => {
   });
 
   describe("what each row says", () => {
-    it("gives a CADRE command its label and grammar from the catalogue", async () => {
+    it("gives a KAX command its label and grammar from the catalogue", async () => {
       const { box } = mount();
       await userEvent.click(box);
       await userEvent.type(box, "/loop");
@@ -291,14 +291,14 @@ describe("the / menu", () => {
       await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(5));
       expect(screen.getAllByText("Codex commands")).toHaveLength(1);
 
-      // Filtered down to CADRE's own, the heading has nothing to head.
+      // Filtered down to KAX's own, the heading has nothing to head.
       await userEvent.type(box, "goal");
       await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
       expect(screen.queryByText("Codex commands")).toBeNull();
     });
 
     /**
-     * A plugin's prompts arrive as `vendor` rows carrying `plugin`, between CADRE's and the
+     * A plugin's prompts arrive as `vendor` rows carrying `plugin`, between KAX's and the
      * vendor's. Each plugin is its own section, under its own name, and is not the vendor's.
      */
     it("heads each plugin's prompts with the plugin's name, apart from the vendor's", async () => {
@@ -307,10 +307,10 @@ describe("the / menu", () => {
         plugin: { id, name: plugin },
       });
       const { box } = mount([
-        { name: "goal", source: "cadre" },
-        prompt("asset-studio:sprite", "cadre.asset-studio", "Asset Studio"),
-        prompt("asset-studio:tiles", "cadre.asset-studio", "Asset Studio"),
-        prompt("github:review", "cadre.github", "GitHub"),
+        { name: "goal", source: "kax" },
+        prompt("asset-studio:sprite", "kax.asset-studio", "Asset Studio"),
+        prompt("asset-studio:tiles", "kax.asset-studio", "Asset Studio"),
+        prompt("github:review", "kax.github", "GitHub"),
         { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
       ]);
       await userEvent.click(box);
@@ -328,7 +328,7 @@ describe("the / menu", () => {
      * entry, or a reader never learns the command exists.
      */
     it("shows a refused command with its reason", async () => {
-      const { box } = mount([{ name: "model", source: "cadre", refusal: "vendorLacksCapability" }]);
+      const { box } = mount([{ name: "model", source: "kax", refusal: "vendorLacksCapability" }]);
       await userEvent.click(box);
       await userEvent.type(box, "/mo");
       await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
@@ -340,7 +340,7 @@ describe("the / menu", () => {
     /** An unknown reason still says the true thing — which is why the enum is open. */
     it("falls back for a refusal this build cannot name", async () => {
       const { box } = mount([
-        { name: "model", source: "cadre", refusal: "somethingNewer" as never },
+        { name: "model", source: "kax", refusal: "somethingNewer" as never },
       ]);
       await userEvent.click(box);
       await userEvent.type(box, "/mo");

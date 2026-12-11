@@ -1,4 +1,4 @@
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, WorktreeInfo } from "@kax/protocol";
 import { folderName, normalizePath, projectIdForCwd } from "../components/machine-overview.js";
 import type { FileDiff } from "./fileEdits.js";
 
@@ -119,7 +119,7 @@ export function sessionCheckouts(context: ScopeContext): Checkout[] {
   return checkouts;
 }
 
-/** `path` is `root` or lies under it. A prefix must end at a boundary: `/w/cadre-fix` is not in `/w/cadre`. */
+/** `path` is `root` or lies under it. A prefix must end at a boundary: `/w/kax-fix` is not in `/w/kax`. */
 function contains(root: string, path: string): boolean {
   const [r, p] = [normalizePath(root), normalizePath(path)];
   return r.length > 0 && (p === r || p.startsWith(`${r}/`));

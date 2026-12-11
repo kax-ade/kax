@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import type { MachineKeyPinStore } from "@cadre/transport/client";
+import type { MachineKeyPinStore } from "@kax/transport/client";
 import {
   b64,
   b64decode,
@@ -14,8 +14,8 @@ import {
   generateSigningKeyPair,
   generateSymmetricKey,
   secretboxSeal,
-} from "@cadre/crypto";
-import type { ArchiveContentsResponse } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { ArchiveContentsResponse } from "@kax/protocol";
 import { buildProvisioning } from "./recovery.js";
 import {
   ARCHIVE_WINDOW_BYTES,
@@ -448,7 +448,7 @@ describe("the tail window", () => {
 
 /**
  * A chunk boundary is an arbitrary byte offset - mid-line and even mid-UTF-8-codepoint - because
- * `SessionArchiver` writes whatever the delta read returned (`crates/cadre-archive/src/archiver.rs`)
+ * `SessionArchiver` writes whatever the delta read returned (`crates/kax-archive/src/archiver.rs`)
  * and tolerates a short read. Two consequences, both pinned here.
  */
 describe("a window that starts mid-file", () => {

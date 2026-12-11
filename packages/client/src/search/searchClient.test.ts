@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, SessionSearchHitMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, SessionSearchHitMsg } from "@kax/protocol";
 import { createSearchClient, type SearchProgress } from "./searchClient.js";
 
 function fakeWire(options: { status?: () => string } = {}) {
@@ -14,7 +14,7 @@ function fakeWire(options: { status?: () => string } = {}) {
       if (failSends !== undefined) throw new Error(failSends);
       // A pool that has no client for the addressed machine returns `false` rather than throwing:
       // nothing is broken, the frame simply had nowhere to go. See `route()` in
-      // `@cadre/transport`'s `multi-machine.ts`.
+      // `@kax/transport`'s `multi-machine.ts`.
       if (undeliverable) return false;
       sent.push(command);
       return true;

@@ -5,7 +5,7 @@
 //!
 //! It does not open the file, read a byte of it, sniff its magic number, or look at its manifest. It
 //! returns a string. The party that opens a plugin archive is the **daemon**
-//! (`crates/cadred/src/plugins/install.rs`, which stages, unpacks and validates it), and this command
+//! (`crates/kaxd/src/plugins/install.rs`, which stages, unpacks and validates it), and this command
 //! exists so the page can *name* a file to it without ever holding its contents.
 //!
 //! That split matters because a plugin archive is untrusted input from outside the app: an arbitrary
@@ -112,8 +112,8 @@ mod tests {
     fn every_kind_the_daemon_unpacks_can_be_picked() {
         for name in [
             "asset-studio-1.2.0.tgz",
-            "cadre.asset-studio.tar.gz",
-            "cadre.asset-studio.zip",
+            "kax.asset-studio.tar.gz",
+            "kax.asset-studio.zip",
         ] {
             let extension = name.rsplit('.').next().unwrap();
             assert!(

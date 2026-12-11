@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import type { StoreApi } from "zustand";
 import type { SessionState } from "../store/store.js";
 import type { ConfigStore } from "../store/configStore.js";
@@ -53,7 +53,7 @@ export class NotificationInbox {
     if (this.hydrated && this.config) {
       const body = JSON.stringify({ version: 1, entries: this.entries });
       this.write = this.write.then(() => this.config!.write(DOC, body)).catch((error: unknown) => {
-        console.warn("[cadre] could not save notification inbox", error);
+        console.warn("[kax] could not save notification inbox", error);
       });
     }
     for (const listener of this.listeners) listener();
@@ -78,7 +78,7 @@ export class NotificationInbox {
           this.entries = [...live.values()];
         }
       }
-    } catch (error) { console.warn("[cadre] could not read notification inbox", error); }
+    } catch (error) { console.warn("[kax] could not read notification inbox", error); }
     const loaded = this.entries;
     this.entries = [];
     this.hydrated = true;

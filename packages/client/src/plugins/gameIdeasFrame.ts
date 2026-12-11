@@ -1,1 +1,1 @@
-import "@cadre/game-ideas-plugin/browser";
+import "@kax/game-ideas-plugin/browser";

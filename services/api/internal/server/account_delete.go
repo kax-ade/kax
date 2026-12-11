@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/password"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/password"
 )
 
 // `DELETE /auth/account` -- self-service account deletion (#747).
@@ -23,9 +23,9 @@ import (
 //     `password required` (403) when it did not, `password incorrect` (403) when it was wrong --
 //     403, not 401, because the token is fine and a 401 tells a client to discard it.
 //   - **Clerk confirmation.** A short-lived browser proof from Clerk can confirm the same
-//     account without a CADRE password. It is account-bound and requires a same-origin request.
+//     account without a KAX password. It is account-bound and requires a same-origin request.
 //   - **Not an administrator.** Administrators are refused (409) and deleted,
-//     if at all, with `cadre-api admin delete`.
+//     if at all, with `kax-api admin delete`.
 //   - **A refusal that says what to do.** A deletion that would orphan or destroy a workspace other
 //     people use is answered 409 with the workspaces named and why, because "you cannot delete
 //     your account" with no reason is a dead end.
@@ -92,7 +92,7 @@ func (h *accountDeletionHandler) serve(w http.ResponseWriter, r *http.Request) {
 		// A passwordless account needs the recent, account-bound browser proof.
 		switch {
 		case h.clerkConfirmed(r, principal.ID):
-			// A recent Clerk browser sign-in confirms this same CADRE account.
+			// A recent Clerk browser sign-in confirms this same KAX account.
 		case body.Password == "":
 			return errPasswordRequired
 		case !hash.Valid || !password.Verify(ctx, hash.String, body.Password):
@@ -140,7 +140,7 @@ func (h *accountDeletionHandler) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // NotifyAccountDeletion sends a deletion's fan-out, after the commit. See org.AccountNotices. The
-// route and `cadre-api admin delete` both send it, so the two cannot differ in what a daemon hears.
+// route and `kax-api admin delete` both send it, so the two cannot differ in what a daemon hears.
 // A nil sink sends nothing.
 func NotifyAccountDeletion(ctx context.Context, events OrgEventSink, userID string, notices org.AccountNotices) {
 	if events == nil {

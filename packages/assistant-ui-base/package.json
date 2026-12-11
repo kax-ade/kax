@@ -1,10 +1,10 @@
 {
-  "name": "@cadre/assistant-ui-base",
+  "name": "@kax/assistant-ui-base",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "CADRE's Base UI rendering integration for the assistant-ui headless runtime.",
+  "description": "KAX's Base UI rendering integration for the assistant-ui headless runtime.",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@assistant-ui/core": "0.3.7",

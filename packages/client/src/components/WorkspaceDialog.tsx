@@ -1,5 +1,5 @@
-import type { OrgWorkspaceNode, PublicWorkspaceSummary, WorkspaceInvitationInfo } from "@cadre/protocol";
-import type { WorkspaceTrustMode } from "@cadre/protocol";
+import type { OrgWorkspaceNode, PublicWorkspaceSummary, WorkspaceInvitationInfo } from "@kax/protocol";
+import type { WorkspaceTrustMode } from "@kax/protocol";
 import { useEffect, useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -332,7 +332,7 @@ function CreateJoinTabs({
           onSubmit={(event) => {
             event.preventDefault();
             /*
-             * The box takes a code **or** the `cadre://join` link the invite page hands out, because
+             * The box takes a code **or** the `kax://join` link the invite page hands out, because
              * the app generates that link and had no way to accept it: pasting one submitted the
              * whole url as a code and the relay refused it with nothing that explained why.
              *
@@ -353,7 +353,7 @@ function CreateJoinTabs({
              * Two kinds of secret, one box - and whether a second call is tried at all turns on
              * whether *anything* identified this one, not on which kind it looks like.
              *
-             * A `cadre://join` link says which it carries in its parameter, and `parsed.kind` brings
+             * A `kax://join` link says which it carries in its parameter, and `parsed.kind` brings
              * that claim here. Nothing to guess, so nothing to fall back to: trying the other call
              * anyway would hand a workspace **bearer key** to the invite-redeem endpoint on the way to
              * reporting a failure the first call had already explained.

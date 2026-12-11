@@ -3,21 +3,21 @@ import { gotoScenario } from "./_ready.js";
 import { openSummaryCard } from "./_summary.js";
 
 /**
- * `cadre.core`'s section, end to end through the real host.
+ * `kax.core`'s section, end to end through the real host.
  *
  * # What this covers that the plugin's own suite cannot
  *
  * `native.test.ts` in the plugin repository checks the document the section publishes against the
  * host's schema, with a fake bridge. This spec runs the other half: a real `plugin.data.*` seam over
  * a real store, a real sandboxed frame publishing over the real bridge, and the **host** drawing that
- * document with the built-in sections' own components -- the way `cadre.git-panel` is drawn.
+ * document with the built-in sections' own components -- the way `kax.git-panel` is drawn.
  *
  * So every assertion here is against the host's DOM, not the frame's: the frame draws nothing
  * itself unless the host refuses the document, which this host does not.
  */
 
 const CORE_GROUP = "[data-summary-group='core']";
-const PLUGIN_SECTION = "[data-cadre-plugin-section='cadre.core:cadre.core.summary']";
+const PLUGIN_SECTION = "[data-kax-plugin-section='kax.core:kax.core.summary']";
 
 test("the Core summary group is drawn natively by the host without a duplicate plugin iframe", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 1000 });

@@ -3,7 +3,7 @@
  * continue" sends.
  *
  * The case that asked for this was a Claude chat that sat on `Working…` for forty minutes after a
- * Bash call. The command had finished; the CLI never took the next step. Nothing CADRE could see
+ * Bash call. The command had finished; the CLI never took the next step. Nothing KAX could see
  * distinguished that from a long build, except time - so the threshold is a person's setting, and
  * the remedy is one click instead of "press Esc, then think of what to type".
  */

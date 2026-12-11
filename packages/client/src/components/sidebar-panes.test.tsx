@@ -3,7 +3,7 @@ import { emptyCredentialStore } from "../store/credentials.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { DEFAULT_MACHINE_SESSION_VIEW } from "../store/machineSessionView.js";
@@ -80,7 +80,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: "",
     status: "running",
     startedAt: RECENT,
@@ -90,11 +90,11 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
   };
 }
 
-const cadreProject: ProjectInfo = {
+const kaxProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -122,7 +122,7 @@ function seed(store: ReturnType<typeof createSessionStore>): void {
     { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     { machineId: "m-2", name: "Laptop", online: true, capabilities: ["codex"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
   ]);
-  store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+  store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
   store.getState().applyEvent({
     type: "session.list.result",
     sessions: [
@@ -156,7 +156,7 @@ function seedLiveness(store: ReturnType<typeof createSessionStore>): void {
     { machineId: "m-3", name: "Air", online: true, capabilities: ["claude"], lastSeenAt: SEEN },
     { machineId: "m-4", name: "Bench", online: false, capabilities: ["claude"], lastSeenAt: SEEN },
   ]);
-  store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+  store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
   // One session per machine, so no row is folded away by a list that has nothing to show for it.
   store.getState().applyEvent({
     type: "session.list.result",
@@ -239,7 +239,7 @@ describe("sidebar sections", () => {
   // nothing reads any more. Loading one must not throw or blank the sidebar - the key is ignored,
   // and drops out of the file on the next save.
   it("loads settings left over from the two-section sidebar", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ sidebarSections: { chat: false, explorer: false } }));
+    localStorage.setItem("kax.settings", JSON.stringify({ sidebarSections: { chat: false, explorer: false } }));
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
@@ -307,7 +307,7 @@ describe("machine switcher", () => {
 
     const chats = screen.getByLabelText("chats");
     expect(within(chats).getAllByRole("heading", { level: 3 }).map((h) => within(h).getByRole("button", { expanded: true }).textContent))
-      .toEqual(["api", "cadre", "Not in project"]);
+      .toEqual(["api", "kax", "Not in project"]);
   });
 
   /**
@@ -326,14 +326,14 @@ describe("machine switcher", () => {
     renderSidebar(store);
 
     const chats = screen.getByLabelText("chats");
-    expect(within(chats).queryByText(/C:\/work\/cadre/)).toBeNull();
+    expect(within(chats).queryByText(/C:\/work\/kax/)).toBeNull();
 
     // Hovered, not clicked: a click on the name folds the project now, and the card opens on rest.
-    await user.hover(within(chats).getByRole("button", { name: "cadre", expanded: true }));
+    await user.hover(within(chats).getByRole("button", { name: "kax", expanded: true }));
 
     // In the popover, which Radix portals outside the section above - hence `document`, not `chats`.
     await waitFor(() => {
-      expect(document.querySelector('[data-tooltip-label="C:/work/cadre"]')).not.toBeNull();
+      expect(document.querySelector('[data-tooltip-label="C:/work/kax"]')).not.toBeNull();
     }, { timeout: 2000 });
   });
 
@@ -366,7 +366,7 @@ describe("machine switcher", () => {
     // Persisted against the *scope* it was chosen in, not as a single ungrouped key: the id alone
     // could not say which workspace it belonged to, which is how a workspace switch used to carry
     // the previous one's selection into a sidebar showing the new one.
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory.machines)
+    expect(JSON.parse(localStorage.getItem("kax.settings") ?? "{}").selectionMemory.machines)
       .toEqual({ "local\n": "m-2" });
     expect(within(screen.getByLabelText("chats")).getByText("Port the shell subsystem")).toBeDefined();
     expect(within(screen.getByLabelText("chats")).queryByText("Fix the transport race")).toBeNull();
@@ -467,7 +467,7 @@ describe("machine switcher", () => {
     expect(visibleText(trigger)).toContain("Studio");
     // The workspace is no longer *read* here, only hovered for.
     expect(visibleText(trigger)).not.toContain("Local");
-    expect(visibleText(trigger)).not.toContain("C:/work/cadre");
+    expect(visibleText(trigger)).not.toContain("C:/work/kax");
     expect(tooltipOf(trigger)).toBe("Local - Studio");
     /*
       And the same sentence without a pointer. `aria-label` wins over descendant text, so a screen
@@ -477,7 +477,7 @@ describe("machine switcher", () => {
     const describedBy = trigger.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy ?? "")?.textContent).toBe("Local - Studio");
-    expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/cadre/)).toBeNull();
+    expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/kax/)).toBeNull();
   });
 
   /*
@@ -570,7 +570,7 @@ describe("chat list rows", () => {
     const chats = screen.getByLabelText("chats");
     // The headings are the projects the sessions run in, not the machines that run them: the
     // machine is one scope up, in the switcher, and is named once there instead of once per group.
-    expect(within(chats).getByRole("button", { name: "cadre", expanded: true })).toBeDefined();
+    expect(within(chats).getByRole("button", { name: "kax", expanded: true })).toBeDefined();
     expect(within(chats).getByRole("button", { name: "api", expanded: true })).toBeDefined();
     expect(within(chats).queryByText("Studio")).toBeNull();
     expect(within(chats).queryByText("Laptop")).toBeNull();
@@ -646,7 +646,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: Array.from({ length: 14 }, (_, i) =>
@@ -657,7 +657,7 @@ describe("chat list rows", () => {
 
     const rows = () => screen.queryAllByLabelText(/^open session /);
     expect(rows()).toHaveLength(10);
-    await user.click(screen.getByRole("button", { name: "show 4 more chats in cadre" }));
+    await user.click(screen.getByRole("button", { name: "show 4 more chats in kax" }));
     expect(rows()).toHaveLength(14);
     // Nothing left to offer, so nothing is offered: the button is the remainder, not a permanent
     // footer on every group.
@@ -678,7 +678,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     // Fifteen, so the press reveals the *last* batch and the button it was pressed from goes away.
     store.getState().applyEvent({
       type: "session.list.result",
@@ -688,7 +688,7 @@ describe("chat list rows", () => {
     store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
 
-    await user.click(screen.getByRole("button", { name: "show 5 more chats in cadre" }));
+    await user.click(screen.getByRole("button", { name: "show 5 more chats in kax" }));
 
     expect(screen.queryByRole("button", { name: /more chats in/ })).toBeNull();
     const rows = screen.getAllByLabelText(/^open session /);
@@ -710,7 +710,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: Array.from({ length: 60 }, (_, i) =>
@@ -719,7 +719,7 @@ describe("chat list rows", () => {
     store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
 
-    await user.click(screen.getByRole("button", { name: "show 50 more chats in cadre" }));
+    await user.click(screen.getByRole("button", { name: "show 50 more chats in kax" }));
     expect(screen.queryAllByLabelText(/^open session /)).toHaveLength(20);
 
     act(() => {
@@ -815,7 +815,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [
@@ -880,7 +880,7 @@ describe("chat list rows", () => {
 
     const band = screen.getByLabelText("pinned sessions");
     expect(within(band).getByLabelText(/open session Fix the transport race/)).toBeDefined();
-    // Still under `cadre`, where it was. Two rows, one of them the band's.
+    // Still under `kax`, where it was. Two rows, one of them the band's.
     expect(screen.getAllByLabelText(/open session Fix the transport race/)).toHaveLength(2);
     // And the band is headed rather than left as an unexplained pair of rows. `Sessions` plus a pin
     // glyph, not "Pinned sessions": the region's accessible name above carries the qualifier in
@@ -1022,7 +1022,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       // Two conversations, because pinning one *duplicates its row* -- the band's copy and the
@@ -1056,7 +1056,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [session("s-busy", { projectId: "p-1", name: "Fix the transport race", state: "alive" as const })],
@@ -1079,7 +1079,7 @@ describe("chat list rows", () => {
     store.getState().setMachines([
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [
@@ -1355,7 +1355,7 @@ describe("chat list highlighting", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-1", { text: "generic unsent", path: cadreProject.path });
+    store.getState().setDraft("m-1", { text: "generic unsent", path: kaxProject.path });
     store.getState().setActiveDraft("m-1");
     renderSidebar(store);
 
@@ -1488,13 +1488,13 @@ describe("the session card", () => {
     seed(store);
     store.getState().applyEvent({
       type: "session.list.result",
-      sessions: [session("s-1", { projectId: "p-1", name: "Fix the transport race", cwd: "C:/work/cadre-sidebar" })],
+      sessions: [session("s-1", { projectId: "p-1", name: "Fix the transport race", cwd: "C:/work/kax-sidebar" })],
     });
     renderSidebar(store);
 
     const row = screen.getByRole("button", { name: /open session Fix the transport race/ });
     act(() => { row.focus(); });
     const card = await screen.findByLabelText("details for Fix the transport race", {}, { timeout: 3000 });
-    expect(card.textContent).toContain("C:/work/cadre-sidebar");
+    expect(card.textContent).toContain("C:/work/kax-sidebar");
   });
 });

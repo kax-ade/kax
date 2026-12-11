@@ -30,7 +30,7 @@ function fetchFor(
       return new Response(
         JSON.stringify({
           status: "ok",
-          token: "cadre-token",
+          token: "kax-token",
           refreshToken: "refresh",
           userId: "user-one",
           deviceId: "d1",
@@ -63,7 +63,7 @@ describe("browser device login", () => {
     const body = JSON.parse(String(call[1]?.body));
     expect(body.devicePublicKey).toBe(result.keys?.publicKey);
     expect(body.proof.signature).toBeTruthy();
-    expect(result.token).toBe("cadre-token");
+    expect(result.token).toBe("kax-token");
     expect(result.password).toBeUndefined();
   });
   it("never opens an off-origin verification page", async () => {

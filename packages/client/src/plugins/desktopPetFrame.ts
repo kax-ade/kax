@@ -1,4 +1,4 @@
-import { mountDesktopPet } from "@cadre/desktop-pet-plugin/browser";
+import { mountDesktopPet } from "@kax/desktop-pet-plugin/browser";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Desktop Pet root is missing.");

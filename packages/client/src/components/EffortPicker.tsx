@@ -1,5 +1,5 @@
 import { ChevronUp, Gauge } from "lucide-react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "./composer-chrome.js";
 import { DEFAULT_EFFORT, effortLabel, effortLevelsFor, effortOffered, modelDefaultEffort, type EffortSource } from "./effort.js";

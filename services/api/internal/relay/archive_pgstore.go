@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/db"
 )
 
 // PostgresArchiveStore is the archive control plane against Postgres.
@@ -19,21 +19,21 @@ import (
 // # Two handles, and which query lands on which
 //
 // dbhandles.go's split holds here and is what the field names say. `reader` is the read-only
-// IdentityReader and answers exactly two questions, both about tables `cadre-api` owns:
+// IdentityReader and answers exactly two questions, both about tables `kax-api` owns:
 // `public."Workspace"`'s §6 archive settings and `public."User"`'s recovery key. `writer` is the
 // RegistryWriter and carries everything else -- `public."SessionArchive"`, `public."ArchiveChunk"`,
 // `public."ArchiveKeyWrap"` and the `public."KeyGrant"` read.
 //
 // So this file **widens the relay's write set** from `Session` + `MachineFence` to those three
 // archive tables. That is a deliberate extension of §10.1's split rather than a leak across it: the
-// archive control plane is relay-owned by the same three tests the split applies -- `cadre-api` has
+// archive control plane is relay-owned by the same three tests the split applies -- `kax-api` has
 // no route that reads or writes any of them, the identity transfer does not name them, and the only
 // writer any of them has ever had is this control plane (here and in `packages/relay`).
 //
 // # Quoted identifiers, `public` written out
 //
 // Same rule and the same reason as PostgresRegistryStore: the Writer pool's `search_path` is
-// `cadre-api`'s own schema and deliberately does not contain `public`, so an unqualified
+// `kax-api`'s own schema and deliberately does not contain `public`, so an unqualified
 // `"ArchiveChunk"` would not resolve at all.
 type PostgresArchiveStore struct {
 	reader IdentityReader
@@ -59,7 +59,7 @@ func NewPostgresArchiveStore(database *db.DB) *PostgresArchiveStore {
 
 // ---- §6 settings and the owner's recovery key: read-only, identity handle ----
 
-// FindWorkspaceArchiveSettings reads the settings `cadre-api` owns and this service enforces.
+// FindWorkspaceArchiveSettings reads the settings `kax-api` owns and this service enforces.
 func (s *PostgresArchiveStore) FindWorkspaceArchiveSettings(ctx context.Context, workspaceID string) (WorkspaceArchiveSettings, error) {
 	settings := WorkspaceArchiveSettings{WorkspaceID: workspaceID}
 	var orgKey sql.NullString

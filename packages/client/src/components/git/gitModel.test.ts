@@ -8,11 +8,11 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { VcsDiffResultMsg, VcsSummaryResultMsg } from "@cadre/protocol";
+import type { VcsDiffResultMsg, VcsSummaryResultMsg } from "@kax/protocol";
 import { changeToFileDiff, commitTarget, diffToFileDiffs, repoSummary, worktreeTarget } from "./gitModel.js";
 
 const repo = {
-  repoName: "gear-cadre",
+  repoName: "kax",
   root: "/repo",
   branch: "main",
   isWorktree: false,
@@ -29,7 +29,7 @@ function summary(over: Partial<VcsSummaryResultMsg> = {}): VcsSummaryResultMsg {
 describe("repoSummary", () => {
   it("carries a repository through unchanged, and drops an absent optional field", () => {
     const view = repoSummary(summary({ repo }))!;
-    expect(view.repoName).toBe("gear-cadre");
+    expect(view.repoName).toBe("kax");
     expect(view.branch).toBe("main");
     expect(view.isWorktree).toBe(false);
     // Absent on the wire stays absent, rather than becoming `undefined`-valued keys: the card

@@ -15,16 +15,16 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // Verifier is the token check. `*auth.Verifier` satisfies it, and it is stated as an interface
 // for one reason: so this package cannot grow a second verifier. There is one implementation,
-// it is the one `cadre-api` uses on its own routes, and the seam exists so a test can inject a
+// it is the one `kax-api` uses on its own routes, and the seam exists so a test can inject a
 // clock rather than so an alternative can be written.
 type Verifier interface {
 	Verify(ctx context.Context, token string) (auth.Principal, error)
@@ -48,7 +48,7 @@ type Config struct {
 	// degraded one: with no cluster this server behaves exactly as it did before cluster.go
 	// existed, which is why no pre-existing test needed changing. See cluster.go.
 	Cluster *Cluster
-	// OrgBus is the cross-process carrier for `cadre-api`'s org decisions. Unlike Cluster, **nil
+	// OrgBus is the cross-process carrier for `kax-api`'s org decisions. Unlike Cluster, **nil
 	// is a degraded configuration rather than a supported one**: the api always serves the routes
 	// that raise these events, so a relay with no carrier is one that keeps a revoked role on a
 	// daemon until it reconnects. `/health` says so; see orgbus.go and OrgBusStatus.
@@ -73,7 +73,7 @@ type Config struct {
 type RateLimit struct {
 	// Global is the bucket every non-exempt path is counted against. Zero takes 100/minute.
 	//
-	// There is no second, tighter bucket here as there is on `cadre-api`, because this binary
+	// There is no second, tighter bucket here as there is on `kax-api`, because this binary
 	// serves no credential route: `/auth/login` and the device flow are the identity service's,
 	// and this relay's REST surface is §6's archive control plane, every route of which is Bearer
 	// authenticated. A credential bucket over a path set this process does not serve would be a
@@ -111,7 +111,7 @@ type Server struct {
 	// Server.resyncVisibility for the room that would otherwise be rejoined after being revoked.
 	visibilityStripes [announceStripeCount]sync.Mutex
 	// revocations is installed by NewRevocationWatcher, before anything is served, and is nil
-	// when no watcher runs (a relay with no epoch database -- see cmd/cadre-relay). Read on every
+	// when no watcher runs (a relay with no epoch database -- see cmd/kax-relay). Read on every
 	// handshake; see dropIfRevoked.
 	revocations atomic.Pointer[RevocationWatcher]
 	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
@@ -718,7 +718,7 @@ type connState struct {
 type userState struct {
 	displayName string
 	// avatarVersion names which profile picture this person has, or "" for none. Read once at
-	// attach and not refreshed: a change is uploaded to `cadre-api`, which holds no socket here, so
+	// attach and not refreshed: a change is uploaded to `kax-api`, which holds no socket here, so
 	// there is nothing to refresh *from*. See `Viewer.avatar` in the protocol.
 	//
 	// **What that costs, stated exactly, because the obvious guess is wrong.** A later roster does
@@ -1357,7 +1357,7 @@ func (s *Server) logStoreError(err error, what string, conn *Conn) {
 // then the terminal event goes out with no `ready` before it, because there is no longer a moment at
 // which this goroutine could have written one. That is a genuinely new interleaving, it is why doc §3
 // says a client must process what it reads before `ready`, and it is what
-// `cadre-relay-client`'s handshake loop was taught to classify by the event rather than by the close
+// `kax-relay-client`'s handshake loop was taught to classify by the event rather than by the close
 // code. Reordered to make it impossible, the fix would have to hold `ready` until after attach *and*
 // write it before the join, which is a contradiction.
 func (s *Server) dropIfRevoked(conn *Conn, room string, ready []byte) bool {

@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { expiryOf, useAltcha, type AltchaDeps } from "./useAltcha.js";
-import type { AltchaChallenge } from "@cadre/crypto/altcha";
+import type { AltchaChallenge } from "@kax/crypto/altcha";
 
 const NOW = 1_700_000_000_000;
 

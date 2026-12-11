@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { approveDevice, defaultDeps } from "./enrolment.js";
 import { sealUskForDevice } from "../crypto/recovery.js";
 import type { JoinedServer } from "../store/context.js";

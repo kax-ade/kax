@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/crypto/nacl/box"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*
@@ -364,7 +364,7 @@ func TestOnlyTheArchivesOwnerMayDepositARelayWrapThatOpens(t *testing.T) {
 	}
 }
 
-// No relay key means no relay seal: a relay without `CADRE_RELAY_GRANT_KEY` refuses a relay wrap,
+// No relay key means no relay seal: a relay without `KAX_RELAY_GRANT_KEY` refuses a relay wrap,
 // and serves none even if one is in the table.
 func TestWithoutAGrantKeyNothingIsHeldOrServed(t *testing.T) {
 	world := newRelayArchiveWorld(t, "archive_relay_nokey", false)

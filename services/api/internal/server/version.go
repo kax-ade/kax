@@ -20,12 +20,12 @@ import (
 // password, and each has a different remedy:
 //
 //   - nothing answered            -> check the address, or the network
-//   - something answered, not us  -> this is not a CADRE relay
+//   - something answered, not us  -> this is not a KAX relay
 //   - us, but too new             -> update this application
 //
 // Without a marker, the second and third are indistinguishable from the first, and the
 // dialog can only say "something went wrong". `/.well-known/jwks.json` is public and would
-// settle "is this CADRE", but it cannot answer the compatibility question at all.
+// settle "is this KAX", but it cannot answer the compatibility question at all.
 //
 // # What it deliberately does not say
 //
@@ -40,10 +40,10 @@ import (
 // no cache, so a flood of it costs bandwidth rather than work.
 
 const (
-	// ProductName is the marker. It is the answer to "is the thing at this URL a CADRE
+	// ProductName is the marker. It is the answer to "is the thing at this URL a KAX
 	// relay", and it is a constant rather than anything derived so that it cannot become
 	// accidentally deployment-specific.
-	ProductName = "cadre"
+	ProductName = "kax"
 
 	// APIVersion is this service's own version, and MinClientVersion is the oldest client
 	// build it will serve. Both are bumped by hand.
@@ -64,24 +64,24 @@ const (
 	//   - 0.2.17 (2026-09-25): the first build whose daemon enforces the machine share role on
 	//     commands arriving over the relay and scopes shared file roots (#867, #877).
 	//   - 0.2.18 (2026-09-26): the first build that sends device-key proof (#871, #903), so a
-	//     relay may set CADRE_API_REQUIRE_KEY_PROOF=true without failing older builds' sign-in
+	//     relay may set KAX_API_REQUIRE_KEY_PROOF=true without failing older builds' sign-in
 	//     rather than telling them to update.
 	//   - 0.3.0 (2026-12-08): the first build that signs key-binding proofs over the
-	//     `cadre-key-binding:v1:` transcript and challenges the local daemon before sending its
+	//     `kax-key-binding:v1:` transcript and challenges the local daemon before sending its
 	//     loopback token (#995 §1, §2). Ends the bare-nonce binding compatibility window
 	//     (LegacyKeyProofRefused is now true).
 	APIVersion       = "0.1.0"
 	MinClientVersion = "0.3.0"
 
 	// KeyBindingProofSince is the first client build that signs key-binding proofs over the
-	// `cadre-key-binding:v1:` transcript (#995 §2). While MinClientVersion is below it, the
+	// `kax-key-binding:v1:` transcript (#995 §2). While MinClientVersion is below it, the
 	// binding routes also accept the bare-nonce form older builds send; raising the floor to it
 	// ends that window (LegacyKeyProofRefused). See docs/releasing.md, "Pending floor raises".
 	KeyBindingProofSince = "0.3.0"
 )
 
 // LegacyKeyProofRefused reports whether the floor has passed KeyBindingProofSince, so the
-// binding routes refuse a bare-nonce proof. cadre-api sets AccountRoutes.RefuseLegacyKeyProof
+// binding routes refuse a bare-nonce proof. kax-api sets AccountRoutes.RefuseLegacyKeyProof
 // from it.
 func LegacyKeyProofRefused() bool { return versionAtLeast(MinClientVersion, KeyBindingProofSince) }
 

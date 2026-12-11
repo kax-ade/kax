@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeClaudeTranscript, normalizeCodexRollout } from "@cadre/adapter/normalize";
+import { normalizeClaudeTranscript, normalizeCodexRollout } from "@kax/adapter/normalize";
 import { toSessionEventMsgs } from "../ArchivedSessionView.js";
 import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";
 

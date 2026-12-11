@@ -26,28 +26,28 @@ const FINISHED = "019ed048-1212-75e2-b6b0-7417d7c26b7f";
 test.describe.serial("native subagents in buddy mode", () => {
   test("a subagent opens in the right group, read-only, and the parent keeps the left one", async ({ page }) => {
     await gotoScenario(page, "buddy-subagent-open");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const groups = page.locator(".part.editor > .content .editor-group-container");
     await expect(groups).toHaveCount(2);
     // Left: the parent, as the one session editor I1 allows. Right: the child, as a reference.
-    await expect(groups.nth(0).locator(".cadre-session-pane[data-session-id='session-editor']")).toHaveCount(1);
-    const pane = groups.nth(1).locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`);
+    await expect(groups.nth(0).locator(".kax-session-pane[data-session-id='session-editor']")).toHaveCount(1);
+    const pane = groups.nth(1).locator(`[data-kax-subagent-pane][data-session-id='${CHILD}']`);
     await expect(pane).toHaveCount(1);
     // The reference keeps its tab - it is the close button - where the chat group hides its own.
     await expect(groups.nth(1).locator(".tabs-container > .tab").filter({ hasText: "Refactor the parser tests" })).toBeVisible();
 
     // Read-only: no composer anywhere in the child's pane, and the note says why and names the parent.
-    await expect(pane.locator("[data-cadre-composer]")).toHaveCount(0);
+    await expect(pane.locator("[data-kax-composer]")).toHaveCount(0);
     const note = pane.locator("[data-testid='subagent-read-only']");
     await expect(note).toBeVisible();
     await expect(note).toContainText("read-only");
     await expect(note).toContainText("session-editor");
     // The parent's pane, beside it, still has its composer.
-    await expect(groups.nth(0).locator("[data-cadre-composer]")).toBeVisible();
+    await expect(groups.nth(0).locator("[data-kax-composer]")).toBeVisible();
 
     // And the parent is still the conversation: the store did not follow the editor.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
   /**
@@ -64,13 +64,13 @@ test.describe.serial("native subagents in buddy mode", () => {
    * so its brief belongs to the reader exactly as the parent's prompts do. It used to be captioned
    * with the machine owner's name and drawn as a stranger's message, which is what a fixture
    * marking the child `tracked: true` buys - a state the daemon never reports for a discovered
-   * session (`cadre-daemon/src/state.rs`).
+   * session (`kax-daemon/src/state.rs`).
    */
   test("a subagent's pane wears the conversation colour and owns its brief", async ({ page }) => {
     await gotoScenario(page, "buddy-subagent-open");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`);
+    const pane = page.locator(`[data-kax-subagent-pane][data-session-id='${CHILD}']`);
     // Both panes named by session id rather than by `.first()`: a scenario that opened two children
     // would otherwise let this pass against whichever pane came first in the document while the one
     // the rest of the case is about stayed white.
@@ -81,8 +81,8 @@ test.describe.serial("native subagents in buddy mode", () => {
         const child = el.firstElementChild ?? el;
         return getComputedStyle(child).backgroundColor;
       });
-    const chat = await bg(".cadre-session-pane[data-session-id='session-editor']");
-    expect(await bg(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`)).toBe(chat);
+    const chat = await bg(".kax-session-pane[data-session-id='session-editor']");
+    expect(await bg(`[data-kax-subagent-pane][data-session-id='${CHILD}']`)).toBe(chat);
     /*
       And the pair really is the tinted one, not two panes that agree on white. Both tokens are
       resolved by a probe rather than named as literals: `--card` and `--background` are theme roles
@@ -97,7 +97,7 @@ test.describe.serial("native subagents in buddy mode", () => {
       way to tell. Resolving it where the pane resolves it cannot drift.
     */
     const tokens = await page
-      .locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`)
+      .locator(`[data-kax-subagent-pane][data-session-id='${CHILD}']`)
       .evaluate((host) => {
         const read = (value: string): string => {
           const probe = document.createElement("div");
@@ -136,7 +136,7 @@ test.describe.serial("native subagents in buddy mode", () => {
 
   test("clicking a Summary card row opens that subagent beside the chat", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-strip");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(page.locator(".part.editor > .content .editor-group-container")).toHaveCount(1);
     await openSummaryCard(page);
     // Every delegation is listed, running and finished; each child the roster holds is a button.
@@ -145,28 +145,28 @@ test.describe.serial("native subagents in buddy mode", () => {
 
     await page.locator(`[data-testid='summary-subagent'][data-session-id='${CHILD}']`).click();
 
-    const pane = page.locator(`[data-cadre-subagent-pane][data-session-id='${CHILD}']`);
+    const pane = page.locator(`[data-kax-subagent-pane][data-session-id='${CHILD}']`);
     await expect(pane).toBeVisible();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const groups = page.locator(".part.editor > .content .editor-group-container");
     await expect(groups).toHaveCount(2);
-    await expect(groups.nth(1).locator("[data-cadre-subagent-pane]")).toHaveCount(1);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    await expect(groups.nth(1).locator("[data-kax-subagent-pane]")).toHaveCount(1);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
   test("a finished subagent's row opens the child too", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-strip");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openSummaryCard(page);
     const finished = page.locator(`[data-testid='summary-subagent'][data-session-id='${FINISHED}']`);
     await expect(finished).toHaveAttribute("data-status", "done");
     await finished.click();
-    await expect(page.locator(`[data-cadre-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
+    await expect(page.locator(`[data-kax-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
   });
 
   test("the previewer lists every subagent and opens one in its place", async ({ page }) => {
     await gotoScenario(page, "buddy-subagents-preview");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const rows = page.locator("[data-testid='preview-subagent-row']");
     await expect(rows).toHaveCount(2);
@@ -179,9 +179,9 @@ test.describe.serial("native subagents in buddy mode", () => {
 
     // The child arrives in the right group and the placeholder gives way to it, exactly as a file
     // would make it (`planBuddyLayout` closes the placeholder once a real reference is open).
-    await expect(page.locator(`[data-cadre-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await expect(page.locator("[data-cadre-preview-empty]")).toHaveCount(0);
+    await expect(page.locator(`[data-kax-subagent-pane][data-session-id='${FINISHED}']`)).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await expect(page.locator("[data-kax-preview-empty]")).toHaveCount(0);
     await expect(page.locator(".part.editor > .content .editor-group-container")).toHaveCount(2);
   });
 });

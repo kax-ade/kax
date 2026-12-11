@@ -170,7 +170,7 @@ describe("terminal size as a binding property (§7.3)", () => {
  *
  * Measured rather than imagined: opening a terminal view on a real `claude` 2.1.218 through the
  * shipping client sends exactly two unsolicited `pty.input` chunks, both `ESC [ I` - xterm.js
- * reporting focus through the same `onData` a keystroke arrives on. `cadred` took that as an act of
+ * reporting focus through the same `onData` a keystroke arrives on. `kaxd` took that as an act of
  * typing and handed the reader a 70-second turn lease they never asked for.
  */
 describe("isTerminalReportOnly (§7.2 R3)", () => {

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 func TestDecodeWorkspaceUpdateRequest(t *testing.T) {
@@ -124,7 +124,7 @@ func TestDecodeJoinRequestBodies(t *testing.T) {
 }
 
 func TestPublicWorkspacesRouteRequiresUserAndReturnsEmptyWhenDisabled(t *testing.T) {
-	seed := sha256.Sum256([]byte("cadre-api public workspaces test seed"))
+	seed := sha256.Sum256([]byte("kax-api public workspaces test seed"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("NewSignerFromSeed: %v", err)
@@ -135,17 +135,17 @@ func TestPublicWorkspacesRouteRequiresUserAndReturnsEmptyWhenDisabled(t *testing
 	}
 	verifier, err := auth.NewVerifier(auth.VerifierConfig{
 		Keys:            keys,
-		Issuer:          "cadre-api-test",
-		UserAudience:    "cadre-relay",
-		MachineAudience: "cadre-relay-uplink",
+		Issuer:          "kax-api-test",
+		UserAudience:    "kax-relay",
+		MachineAudience: "kax-relay-uplink",
 	})
 	if err != nil {
 		t.Fatalf("NewVerifier: %v", err)
 	}
 	issuer, err := tokens.NewIssuer(signer, tokens.IssuerConfig{
-		Issuer:          "cadre-api-test",
-		UserAudience:    "cadre-relay",
-		MachineAudience: "cadre-relay-uplink",
+		Issuer:          "kax-api-test",
+		UserAudience:    "kax-relay",
+		MachineAudience: "kax-relay-uplink",
 		AccessTokenTTL:  5 * time.Minute,
 	})
 	if err != nil {

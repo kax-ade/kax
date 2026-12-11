@@ -1,5 +1,5 @@
 /**
- * The browser sign-in flow, end to end, against a real `cadre-api`.
+ * The browser sign-in flow, end to end, against a real `kax-api`.
  *
  * # This is #745's acceptance test
  *
@@ -11,13 +11,13 @@
  * exactly that shape once already: `GO_RELAY_CONFORMANCE` was satisfied by nobody and skipped
  * everywhere (#245).
  *
- * It fails on `main`: the register page there never fetches a challenge, so `cadre-api` answers
+ * It fails on `main`: the register page there never fetches a challenge, so `kax-api` answers
  * `400 altcha required` and the page prints that wire string. The first case asserts the account
  * exists afterwards (by logging in with it), which only a proof the server accepted produces.
  *
- * # Three `cadre-api` processes
+ * # Three `kax-api` processes
  *
- * `ALTCHA_HMAC_KEY` and `CADRE_API_REQUIRE_EMAIL_VERIFICATION` are boot-time settings, so each
+ * `ALTCHA_HMAC_KEY` and `KAX_API_REQUIRE_EMAIL_VERIFICATION` are boot-time settings, so each
  * combination that matters gets its own process:
  *
  *   - ALTCHA on, verification off -- the #745 fix, then log in and approve a device code
@@ -26,7 +26,7 @@
  *
  * The accessibility group reuses the first.
  *
- * The device-code flow is in the first group: it is the page `cadre login` sends people to, and it
+ * The device-code flow is in the first group: it is the page `kax login` sends people to, and it
  * needs a logged-in user, not a different server.
  */
 
@@ -84,7 +84,7 @@ test.describe("ALTCHA on: the relay a public deployment runs", () => {
      * the registration, and then strands the user on a page offering to register them again.
      */
     await expect(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
-    expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+    expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
 
     // The wire string #745 put on screen.
     await expect(page.getByText("altcha required")).toHaveCount(0);
@@ -96,11 +96,11 @@ test.describe("ALTCHA on: the relay a public deployment runs", () => {
     await page.getByLabel("Password").fill("correct horse battery");
     await page.getByRole("button", { name: "Log in", exact: true }).click();
     await expect(page.getByRole("button", { name: "Register", exact: true })).toBeVisible();
-    expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+    expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
 
     /*
      * The device flow, played from both ends: the CLI's half is a direct POST (the daemon does this,
-     * not a browser), and the human's half is the page `cadre login` prints a link to.
+     * not a browser), and the human's half is the page `kax login` prints a link to.
      */
     const started = await fetch(`${altchaOn.apiOrigin}/auth/device/start`, {
       method: "POST",
@@ -160,7 +160,7 @@ test.describe("ALTCHA off: the deployment that must keep working", () => {
     await submitRegister(page);
 
     await expect(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
-    expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+    expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
   });
 });
 
@@ -184,7 +184,7 @@ test.describe("ALTCHA on, email verification on", () => {
     await expect(page.getByText("email not verified")).toHaveCount(0);
 
     // The link the deployment mailed, opened verbatim -- it must land on the web `/verify` page,
-    // not on cadre-api's JSON route (#787) -- and then the login that was refused before.
+    // not on kax-api's JSON route (#787) -- and then the login that was refused before.
     const link = await verifying.verificationLink(email);
     expect(new URL(link).pathname).toBe("/verify");
     await page.goto(link);
@@ -221,7 +221,7 @@ test.describe("accessibility", () => {
       if (signedIn) {
         // A token the page will send and the relay will refuse on approve -- which is fine: the
         // audit is of the page as rendered, not of an approval.
-        await page.addInitScript(() => localStorage.setItem("cadre.relay.token", "e2e-audit-token"));
+        await page.addInitScript(() => localStorage.setItem("kax.relay.token", "e2e-audit-token"));
       }
       await page.goto(`${altchaOn.origin}${path}`);
       await expect(page).toHaveURL(new RegExp(`${path.split("?")[0]}(\\?|$)`));

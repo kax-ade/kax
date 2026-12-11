@@ -11,7 +11,7 @@ test("account quota display and explicit alternate, ambient and retirement choic
   await personal.getByRole("button", { name: "Use for future chats" }).click();
   await expect(personal.getByText("Selected for future chats")).toBeVisible();
   await personal.getByRole("button", { name: "Refresh quota" }).click();
-  await expect(group.getByRole("alert")).toContainText("no running CADRE chat");
+  await expect(group.getByRole("alert")).toContainText("no running KAX chat");
   await expect(personal.getByText("Selected for future chats")).toBeVisible();
   await group.getByRole("button", { name: "Use ambient CLI login for future chats" }).click();
   await expect(group.getByText("Future chats use the ambient CLI login")).toBeVisible();

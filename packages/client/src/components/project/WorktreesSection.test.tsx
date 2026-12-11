@@ -1,4 +1,4 @@
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, WorktreeInfo } from "@kax/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
  * The Worktrees page (#1138), as a user meets it: what it lists, what it offers when, and what it
  * does with a refusal.
  *
- * The daemon half of this feature is tested against real git (`cadre-daemon-support`); what can only
+ * The daemon half of this feature is tested against real git (`kax-daemon-support`); what can only
  * be tested here is the *decisions*: that a non-repository says so instead of drawing an empty list,
  * that an observer is not offered a control the daemon would refuse, that a missing checkout offers
  * only its removal, and — the one that matters most — that the remove confirmation asks a second,
@@ -23,8 +23,8 @@ import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "/work/cadre",
+  name: "kax",
+  path: "/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -37,8 +37,8 @@ const PROJECT: ProjectInfo = {
 function entry(isolation: ProjectInfo["vcs"]["capabilities"]["isolation"] = "worktree"): ProjectEntry {
   return {
     key: `${ORG_PROJECT_PREFIX}op-1`,
-    name: "cadre",
-    path: "/work/cadre",
+    name: "kax",
+    path: "/work/kax",
     kind: "registered",
     sessionCount: 0,
     checkouts: [{ project: { ...PROJECT, vcs: { ...PROJECT.vcs, capabilities: { ...PROJECT.vcs.capabilities, isolation } } } }],
@@ -51,7 +51,7 @@ function worktree(overrides: Partial<WorktreeInfo> = {}): WorktreeInfo {
     worktreeId: "wt-1",
     projectId: "p-1",
     ref: "feat/one",
-    path: "/home/u/.cadre/worktrees/cadre/feat-one",
+    path: "/home/u/.kax/worktrees/kax/feat-one",
     isPrimary: false,
     status: { state: "clean", changedFiles: 0 },
     ...overrides,
@@ -83,7 +83,7 @@ function mount(
   // The local context: no relay, so `machineAccess` is absent and the page is writable, which is the
   // state three of the four cases below are about. An observer writes the map explicitly.
   store.getState().setActiveScope({ contextId: "local" });
-  const list = options.worktrees ?? [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" })];
+  const list = options.worktrees ?? [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" })];
   store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: PROJECT });
   store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: list });
   if (options.permission !== undefined) {
@@ -98,7 +98,7 @@ function mount(
         sessionId: "s-1",
         machineId: "m-1",
         vendor: "claude",
-        cwd: list.find((w) => w.worktreeId === options.sessionWorktreeId)?.path ?? "/work/cadre",
+        cwd: list.find((w) => w.worktreeId === options.sessionWorktreeId)?.path ?? "/work/kax",
         name: "A chat",
         projectId: "p-1",
         worktreeId: options.sessionWorktreeId,
@@ -130,7 +130,7 @@ describe("WorktreesSection", () => {
   it("lists a project's worktrees and asks the daemon for a fresh listing on open", async () => {
     const { controller } = mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1", ref: "feat/one" }),
       ],
     });
@@ -138,7 +138,7 @@ describe("WorktreesSection", () => {
     expect(screen.getByText("feat/one")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
     // The path, so a reader can tell two checkouts apart, and the state.
-    expect(within(row("feat/one")).getByText("/home/u/.cadre/worktrees/cadre/feat-one")).toBeTruthy();
+    expect(within(row("feat/one")).getByText("/home/u/.kax/worktrees/kax/feat-one")).toBeTruthy();
     expect(within(row("feat/one")).getByText("clean")).toBeTruthy();
     // A listing is a read of the disk, so the page asks for one rather than trusting the map.
     await waitFor(() => expect(controller.listWorktrees).toHaveBeenCalledWith("p-1"));
@@ -147,7 +147,7 @@ describe("WorktreesSection", () => {
   it("names the count of uncommitted files rather than only colouring the row", () => {
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1", status: { state: "dirty", changedFiles: 3 } }),
       ],
     });
@@ -158,7 +158,7 @@ describe("WorktreesSection", () => {
   it("says a chat is running in a worktree", () => {
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
       sessionWorktreeId: "wt-1",
@@ -172,7 +172,7 @@ describe("WorktreesSection", () => {
     sentence is the feature here, so it is asserted rather than the absence of rows.
   */
   it("explains what a worktree is when the repository has none", () => {
-    mount({ worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" })] });
+    mount({ worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" })] });
 
     expect(screen.getByText("This repository has no linked worktrees yet.")).toBeTruthy();
     expect(screen.getByText(/A worktree is a second checkout of this repository/)).toBeTruthy();
@@ -185,7 +185,7 @@ describe("WorktreesSection", () => {
   it("says a folder that cannot isolate has no worktrees at all", () => {
     mount({ isolation: "none" });
 
-    expect(screen.getByText(/not a repository CADRE can isolate/)).toBeTruthy();
+    expect(screen.getByText(/not a repository KAX can isolate/)).toBeTruthy();
     expect(screen.queryByText("This repository has no linked worktrees yet.")).toBeNull();
     // And no list, no creation.
     expect(screen.queryByLabelText("new worktree")).toBeNull();
@@ -204,13 +204,13 @@ describe("WorktreesSection", () => {
   });
 
   /*
-    A directory deleted outside CADRE is still a row — it has to be, or it can never be cleaned up —
+    A directory deleted outside KAX is still a row — it has to be, or it can never be cleaned up —
     and it offers only the removal: nothing can run in a directory that is not there.
   */
   it("marks a checkout whose directory is gone and offers only its removal", () => {
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-gone", ref: "feat/abandoned", missing: true }),
       ],
     });
@@ -227,7 +227,7 @@ describe("WorktreesSection", () => {
   it("hides the actions a role cannot perform, and says why", async () => {
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
       permission: "read",
@@ -245,7 +245,7 @@ describe("WorktreesSection", () => {
   it("creates a worktree with the typed branch and the default base", async () => {
     const create = vi.fn(async () => worktree({ ref: "feat/new" }));
     mount({
-      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" })],
+      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" })],
       controller: stubController({ createWorktree: create }),
     });
 
@@ -267,7 +267,7 @@ describe("WorktreesSection", () => {
   it("refuses a name git cannot accept without asking the daemon", async () => {
     const create = vi.fn(async () => worktree());
     mount({
-      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" })],
+      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" })],
       controller: stubController({ createWorktree: create }),
     });
 
@@ -290,7 +290,7 @@ describe("WorktreesSection", () => {
       throw new Error("git worktree add failed: fatal: a branch named 'taken' already exists");
     });
     mount({
-      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" })],
+      worktrees: [worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" })],
       controller: stubController({ createWorktree: create }),
     });
 
@@ -312,7 +312,7 @@ describe("WorktreesSection", () => {
     const remove = vi.fn(async () => worktree());
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
       controller: stubController({ removeWorktree: remove }),
@@ -332,7 +332,7 @@ describe("WorktreesSection", () => {
     const remove = vi.fn(async () => worktree());
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
       controller: stubController({ removeWorktree: remove }),
@@ -354,7 +354,7 @@ describe("WorktreesSection", () => {
     const remove = vi.fn(async () => worktree());
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1", status: { state: "dirty", changedFiles: 3 } }),
       ],
       controller: stubController({ removeWorktree: remove }),
@@ -381,7 +381,7 @@ describe("WorktreesSection", () => {
     });
     mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
       controller: stubController({ removeWorktree: remove }),
@@ -403,7 +403,7 @@ describe("WorktreesSection", () => {
   it("says a review needs a chat when no session is using the worktree", async () => {
     const { controller } = mount({
       worktrees: [
-        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" }),
+        worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" }),
         worktree({ worktreeId: "wt-1" }),
       ],
     });
@@ -420,7 +420,7 @@ describe("WorktreesSection", () => {
   only through `worktree.remove{onlyIfIdle}` after a confirmation.
 */
 describe("idle worktrees", () => {
-  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" });
+  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" });
 
   it("marks an idle worktree as discardable and offers the cleanup with its count", () => {
     mount({ worktrees: [MAIN, worktree({ worktreeId: "wt-1", ref: "feat/one", idle: true }), worktree({ worktreeId: "wt-2", ref: "feat/two", path: "/w/two" })] });
@@ -506,7 +506,7 @@ describe("idle worktrees", () => {
 });
 
 describe("idle worktree cleanup, held state", () => {
-  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/cadre" });
+  const MAIN = worktree({ worktreeId: "wt-main", ref: "main", isPrimary: true, path: "/work/kax" });
 
   it("removes exactly the batch that was confirmed, not a row that arrived during the confirmation", async () => {
     const user = userEvent.setup();

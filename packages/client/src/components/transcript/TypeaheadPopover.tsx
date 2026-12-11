@@ -18,7 +18,7 @@ function measurePlacement(
   if (typeof window === "undefined" || anchor === null) {
     return { style: { position: "fixed", zIndex: 50 } };
   }
-  const host = anchor.closest<HTMLElement>("[data-cadre-composer-root]") ?? anchor.parentElement;
+  const host = anchor.closest<HTMLElement>("[data-kax-composer-root]") ?? anchor.parentElement;
   if (host === null) {
     return { style: { position: "fixed", zIndex: 50 } };
   }
@@ -97,7 +97,7 @@ export function TypeaheadPopover({
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
     const host =
-      anchor.current?.closest<HTMLElement>("[data-cadre-composer-root]") ?? anchor.current?.parentElement;
+      anchor.current?.closest<HTMLElement>("[data-kax-composer-root]") ?? anchor.current?.parentElement;
     let observer: ResizeObserver | undefined;
     if (host !== null && host !== undefined && typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(update);

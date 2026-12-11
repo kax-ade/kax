@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { codexExecCalls, codexExecResults, type ContainedToolResult } from "./codexExec.js";
 import { parseShellOutput } from "./tool-kind.js";
 

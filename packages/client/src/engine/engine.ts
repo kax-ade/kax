@@ -1,5 +1,5 @@
-import { TransportClient, type SessionTransport, type SocketFactory, type TransportInfo } from "@cadre/transport/client";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import { TransportClient, type SessionTransport, type SocketFactory, type TransportInfo } from "@kax/transport/client";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 
 /**
  * The three states a transport can actually be in. There is deliberately no `"reconnecting"`:

@@ -13,7 +13,7 @@ const sidebar = (page: Page) => page.locator('[data-workbench-part="sidebar"]');
 
 async function open(page: Page, scenario = "buddy-split") {
   await gotoScenario(page, scenario);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 }
 
 async function expectMaximized(page: Page) {
@@ -32,7 +32,7 @@ test("right pane maximizes and restores the dragged split without closing editor
   await open(page);
   await expect(maximize(page)).toHaveCount(1);
   await expect(groups(page).first().getByRole("button", { name: /^Maximize Right Pane/ })).toHaveCount(0);
-  const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+  const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
   const sidebarBefore = await sidebar(page).boundingBox();
   const sash = page.locator(".monaco-workbench .part.editor .monaco-sash.vertical").first();
   const grip = (await sash.boundingBox())!;
@@ -44,11 +44,11 @@ test("right pane maximizes and restores the dragged split without closing editor
   await page.screenshot({ path: info.outputPath("split.png") });
 
   // A title action must target its own group even while the chat has keyboard focus.
-  await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.focusFirstEditorGroup"));
+  await page.evaluate(() => window.__kaxWorkbench!.runCommand("workbench.action.focusFirstEditorGroup"));
   await maximize(page).click();
   await expectMaximized(page);
   expect(await sidebar(page).boundingBox()).toEqual(sidebarBefore);
-  expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(layout);
+  expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toEqual(layout);
   await page.screenshot({ path: info.outputPath("maximized.png") });
 
   await restore(page).click();
@@ -68,19 +68,19 @@ test("right pane maximizes and restores the dragged split without closing editor
 test("dirty file survives maximize, another right tab and restore", async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
-    await window.__cadreWorkbench!.setSetting("files.autoSave", "off");
-    await window.__cadreWorkbench!.runCommand("type", { text: "// unsaved maximize check" });
+    await window.__kaxWorkbench!.setSetting("files.autoSave", "off");
+    await window.__kaxWorkbench!.runCommand("type", { text: "// unsaved maximize check" });
   });
-  await expect.poll(() => page.evaluate(async () => (await window.__cadreWorkbench!.activeEditor())?.dirty)).toBe(true);
+  await expect.poll(() => page.evaluate(async () => (await window.__kaxWorkbench!.activeEditor())?.dirty)).toBe(true);
   await maximize(page).click();
   await expectMaximized(page);
-  await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/cadre/docs/BUDGETS.md"));
+  await page.evaluate(() => window.__kaxWorkbench!.openFile("C:/work/kax/docs/BUDGETS.md"));
   await expectMaximized(page);
   await groups(page).nth(1).getByRole("tab", { name: /sample.ts/ }).click();
   await expectMaximized(page);
   await restore(page).click();
   await expect(groups(page).nth(1).locator(".view-lines")).toContainText("unsaved maximize check");
-  expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.dirty).toBe(true);
+  expect((await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.dirty).toBe(true);
 });
 
 test("preview supports maximize, window resizing and closing the last reference", async ({ page }) => {
@@ -89,8 +89,8 @@ test("preview supports maximize, window resizing and closing the last reference"
   await expectMaximized(page);
   await page.setViewportSize({ width: 1000, height: 700 });
   await expectMaximized(page);
-  await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await expect(groups(page)).toHaveCount(1);
   await expect(groups(page).first()).toBeVisible();
   await expect(maximize(page)).toHaveCount(0);
@@ -102,17 +102,17 @@ test("opening a session restores the conversation and removes the entry outside 
   await maximize(page).click();
   await expectMaximized(page);
   await sidebar(page).getByRole("button", { name: /^open session session-editor,/ }).click();
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await expect(groups(page).first()).toBeVisible();
-  await expect(page.locator('[data-cadre-session-pane][data-session-id="session-editor"]')).toBeVisible();
+  await expect(page.locator('[data-kax-session-pane][data-session-id="session-editor"]')).toBeVisible();
   await expect(restore(page)).toHaveCount(0);
-  await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+  await page.evaluate(() => window.__kaxWorkbench!.setLayoutMode("workbench"));
   await expect(maximize(page)).toHaveCount(0);
 });
 
 test("plugin iframe and its live state survive maximize and restore", async ({ page }) => {
   await open(page, "buddy-plugin-pane-open");
-  const iframe = page.locator("[data-cadre-plugin-pane] iframe");
+  const iframe = page.locator("[data-kax-plugin-pane] iframe");
   await expect(iframe).toBeVisible();
   const held = await iframe.elementHandle();
   const frame = await held!.contentFrame();
@@ -140,9 +140,9 @@ test("a single editor group has no maximize entry", async ({ page }) => {
   await open(page, "buddy-session-only");
   await expect(maximize(page)).toHaveCount(0);
   await page.evaluate(async () => {
-    await window.__cadreWorkbench!.openFile("C:/work/cadre/packages/client/src/sample.ts");
-    await window.__cadreWorkbench!.panes.closeSession("session-editor");
-    await window.__cadreWorkbench!.buddySettled();
+    await window.__kaxWorkbench!.openFile("C:/work/kax/packages/client/src/sample.ts");
+    await window.__kaxWorkbench!.panes.closeSession("session-editor");
+    await window.__kaxWorkbench!.buddySettled();
   });
   await expect(groups(page)).toHaveCount(1);
   await expect(maximize(page)).toHaveCount(0);

@@ -45,7 +45,7 @@ panel (`ReviewView`) all read the same `SessionEdits` for a session. Previously:
 Measured on Windows with:
 
 ```sh
-pnpm --filter @cadre/client exec vitest bench --run src/components/diff/turn-edits.bench.ts
+pnpm --filter @kax/client exec vitest bench --run src/components/diff/turn-edits.bench.ts
 ```
 
 | Case (12 edited turns) | Mean | Relative |

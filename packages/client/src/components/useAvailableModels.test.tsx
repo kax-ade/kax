@@ -1,6 +1,6 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { MachineModel } from "@cadre/protocol";
+import type { MachineModel } from "@kax/protocol";
 import type { ReactNode } from "react";
 import { createSessionStore } from "../store/store.js";
 import type { MachineRow } from "../store/context.js";

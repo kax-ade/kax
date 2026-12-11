@@ -56,7 +56,7 @@ import type {
   SessionSummary,
   StateUpdateData,
   UserMessageData,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import type { StoreApi } from "zustand";
 import type { Engine, EngineStatus } from "../engine/engine.js";
 import type { SessionState } from "../store/store.js";
@@ -218,7 +218,7 @@ export function createNotifier(options: NotifierOptions): () => void {
   function post(kind: NotificationKind, target: NotificationTarget, title: string, body: string, source?: string): void {
     if (disposed) return;
     counter += 1;
-    const id = `cadre-n${now()}-${counter}`;
+    const id = `kax-n${now()}-${counter}`;
     // The OS click token belongs to this page; the inbox identity belongs to the source event.
     const activityId = source === undefined ? id : JSON.stringify([target.contextId, target.sessionId, kind, source]);
     options.onNotification?.({ id: activityId, kind, title, body }, target);
@@ -228,7 +228,7 @@ export function createNotifier(options: NotifierOptions): () => void {
     sink.show({ id, kind, title, body }, mode === "background").catch((error: unknown) => {
       // Diagnosis, not a notice: the reader cannot act on a notification that failed to appear,
       // and a banner about it would be the very interruption they did not get.
-      console.warn("[cadre] could not show a notification", error);
+      console.warn("[kax] could not show a notification", error);
     });
   }
 
@@ -272,7 +272,7 @@ export function createNotifier(options: NotifierOptions): () => void {
     watchForStall(contextId, event);
     // A subagent's own text and turn boundaries are tagged and are not the session's: its "done" is
     // not the parent's, and its words are not what the parent said last. Approval prompts are never
-    // tagged (`SUBAGENT_ID_KEY` in `cadre_protocol::lifecycle`) — whoever raised one, the session is
+    // tagged (`SUBAGENT_ID_KEY` in `kax_protocol::lifecycle`) — whoever raised one, the session is
     // blocked on a person — so they still notify.
     if (typeof data?.subagentId === "string") return;
     // All kept even for a replay: a "done" after a reconnect should still quote the agent's last

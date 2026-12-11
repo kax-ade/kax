@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/db"
 )
 
 func TestHashRoundTrips(t *testing.T) {

@@ -5,13 +5,13 @@
  * The frame is the client-owned panel fixture (`src/scenarios/pluginPanelFixture.ts`), whose
  * buttons post the bridge calls a real plugin would; what the host answered is written back onto the
  * frame's DOM. Which address — if any — reached the browser hop is read off
- * `window.__cadreOpenExternal`, the scenario platform's record of every `openExternal` call: the
+ * `window.__kaxOpenExternal`, the scenario platform's record of every `openExternal` call: the
  * frame cannot see it, so it is the only observation that distinguishes "opened" from "said it did".
  */
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-const SECTION = "[data-cadre-plugin-section='cadre.panel-fixture:cadre.panel-fixture.commits']";
+const SECTION = "[data-kax-plugin-section='kax.panel-fixture:kax.panel-fixture.commits']";
 const ADDRESS = "https://example.com/pulls/7?tab=files";
 const CONFIRM = /wants to open a web address/;
 
@@ -26,11 +26,11 @@ async function ready(page: import("@playwright/test").Page): Promise<void> {
   const toggle = page.getByTestId("summary-toggle");
   await expect(toggle).toBeVisible();
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  await expect(sectionFrame(page).locator("[data-cadre-fixture]")).toHaveAttribute("data-cadre-fixture-ready", "true");
+  await expect(sectionFrame(page).locator("[data-kax-fixture]")).toHaveAttribute("data-kax-fixture-ready", "true");
 }
 
 async function opened(page: import("@playwright/test").Page): Promise<string[]> {
-  return await page.evaluate(() => window.__cadreOpenExternal ?? []);
+  return await page.evaluate(() => window.__kaxOpenExternal ?? []);
 }
 
 test.describe("a frame opening a web address", () => {
@@ -68,7 +68,7 @@ test.describe("a frame opening a web address", () => {
   test("refuses a non-web scheme outright, without asking anybody", async ({ page }) => {
     await ready(page);
     await sectionFrame(page).getByRole("button", { name: "Open bad link" }).click();
-    const status = sectionFrame(page).locator("[data-cadre-fixture-open-status]");
+    const status = sectionFrame(page).locator("[data-kax-fixture-open-status]");
     await expect(status).toHaveAttribute("data-outcome", "refused");
     await expect(status).toContainText("http or https");
     await expect(page.getByRole("dialog", { name: CONFIRM })).toHaveCount(0);
@@ -80,15 +80,15 @@ test.describe("a frame opening its own panel view", () => {
   test("opens the view as a right-panel tab and hands it the input beside its identity", async ({ page }) => {
     await ready(page);
     await sectionFrame(page).getByRole("button", { name: "Open commit view" }).click();
-    await expect(sectionFrame(page).locator("[data-cadre-fixture-open-status]")).toHaveAttribute("data-outcome", "ok");
+    await expect(sectionFrame(page).locator("[data-kax-fixture-open-status]")).toHaveAttribute("data-outcome", "ok");
 
     const view = page.locator("iframe[title='Fixture commit']");
     await expect(view).toHaveCount(1);
     await expect(view).toHaveAttribute("sandbox", "allow-scripts");
-    const input = view.contentFrame().locator("[data-cadre-fixture-input]");
+    const input = view.contentFrame().locator("[data-kax-fixture-input]");
     await expect(input).toHaveAttribute("data-value", "commit:abc1234");
     // Its identity is the view's own, bound where the calling section was bound.
-    await expect(view.contentFrame().locator("[data-cadre-fixture]")).toHaveAttribute("data-cadre-fixture-contribution", "cadre.panel-fixture.commit");
+    await expect(view.contentFrame().locator("[data-kax-fixture]")).toHaveAttribute("data-kax-fixture-contribution", "kax.panel-fixture.commit");
     await page.screenshot({ path: "screenshots/plugin-open-panel-view.png" });
   });
 });

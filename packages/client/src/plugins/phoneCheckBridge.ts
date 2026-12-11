@@ -1,11 +1,11 @@
-import { fixBrief } from "@cadre/phone-check-plugin/report";
+import { fixBrief } from "@kax/phone-check-plugin/report";
 import { registerMachinePluginBridgeMethod } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
 /** The host fetches the saved report itself; the frame cannot replace the report in a fix request. */
 export function registerPhoneCheckBridge(): () => void {
   return registerMachinePluginBridgeMethod(
-    "cadre.phone-check",
-    "cadre.phone-check.editor",
+    "kax.phone-check",
+    "kax.phone-check.editor",
     "host.askFix",
     {
       requiresWrite: true,

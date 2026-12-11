@@ -17,17 +17,17 @@ import {
  * that is not the web, and a relative path that resolves onto a machine the document never named.
  */
 
-const DOC = "cadre://machine-studio/c:/work/cadre/docs/BUDGETS.md";
+const DOC = "kax://machine-studio/c:/work/kax/docs/BUDGETS.md";
 
 describe("image classification", () => {
   it("resolves a relative src against the document's own URI", () => {
     expect(classifyImage("./flow.png", DOC)).toEqual({
       kind: "local",
-      uri: "cadre://machine-studio/c:/work/cadre/docs/flow.png",
+      uri: "kax://machine-studio/c:/work/kax/docs/flow.png",
       mime: "image/png",
     });
     expect(classifyImage("img/flow.svg", DOC)).toMatchObject({
-      uri: "cadre://machine-studio/c:/work/cadre/docs/img/flow.svg",
+      uri: "kax://machine-studio/c:/work/kax/docs/img/flow.svg",
       mime: "image/svg+xml",
     });
   });
@@ -40,23 +40,23 @@ describe("image classification", () => {
    */
   it("normalises traversal and leaves containment to the authorizer", () => {
     expect(classifyImage("../assets/logo.png", DOC)).toMatchObject({
-      uri: "cadre://machine-studio/c:/work/cadre/assets/logo.png",
+      uri: "kax://machine-studio/c:/work/kax/assets/logo.png",
     });
     expect(classifyImage("../../../../etc/passwd.png", DOC)).toMatchObject({
       // Nothing is read here; the provider refuses this path because it is outside every root.
-      uri: "cadre://machine-studio/etc/passwd.png",
+      uri: "kax://machine-studio/etc/passwd.png",
     });
     // Percent-encoded traversal decodes to the same normalised path rather than to a literal name.
     expect(classifyImage("%2e%2e/logo.png", DOC)).toMatchObject({
-      uri: "cadre://machine-studio/c:/work/cadre/logo.png",
+      uri: "kax://machine-studio/c:/work/kax/logo.png",
     });
   });
 
   it("refuses to leave the document's own machine", () => {
-    expect(classifyImage("cadre://other-machine/c:/secrets.png", DOC)).toEqual({ kind: "inert" });
-    // Even the document's own machine, written absolutely: an agent-authored `cadre:` URI names a
+    expect(classifyImage("kax://other-machine/c:/secrets.png", DOC)).toEqual({ kind: "inert" });
+    // Even the document's own machine, written absolutely: an agent-authored `kax:` URI names a
     // machine, and a document's images are the document's, not an address book.
-    expect(classifyImage(`cadre://machine-studio/c:/work/cadre/docs/flow.png`, DOC)).toEqual({ kind: "inert" });
+    expect(classifyImage(`kax://machine-studio/c:/work/kax/docs/flow.png`, DOC)).toEqual({ kind: "inert" });
   });
 
   /**
@@ -77,7 +77,7 @@ describe("image classification", () => {
   it("only resolves a local image against a base a filesystem provider can read", () => {
     expect(classifyImage("./flow.png", "https://example.test/docs/README.md")).toEqual({ kind: "inert" });
     expect(classifyImage("./flow.png", "data:text/markdown,x")).toEqual({ kind: "inert" });
-    expect(classifyImage("./flow.png", "cadre://m/c:/docs/a.md")).toMatchObject({ kind: "local" });
+    expect(classifyImage("./flow.png", "kax://m/c:/docs/a.md")).toMatchObject({ kind: "local" });
     // The other two schemes `markdownPane` will open a preview for.
     expect(classifyImage("./flow.png", "file:///work/docs/a.md")).toMatchObject({ kind: "local" });
     expect(classifyImage("./flow.png", "vscode-remote://host/work/a.md")).toMatchObject({ kind: "local" });
@@ -117,7 +117,7 @@ describe("image classification", () => {
 
   it("has no local case at all without a document URI - which is the chat surface", () => {
     expect(classifyImage("./flow.png")).toEqual({ kind: "inert" });
-    expect(classifyImage("/c:/work/cadre/docs/flow.png")).toEqual({ kind: "inert" });
+    expect(classifyImage("/c:/work/kax/docs/flow.png")).toEqual({ kind: "inert" });
     // Remote still classifies, because it is gated by a click rather than by the surface.
     expect(classifyImage("https://example.test/a.png")).toMatchObject({ kind: "remote" });
   });
@@ -335,7 +335,7 @@ describe("chat image paths", () => {
     ["a file URL naming another host", "file://other-host/tmp/a.png"],
     ["a remote URL", "https://example.com/a.png"],
     ["a data URL", "data:image/png;base64,AAAA"],
-    ["a cadre URI", "cadre://m/c:/a.png"],
+    ["a kax URI", "kax://m/c:/a.png"],
     ["nothing", ""],
   ])("refuses %s", (_label, src) => {
     expect(chatImagePath(src)).toBeUndefined();

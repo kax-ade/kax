@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createController } from "./controller.js";
 import { createSessionStore } from "./store.js";
 

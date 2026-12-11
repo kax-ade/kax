@@ -1,4 +1,4 @@
-import { Vendor } from "@cadre/protocol";
+import { Vendor } from "@kax/protocol";
 
 /**
  * Reasoning effort: the levels a picker offers, how a chosen one is stored, and what is sent.
@@ -22,7 +22,7 @@ export interface EffortSource {
  * The levels to offer for `model`, without `default` (which every picker lists first). Empty when
  * the model takes no effort, or when nothing has said which levels it takes — which hides the picker.
  *
- * Only ever the CLI's own word: CADRE ships no list of levels. A model the CLI did not list (one
+ * Only ever the CLI's own word: KAX ships no list of levels. A model the CLI did not list (one
  * only the endpoint named, or a custom id) is offered `cliLevels` — the levels the same CLI reported
  * for its default model — which is the vendor's answer for the model a turn would otherwise run.
  */

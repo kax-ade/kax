@@ -3,7 +3,7 @@ import { Vendor, SessionId, Timestamp } from "./primitives.js";
 import { ProjectId, WorktreeId } from "./primitives.js";
 
 describe("Vendor", () => {
-  it("accepts the three vendors CADRE drives", () => {
+  it("accepts the three vendors KAX drives", () => {
     expect(Vendor.parse("claude")).toBe("claude");
     expect(Vendor.parse("codex")).toBe("codex");
     // The ACP batch, D11: Gemini CLI alone, because it is the only agent with verified native

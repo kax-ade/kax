@@ -7,7 +7,7 @@
  * places for the boundary to differ — so the logic lives here, in the package both sides already
  * depend on, rather than being reimplemented per side.
  *
- * Deliberately free of `node:path`: `@cadre/protocol` is imported by a browser bundle, and the rule
+ * Deliberately free of `node:path`: `@kax/protocol` is imported by a browser bundle, and the rule
  * has to give the same answer on both sides of the wire regardless of which platform is asking.
  * Everything operates on forward-slash strings; a Windows drive letter is preserved verbatim.
  *
@@ -58,7 +58,7 @@ export type PathStyle = z.infer<typeof PathStyle>;
  *
  * **The fallback does not travel into the JSON Schema artifact**, which has no keyword for it, so
  * a generated peer has to port it by hand or diverge from this package on the same bytes (#108).
- * The Rust types do (`crates/cadre-protocol`: `OPEN_ENUMS` names this schema, and every field
+ * The Rust types do (`crates/kax-protocol`: `OPEN_ENUMS` names this schema, and every field
  * referencing it degrades to `None`); the Go runner validates and cannot, and skips the
  * `vectors/path-style.json` cases for that reason. So a second fallback added anywhere else is
  * not a local decision: `schema/portability.test.ts` compares the set of catching schemas against

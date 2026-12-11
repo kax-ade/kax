@@ -16,15 +16,15 @@ function mount(holder: string) {
   const store = createSessionStore();
   return render(
     <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-      <MoveFolderConfirm path="C:/work/cadre" holder={holder} onCancel={() => {}} onConfirm={() => {}} />
+      <MoveFolderConfirm path="C:/work/kax" holder={holder} onCancel={() => {}} onConfirm={() => {}} />
     </AppProvider>,
   );
 }
 
 describe("MoveFolderConfirm", () => {
   it("names the holder when there is one", () => {
-    mount("Cadre");
-    expect(screen.getByText("C:/work/cadre is already part of Cadre.")).toBeTruthy();
+    mount("Kax");
+    expect(screen.getByText("C:/work/kax is already part of Kax.")).toBeTruthy();
   });
 
   /*
@@ -34,7 +34,7 @@ describe("MoveFolderConfirm", () => {
   */
   it("says another project rather than nothing when the holder has no name", () => {
     mount("");
-    expect(screen.getByText("C:/work/cadre is already part of another project.")).toBeTruthy();
+    expect(screen.getByText("C:/work/kax is already part of another project.")).toBeTruthy();
     expect(screen.queryByText(/part of \./)).toBeNull();
   });
 });

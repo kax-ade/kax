@@ -13,5 +13,5 @@
     for (const key of ['getUserMedia', 'getDisplayMedia'])
       Object.defineProperty(navigator.mediaDevices, key, { value: unavailable, writable: false, configurable: false });
   }
-  Object.defineProperty(window, '__cadrePreviewIsolation', {value: true, writable: false, configurable: false});
+  Object.defineProperty(window, '__kaxPreviewIsolation', {value: true, writable: false, configurable: false});
 })();

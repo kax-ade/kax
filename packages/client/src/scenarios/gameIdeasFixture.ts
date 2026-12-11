@@ -1,4 +1,4 @@
-import { CHECK_LABELS, FIELD_LABELS, type Brief } from "@cadre/game-ideas-plugin/model";
+import { CHECK_LABELS, FIELD_LABELS, type Brief } from "@kax/game-ideas-plugin/model";
 import type { StoreApi } from "zustand/vanilla";
 import type { SessionState } from "../store/store.js";
 import type { GameIdeasSupport } from "../plugins/bundled/api.js";

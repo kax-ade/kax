@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
-import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@cadre/protocol";
+import type { PtyOutputMsg, PtySnapshotMsg } from "@kax/protocol";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@kax/protocol";
 import {
   MAX_LETTERBOX_SCALE,
   cellSizeOf,
@@ -85,7 +85,7 @@ describe("the byte codec", () => {
   });
 
   it("produces padded RFC 4648, which is what the protocol validates", () => {
-    // `PtyInput.dataB64` is regex-checked in `@cadre/protocol`, so an unpadded or url-safe encoder
+    // `PtyInput.dataB64` is regex-checked in `@kax/protocol`, so an unpadded or url-safe encoder
     // here would have every keystroke rejected before the daemon looked at who was typing.
     expect(encodeBase64(new Uint8Array([0x03]))).toBe("Aw==");
     expect(encodeKeystroke("a")).toMatch(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/);

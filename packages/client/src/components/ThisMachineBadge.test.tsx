@@ -38,7 +38,7 @@ function running(bindings?: { bindingId: string; relayUrl: string; machineId: st
     canStop: true,
     info: {
       pid: 1, port: 7878, stateDir: "C:/s", logFile: "C:/s/l.log", startedBy: "app",
-      cadreVersion: "0.1.0", protocolVersion: "0.1.0", nodeVersion: "none", capabilities: ["claude"],
+      kaxVersion: "0.1.0", protocolVersion: "0.1.0", nodeVersion: "none", capabilities: ["claude"],
       ...(bindings === undefined ? {} : { bindings }),
     },
   };
@@ -47,7 +47,7 @@ function running(bindings?: { bindingId: string; relayUrl: string; machineId: st
 function controls(over: Partial<LocalDaemonControls> = {}): LocalDaemonControls {
   return {
     available: true, status: running([]), busy: null, actionError: null, logLines: null,
-    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/s", isDev: false },
+    paths: { nativeCli: "C:/app/kax.exe", stateDir: "C:/s", isDev: false },
     mirror: null, mirrorPending: false,
     start: vi.fn(), stop: vi.fn(), restart: vi.fn(), refresh: vi.fn(), loadLogs: vi.fn(),
     revealLog: vi.fn(), setMirror: vi.fn(), addThisMachine: vi.fn(),

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { Engine, EngineBinaryFrame } from "../../engine/engine.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -31,7 +31,7 @@ describe("independent local plugin connection", () => {
     const active = store.getState().active;
     await local.load();
     await local.controller.readMachinePlugins("this-machine");
-    await local.controller.setMachinePluginEnabled("this-machine", "cadre.desktop-pet", false, "0.2.0");
+    await local.controller.setMachinePluginEnabled("this-machine", "kax.desktop-pet", false, "0.2.0");
     expect(engine.connect).toHaveBeenCalledWith(store.getState().daemonUrl, expect.any(Object));
     // Including the version the answer was about: the daemon refuses a stale one, so it has to
     // reach the wire rather than being dropped by the local connection's own builder.
@@ -43,7 +43,7 @@ describe("independent local plugin connection", () => {
     }));
     expect(base.switchContext).not.toHaveBeenCalled();
     expect(store.getState().active).toEqual(active);
-    await expect(local.controller.setMachinePluginEnabled("remote", "cadre.desktop-pet", true, "0.2.0")).rejects.toThrow("this machine");
+    await expect(local.controller.setMachinePluginEnabled("remote", "kax.desktop-pet", true, "0.2.0")).rejects.toThrow("this machine");
     local.dispose();
     expect(engine.disconnect).toHaveBeenCalled();
   });

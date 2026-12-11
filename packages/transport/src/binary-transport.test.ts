@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { TransportClient } from "./client.js";
 import type { BinaryFrameMessage, ReplyContext, SessionHost } from "./host.js";
 import { TransportServer } from "./server.js";

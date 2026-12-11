@@ -28,7 +28,7 @@ for (const mode of ["light", "dark"] as const) {
       await page.screenshot({ path: `screenshots/alaya-lab-settings-${mode}-${width}.png`, animations: "disabled" });
 
       await gotoScenario(page, "buddy-alaya-lab", { query: { mode } });
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
       expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--primary"))).toBe("#80eaff");
       expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain("Geologica");
       // The theme's text weight - Gear Zero's 400 since 2026-10-28 - and its 450 medium, served by the

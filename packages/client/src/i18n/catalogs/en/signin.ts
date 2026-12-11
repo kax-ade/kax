@@ -17,7 +17,7 @@ export const signin = {
   },
   phone: {
     trigger: "Sign in with your phone",
-    intro: "Scan this QR code in the CADRE phone app, or enter the code below on a phone that's already signed in.",
+    intro: "Scan this QR code in the KAX phone app, or enter the code below on a phone that's already signed in.",
     starting: "Starting phone sign-in...",
     qrAria: "QR code for phone sign-in",
     codeLabel: "Sign-in code",
@@ -100,11 +100,11 @@ export const signin = {
      * "Checking..." over no context reads as the app being slow. */
     checkingRelay: "Contacting {{host}}...",
     retryCta: "Try again",
-    /** `cadre://join?relay=` is the app's own link shape (`relay/invite.ts`) - a string to paste,
+    /** `kax://join?relay=` is the app's own link shape (`relay/invite.ts`) - a string to paste,
      * not a scheme registered with the OS, so clicking one does not open the app (#138) - and
      * `relay.example.com` is the reserved example domain: neither is translatable, only the "or"
      * between them is. */
-    urlPlaceholder: "cadre://join?relay=... or relay.example.com",
+    urlPlaceholder: "kax://join?relay=... or relay.example.com",
     insecureTitle: "This connection is not encrypted",
     /**
      * One key for the whole warning, rendered through `<Trans>`: the host and the scheme are set
@@ -119,9 +119,9 @@ export const signin = {
     submitCta: "Continue",
     errorInsecure: "{{host}} would be contacted over an unencrypted connection.",
     errorUnreachable: "Couldn't reach {{host}}. Check the address and your network connection.",
-    errorNotCadre: "{{host}} answered, but it isn't a CADRE relay.",
+    errorNotKax: "{{host}} answered, but it isn't a KAX relay.",
     errorIncompatible:
-      "{{host}} needs a newer version of CADRE. This is {{version}}; it needs at least {{minimum}}.",
+      "{{host}} needs a newer version of KAX. This is {{version}}; it needs at least {{minimum}}.",
   },
 
   /**

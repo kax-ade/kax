@@ -142,7 +142,7 @@ describe("Machine settings › Computer use", () => {
         <MachineSettingsPage route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "computerUse", nonce: 1 }} />
       </AppProvider>,
     );
-    expect(await screen.findByText(/Its CADRE may be too old for computer use/)).toBeTruthy();
+    expect(await screen.findByText(/Its KAX may be too old for computer use/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByText("On — new chats can use the screen")).toBeTruthy());
   });

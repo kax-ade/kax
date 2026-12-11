@@ -7,9 +7,9 @@ for (const name of ["2D Asset Studio", "UI Studio", "3D Asset Studio"]) {
     await gotoScenario(page, "plugin-sidebar-standalone");
     await expect(page.getByRole("region", { name: "Plugins", exact: true })).toHaveCount(0);
     await openPluginEditor(page, name);
-    const frame = page.locator(`[data-cadre-plugin-pane] iframe[title="${name}"]`);
+    const frame = page.locator(`[data-kax-plugin-pane] iframe[title="${name}"]`);
     await expect(frame).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(page.locator("[data-kax-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/kax");
     const view = frame.contentFrame();
     if (name === "2D Asset Studio") {
       await expect(view.getByTestId("asset-studio")).toBeVisible();
@@ -25,8 +25,8 @@ for (const name of ["2D Asset Studio", "UI Studio", "3D Asset Studio"]) {
       await expect(viewer).not.toHaveAttribute("data-pbr-error", /.+/);
     }
     await openPluginEditor(page, name);
-    const tabs = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(tabs.flatMap((group) => group.typeIds).filter((type) => type === "cadre.pluginEditor")).toHaveLength(1);
+    const tabs = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(tabs.flatMap((group) => group.typeIds).filter((type) => type === "kax.pluginEditor")).toHaveLength(1);
     await expect(page.getByRole("region", { name: "chats", exact: true }).getByRole("button", { name: /open session/ })).toHaveCount(0);
   });
 }

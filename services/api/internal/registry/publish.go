@@ -32,7 +32,7 @@ package registry
 // whether two manifests describe one release means parsing them, which happens exactly once, here.
 // See sameManifest.
 //
-// # The unpacker is the Go twin of crates/cadred/src/plugins/unpack.rs
+// # The unpacker is the Go twin of crates/kaxd/src/plugins/unpack.rs
 //
 // It refuses the same things for the same reasons, because a hostile entry one language rejects and
 // the other accepts is a hole neither call site can see: `..`, an absolute name, a drive prefix, a
@@ -64,7 +64,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -493,7 +493,7 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 		PluginID:      in.PluginID,
 		Version:       in.Version,
 		Manifest:      raw,
-		EnginesCadre:  manifest.Engines.Cadre,
+		EnginesKax:    manifest.Engines.Kax,
 		PublishedBy:   in.PublishedBy,
 		IconObjectKey: iconKey,
 		IconMediaType: icon.mediaType,
@@ -640,7 +640,7 @@ type publishedManifest struct {
 	Version     string `json:"version"`
 	Description string `json:"description"`
 	Engines     struct {
-		Cadre string `json:"cadre"`
+		Kax string `json:"kax"`
 	} `json:"engines"`
 	Contributions []struct {
 		Kind    string  `json:"kind"`
@@ -685,7 +685,7 @@ func readManifest(raw []byte) (publishedManifest, error) {
 
 // checkNamedFiles holds the archive to the manifest, and the manifest to the daemon's load rules.
 //
-// The list is `crates/cadred/src/plugins/packages.rs::validate_package`'s, applied here for the
+// The list is `crates/kaxd/src/plugins/packages.rs::validate_package`'s, applied here for the
 // reason the registry validates anything: a package that no daemon can load is one that must not be
 // installable from the catalog. The node-service sentences are `validatePluginManifest`'s own, word
 // for word, so a publisher who meets one here and again in the Plugin Store is reading one rule.
@@ -755,7 +755,7 @@ func checkNamedFiles(manifest publishedManifest, files map[string][]byte) error 
 	return checkAgentFiles(manifest, files)
 }
 
-// The bounds `crates/cadred/src/plugins/packages.rs::check_agent_skills` holds a skill and a prompt
+// The bounds `crates/kaxd/src/plugins/packages.rs::check_agent_skills` holds a skill and a prompt
 // to, held here too so the catalog never carries a package a daemon refuses.
 const (
 	skillFileLimit  = 64
@@ -823,7 +823,7 @@ func checkAgentFiles(manifest publishedManifest, files map[string][]byte) error 
 
 // skillFields is the front matter a plugin skill may carry: the Agent Skills standard's descriptive
 // fields. Anything else -- `hooks`, `allowed-tools` and the rest of Claude's extensions -- can run a
-// command or approve a tool around CADRE, so it is refused rather than passed on.
+// command or approve a tool around KAX, so it is refused rather than passed on.
 var skillFields = []string{"name", "description", "license", "compatibility", "metadata"}
 
 // skillProblem is `packages.rs::skill_problem`, sentence for sentence: what is wrong with a
@@ -875,7 +875,7 @@ func ownedBy(name, pluginID string) bool {
 }
 
 // agentProviderRangeAdmits matches `contractRangeAdmits` in `plugins.ts` and
-// `agent_provider_range_admits` in `packages.rs` for `cadre.agentProvider` 1.0.0.
+// `agent_provider_range_admits` in `packages.rs` for `kax.agentProvider` 1.0.0.
 func agentProviderRangeAdmits(rangeText string) bool {
 	parseTriple := func(text string) (uint64, uint64, uint64, bool) {
 		parts := strings.Split(text, ".")
@@ -944,7 +944,7 @@ func agentProviderRangeAdmits(rangeText string) bool {
 }
 
 // nativeDriverEntry mirrors ProviderDriverEntry in packages/protocol/src/providers.ts and
-// is_native_driver_entry in crates/cadred/src/plugins/packages.rs (`bin/<single-safe-segment>`).
+// is_native_driver_entry in crates/kaxd/src/plugins/packages.rs (`bin/<single-safe-segment>`).
 var nativeDriverEntry = regexp.MustCompile(`^bin/[A-Za-z0-9._-]+$`)
 
 func isNativeDriverEntry(entry string) bool {
@@ -961,7 +961,7 @@ func isNativeDriverEntry(entry string) bool {
 var semverRange = regexp.MustCompile(`^\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?)(?:\s*,\s*(?:\*|(?:=|>=|<=|>|<|~|\^)?\s*(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:\.(?:0|[1-9]\d*|[*xX])(?:-[0-9A-Za-z.-]+)?)?)?))*\s*$`)
 
 // checkComposition holds `requires`, extension points and extensions to the daemon's load rules
-// (`crates/cadred/src/plugins/packages.rs::check_package`), sentence for sentence, so a package the
+// (`crates/kaxd/src/plugins/packages.rs::check_package`), sentence for sentence, so a package the
 // catalog accepts is one a daemon will load.
 func checkComposition(manifest publishedManifest) error {
 	for id, rangeText := range manifest.Requires {
@@ -995,8 +995,8 @@ func checkComposition(manifest publishedManifest) error {
 			providerID := contribution.Provider.ProviderID
 			isBuiltin := slices.Contains([]string{"claude", "codex", "gemini"}, providerID)
 			if isBuiltin {
-				if manifest.ID != "cadre."+providerID {
-					return refuse("%s: the built-in provider %s can only be declared by cadre.%s", where, providerID, providerID)
+				if manifest.ID != "kax."+providerID {
+					return refuse("%s: the built-in provider %s can only be declared by kax.%s", where, providerID, providerID)
 				}
 			} else if !strings.HasPrefix(providerID, manifest.ID+".") {
 				return refuse("%s: a provider id must be namespaced under its plugin, as %s.<name>", where, manifest.ID)
@@ -1006,7 +1006,7 @@ func checkComposition(manifest publishedManifest) error {
 				if contribution.Version != nil {
 					version = *contribution.Version
 				}
-				return refuse("%s: %s does not admit cadre.agentProvider 1.0.0", where, version)
+				return refuse("%s: %s does not admit kax.agentProvider 1.0.0", where, version)
 			}
 			for _, driver := range contribution.Provider.Drivers {
 				runtime := "daemon"
@@ -1112,7 +1112,7 @@ func discoverIcon(files map[string][]byte) packageIcon {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The unpacker -- the Go twin of crates/cadred/src/plugins/unpack.rs
+// The unpacker -- the Go twin of crates/kaxd/src/plugins/unpack.rs
 // ---------------------------------------------------------------------------------------------
 
 type archiveKind int

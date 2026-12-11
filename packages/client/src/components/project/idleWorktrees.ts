@@ -1,4 +1,4 @@
-import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, WorktreeInfo, WorktreeStatus } from "@kax/protocol";
 
 /**
  * **Idle worktrees: what a cleanup may offer to remove** (#1385).

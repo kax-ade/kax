@@ -12,16 +12,16 @@
 # order does not matter today.
 
 # --- End-to-end crypto: primitives, their TypeScript twin, and the in-page readers -------------
-/crates/cadre-crypto/                         @tc-imba
+/crates/kax-crypto/                         @tc-imba
 /packages/crypto/                             @tc-imba
 /packages/client/src/crypto/                  @tc-imba
 # Archive keys and the keyed archive format.
-/crates/cadre-archive/src/key_store.rs        @tc-imba
+/crates/kax-archive/src/key_store.rs        @tc-imba
 # Device certificates, key grants to share grantees, and the relay's E2E envelope.
-/crates/cadre-forwarder/src/device_cert.rs    @tc-imba
-/crates/cadre-forwarder/src/grants.rs         @tc-imba
-/crates/cadre-forwarder/src/relay_transport.rs @tc-imba
-/crates/cadre-relay-client/src/messages.rs    @tc-imba
+/crates/kax-forwarder/src/device_cert.rs    @tc-imba
+/crates/kax-forwarder/src/grants.rs         @tc-imba
+/crates/kax-forwarder/src/relay_transport.rs @tc-imba
+/crates/kax-relay-client/src/messages.rs    @tc-imba
 
 # --- Account recovery (recovery codes, Shamir shares, org recovery) ----------------------------
 /services/api/internal/recovery/              @tc-imba
@@ -59,7 +59,7 @@
 /services/api/internal/relay/role.go          @tc-imba
 # Stored credentials, on both sides.
 /services/api/internal/org/credentials.go     @tc-imba
-/crates/cadred/src/asset_studio/credentials.rs @tc-imba
+/crates/kaxd/src/asset_studio/credentials.rs @tc-imba
 /packages/client/src-tauri/src/credentials.rs @tc-imba
 /packages/client/src/store/credentials.ts     @tc-imba
 # Device enrolment and pairing, on the client and CLI side.
@@ -67,26 +67,26 @@
 /packages/client/src/daemon/enrolment.ts      @tc-imba
 /packages/client/src-tauri/src/enroll.rs      @tc-imba
 /packages/client/src/relay/shares.ts          @tc-imba
-/crates/cadre-cli/src/verbs/pair.rs           @tc-imba
-/crates/cadre-cli/src/verbs/enroll_verb.rs    @tc-imba
+/crates/kax-cli/src/verbs/pair.rs           @tc-imba
+/crates/kax-cli/src/verbs/enroll_verb.rs    @tc-imba
 
 # --- The local daemon socket: loopback listener, its token, and who may connect ----------------
-/crates/cadre-transport/src/server.rs         @tc-imba
-/crates/cadre-transport/src/tls.rs            @tc-imba
-/crates/cadred/src/lock.rs                    @tc-imba
-/crates/cadre-cli/src/up.rs                   @tc-imba
+/crates/kax-transport/src/server.rs         @tc-imba
+/crates/kax-transport/src/tls.rs            @tc-imba
+/crates/kaxd/src/lock.rs                    @tc-imba
+/crates/kax-cli/src/up.rs                   @tc-imba
 # The PTY approval path is a second local socket, guarded by its own token.
-/crates/cadre-adapter/src/pty/approval_gate.rs @tc-imba
-/crates/cadre-adapter/src/pty/approval_hook.rs @tc-imba
+/crates/kax-adapter/src/pty/approval_gate.rs @tc-imba
+/crates/kax-adapter/src/pty/approval_hook.rs @tc-imba
 # The WebRTC channel is where Phase 4 binds an identity to a connection.
-/crates/cadre-webrtc/                         @tc-imba
+/crates/kax-webrtc/                         @tc-imba
 /packages/client/src-tauri/src/godot_play_bridge.rs @tc-imba
 
 # --- Authorisation decisions on the machine (what a connection may touch) ----------------------
-/crates/cadre-fs/src/authorizer.rs            @tc-imba
-/crates/cadre-shell/src/authorizer.rs         @tc-imba
-/crates/cadred/src/asset_studio/authz.rs      @tc-imba
-/crates/cadred/src/asset_studio/tokens.rs     @tc-imba
+/crates/kax-fs/src/authorizer.rs            @tc-imba
+/crates/kax-shell/src/authorizer.rs         @tc-imba
+/crates/kaxd/src/asset_studio/authz.rs      @tc-imba
+/crates/kaxd/src/asset_studio/tokens.rs     @tc-imba
 
 # --- The files that define this policy ----------------------------------------------------------
 /.github/CODEOWNERS                           @tc-imba

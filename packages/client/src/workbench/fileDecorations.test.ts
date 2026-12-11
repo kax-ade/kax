@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import type { FileStatusEntry, ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { FileStatusEntry, ProjectInfo, WorktreeInfo } from "@kax/protocol";
 import { buildThemeColors } from "./theme.js";
 import {
   decorationFor,
@@ -10,10 +10,10 @@ import {
 } from "./fileDecorations.js";
 
 const project = (over: Partial<ProjectInfo> = {}): ProjectInfo => ({
-  projectId: "p-cadre",
+  projectId: "p-kax",
   machineId: "studio",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -28,9 +28,9 @@ const project = (over: Partial<ProjectInfo> = {}): ProjectInfo => ({
 
 const worktree = (over: Partial<WorktreeInfo> = {}): WorktreeInfo => ({
   worktreeId: "wt-main",
-  projectId: "p-cadre",
+  projectId: "p-kax",
   ref: "main",
-  path: "C:/work/cadre",
+  path: "C:/work/kax",
   isPrimary: true,
   status: { state: "dirty", changedFiles: 1 },
   lastActivityAt: "2026-06-15T09:00:00.000Z",
@@ -47,9 +47,9 @@ describe("worktreeFileDecorations", () => {
     // project would decorate a file in the wrong checkout.
     const entries = worktreeFileDecorations({
       projects: [project()],
-      worktrees: new Map([["p-cadre", [
+      worktrees: new Map([["p-kax", [
         worktree(),
-        worktree({ worktreeId: "wt-sidebar", ref: "feat/sidebar", path: "C:/work/cadre-sidebar", isPrimary: false }),
+        worktree({ worktreeId: "wt-sidebar", ref: "feat/sidebar", path: "C:/work/kax-sidebar", isPrimary: false }),
       ]]]),
       worktreeFiles: new Map([
         ["wt-main", files(["packages/client/src/main.tsx", "modified"])],
@@ -59,8 +59,8 @@ describe("worktreeFileDecorations", () => {
     });
 
     expect(entries).toEqual([
-      { uri: "cadre://studio/c%3A/work/cadre/packages/client/src/main.tsx", status: "modified" },
-      { uri: "cadre://studio/c%3A/work/cadre-sidebar/packages/client/src/sample.ts", status: "added" },
+      { uri: "kax://studio/c%3A/work/kax/packages/client/src/main.tsx", status: "modified" },
+      { uri: "kax://studio/c%3A/work/kax-sidebar/packages/client/src/sample.ts", status: "added" },
     ]);
   });
 
@@ -69,20 +69,20 @@ describe("worktreeFileDecorations", () => {
     // file makes every row a decorated row.
     const entries = worktreeFileDecorations({
       projects: [project()],
-      worktrees: new Map([["p-cadre", [worktree()]]]),
+      worktrees: new Map([["p-kax", [worktree()]]]),
       worktreeFiles: new Map([["wt-main", files(["a.ts", "clean"], ["b.ts", "deleted"])]]),
       pathStyles: () => "windows",
     });
 
     expect(entries).toEqual([
-      { uri: "cadre://studio/c%3A/work/cadre/b.ts", status: "deleted" },
+      { uri: "kax://studio/c%3A/work/kax/b.ts", status: "deleted" },
     ]);
   });
 
   it("refuses a status path that escapes its worktree", () => {
     const entries = worktreeFileDecorations({
       projects: [project()],
-      worktrees: new Map([["p-cadre", [worktree()]]]),
+      worktrees: new Map([["p-kax", [worktree()]]]),
       worktreeFiles: new Map([["wt-main", files(["../elsewhere/secret.ts", "modified"])]]),
       pathStyles: () => "windows",
     });
@@ -100,7 +100,7 @@ describe("worktreeFileDecorations", () => {
         project(),
       ],
       worktrees: new Map([
-        ["p-cadre", [worktree()]],
+        ["p-kax", [worktree()]],
         ["p-second", [worktree({ worktreeId: "wt-copy" })]],
       ]),
       worktreeFiles: new Map([
@@ -110,8 +110,8 @@ describe("worktreeFileDecorations", () => {
       pathStyles: () => "windows",
     });
 
-    // `cadre` sorts before `zeta`, so the primary project's status is the one that stands.
-    expect(entries).toEqual([{ uri: "cadre://studio/c%3A/work/cadre/a.ts", status: "modified" }]);
+    // `kax` sorts before `zeta`, so the primary project's status is the one that stands.
+    expect(entries).toEqual([{ uri: "kax://studio/c%3A/work/kax/a.ts", status: "modified" }]);
   });
 });
 
@@ -119,11 +119,11 @@ describe("the published set", () => {
   beforeEach(() => resetFileDecorations());
 
   it("answers for a decorated file and, on Windows, for the same path in another case", () => {
-    setFileDecorations([{ uri: "cadre://studio/c%3A/work/cadre/a.ts", status: "modified" }], () => "windows");
+    setFileDecorations([{ uri: "kax://studio/c%3A/work/kax/a.ts", status: "modified" }], () => "windows");
 
-    expect(fileDecorationFor("cadre://studio/c%3A/work/cadre/a.ts")).toBe("modified");
-    expect(fileDecorationFor("cadre://studio/c%3a/Work/Cadre/A.ts")).toBe("modified");
-    expect(fileDecorationFor("cadre://studio/c%3A/work/cadre/b.ts")).toBeUndefined();
+    expect(fileDecorationFor("kax://studio/c%3A/work/kax/a.ts")).toBe("modified");
+    expect(fileDecorationFor("kax://studio/c%3a/Work/Kax/A.ts")).toBe("modified");
+    expect(fileDecorationFor("kax://studio/c%3A/work/kax/b.ts")).toBeUndefined();
   });
 
   /**
@@ -136,22 +136,22 @@ describe("the published set", () => {
   it("folds each machine's URIs by that machine's rules", () => {
     setFileDecorations(
       [
-        { uri: "cadre://m-win/c%3A/work/cadre/a.ts", status: "modified" },
-        { uri: "cadre://m-posix/srv/cadre/a.ts", status: "added" },
+        { uri: "kax://m-win/c%3A/work/kax/a.ts", status: "modified" },
+        { uri: "kax://m-posix/srv/kax/a.ts", status: "added" },
       ],
       (machineId) => (machineId === "m-win" ? "windows" : "posix"),
     );
 
-    expect(fileDecorationFor("cadre://m-win/c%3A/Work/Cadre/A.ts")).toBe("modified");
-    expect(fileDecorationFor("cadre://m-posix/srv/cadre/a.ts")).toBe("added");
-    expect(fileDecorationFor("cadre://m-posix/srv/Cadre/A.ts")).toBeUndefined();
+    expect(fileDecorationFor("kax://m-win/c%3A/Work/Kax/A.ts")).toBe("modified");
+    expect(fileDecorationFor("kax://m-posix/srv/kax/a.ts")).toBe("added");
+    expect(fileDecorationFor("kax://m-posix/srv/Kax/A.ts")).toBeUndefined();
   });
 
   it("announces only what changed, and says nothing when nothing did", () => {
     // This is published from the store subscription that fires for **every** transcript line, so a
     // set that has not changed must not tell the tree to re-decorate.
-    const a = "cadre://studio/c%3A/work/cadre/a.ts";
-    const b = "cadre://studio/c%3A/work/cadre/b.ts";
+    const a = "kax://studio/c%3A/work/kax/a.ts";
+    const b = "kax://studio/c%3A/work/kax/b.ts";
 
     expect(setFileDecorations([{ uri: a, status: "modified" }, { uri: b, status: "added" }])).toEqual([a, b]);
     expect(setFileDecorations([{ uri: a, status: "modified" }, { uri: b, status: "added" }])).toEqual([]);
@@ -179,9 +179,9 @@ describe("how a status is drawn", () => {
 
   /**
    * The badge is the theme's own ok / warn / error, not VS Code's stock palette (owner,
-   * 2026-10-21): every colour id a badge uses is one CADRE's theme maps to one of its tokens.
+   * 2026-10-21): every colour id a badge uses is one KAX's theme maps to one of its tokens.
    */
-  it("paints every badge in a colour CADRE's theme maps", () => {
+  it("paints every badge in a colour KAX's theme maps", () => {
     const tokens: Record<string, string> = {
       "--color-warn": "#aa7700", "--destructive": "#bb2222", "--color-ok": "#118844", "--muted-foreground": "#777777",
     };

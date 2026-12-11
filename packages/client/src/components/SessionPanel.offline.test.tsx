@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -110,7 +110,7 @@ describe("SessionPanel while the relay is unreachable", () => {
   });
 
   it("matches this machine case-insensitively, as every other machine-id comparison does", () => {
-    // Ids are folded when they become `cadre://` authorities, so a case difference deciding
+    // Ids are folded when they become `kax://` authorities, so a case difference deciding
     // reachability would make the relay look down for one row and up for its neighbour.
     mount({ machineId: LOCAL.toUpperCase(), reachability: "offline" });
     expect(note()).toBeNull();

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 // # Suspending an account (#747)

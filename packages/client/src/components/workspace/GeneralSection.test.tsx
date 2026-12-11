@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
-import type { OrgTree, WorkspaceTrustMode } from "@cadre/protocol";
+import type { OrgTree, WorkspaceTrustMode } from "@kax/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { ActiveWorkspace, JoinedServer } from "../../store/context.js";

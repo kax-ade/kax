@@ -8,10 +8,10 @@ const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const sources = ["game_export/tests.rs", "game_export/fixtures/phone-game.html", "game_export/phone.rs", "game_export/phone-runtime.js", "game_export/native.rs", "game_export/capture.rs", "game_export/slim.rs", "game_export/touch.rs", "touch_controls/mod.rs"];
 type Manifest = { sources: Record<string,string>; artifacts: Record<string,{files:Record<string,string>;sha256:string}> };
 async function serve(mode: string) {
-  const directory = process.env.CADRE_PHONE_RUNTIME_ARTIFACT;
-  if (!directory) throw Error("Set CADRE_PHONE_RUNTIME_ARTIFACT to the private path printed by the native producer.");
+  const directory = process.env.KAX_PHONE_RUNTIME_ARTIFACT;
+  if (!directory) throw Error("Set KAX_PHONE_RUNTIME_ARTIFACT to the private path printed by the native producer.");
   const manifest = JSON.parse(readFileSync(join(directory,"manifest.json"),"utf8")) as Manifest;
-  const root = fileURLToPath(new URL("../../../crates/cadred/src/",import.meta.url));
+  const root = fileURLToPath(new URL("../../../crates/kaxd/src/",import.meta.url));
   expect(Object.keys(manifest.sources).sort()).toEqual([...sources].sort());
   for (const name of sources) expect(sha(readFileSync(join(root,name)))).toBe(manifest.sources[name]);
   const artifact = manifest.artifacts[mode];

@@ -18,14 +18,14 @@ import {
 
 const TAURI_CONF = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src-tauri", "tauri.conf.json");
 
-test("the host ships unless CADRE_BUNDLE_CLAUDE_HOST is exactly 0", () => {
+test("the host ships unless KAX_BUNDLE_CLAUDE_HOST is exactly 0", () => {
   // The release workflow lives in another repository and sets nothing: an unset variable is the
   // official build, and it must ship the host. That it did not is #1366.
   for (const value of [undefined, "", "1", "true", "yes", " 0"]) {
-    assert.equal(claudeHostBundled({ CADRE_BUNDLE_CLAUDE_HOST: value }), true, `value ${JSON.stringify(value)}`);
+    assert.equal(claudeHostBundled({ KAX_BUNDLE_CLAUDE_HOST: value }), true, `value ${JSON.stringify(value)}`);
   }
   assert.equal(claudeHostBundled({}), true);
-  assert.equal(claudeHostBundled({ CADRE_BUNDLE_CLAUDE_HOST: "0" }), false);
+  assert.equal(claudeHostBundled({ KAX_BUNDLE_CLAUDE_HOST: "0" }), false);
 });
 
 test("tauri.conf.json declares the host's resource, so build.rs demands it on a release build", () => {
@@ -37,13 +37,13 @@ test("tauri.conf.json declares the host's resource, so build.rs demands it on a 
 
 test("a default build adds no overlay; an opt-out removes the declaration", () => {
   assert.equal(claudeHostResourcesOverlay({}), undefined);
-  assert.equal(claudeHostResourcesOverlay({ CADRE_UPDATE_FEED_URL: "https://feed" }), undefined);
-  assert.deepEqual(claudeHostResourcesOverlay({ CADRE_BUNDLE_CLAUDE_HOST: "0" }), { "claude-host/": null });
+  assert.equal(claudeHostResourcesOverlay({ KAX_UPDATE_FEED_URL: "https://feed" }), undefined);
+  assert.deepEqual(claudeHostResourcesOverlay({ KAX_BUNDLE_CLAUDE_HOST: "0" }), { "claude-host/": null });
 });
 
 test("an official build may not opt out of the host", () => {
   assert.throws(
-    () => claudeHostResourcesOverlay({ CADRE_BUNDLE_CLAUDE_HOST: "0", CADRE_UPDATE_FEED_URL: "https://feed" }),
+    () => claudeHostResourcesOverlay({ KAX_BUNDLE_CLAUDE_HOST: "0", KAX_UPDATE_FEED_URL: "https://feed" }),
     /official build/,
   );
 });
@@ -53,7 +53,7 @@ test("the resource is its own directory, not a plugin-bundles entry", () => {
 });
 
 test("the bundle inlines the SDK and runs alone", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-test-"));
+  const scratch = mkdtempSync(join(tmpdir(), "kax-claude-host-test-"));
   try {
     const outfile = join(scratch, "host.mjs");
     // `bundleClaudeHost` itself runs the copy in an empty directory and throws unless it answers

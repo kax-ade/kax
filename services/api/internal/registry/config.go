@@ -1,17 +1,17 @@
 // Package registry is the plugin registry service: the store, the routes and the publish path
-// behind `cmd/cadre-registry` (plugin-packages design §4).
+// behind `cmd/kax-registry` (plugin-packages design §4).
 //
 // The binary parses the configuration below, migrates its schema, proves it can reach its database
 // and its bucket, answers `/health`, and serves §4.3's ten routes under RoutePrefix. The pieces are
 // one file per concern: config here, store.go for every query, publish.go for the archive path,
 // catalog.go for the wire shapes, auth.go for who may act, routes.go for the mux.
 //
-// # Why this lives in the same module as cadre-api and cadre-relay
+// # Why this lives in the same module as kax-api and kax-relay
 //
 // `internal/auth`, `internal/db`, `internal/ratelimit` and the S3 signer are all `internal/`, and
 // Go's internal rule keys on the import path: a module of its own could not import any of them
 // without either duplicating the token verifier or lifting it into a third module. The same
-// argument `cmd/cadre-relay/main.go:25-28` records for the relay, reached again for the same
+// argument `cmd/kax-relay/main.go:25-28` records for the relay, reached again for the same
 // reason. A third `cmd/`, not a third module.
 package registry
 
@@ -23,12 +23,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/schema"
 )
 
-// Configuration for `cmd/cadre-registry`, resolved from the environment once at startup.
+// Configuration for `cmd/kax-registry`, resolved from the environment once at startup.
 //
 // The posture is internal/config's and internal/relay's, for the reason both state: a value the
 // service cannot invent is required, a value that is set at all must be valid, and **every**
@@ -39,26 +39,26 @@ import (
 // which is why half the constants below are aliases of `internal/relay`'s rather than new
 // spellings. One .env configures all three; a second spelling for the issuer, the proxy posture or
 // the object store's credentials would be two services that disagree about it while both look
-// configured. What is prefixed `CADRE_REGISTRY_` is what this binary decides for itself: its
+// configured. What is prefixed `KAX_REGISTRY_` is what this binary decides for itself: its
 // address, its schema, its URL lifetime and its rate limit.
 
 const (
 	// EnvAddr is the listen address. Defaults to DefaultAddr.
-	EnvAddr = "CADRE_REGISTRY_ADDR"
+	EnvAddr = "KAX_REGISTRY_ADDR"
 
 	// EnvSchema names the Postgres schema this service owns, and is **required with no default**.
 	//
-	// The one variable here that gets `cadre-api`'s treatment rather than the relay's, and the
-	// asymmetry is the whole point. The relay defaults `CADRE_API_DB_SCHEMA` because it creates
+	// The one variable here that gets `kax-api`'s treatment rather than the relay's, and the
+	// asymmetry is the whole point. The relay defaults `KAX_API_DB_SCHEMA` because it creates
 	// nothing and writes nothing there, so the cost of a missing default is a relay that will not
 	// start over a value with one possible answer. This binary runs **DDL**: it applies
 	// `migrations/registry` on every boot. A default is therefore how a service ends up creating
 	// its tables in a schema somebody else owns -- silently, once, at 3am -- and there is no value
 	// this process could invent that anyone could check afterwards.
-	EnvSchema = "CADRE_REGISTRY_DB_SCHEMA"
+	EnvSchema = "KAX_REGISTRY_DB_SCHEMA"
 
 	// EnvBucket is the object store bucket plugin archives and icons live in (§4.1). Required,
-	// with no default: the dev stack's `cadre-plugins` belongs in a compose file, and a constant
+	// with no default: the dev stack's `kax-plugins` belongs in a compose file, and a constant
 	// here would send a misconfigured deployment's packages into whichever bucket it named.
 	//
 	// Its own variable rather than the relay's `S3_BUCKET`, because it is a **different bucket**
@@ -73,23 +73,23 @@ const (
 	// *policy* rather than an address: `ARCHIVE_URL_TTL` is how long a daemon has to upload a
 	// transcript chunk, and this is how long a browser or a daemon has to fetch a plugin archive.
 	// Same default, separate knobs.
-	EnvURLTTL = "CADRE_REGISTRY_URL_TTL"
+	EnvURLTTL = "KAX_REGISTRY_URL_TTL"
 
-	// EnvAPIBaseURL is where `cadre-api` is reachable (`https://api.cadre.dev`,
-	// `http://cadre-api:8788`). The JWKS endpoint is derived from it -- see JWKSPath.
+	// EnvAPIBaseURL is where `kax-api` is reachable (`https://api.kax.dev`,
+	// `http://kax-api:8788`). The JWKS endpoint is derived from it -- see JWKSPath.
 	//
-	// A base URL where the relay reads a full `CADRE_API_JWKS_URL`, and the difference is worth
-	// stating rather than hiding: the relay needs exactly one document from `cadre-api` and names
+	// A base URL where the relay reads a full `KAX_API_JWKS_URL`, and the difference is worth
+	// stating rather than hiding: the relay needs exactly one document from `kax-api` and names
 	// it, while this service is being pointed at the *service*. Deriving the well-known path from
 	// a base URL means a second api-side endpoint costs no new variable, and it makes the two
-	// deployments' .env files say the same thing about where `cadre-api` is.
-	EnvAPIBaseURL = "CADRE_API_BASE_URL"
+	// deployments' .env files say the same thing about where `kax-api` is.
+	EnvAPIBaseURL = "KAX_API_BASE_URL"
 
 	// The per-client request bound. Prefixed for the reason the relay prefixes its own: the policy
 	// is per service, and a number that fits the credential routes need not fit a registry serving
 	// archive downloads.
-	EnvRateLimitMax    = "CADRE_REGISTRY_RATE_LIMIT_MAX"
-	EnvRateLimitWindow = "CADRE_REGISTRY_RATE_LIMIT_WINDOW"
+	EnvRateLimitMax    = "KAX_REGISTRY_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "KAX_REGISTRY_RATE_LIMIT_WINDOW"
 
 	// The rest are the relay's variables, aliased rather than respelled. See the header.
 	EnvIssuer             = relay.EnvIssuer
@@ -118,7 +118,7 @@ const (
 
 	// DefaultAPISchema, DefaultUserAudience and DefaultMachineAudience are the relay's, because
 	// they describe the same deployment. §4.4 in particular requires the *relay's* user audience:
-	// `cadre plugin publish` mints its bearer with `RelayRest::authenticate`, so an audience of
+	// `kax plugin publish` mints its bearer with `RelayRest::authenticate`, so an audience of
 	// this service's own would refuse every token the CLI can produce.
 	DefaultAPISchema       = relay.DefaultSchema
 	DefaultUserAudience    = relay.DefaultUserAudience
@@ -129,7 +129,7 @@ const (
 	DefaultS3Region      = relay.DefaultS3Region
 	DefaultURLTTLSeconds = relay.DefaultArchiveURLTTL
 
-	// JWKSPath is where `cadre-api` publishes its key set (internal/server/server.go). A constant
+	// JWKSPath is where `kax-api` publishes its key set (internal/server/server.go). A constant
 	// rather than a variable: it is a well-known path fixed by that service's own routing, so a
 	// knob here would only be a way to point this one at the wrong document.
 	JWKSPath = "/.well-known/jwks.json"
@@ -150,7 +150,7 @@ type ServiceConfig struct {
 	// neither `public` nor a system schema -- it is interpolated into DDL, so the validation is the
 	// injection defence rather than a tidiness rule.
 	Schema string
-	// APISchema is `cadre-api`'s schema, from which the revocation floor is read. Read-only from
+	// APISchema is `kax-api`'s schema, from which the revocation floor is read. Read-only from
 	// here; nothing in this service ever writes to it.
 	APISchema string
 	// DatabaseURL carries a password: never logged, never quoted into an error. String() renders
@@ -160,7 +160,7 @@ type ServiceConfig struct {
 	Issuer          string
 	UserAudience    string
 	MachineAudience string
-	// APIBaseURL is where `cadre-api` is, with any trailing slash removed.
+	// APIBaseURL is where `kax-api` is, with any trailing slash removed.
 	APIBaseURL string
 	// JWKSURL is APIBaseURL + JWKSPath, resolved here so the binary has one thing to hand
 	// auth.NewRemoteKeySet and the startup line has one thing to print.
@@ -194,7 +194,7 @@ type ConfigError struct {
 
 func (e *ConfigError) Error() string {
 	lines := make([]string, 0, len(e.Problems)+1)
-	lines = append(lines, fmt.Sprintf("cadre-registry configuration is invalid (%d problems):", len(e.Problems)))
+	lines = append(lines, fmt.Sprintf("kax-registry configuration is invalid (%d problems):", len(e.Problems)))
 	for _, problem := range e.Problems {
 		lines = append(lines, "  - "+problem)
 	}
@@ -220,14 +220,14 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	// operator's first instinct on seeing this failure is to look for the default they missed.
 	schemaName := read(EnvSchema)
 	if schemaName == "" {
-		fail(`%s is required and has deliberately no default: it names the schema cadre-registry `+
+		fail(`%s is required and has deliberately no default: it names the schema kax-registry `+
 			`owns and applies DDL to on every boot, and a default is how a service creates its `+
 			`tables in a schema somebody else owns. Set it to "registry".`, EnvSchema)
 	} else if err := schema.Validate(schemaName); err != nil {
 		fail("%s=%q is unusable: it %v", EnvSchema, schemaName, err)
 	}
 
-	// `cadre-api`'s schema, which this service only ever reads -- so the relay's argument for
+	// `kax-api`'s schema, which this service only ever reads -- so the relay's argument for
 	// defaulting it applies unchanged: nothing is created there, and the cost of a missing default
 	// would be a service that will not start over a value that has only ever had one value.
 	apiSchema := read(EnvAPISchema)
@@ -243,19 +243,19 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		// beside tables another service migrates, which is the drift the schema separation exists
 		// to prevent, one layer in.
 		fail("%s and %s must differ (both are %q): this service applies its own DDL to %s, and "+
-			"cadre-api applies its own to %s -- one schema for both puts two services' migrations "+
+			"kax-api applies its own to %s -- one schema for both puts two services' migrations "+
 			"in one place", EnvSchema, EnvAPISchema, schemaName, EnvSchema, EnvAPISchema)
 	}
 
 	databaseURL := read(EnvDatabaseURL)
 	if databaseURL == "" {
 		fail("%s is required: it is the Postgres this service applies %s's migrations to, and "+
-			"reads cadre-api's revocation floor from", EnvDatabaseURL, EnvSchema)
+			"reads kax-api's revocation floor from", EnvDatabaseURL, EnvSchema)
 	}
 
 	issuer := read(EnvIssuer)
 	if issuer == "" {
-		fail(`%s is required: it is the "iss" this service pins, and cadre-api and cadre-relay `+
+		fail(`%s is required: it is the "iss" this service pins, and kax-api and kax-relay `+
 			`read the same variable name`, EnvIssuer)
 	}
 
@@ -298,7 +298,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		// Harmless today -- the two verifiers pin different issuers and algorithms -- but an
 		// audience is the one claim meant to say which verifier a token is for, and sharing it is
 		// how that stops being true after the next change to either.
-		fail("%s=%q must differ from the cadre-api audiences", EnvOIDCAudience, oidcAudience)
+		fail("%s=%q must differ from the kax-api audiences", EnvOIDCAudience, oidcAudience)
 	}
 
 	if len(problems) > 0 {
@@ -323,7 +323,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	}, nil
 }
 
-// loadAPIURL resolves where `cadre-api` is, and the JWKS endpoint under it.
+// loadAPIURL resolves where `kax-api` is, and the JWKS endpoint under it.
 //
 // # The rule is internal/relay/config.go's validateJWKSURL, applied to a base URL
 //
@@ -353,7 +353,7 @@ func loadAPIURL(read func(string) string, fail func(string, ...any)) (base, jwks
 
 	raw := read(EnvAPIBaseURL)
 	if raw == "" {
-		fail("%s is required: it is where cadre-api is reachable, and %s under it is the trust "+
+		fail("%s is required: it is where kax-api is reachable, and %s under it is the trust "+
 			"anchor for every token this service accepts", EnvAPIBaseURL, JWKSPath)
 		return "", "", false
 	}
@@ -426,7 +426,7 @@ func loadStorage(read func(string) string, fail func(string, ...any)) relay.Arch
 	}
 	accessKey := read(EnvS3AccessKey)
 	if accessKey == "" {
-		fail("%s is required: this service reads and writes objects itself (unlike cadre-relay, "+
+		fail("%s is required: this service reads and writes objects itself (unlike kax-relay, "+
 			"which only mints URLs), so it needs credentials of its own", EnvS3AccessKey)
 	}
 	secret := read(EnvS3Secret)
@@ -619,7 +619,7 @@ func OSEnv(name string) string { return os.Getenv(name) }
 // obvious mistake, printing the struct, produces the checked rendering rather than the password.
 func (c *ServiceConfig) String() string {
 	if c == nil {
-		return "cadre-registry <nil config>"
+		return "kax-registry <nil config>"
 	}
 	fields := []string{
 		"addr=" + c.Addr,
@@ -687,7 +687,7 @@ func redactDSN(raw string) string {
 }
 
 // describeTrust is the startup line's proxy posture, and it is on the line for the reason
-// cmd/cadre-relay states: the two settings look identical from outside and behave completely
+// cmd/kax-relay states: the two settings look identical from outside and behave completely
 // differently -- `none` behind Caddy means the whole deployment shares one rate-limit bucket, and
 // `every-hop` in front of no proxy means every caller picks its own. Neither is visible from a
 // request, a log record or a metric.

@@ -1,6 +1,6 @@
 # Alpha metrics: aggregate, relay-side, and nothing else
 
-CADRE is end-to-end encrypted, and the crash-reporting decision recorded in #769 (for
+KAX is end-to-end encrypted, and the crash-reporting decision recorded in #769 (for
 #750) rules out any remote crash reporter. So the alpha measures itself only with
 **aggregate counts** derived from **data the hosted relay already holds or already sees**
 in order to work. This page is the complete list. A number not on this list is not
@@ -141,7 +141,7 @@ we compute from the data it already lists. Proposed text:
 >
 > These counts contain no session content, which is end-to-end encrypted and unreadable to
 > us. They are never published or shared at a level that identifies an individual. The
-> desktop app and the `cadre` command-line tool send us no usage data or crash reports. If
+> desktop app and the `kax` command-line tool send us no usage data or crash reports. If
 > that ever changes, it will be off by default and require your explicit opt-in.
 
 Keep this page and that paragraph in step: a change to either one is a change to both.

@@ -34,7 +34,7 @@ import {
   Plug,
   Terminal,
 } from "lucide-react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useSessionState } from "../../react/context.js";
@@ -385,7 +385,7 @@ function SummaryBody({
     waiting for - the owner asked for the card to show even in a chat where nothing has happened yet,
     and an honest "No plan yet" is what that card says. Background commands and Sources have no
     useful empty state (most chats never start either) and keep appearing only when they have rows.
-    Git is not a built-in: it is the `cadre.git-panel` plugin's section, which joins this list as a
+    Git is not a built-in: it is the `kax.git-panel` plugin's section, which joins this list as a
     contribution. The card used to carry a built-in copy as well, and the two drew side by side.
 
     The built-ins are **descriptors in the registry** rather than a bare `ReactNode[]`, so a
@@ -456,7 +456,7 @@ function SummaryBody({
         {core.map((section) => section.kind === "builtin" && <Fragment key={section.id}>{section.node}</Fragment>)}
       </SectionGroup>
     ) },
-  ], pluginSections.filter((section) => section.id !== "cadre.core:cadre.core.summary"));
+  ], pluginSections.filter((section) => section.id !== "kax.core:kax.core.summary"));
 
   return (
     <div className="relative py-1.5 text-xs">

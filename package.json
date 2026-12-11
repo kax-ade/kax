@@ -1,5 +1,5 @@
 {
-  "name": "cadre-monorepo",
+  "name": "kax-monorepo",
   "version": "0.0.0",
   "private": true,
   "description": "A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
@@ -7,7 +7,7 @@
   "author": "Liu Yihao",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DASHUIBOJI/gear-cadre.git"
+    "url": "git+https://github.com/kax-ade/kax.git"
   },
   "packageManager": "pnpm@11.5.2",
   "engines": {
@@ -34,9 +34,9 @@
     "lint": "eslint .",
     "lint:go": "node scripts/lint-go.mjs",
     "lint:rust": "cargo fmt --all --check --manifest-path crates/Cargo.toml && cargo fmt --all --check --manifest-path packages/client/src-tauri/Cargo.toml && cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings && cargo clippy --manifest-path packages/client/src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings",
-    "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
-    "dev:gui": "pnpm --filter @cadre/client tauri dev",
-    "dev:gui:web": "pnpm --filter @cadre/client dev"
+    "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p kax-cli -- up",
+    "dev:gui": "pnpm --filter @kax/client tauri dev",
+    "dev:gui:web": "pnpm --filter @kax/client dev"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

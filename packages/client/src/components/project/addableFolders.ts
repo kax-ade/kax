@@ -1,4 +1,4 @@
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { localProjectOf } from "../folderClaims.js";
 import { normalizePath, sessionFolder } from "../machine-overview.js";
 import { isHere as isHereRule } from "./projectSource.js";

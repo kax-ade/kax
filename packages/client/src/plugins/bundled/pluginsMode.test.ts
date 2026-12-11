@@ -3,7 +3,7 @@
  * leaves the plugin-dependent tests out of this run and prints how many; this file is what keeps
  * that from happening somewhere it should not.
  *
- * `CADRE_REQUIRE_PLUGINS=1` is set by every workflow that fetches the submodule, so in CI the
+ * `KAX_REQUIRE_PLUGINS=1` is set by every workflow that fetches the submodule, so in CI the
  * bundled plugins must be here and nothing may be skipped. `scripts/check-test-env-gates.mjs`
  * declares the variable as a gate, so a workflow that stops assigning it fails that check.
  */
@@ -16,7 +16,7 @@ import { pluginDependentPaths } from "../../../scripts/plugin-dependent-files.mj
 const mode = pluginsMode() as "present" | "absent";
 
 describe("bundled plugins", () => {
-  it.runIf(process.env.CADRE_REQUIRE_PLUGINS === "1")("are present wherever they are required, so no test was skipped", () => {
+  it.runIf(process.env.KAX_REQUIRE_PLUGINS === "1")("are present wherever they are required, so no test was skipped", () => {
     expect(mode).toBe("present");
   });
 
@@ -25,7 +25,7 @@ describe("bundled plugins", () => {
     // The closure finds the plugin tests in either mode; whether they run is decided by `mode`.
     expect(tests.length).toBeGreaterThan(0);
     expect(tests).not.toContain("src/plugins/bundled/pluginsMode.test.ts");
-    if (mode === "absent") console.log(`[cadre] ${tests.length} plugin-dependent test files skipped: plugins/ is not checked out`);
+    if (mode === "absent") console.log(`[kax] ${tests.length} plugin-dependent test files skipped: plugins/ is not checked out`);
   });
 
   it("resolve the seam to the full module or its stand-in", () => {

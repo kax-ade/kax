@@ -15,7 +15,7 @@ import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "./shell.js";
  * **Deliberately byte-shaped rather than screen-shaped.** Nothing here describes cells, colours,
  * cursors or scrollback lines. A front-end feeds {@link PtySnapshot}`.dataB64` and every following
  * {@link PtyOutput}`.dataB64` into whatever terminal it already has — `xterm.js`'s `write()`, a VS
- * Code `Pseudoterminal`'s `onDidWrite`, or a raw stdout in `cadre attach` — and sends keystrokes
+ * Code `Pseudoterminal`'s `onDidWrite`, or a raw stdout in `kax attach` — and sends keystrokes
  * back as {@link PtyInput}. That is the whole surface; a cell-grid snapshot would make the daemon's
  * protocol depend on one renderer's model.
  */
@@ -24,7 +24,7 @@ import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "./shell.js";
  * Subscribe this connection to a session's terminal bytes.
  *
  * Separate from `session.attach` because the two streams are separate: a chat-only view wants the
- * normalized log and not several hundred kilobytes of escape sequences, and a `cadre attach`
+ * normalized log and not several hundred kilobytes of escape sequences, and a `kax attach`
  * terminal wants the opposite. Answered with exactly one {@link PtySnapshot}, after which
  * {@link PtyOutput} frames flow until `pty.detach` or the connection closes.
  */
@@ -32,7 +32,7 @@ export const PtyAttach = z.object({
   type: z.literal("pty.attach"),
   sessionId: SessionId,
   /**
-   * "Send me {@link PtyOutput} as a CADRE binary frame instead of a text one."
+   * "Send me {@link PtyOutput} as a KAX binary frame instead of a text one."
    *
    * **Negotiated, never assumed.** Base64 costs ~33% of a byte stream that a busy TUI produces
    * continuously, and the binary frame layout (`CDR1`, uint32 BE headerLen, JSON header, raw
@@ -106,7 +106,7 @@ export type PtyDetachMsg = z.infer<typeof PtyDetach>;
  * (`RelayFrame.ciphertext` is a string and `secretboxSeal` seals UTF-8), so raw bytes would have to
  * be re-encoded there anyway.
  *
- * **Gated by the turn lease in `cadred`, never in the client** (§7.2 R3). A write from a connection
+ * **Gated by the turn lease in `kaxd`, never in the client** (§7.2 R3). A write from a connection
  * that does not hold the lease is answered with an `error` session event and reaches no process.
  */
 /**
@@ -140,7 +140,7 @@ export type PtyInputMsg = z.infer<typeof PtyInput>;
  *
  * So the size follows the pane, and the arbitration that used to be "there is only one size, chosen
  * once" becomes the arbitration `shell.resize` already uses: **the writer drives**. Concretely, in
- * `cadred`, a resize is applied when the caller may write (never an observer) and the turn lease is
+ * `kaxd`, a resize is applied when the caller may write (never an observer) and the turn lease is
  * either free or theirs. That is deliberately the same rule that decides who may *type*, because
  * these are the same act: a person working in a terminal shapes the screen they are working in, and
  * a viewer who is only watching must not reflow a TUI under the person mid-sentence.
@@ -177,7 +177,7 @@ export type PtyResizeMsg = z.infer<typeof PtyResize>;
  *   asking for the cursor is **today**, not a hypothetical future one.
  *
  *   That measurement is unchanged by issue #295: the client still sends exactly those five frames,
- *   and this function still refuses the CPR among them. What changed is what `cadred` does with the
+ *   and this function still refuses the CPR among them. What changed is what `kaxd` does with the
  *   refusal — see the note below.
  * - `CSI ? … c` / `CSI > … c` — Primary/Secondary Device Attributes **replies**. The private-marker
  *   prefix is required: a bare `CSI c` is the *request*, which a program sends downstream.
@@ -194,11 +194,11 @@ export type PtyResizeMsg = z.infer<typeof PtyResize>;
  * row 1, column 2. **No function that sees only the chunk can classify it**, which is why it is out of
  * this allowlist and why the allowlist is an allowlist rather than "anything that starts with ESC".
  *
- * **`cadred` resolves it with context instead, and this list is unaffected** (issue #295). A report is
+ * **`kaxd` resolves it with context instead, and this list is unaffected** (issue #295). A report is
  * a report only if something asked for it: the daemon counts the `ESC[6n` queries a binding sends
  * downstream and admits exactly that many cursor reports back, so opening a terminal view to read it
  * no longer claims the lease *and* an unsolicited `CSI 1;2R` still claims it, as the modified F3 it
- * might be. That correlation needs the *output* stream, which exists in `cadred` and not in a page —
+ * might be. That correlation needs the *output* stream, which exists in `kaxd` and not in a page —
  * so this function keeps its narrower, shape-only meaning and stays exactly as strict. A browser
  * cannot enforce §7.2 R3 anyway; a client's word about its own keystrokes is worth nothing.
  */
@@ -230,7 +230,7 @@ const TERMINAL_REPORT = new RegExp(
  * person (§7.2 R3)?
  *
  * The question matters because `pty.input` carries both. A terminal view opened to *read* still
- * answers the program's questions, and `cadred` used to take that as an act of typing: the reader
+ * answers the program's questions, and `kaxd` used to take that as an act of typing: the reader
  * took the turn lease without touching the keyboard, every other participant was refused for the
  * next 70 seconds, and the status bar claimed "You hold the keyboard" about something they did not
  * do. Arbitrating writers is the whole point of R3, so counting the emulator as a writer defeats it.
@@ -248,7 +248,7 @@ const TERMINAL_REPORT = new RegExp(
  * can take the turn legitimately anyway; the alternative, admitting only the one report a `claude`
  * was measured to send, re-creates the original defect for every other CLI and emulator.
  *
- * The narrowing that would remove it is query correlation, and `cadred` now does exactly that — but
+ * The narrowing that would remove it is query correlation, and `kaxd` now does exactly that — but
  * only for the **cursor** report, which is the only one whose shape a keyboard can also produce and
  * therefore the only one where the correlation buys a decision rather than a restriction (#295). The
  * reports above are unreachable from a keyboard whether or not anybody asked for them, so correlating

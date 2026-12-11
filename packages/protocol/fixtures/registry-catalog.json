@@ -39,7 +39,7 @@
         "iconUrl": "/registry/v1/plugins/acme.widgets/icon",
         "latest": {
           "version": "1.0.10",
-          "engines": { "cadre": ">=0.2.0" },
+          "engines": { "kax": ">=0.2.0" },
           "publishedAt": "2026-09-05T14:03:22Z"
         }
       }
@@ -53,7 +53,7 @@
     "displayName": "Plain",
     "latest": {
       "version": "1.0.0",
-      "engines": { "cadre": "*" },
+      "engines": { "kax": "*" },
       "publishedAt": "2026-09-05T14:03:22Z"
     }
   },
@@ -66,18 +66,18 @@
     "iconUrl": "/registry/v1/plugins/acme.widgets/icon",
     "latest": {
       "version": "1.0.10",
-      "engines": { "cadre": ">=0.2.0" },
+      "engines": { "kax": ">=0.2.0" },
       "publishedAt": "2026-09-05T14:03:22Z"
     },
     "versions": [
       {
         "version": "1.0.10",
-        "engines": { "cadre": ">=0.2.0" },
+        "engines": { "kax": ">=0.2.0" },
         "publishedAt": "2026-09-05T14:03:22Z"
       },
       {
         "version": "1.0.9",
-        "engines": { "cadre": ">=0.2.0" },
+        "engines": { "kax": ">=0.2.0" },
         "publishedAt": "2026-09-04T08:11:00Z"
       }
     ]
@@ -91,7 +91,7 @@
       "name": "Widgets",
       "version": "1.0.10",
       "description": "A box of widgets",
-      "engines": { "cadre": ">=0.2.0" },
+      "engines": { "kax": ">=0.2.0" },
       "permissions": [],
       "icon": { "glyph": "canvas", "tone": "violet" },
       "contributions": [
@@ -123,7 +123,7 @@
       "id": "acme.plain",
       "name": "Plain",
       "version": "1.0.0",
-      "engines": { "cadre": "*" },
+      "engines": { "kax": "*" },
       "permissions": [],
       "icon": { "glyph": "companion", "tone": "amber" },
       "contributions": []

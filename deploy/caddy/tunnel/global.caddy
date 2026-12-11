@@ -11,7 +11,7 @@
 # anything a client wrote into its own X-Forwarded-For sits further left, where nothing reads it.
 #
 # One address and nothing wider: the proxy's address on the overlay network, from
-# CADRE_TUNNEL_PROXY_IP. Trusting a range would let any other member of it forge the header.
+# KAX_TUNNEL_PROXY_IP. Trusting a range would let any other member of it forge the header.
 servers :80 {
-	trusted_proxies static {$CADRE_TUNNEL_PROXY_IP}
+	trusted_proxies static {$KAX_TUNNEL_PROXY_IP}
 }

@@ -1,6 +1,6 @@
 import { EvidenceError, EvidenceScopeSchema, type EvidenceScope } from "./schema.js";
 
-const PROFILE_KEY = "cadre.evidence.local-profile.v1";
+const PROFILE_KEY = "kax.evidence.local-profile.v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const LOCAL_CUSTODY_LABEL = "Local profile custody · not relay verified";
 

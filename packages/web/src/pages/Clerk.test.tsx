@@ -82,7 +82,7 @@ describe("Clerk login policy", () => {
       async () =>
         new Response(
           JSON.stringify({
-            token: "cadre-token",
+            token: "kax-token",
             next: "/device?user_code=ABCD-1234",
           }),
         ),
@@ -98,6 +98,6 @@ describe("Clerk login policy", () => {
       expect(navigate).toHaveBeenCalledWith("/device?user_code=ABCD-1234"),
     );
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem("cadre.relay.token")).toBe("cadre-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("kax-token");
   });
 });

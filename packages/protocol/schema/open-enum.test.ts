@@ -8,7 +8,7 @@ import { compileArtifact, validatorFor } from "./testing.js";
  * The cross-language half of the open-enum rule.
  *
  * `.catch()` — the protocol's *other* forward-compatibility mechanism — leaves no trace in
- * either artifact, so `crates/cadre-protocol/src/codegen.rs` has to carry a hand-written
+ * either artifact, so `crates/kax-protocol/src/codegen.rs` has to carry a hand-written
  * `OPEN_ENUMS` list and `portability.test.ts` has to fence it against the barrel. That side
  * table is the known cost of a construct JSON Schema cannot express (README gap 7), and
  * repeating it here would have been repeating the mistake: a second hand-written list, in a

@@ -210,7 +210,7 @@ describe("WorkspaceNav", () => {
       store.getState().applyEvent({
         type: "session.list.result",
         sessions: [{
-          sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/cadre", name: "",
+          sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/kax", name: "",
           status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
         }],
       } as never);
@@ -310,7 +310,7 @@ describe("navBlocked", () => {
    * The regression that made this read the connection instead of the daemon probe.
    *
    * The first cut asked `useLocalDaemonControls().status`, which is the app's probe of a **local
-   * process** and only settles where there is a Tauri host to run `cadre daemon status`. Served
+   * process** and only settles where there is a Tauri host to run `kax daemon status`. Served
    * from a plain browser against a real, healthy daemon it never settles, so every row went inert
    * over a working connection - `plugin-real-daemon.spec.ts` spent five minutes trying to click
    * Plugin Store. Nothing about the connection depends on that probe, which is the whole point.

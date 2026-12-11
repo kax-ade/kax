@@ -200,7 +200,7 @@ export type ShellInputMsg = z.infer<typeof ShellInput>;
 /**
  * Resize the shell — the thing an agent PTY cannot do (§3).
  *
- * Nothing in the technology prevented that; `SIGWINCH` exists. CADRE made size a property of the
+ * Nothing in the technology prevented that; `SIGWINCH` exists. KAX made size a property of the
  * *binding*, so changing it is a rebind. A shell has no binding, so it resizes like any terminal —
  * and follows the writer (§6), so several views cannot fight over the geometry.
  */

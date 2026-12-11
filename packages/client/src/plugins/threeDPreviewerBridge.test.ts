@@ -1,6 +1,6 @@
 import { setPluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
 /**
- * The host side of cadre.3d-previewer, driven through the real `PluginBridgeSession` so what is checked
+ * The host side of kax.3d-previewer, driven through the real `PluginBridgeSession` so what is checked
  * is what a frame's message becomes: a bounded scan of the workspace, one model's bytes as a
  * transferred buffer, a model's own resources and no others, and a refusal -- readable or generic,
  * as the contract says -- for everything the frame must not have.
@@ -28,7 +28,7 @@ import {
   type ViewerList,
   type ViewerRefusal,
   type ViewerRendered,
-} from "@cadre/3d-previewer-plugin/contract";
+} from "@kax/3d-previewer-plugin/contract";
 import type { DirEntry, FileSystem } from "../fs/types.js";
 import {
   PLUGIN_BRIDGE_GENERIC_FAILURE,
@@ -44,17 +44,17 @@ import {
 import { fenceViewerPath, fitListToBudget, registerThreeDPreviewerBridge, scanModelFiles, viewerStrings } from "./threeDPreviewerBridge.js";
 
 const IDENTITY = {
-  pluginId: "cadre.3d-previewer",
-  contributionId: "cadre.3d-previewer.editor",
+  pluginId: "kax.3d-previewer",
+  contributionId: "kax.3d-previewer.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
 };
-const ROOT = "C:/work/cadre";
+const ROOT = "C:/work/kax";
 
 let nonce = 0;
 function request(method: string, params?: unknown): PluginBridgeCallRequest {
-  return { type: "cadre-plugin-bridge.call", nonce: `n-${++nonce}`, ts: Date.now(), ...IDENTITY, method, ...(params === undefined ? {} : { params }) };
+  return { type: "kax-plugin-bridge.call", nonce: `n-${++nonce}`, ts: Date.now(), ...IDENTITY, method, ...(params === undefined ? {} : { params }) };
 }
 
 /** A byte-keyed filesystem: directories are implied by prefixes, as the scenario fixture has it. */
@@ -153,7 +153,7 @@ describe("scanModelFiles", () => {
     ]);
   });
 
-  it("never enters node_modules, .git, target, dist, build, .cadre (in any case) or any dot-directory", async () => {
+  it("never enters node_modules, .git, target, dist, build, .kax (in any case) or any dot-directory", async () => {
     const fs = bytesFileSystem({
       [`${ROOT}/node_modules/pkg/skip.glb`]: bytes(1),
       [`${ROOT}/NODE_MODULES/pkg/skip.glb`]: bytes(1),
@@ -161,7 +161,7 @@ describe("scanModelFiles", () => {
       [`${ROOT}/target/debug/skip.glb`]: bytes(1),
       [`${ROOT}/Dist/skip.glb`]: bytes(1),
       [`${ROOT}/build/skip.glb`]: bytes(1),
-      [`${ROOT}/.cadre/asset-studio/skip.glb`]: bytes(1),
+      [`${ROOT}/.kax/asset-studio/skip.glb`]: bytes(1),
       [`${ROOT}/.hidden/skip.glb`]: bytes(1),
       [`${ROOT}/keep/keep.glb`]: bytes(1),
     });
@@ -252,7 +252,7 @@ describe("pbr.list", () => {
   it("answers the scan with the host's theme and catalogue", async () => {
     const session = viewerSession(bytesFileSystem({ [`${ROOT}/assets/crate.glb`]: bytes(1, 2, 3) }), { dark: true });
     const response = (await session.handle(request(PBR_LIST))) as PluginBridgeCallResult;
-    expect(response.type).toBe("cadre-plugin-bridge.result");
+    expect(response.type).toBe("kax-plugin-bridge.result");
     const list = response.result as ViewerList;
     expect(list.files).toEqual([{ relative: "assets/crate.glb", kind: "glb", size: 3 }]);
     expect(list.truncated).toBe(false);
@@ -264,7 +264,7 @@ describe("pbr.list", () => {
   it("is a readable refusal, not a generic one, when the session has no live workspace or the root will not list", async () => {
     const gone = viewerSession(bytesFileSystem({}), { root: undefined });
     const noWorkspace = (await gone.handle(request(PBR_LIST))) as PluginBridgeCallResult;
-    expect(noWorkspace.type).toBe("cadre-plugin-bridge.result");
+    expect(noWorkspace.type).toBe("kax-plugin-bridge.result");
     expect((noWorkspace.result as ViewerRefusal).error).toMatch(/workspace/);
     resetPluginBridgeMethods();
   resetPluginHostRuntime();
@@ -280,10 +280,10 @@ describe("pbr.read", () => {
     try {
       const original = bytes(9,8,7,6),hash = createHash("sha256").update(original).digest("hex"),path = `assets/imported/models/${hash}.glb`;
       const files = {[`${ROOT}/${path}`]:original},session = viewerSession(bytesFileSystem(files));
-      const valid = await session.handle(request(PBR_READ,{path}));expect(valid?.type).toBe("cadre-plugin-bridge.result");
+      const valid = await session.handle(request(PBR_READ,{path}));expect(valid?.type).toBe("kax-plugin-bridge.result");
       files[`${ROOT}/${path}`] = bytes(1,2,3,4);
       for(const relative of [path,"/"+path,path.replaceAll("/","\\"),path.replace("/models/","/models/./")]) {
-        const changed = await session.handle(request(PBR_READ,{path:relative}));expect(changed?.type).toBe("cadre-plugin-bridge.error");
+        const changed = await session.handle(request(PBR_READ,{path:relative}));expect(changed?.type).toBe("kax-plugin-bridge.error");
       }
     } finally { vi.unstubAllGlobals(); }
   });
@@ -308,11 +308,11 @@ describe("pbr.read", () => {
       fs.readFileBytes = vi.fn(path => read(lookup(path)));
       const session = viewerSession(fs), path = alias(hash);
       const valid = await session.handle(request(PBR_READ, { path }));
-      expect(valid?.type).toBe("cadre-plugin-bridge.result");
+      expect(valid?.type).toBe("kax-plugin-bridge.result");
       expect(fs.readFileBytes).toHaveBeenCalledWith(fenceViewerPath(ROOT, path));
       files[canonical] = bytes(1, 2, 3, 4);
       const changed = await session.handle(request(PBR_READ, { path })) as PluginBridgeCallError;
-      expect(changed.type).toBe("cadre-plugin-bridge.error");
+      expect(changed.type).toBe("kax-plugin-bridge.error");
       expect(changed.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
       expect(fs.reads).toEqual([canonical, canonical]);
     } finally { vi.unstubAllGlobals(); }
@@ -322,7 +322,7 @@ describe("pbr.read", () => {
     const fs = bytesFileSystem({ [`${ROOT}/assets/crate.glb`]: bytes(9, 8, 7, 6) });
     const session = viewerSession(fs);
     const response = (await session.handle(request(PBR_READ, { path: "assets/crate.glb" }))) as PluginBridgeCallResult;
-    expect(response.type).toBe("cadre-plugin-bridge.result");
+    expect(response.type).toBe("kax-plugin-bridge.result");
     const payload = response.result as { bytes: ArrayBuffer; path: string; size: number };
     expect(payload.bytes).toBeInstanceOf(ArrayBuffer);
     expect([...new Uint8Array(payload.bytes)]).toEqual([9, 8, 7, 6]);
@@ -342,7 +342,7 @@ describe("pbr.read", () => {
     const session = viewerSession(fs);
     for (const refused of ["m/robot.bin", "m/skin.png", "m/notes.txt", ".env", "m"]) {
       const response = (await session.handle(request(PBR_READ, { path: refused }))) as PluginBridgeCallError;
-      expect(response.type, refused).toBe("cadre-plugin-bridge.error");
+      expect(response.type, refused).toBe("kax-plugin-bridge.error");
       expect(response.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
     expect(fs.reads).toEqual([]);
@@ -353,7 +353,7 @@ describe("pbr.read", () => {
     const session = viewerSession(fs);
     for (const bad of ["../crate.glb", "D:/crate.glb", 7, undefined]) {
       const response = (await session.handle(request(PBR_READ, bad === undefined ? {} : { path: bad }))) as PluginBridgeCallError;
-      expect(response.type, String(bad)).toBe("cadre-plugin-bridge.error");
+      expect(response.type, String(bad)).toBe("kax-plugin-bridge.error");
       expect(response.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
     expect(fs.reads).toEqual([]);
@@ -365,7 +365,7 @@ describe("pbr.read", () => {
     const readSpy = vi.spyOn(fs, "readFileBytes");
     const session = viewerSession(fs);
     const response = (await session.handle(request(PBR_READ, { path: "assets/huge.glb" }))) as PluginBridgeCallResult;
-    expect(response.type).toBe("cadre-plugin-bridge.result");
+    expect(response.type).toBe("kax-plugin-bridge.result");
     expect((response.result as ViewerRefusal).error).toMatch(/32 MiB/);
     expect(readSpy).not.toHaveBeenCalled();
     // The contract's ceiling is the bridge's, so a file that passes here is one the bridge will post.
@@ -396,7 +396,7 @@ describe("pbr.readResource", () => {
     // canonical fenced path, so aliases cannot create independent budgets or serialization tails.
     await session.handle(request(PBR_READ, { path: "m/./robot.gltf" }));
     const bin = (await session.handle(request(PBR_READ_RESOURCE, { model: "m/robot.gltf", uri: "robot.bin" }))) as PluginBridgeCallResult;
-    expect(bin.type).toBe("cadre-plugin-bridge.result");
+    expect(bin.type).toBe("kax-plugin-bridge.result");
     const payload = bin.result as { bytes: ArrayBuffer; path: string };
     expect([...new Uint8Array(payload.bytes)]).toEqual([1, 2, 3, 4]);
     expect(payload.path).toBe("m/robot.bin");
@@ -409,7 +409,7 @@ describe("pbr.readResource", () => {
     const fs = bytesFileSystem(files());
     const session = viewerSession(fs);
     const bin = (await session.handle(request(PBR_READ_RESOURCE, { model: "m/robot.gltf", uri: "robot.bin" }))) as PluginBridgeCallError;
-    expect(bin.type).toBe("cadre-plugin-bridge.error");
+    expect(bin.type).toBe("kax-plugin-bridge.error");
     expect(fs.reads).toEqual([]);
   });
 
@@ -419,7 +419,7 @@ describe("pbr.readResource", () => {
     await session.handle(request(PBR_READ, { path: "m/robot.gltf" }));
     for (const uri of ["stray.png", "../secret.png", "robot.env", "tex/skin a.png", "", 3]) {
       const response = (await session.handle(request(PBR_READ_RESOURCE, { model: "m/robot.gltf", uri }))) as PluginBridgeCallError;
-      expect(response.type, String(uri)).toBe("cadre-plugin-bridge.error");
+      expect(response.type, String(uri)).toBe("kax-plugin-bridge.error");
       expect(response.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
     expect(fs.reads).toEqual([`${ROOT}/m/robot.gltf`]);
@@ -435,7 +435,7 @@ describe("pbr.readResource", () => {
     await session.handle(request(PBR_READ, { path: "m/odd.gltf" }));
     for (const uri of ["../secret.png", "notes.txt", "/abs.png"]) {
       const response = (await session.handle(request(PBR_READ_RESOURCE, { model: "m/odd.gltf", uri }))) as PluginBridgeCallError;
-      expect(response.type, uri).toBe("cadre-plugin-bridge.error");
+      expect(response.type, uri).toBe("kax-plugin-bridge.error");
     }
     expect(fs.reads).toEqual([`${ROOT}/m/odd.gltf`]);
   });
@@ -453,7 +453,7 @@ describe("pbr.readResource", () => {
       model: "m/fake.fbx",
       uri: "textures/skin.png",
     }))) as PluginBridgeCallError;
-    expect(fabricated.type).toBe("cadre-plugin-bridge.error");
+    expect(fabricated.type).toBe("kax-plugin-bridge.error");
     expect(fs.reads).toEqual([]);
     await session.handle(request(PBR_READ, { path: "m/robot.fbx" }));
     const ok = (await session.handle(request(PBR_READ_RESOURCE, {
@@ -466,7 +466,7 @@ describe("pbr.readResource", () => {
         model: "m/robot.fbx",
         uri,
       }))) as PluginBridgeCallError;
-      expect(refused.type, uri).toBe("cadre-plugin-bridge.error");
+      expect(refused.type, uri).toBe("kax-plugin-bridge.error");
       expect(refused.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
     expect(fs.reads).toEqual([`${ROOT}/m/robot.fbx`, `${ROOT}/m/textures/skin.png`]);
@@ -583,7 +583,7 @@ describe("pbr.readResource", () => {
     release();
     const overflow = (await overflowPromise) as PluginBridgeCallError;
     await Promise.all(busy);
-    expect(overflow.type).toBe("cadre-plugin-bridge.error");
+    expect(overflow.type).toBe("kax-plugin-bridge.error");
     expect(fs.reads).toHaveLength(16);
   });
 
@@ -614,7 +614,7 @@ describe("pbr.asset and pbr.rendered", () => {
     }
     expect(readAsset).toHaveBeenCalledOnce();
     const bad = (await session.handle(request(PBR_ASSET, { name: "moon" }))) as PluginBridgeCallError;
-    expect(bad.type).toBe("cadre-plugin-bridge.error");
+    expect(bad.type).toBe("kax-plugin-bridge.error");
   });
 
   it("passes a frame's rendered report to the page, trimmed, and refuses a malformed one", async () => {
@@ -627,7 +627,7 @@ describe("pbr.asset and pbr.rendered", () => {
       ["instance-1", { model: "b.gltf", ok: false, error: "x".repeat(500) }],
     ]);
     const bad = (await session.handle(request(PBR_RENDERED, { ok: true }))) as PluginBridgeCallError;
-    expect(bad.type).toBe("cadre-plugin-bridge.error");
+    expect(bad.type).toBe("kax-plugin-bridge.error");
     expect(reports).toHaveLength(2);
   });
 });
@@ -709,7 +709,7 @@ describe("scene improvement provenance", () => {
   });
   it("uses daemon-validated source context and refuses stale scene requests before sending", async () => {
     const sendInput = vi.fn(async (_identity: unknown, _text: string) => true);
-    const call = vi.fn(async () => ({ok:true,value:{file:".cadre/scene-assets/cache/verified/preview.glb",scripts:["res://build.gd"]}}));
+    const call = vi.fn(async () => ({ok:true,value:{file:".kax/scene-assets/cache/verified/preview.glb",scripts:["res://build.gd"]}}));
     setPluginHostRuntime({canWrite:()=>true,call,sendInput,upload:vi.fn(),download:vi.fn()});
     const session = viewerSession(undefined);
     const params = {projectId:".",scene:"res://garden.tscn",nodes:["KeyChest"],fingerprint:"v1",file:"untrusted.glb",prompt:"Improve the wood"};
@@ -718,7 +718,7 @@ describe("scene improvement provenance", () => {
     expect(sendInput.mock.calls[0]![1]).toContain("cache/verified/preview.glb");
     expect(sendInput.mock.calls[0]![1]).not.toContain("untrusted.glb");
     call.mockResolvedValueOnce({ok:false,error:{message:"Scene changed"}} as never);
-    expect(await session.handle(request("scene.improve",params))).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(await session.handle(request("scene.improve",params))).toMatchObject({type:"kax-plugin-bridge.error"});
     expect(sendInput).toHaveBeenCalledTimes(1);
     session.dispose();
   });

@@ -1,13 +1,13 @@
 import {
   b64decode, boxBefore, boxOpenAfter, convertPublicKey, convertSecretKey,
   secretboxOpen, secretboxOpenRaw, secretboxSeal, secretboxSealRaw, signDetached,
-} from "@cadre/crypto";
+} from "@kax/crypto";
 import {
   KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RegistryMentionState,
   SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
   type SessionAttachMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { base64Decode, base64Encode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
@@ -23,7 +23,7 @@ import type { PeerFactory } from "./webrtc/types.js";
 
 export interface RelayIdentity {
   userId: string;
-  publicKey: string; // base64 ed25519 (user identity, from `cadre login` / GUI relay settings)
+  publicKey: string; // base64 ed25519 (user identity, from `kax login` / GUI relay settings)
   secretKey: string; // base64 ed25519
 }
 
@@ -173,16 +173,16 @@ export interface MachineKeyChange {
 /**
  * The domain prefix of a key-binding proof (#995 §2). One literal per language, each pinned by a test
  * against the same vector: `services/api/internal/challenge` (`KeyBindingPrefix`) and
- * `crates/cadre-cli/src/verbs/pair.rs` (`KEY_BINDING_PREFIX`).
+ * `crates/kax-cli/src/verbs/pair.rs` (`KEY_BINDING_PREFIX`).
  */
-export const KEY_BINDING_PREFIX = "cadre-key-binding:v1:";
+export const KEY_BINDING_PREFIX = "kax-key-binding:v1:";
 
 /**
  * A relay challenge nonce, refused unless it is the canonical base64 of exactly 32 bytes, which is
  * all the relay ever issues (`services/api/internal/challenge`, `nonceSize`).
  *
  * Checked before anything signs it, because the bare-nonce signature signs whatever bytes the relay
- * sent: a relay that sent the bytes of a `cadre-key-binding:v1:` transcript instead would otherwise
+ * sent: a relay that sent the bytes of a `kax-key-binding:v1:` transcript instead would otherwise
  * obtain a binding proof through a sign-in, or through the bare-nonce retry (#995 §2 review).
  */
 export function relayChallengeNonce(nonce: unknown): string {
@@ -198,7 +198,7 @@ export function relayChallengeNonce(nonce: unknown): string {
 /** The route a key is being bound on. */
 export type KeyBindingPurpose = "device-register" | "device-start" | "enroll-machine";
 
-/** `cadre-key-binding:v1:<purpose>:<publicKey>:<nonce>`, `nonce` exactly as the relay returned it. */
+/** `kax-key-binding:v1:<purpose>:<publicKey>:<nonce>`, `nonce` exactly as the relay returned it. */
 export function keyBindingTranscript(purpose: KeyBindingPurpose, publicKey: string, nonce: string): string {
   return `${KEY_BINDING_PREFIX}${purpose}:${publicKey}:${nonce}`;
 }
@@ -456,7 +456,7 @@ export class RelayTransportClient implements SessionTransport {
    * {@link BinaryChunkReassembler}.
    */
   private readonly reassembler = new BinaryChunkReassembler({
-    onDrop: (reason) => (this.options.log ?? ((line: string) => console.error(line)))(`[cadre:relay] chunk dropped: ${reason}`),
+    onDrop: (reason) => (this.options.log ?? ((line: string) => console.error(line)))(`[kax:relay] chunk dropped: ${reason}`),
   });
 
   constructor(private readonly options: RelayTransportClientOptions) {
@@ -717,7 +717,7 @@ export class RelayTransportClient implements SessionTransport {
    * Bulk payload over the relay. The bytes ride base64 inside the existing sealed `RelayFrame`,
    * *not* as a raw binary frame, because two things in the path are string-typed and neither is
    * this package's to change: `RelayFrame.ciphertext` is `z.string()` and the relay re-validates
-   * every frame it forwards (`packages/relay/src/live.ts`), and `@cadre/crypto`'s `secretboxSeal`
+   * every frame it forwards (`packages/relay/src/live.ts`), and `@kax/crypto`'s `secretboxSeal`
    * seals a UTF-8 string. The frame is carried byte-exactly; only the 2.6x saving is lost. The same
    * applies when the frame rides the WebRTC data channel, which carries this identical envelope.
    *
@@ -832,7 +832,7 @@ export class RelayTransportClient implements SessionTransport {
     this.awaitingKey.clear();
     if (stranded > 0) {
       (this.options.log ?? ((line: string) => console.error(line)))(
-        `[cadre:relay] closing with ${stranded} command(s) still waiting on a session key: they were ` +
+        `[kax:relay] closing with ${stranded} command(s) still waiting on a session key: they were ` +
         "never sent. Whatever was typed has to be sent again.",
       );
     }
@@ -903,7 +903,7 @@ export class RelayTransportClient implements SessionTransport {
       entry = { commands: [command], heldAt, overflowed: false };
       this.awaitingKey.set(sessionId, entry);
       (this.options.log ?? ((line: string) => console.error(line)))(
-        `[cadre:relay] holding a ${command.type} command for machine=${this.options.machineId} ` +
+        `[kax:relay] holding a ${command.type} command for machine=${this.options.machineId} ` +
         `session=${sessionId}: this client holds no session key yet. Re-fetching grants; it is sent ` +
         "when the key arrives.",
       );
@@ -919,7 +919,7 @@ export class RelayTransportClient implements SessionTransport {
     if (!entry.overflowed) {
       entry.overflowed = true;
       (this.options.log ?? ((line: string) => console.error(line)))(
-        `[cadre:relay] ${MAX_AWAITING_KEY} commands for session=${sessionId} are already waiting on ` +
+        `[kax:relay] ${MAX_AWAITING_KEY} commands for session=${sessionId} are already waiting on ` +
         "its key; this one and any that follow before it arrives are dropped.",
       );
     }
@@ -942,14 +942,14 @@ export class RelayTransportClient implements SessionTransport {
         for (const command of entry.commands) if (!this.emitFrame(command)) unsent += 1;
         if (unsent > 0) {
           log(
-            `[cadre:relay] ${unsent} command(s) held for session=${sessionId}'s key did not leave: the ` +
+            `[kax:relay] ${unsent} command(s) held for session=${sessionId}'s key did not leave: the ` +
             "relay connection went away while the key was being fetched. Whatever was typed has to be sent again.",
           );
         }
       } else if (started !== undefined && entry.heldAt < started) {
         this.awaitingKey.delete(sessionId);
         log(
-          `[cadre:relay] dropped ${entry.commands.length} command(s) for machine=${this.options.machineId} ` +
+          `[kax:relay] dropped ${entry.commands.length} command(s) for machine=${this.options.machineId} ` +
           `session=${sessionId}: a re-fetch of the key grants found no key for that session. If this ` +
           "repeats, the grants the machine published cannot be opened by this device's identity, or the " +
           "session is not one this user may reach.",
@@ -1078,14 +1078,14 @@ export class RelayTransportClient implements SessionTransport {
           if (typeof data !== "string" || !ws || ws !== this.loopback) return;
           try {
             if (phase === "waiting") {
-              if (secretboxOpen(JSON.parse(data), secret) !== "cadre-loopback:hello:v1") { finish(false); return; }
+              if (secretboxOpen(JSON.parse(data), secret) !== "kax-loopback:hello:v1") { finish(false); return; }
               phase = "proof";
-              ws.send(JSON.stringify(secretboxSeal("cadre-loopback:accept:v1", secret)));
+              ws.send(JSON.stringify(secretboxSeal("kax-loopback:accept:v1", secret)));
             } else if (phase === "proof") {
               if (data !== "ready") { finish(false); return; }
               phase = "ready";
               this.loopbackReady = true;
-              (this.options.log ?? (() => {}))("[cadre:loopback] scoped workspace path open");
+              (this.options.log ?? (() => {}))("[kax:loopback] scoped workspace path open");
               finish(true);
             } else this.onFrame(JSON.parse(data));
           } catch { if (phase !== "ready") finish(false); }
@@ -1111,7 +1111,7 @@ export class RelayTransportClient implements SessionTransport {
   private refuseOversized(what: string, bytes: number): void {
     const log = this.options.log ?? ((line: string) => console.error(line));
     log(
-      `[cadre:relay] refused to send a ${bytes}-byte ${what} frame: over the ` +
+      `[kax:relay] refused to send a ${bytes}-byte ${what} frame: over the ` +
       `${MAX_RELAY_FRAME_BYTES}-byte relay frame budget and not splittable. Dropped ` +
       `rather than sent, because the relay answers an oversized packet by closing the socket.`,
     );
@@ -1216,10 +1216,10 @@ export class RelayTransportClient implements SessionTransport {
       if (state === "open") {
         this.dataPathAttempts = 0;
         const pair = path.selectedCandidatePair();
-        log(`[cadre:webrtc] data path open path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
+        log(`[kax:webrtc] data path open path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
       } else if (state === "closed" || state === "failed") {
         const delay = this.nextRetryDelay();
-        log(`[cadre:webrtc] data path ${state}, on relay-socket floor (retry in ${delay}ms)`);
+        log(`[kax:webrtc] data path ${state}, on relay-socket floor (retry in ${delay}ms)`);
         this.restartDataPath(socket, delay);
       }
     });
@@ -1477,7 +1477,7 @@ export class RelayTransportClient implements SessionTransport {
   private reportPinMismatch(grant: KeyGrant, pinned: string): void {
     const log = this.options.log ?? ((line: string) => console.error(line));
     log(
-      `[cadre:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
+      `[kax:relay] refused a ${grant.scope} key grant for machine=${grant.machineId}` +
       `${grant.sessionId ? ` session=${grant.sessionId}` : ""}: it is sealed by a key this client has ` +
       `not pinned. Either the pinned machine key is wrong or the relay substituted its own.`,
     );
@@ -1495,7 +1495,7 @@ export class RelayTransportClient implements SessionTransport {
   private reportKeyAccessFailure(failure: KeyAccessFailure, generation: number): void {
     const log = this.options.log ?? ((line: string) => console.error(line));
     log(
-      `[cadre:relay] no key grants for machine=${failure.machineId}: ${failure.reason}. ` +
+      `[kax:relay] no key grants for machine=${failure.machineId}: ${failure.reason}. ` +
       (failure.permanent
         ? "Nothing on this machine can be read until its owner shares it with this user - "
           + "retrying will keep getting the same answer."

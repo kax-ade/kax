@@ -10,9 +10,9 @@
 //   service/…                    the service files, the shared IPC helper, and a hoisted --prod
 //                                node_modules for `--target` (the host by default)
 //
-// `dist/` is what the dev daemon reads (`crates/cadred/src/plugins/packages.rs` walks up to the
+// `dist/` is what the dev daemon reads (`crates/kaxd/src/plugins/packages.rs` walks up to the
 // checkout's `plugins/*/dist`), what `pack-sidecar.mjs` copies into the app's `plugin-bundles/`,
-// and what `cadre plugin pack` archives. One layout, three consumers.
+// and what `kax plugin pack` archives. One layout, three consumers.
 //
 // The app itself ships one frame document that is not a package's: the loader
 // (`plugin-frames.json`'s `loader: true` entry), built into `dist-plugin/` where
@@ -33,12 +33,12 @@ export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
 export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
 export const FRAMES = JSON.parse(readFileSync(resolve(PACKAGE_DIR, "plugin-frames.json"), "utf8"));
 /**
- * The JS half of `cadre-plugin-ipc`, copied beside each service as `cadre-ipc.mjs`: that is the
+ * The JS half of `kax-plugin-ipc`, copied beside each service as `kax-ipc.mjs`: that is the
  * path the service imports, and in the checkout it is a one-line re-export of this file so the
  * source layout runs too. The copy replaces the shim, so a package never resolves outside itself.
  */
 const IPC_HELPER = resolve(PLUGINS_ROOT, "frame-runtime/service-ipc.mjs");
-const IPC_HELPER_NAME = "cadre-ipc.mjs";
+const IPC_HELPER_NAME = "kax-ipc.mjs";
 
 /**
  * The screenshot capture both Gear Zero services import as `../gear-zero-shared/capture.mjs`. It is
@@ -83,28 +83,28 @@ export function sharedModules(dir) {
 /**
  * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
  * are paths relative to `service/` whose absence means the package would not run on the target --
- * checked after the install rather than trusted to it. `files` must not name `cadre-ipc.mjs`: the
+ * checked after the install rather than trusted to it. `files` must not name `kax-ipc.mjs`: the
  * build writes the real helper there, not the checkout's shim. `shared` is a sibling source
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { hybrid: true, files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "film-store.mjs", "film-worker.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [join("node_modules", "fflate", "package.json"), join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")] },
-  "cadre.phone-check": { hybrid: true, files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
-  "cadre.asset-studio": {
+  "kax.game-design": { hybrid: true, files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "model-fbx.mjs", "model-fbx-budget.mjs", "rig-store.mjs", "rig-data.mjs", "film-store.mjs", "film-worker.mjs", "model-retarget.mjs", "model-motion-library.mjs", "motions/index.json", "motions/tracks.bin", "motions/LICENSE", "motions/README.md", "motions/provenance.json", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [join("node_modules", "fflate", "package.json"), join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")] },
+  "kax.phone-check": { hybrid: true, files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
+  "kax.asset-studio": {
     hybrid: true,
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
     shared: { dir: "game-design", files: ["catalogue.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"] },
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
-  "cadre.gear-zero-help": {
+  "kax.gear-zero-help": {
     hybrid: true,
     files: ["service.mjs"],
     shared: GEAR_ZERO_SHARED,
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
     required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
   },
-  "cadre.gear-zero-sync": {
+  "kax.gear-zero-sync": {
     hybrid: true,
     files: ["service.mjs"],
     shared: GEAR_ZERO_SHARED,
@@ -113,18 +113,18 @@ const SERVICES = {
   },
   // The Unreal services are plain Node with no dependencies: they read the project as text and run
   // the engine's own tools. Nothing to install, so nothing platform-specific to require.
-  "cadre.unreal-build": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-project": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-test": { files: ["service.mjs", "handlers.mjs", "results.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-build": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-project": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-test": { files: ["service.mjs", "handlers.mjs", "results.mjs"], shared: UNREAL_SHARED, required: () => [] },
   // The Python under `editor/` is not run by Node: the service hands it to the Unreal editor, by
   // its path beside the service, so it ships at that path.
-  "cadre.unreal-crash-triage": { files: ["service.mjs", "handlers.mjs", "crashes.mjs", "minidump.mjs", "symbolize.mjs"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-content-audit": { files: ["service.mjs", "handlers.mjs", "editor/audit.py"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-datatable": { files: ["service.mjs", "handlers.mjs", "schema.mjs", "table.mjs", "editor/reimport.py"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-insights": { files: ["service.mjs", "handlers.mjs", "analysis.mjs"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-assets": { files: ["service.mjs", "handlers.mjs", "editor/export.py"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.unreal-live": { files: ["service.mjs", "handlers.mjs", "remote.mjs", "editor/cadre_live.py"], shared: UNREAL_SHARED, required: () => [] },
-  "cadre.ui-studio": {
+  "kax.unreal-crash-triage": { files: ["service.mjs", "handlers.mjs", "crashes.mjs", "minidump.mjs", "symbolize.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-content-audit": { files: ["service.mjs", "handlers.mjs", "editor/audit.py"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-datatable": { files: ["service.mjs", "handlers.mjs", "schema.mjs", "table.mjs", "editor/reimport.py"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-insights": { files: ["service.mjs", "handlers.mjs", "analysis.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-assets": { files: ["service.mjs", "handlers.mjs", "editor/export.py"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.unreal-live": { files: ["service.mjs", "handlers.mjs", "remote.mjs", "editor/kax_live.py"], shared: UNREAL_SHARED, required: () => [] },
+  "kax.ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot and the script
     // it runs for a runtime capture.
@@ -137,13 +137,13 @@ const SERVICES = {
   // No dependencies: the Perforce service shells out to `p4`, which is on the machine (or is not,
   // and says so). Keeping it dependency-free is deliberate -- a packaged `node_modules` here would
   // buy nothing and would have to be installed per target.
-  "cadre.perforce": {
+  "kax.perforce": {
     files: ["service.mjs", "p4.mjs", "bindings.mjs"],
     required: () => [],
   },
-  // The Git plugin's file-status service (`cadre.vcsStatusProvider@1`): dependency-free, it shells
+  // The Git plugin's file-status service (`kax.vcsStatusProvider@1`): dependency-free, it shells
   // out to `git`, as the Perforce one does to `p4`.
-  "cadre.git-panel": {
+  "kax.git-panel": {
     files: ["service.mjs", "status.mjs"],
     required: () => [],
   },
@@ -229,7 +229,7 @@ function run(argv, opts) {
 export function buildFrame(name, outDir, outFile) {
   run(["exec", "vite", "build", "-c", "vite.plugin.config.ts"], {
     cwd: PACKAGE_DIR,
-    env: { ...process.env, CADRE_PLUGIN_FRAME: name, CADRE_PLUGIN_FRAME_OUT: outDir, CADRE_PLUGIN_FRAME_FILE: outFile },
+    env: { ...process.env, KAX_PLUGIN_FRAME: name, KAX_PLUGIN_FRAME_OUT: outDir, KAX_PLUGIN_FRAME_FILE: outFile },
   });
 }
 
@@ -276,7 +276,7 @@ export function verifyServiceFiles(manifest, triple, serviceDir) {
 
 /**
  * The icon file at a package root, or `undefined`. Probed rather than read off the manifest, and in
- * the same order the daemon probes (`crates/cadred/src/plugins/packages.rs::icon_file_name`):
+ * the same order the daemon probes (`crates/kaxd/src/plugins/packages.rs::icon_file_name`):
  * `icon.svg` wins over `icon.png`. The manifest's `icon` is a glyph/tone pair the client draws, so
  * nothing declares this name and a package cannot claim a file it does not have.
  */
@@ -291,7 +291,7 @@ export function packageIconFile(dir) {
  * `manifest.json` is written last, so on its own it means "this build finished" -- but it is written
  * by *a* build, and a package is written in place. Run this against a `dist` a concurrent build
  * wiped and the manifest can still be there while the frame the peer had not written yet is gone.
- * That is exactly the package `CADRE_PLUGIN_PACKAGES=reuse` would otherwise hand the daemon: one
+ * That is exactly the package `KAX_PLUGIN_PACKAGES=reuse` would otherwise hand the daemon: one
  * whose manifest lists a contribution whose document is not on disk, which the daemon then refuses
  * to serve. `pack-sidecar.mjs` refuses the same shape before it copies.
  */
@@ -319,13 +319,13 @@ export function agentFiles(manifest) {
 }
 
 /**
- * What `CADRE_PLUGIN_PACKAGES=reuse` would be reusing that is not there: a package with no
+ * What `KAX_PLUGIN_PACKAGES=reuse` would be reusing that is not there: a package with no
  * `dist/manifest.json` (the file written last, so it means a whole package), a loader that was never
  * built, or a package whose **built** manifest is present but names a frame document that is not
  * (`missingFrameOutputs`). Empty means every package is whole and may be reused.
  *
  * It reads the **built** `dist/manifest.json`, not the source `plugins/<dir>/manifest.json`, because
- * the built one is what the daemon, `pack-sidecar.mjs` and `cadre plugin pack` all read. The two can
+ * the built one is what the daemon, `pack-sidecar.mjs` and `kax plugin pack` all read. The two can
  * disagree -- reuse explicitly permits stale output -- and the source is the wrong side of that
  * disagreement in both directions: a frame renamed in source but still correctly present under its
  * old name in the built manifest would be refused as missing, and a frame the built manifest names
@@ -394,7 +394,7 @@ export function buildPackage({ id, dir, manifest }, triple) {
     cpSync(join(dir, path), join(dist, path), { recursive: true });
   }
   cpSync(join(dir, "manifest.json"), join(dist, "manifest.json"));
-  console.log(`[cadre] plugin package built: ${id} -> ${dist}`);
+  console.log(`[kax] plugin package built: ${id} -> ${dist}`);
 }
 
 /**
@@ -451,22 +451,22 @@ export function nativeBinaryEntries(manifest) {
 
 /**
  * Build the native Rust plugin workspace (`plugins/Cargo.toml`) once when any package declares a
- * `runtime: "native"` service or agent provider driver. Honors `CADRE_NATIVE_PLUGINS_SKIP_BUILD=1`
- * (reuse prebuilt binaries) and `CADRE_NATIVE_PLUGINS_PROFILE=release|debug` (defaults to `debug`).
+ * `runtime: "native"` service or agent provider driver. Honors `KAX_NATIVE_PLUGINS_SKIP_BUILD=1`
+ * (reuse prebuilt binaries) and `KAX_NATIVE_PLUGINS_PROFILE=release|debug` (defaults to `debug`).
  */
 function buildNativePluginWorkspace(packages, triple) {
   const nativePackages = packages.filter((pkg) => nativeBinaryEntries(pkg.manifest).length > 0);
   if (nativePackages.length === 0) return;
   const manifestPath = join(PLUGINS_ROOT, "Cargo.toml");
   if (!existsSync(manifestPath)) return;
-  if (process.env.CADRE_NATIVE_PLUGINS_SKIP_BUILD === "1") return;
+  if (process.env.KAX_NATIVE_PLUGINS_SKIP_BUILD === "1") return;
   const host = hostTriple();
   const cross = triple !== host;
-  if (cross && process.env.CADRE_NATIVE_PLUGINS_CROSS !== "1") {
-    console.log(`[cadre] skipping native Rust plugin cargo build for foreign target ${triple} (host is ${host})`);
+  if (cross && process.env.KAX_NATIVE_PLUGINS_CROSS !== "1") {
+    console.log(`[kax] skipping native Rust plugin cargo build for foreign target ${triple} (host is ${host})`);
     return;
   }
-  const profile = process.env.CADRE_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
+  const profile = process.env.KAX_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
   const argv = ["build", "--manifest-path", manifestPath, "--workspace"];
   if (profile === "release") argv.push("--release");
   if (cross) argv.push("--target", triple);
@@ -474,7 +474,7 @@ function buildNativePluginWorkspace(packages, triple) {
   if (!cargoEnv.RUSTUP_TOOLCHAIN && cargoEnv.DAEMON_RUST_TOOLCHAIN) {
     cargoEnv.RUSTUP_TOOLCHAIN = cargoEnv.DAEMON_RUST_TOOLCHAIN;
   }
-  console.log(`[cadre] building native plugin workspace: cargo ${argv.join(" ")}`);
+  console.log(`[kax] building native plugin workspace: cargo ${argv.join(" ")}`);
   execFileSync("cargo", argv, { cwd: PLUGINS_ROOT, stdio: "inherit", env: cargoEnv });
 }
 
@@ -489,7 +489,7 @@ function copyNativeServiceBinary(dir, dist, manifest, triple) {
   const isWin = typeof triple === "string" ? triple.includes("windows") : process.platform === "win32";
   const targetDir = process.env.CARGO_TARGET_DIR || join(PLUGINS_ROOT, "target");
   const cross = typeof triple === "string" && triple !== hostTriple();
-  const preferredProfile = process.env.CADRE_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
+  const preferredProfile = process.env.KAX_NATIVE_PLUGINS_PROFILE === "release" ? "release" : "debug";
   const fallbackProfile = preferredProfile === "release" ? "debug" : "release";
   for (const entry of entries) {
     const binName = entry.replace(/^bin\//, "");
@@ -513,8 +513,8 @@ function copyNativeServiceBinary(dir, dist, manifest, triple) {
         ];
     const found = candidates.find((candidate) => existsSync(candidate));
     if (found === undefined) {
-      if (process.env.CADRE_NATIVE_PLUGINS_ALLOW_FOREIGN_SKIP === "1" && cross) {
-        console.log(`[cadre] skipping missing foreign native binary ${fileName} for ${manifest.id} (${triple})`);
+      if (process.env.KAX_NATIVE_PLUGINS_ALLOW_FOREIGN_SKIP === "1" && cross) {
+        console.log(`[kax] skipping missing foreign native binary ${fileName} for ${manifest.id} (${triple})`);
         continue;
       }
       throw new Error(`native plugin package ${manifest.id} is missing binary ${fileName} (checked ${candidates.join(", ")})`);
@@ -597,7 +597,7 @@ export function hostTriple() {
     probe = execFileSync("rustc", ["-vV"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     const inferred = inferredHostTriple();
-    console.log(`[cadre] rustc is not available; host triple inferred from node as ${inferred}`);
+    console.log(`[kax] rustc is not available; host triple inferred from node as ${inferred}`);
     return inferred;
   }
   const line = probe.split(/\r?\n/).find((l) => l.startsWith("host:"));
@@ -627,7 +627,7 @@ export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE
   }
   const release = acquirePluginPackagesLock(pluginPackagesLockPath(PLUGINS_ROOT), {
     onWait: (holder) => console.log(
-      `[cadre] another plugin-package build holds the lock (pid ${holder?.pid ?? "?"}, since ${holder?.startedAt ?? "?"}); waiting`,
+      `[kax] another plugin-package build holds the lock (pid ${holder?.pid ?? "?"}, since ${holder?.startedAt ?? "?"}); waiting`,
     ),
   });
   try {

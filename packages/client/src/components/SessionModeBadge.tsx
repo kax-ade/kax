@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { TFunction } from "i18next";
-import { providerLabel, type SessionSummary } from "@cadre/protocol";
+import { providerLabel, type SessionSummary } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -108,7 +108,7 @@ export interface AnchorBox {
  *
  * In buddy mode `SessionHeader` is portaled into the editor group's title strip
  * (`workbench/panes.tsx`, `titleBarSlot`), and that strip is **40px tall with `overflow: hidden`** -
- * twice over. `.cadre-session-titlebar` clips because a header measuring taller than the height
+ * twice over. `.kax-session-titlebar` clips because a header measuring taller than the height
  * `chrome.ts` reported to the group's layout would paint outside its own box, and VS Code's `.title`
  * clips because `styles.css` leans on exactly that to round the group's top corners. A 195px
  * `absolute` panel below the row therefore kept 5px and lost the paragraph: measured, with

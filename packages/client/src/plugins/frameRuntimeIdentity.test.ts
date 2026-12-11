@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { CadreBridge } from "@cadre/plugin-frame-runtime";
+import { KaxBridge } from "@kax/plugin-frame-runtime";
 
 /**
  * Drive `connect` with one synthetic init message from `window.parent` (which is `window` itself at
  * the top level under jsdom). Resolves to the bridge when it accepted the identity, `undefined`
  * when it let the message pass.
  */
-async function connectWith(identity: Record<string, unknown>): Promise<CadreBridge | undefined> {
-  const bridge = new CadreBridge({ label: "test" });
+async function connectWith(identity: Record<string, unknown>): Promise<KaxBridge | undefined> {
+  const bridge = new KaxBridge({ label: "test" });
   const port = { postMessage: vi.fn(), start() {}, close() {}, onmessage: undefined };
   const accepted = bridge.connect().then(() => true);
   const passed = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 30));
   window.dispatchEvent(new MessageEvent("message", {
     source: window.parent, ports: [port as unknown as MessagePort],
-    data: { type: "cadre-plugin-bridge.init", ...identity },
+    data: { type: "kax-plugin-bridge.init", ...identity },
   }));
   return (await Promise.race([accepted, passed])) ? bridge : undefined;
 }

@@ -86,7 +86,7 @@ export function matchesChord(e: KeyboardEvent, chord: string | undefined): boole
 
 /**
  * VS Code's own close-editor chord, Ctrl+W or Cmd+W, which its keybinding service answers whatever
- * CADRE's binding has been set to - so the shield has to know it as well as the configured one.
+ * KAX's binding has been set to - so the shield has to know it as well as the configured one.
  */
 function isPlatformCloseChord(e: KeyboardEvent): boolean {
   return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w";
@@ -97,7 +97,7 @@ function isPlatformCloseChord(e: KeyboardEvent): boolean {
  *
  * VS Code's keybinding service maps Ctrl/Cmd+W to "close the active editor" and hears keys on the
  * way up to the window - so without this the chord closed the chat from inside the composer, or from
- * behind an open dialog, whatever CADRE's own handler decided. Installed as a *bubbling* listener on
+ * behind an open dialog, whatever KAX's own handler decided. Installed as a *bubbling* listener on
  * the session pane, its hoisted header and the document (`panes.tsx`, {@link useKeybindings}): the
  * field itself - the composer, a terminal's Ctrl+W delete-word - has had the key by then, and only
  * what is above stops hearing it. A file's Monaco editor is left alone, so closing a file tab with

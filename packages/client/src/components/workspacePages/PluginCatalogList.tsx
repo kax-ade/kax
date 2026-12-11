@@ -19,7 +19,7 @@
  */
 
 import { Children, useEffect, useState, type ReactNode } from "react";
-import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@kax/protocol";
 import { PluginIcon } from "../pluginIcon.js";
 import { Button } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
@@ -41,7 +41,7 @@ export type CatalogState =
   | { kind: "failed"; error: RegistryError };
 
 export const isOfficialCatalogEntry = (entry: PluginCatalogEntryMsg): boolean =>
-  entry.publisher === "cadre" && entry.id.startsWith("cadre.");
+  entry.publisher === "kax" && entry.id.startsWith("kax.");
 
 /**
  * A catalog row's artwork, as bytes rather than as an address.
@@ -199,7 +199,7 @@ export function PluginCatalogList({
   state: CatalogState;
   client: RegistryClient | undefined;
   /**
-   * What `engines.cadre` is matched against, or `undefined` where the client cannot know it — a
+   * What `engines.kax` is matched against, or `undefined` where the client cannot know it — a
    * machine across a relay advertises no version. See `PluginStorePage` for the whole reasoning and
    * `enginesAdmit` for why absence admits rather than excludes.
    */
@@ -273,7 +273,7 @@ export function PluginCatalogList({
               client={client}
               appInstalled={appInstalledIds?.includes(entry.id) ?? false}
               {...(versionOf.has(entry.id) ? { installedVersion: versionOf.get(entry.id) } : {})}
-              compatible={enginesAdmit(entry.latest.engines.cadre, daemonVersion)}
+              compatible={enginesAdmit(entry.latest.engines.kax, daemonVersion)}
               busy={busyIds.has(entry.id)}
               disabled={disabled}
               onGet={onGet}

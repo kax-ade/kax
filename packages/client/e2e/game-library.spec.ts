@@ -1,7 +1,7 @@
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 import type { Page, FrameLocator } from "@playwright/test";
-import { starterFiles } from "@cadre/game-library-plugin/model";
+import { starterFiles } from "@kax/game-library-plugin/model";
 async function allow(page: Page) { await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click(); }
 async function trust(view: FrameLocator) { await view.getByRole("checkbox").check(); }
 test("starter preview shows exact writes and creates only after explicit trust", async ({ page }) => {
@@ -15,7 +15,7 @@ test("starter preview shows exact writes and creates only after explicit trust",
   await trust(view); await view.getByRole("button", { name: "Create game", exact: true }).click(); await allow(page);
   await expect(view.getByRole("heading", { name: "Rooftop rain garden", exact: true })).toBeVisible();
   const state = await page.evaluate(() => window.__gameLibraryFixture!); expect(state.writes.some(path => path.endsWith("game.js"))).toBe(true); expect(state.writes.some(path => path.endsWith("project.godot"))).toBe(false); expect(state.draft).toBeUndefined();
-  const manifest = JSON.parse(Object.entries(state.files).find(([path]) => path.endsWith(".cadre-game.json"))![1]); expect(manifest.origin.starter).toBe("web-3d");
+  const manifest = JSON.parse(Object.entries(state.files).find(([path]) => path.endsWith(".kax-game.json"))![1]); expect(manifest.origin.starter).toBe("web-3d");
   await view.locator("body").evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: "screenshots/game-library-dark.png" });
   await view.getByRole("heading", { name: "Rooftop rain garden", exact: true }).evaluate(element => scrollTo(0, element.closest("article")!.offsetTop)); await page.screenshot({ path: "screenshots/game-library-card.png" });
 });
@@ -54,13 +54,13 @@ test("adoption keeps notes and nested repos, title-only rename and unlist restor
   await expect(view.getByRole("heading", { name: "existing", exact: true })).toBeVisible();
   await view.getByText("Manage game", { exact: true }).click(); await view.getByLabel("Display title", { exact: true }).fill("My renamed game"); await view.getByRole("button", { name: "Rename title", exact: true }).click();
   await expect(view.getByRole("heading", { name: "My renamed game", exact: true })).toBeVisible();
-  const before = await page.evaluate(() => window.__gameLibraryFixture!); expect(before.files["/games/existing/NOTES.md"]).toBe("Keep my notes"); expect(before.files["/games/existing/project.godot"]).toBe("; original game"); expect(before.directories).toContain("/games/existing/vendor/.git"); expect(JSON.parse(before.files["/games/existing/.cadre-game.json"]!).title).toBe("existing");
+  const before = await page.evaluate(() => window.__gameLibraryFixture!); expect(before.files["/games/existing/NOTES.md"]).toBe("Keep my notes"); expect(before.files["/games/existing/project.godot"]).toBe("; original game"); expect(before.directories).toContain("/games/existing/vendor/.git"); expect(JSON.parse(before.files["/games/existing/.kax-game.json"]!).title).toBe("existing");
   await view.getByText("Manage game", { exact: true }).click(); await view.getByRole("button", { name: "Unlist game", exact: true }).click(); await expect(view.getByRole("heading", { name: "My renamed game", exact: true })).toHaveCount(0);
   await view.getByRole("button", { name: "Show unlisted", exact: true }).click(); await view.getByRole("button", { name: "Restore to library", exact: true }).click(); await view.getByRole("button", { name: "Show library", exact: true }).click();
   await expect(view.getByRole("heading", { name: "My renamed game", exact: true })).toBeVisible(); await view.locator("body").evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: "screenshots/game-library-light.png" });
   await page.setViewportSize({ width: 760, height: 800 }); expect(await view.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); await page.screenshot({ path: "screenshots/game-library-narrow.png" });
   await view.getByRole("button", { name: "Open chat", exact: true }).click(); await trust(view); await view.getByRole("button", { name: "Prepare game chat", exact: true }).click(); await allow(page);
-  await expect.poll(() => page.evaluate(() => window.__gameLibraryFixture!.draft?.path)).toBe("/games/existing"); expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.__gameLibraryFixture!.draft?.path)).toBe("/games/existing"); expect(await page.evaluate(() => window.__kaxScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
   await view.getByText("Manage game", { exact: true }).click();
   const png = await page.evaluate(() => { const canvas = document.createElement("canvas"); canvas.width = canvas.height = 1; const context = canvas.getContext("2d")!; context.fillStyle = "#79d5be"; context.fillRect(0, 0, 1, 1); return canvas.toDataURL("image/png").split(",")[1]!; });
   await view.locator('input[type="file"]').setInputFiles({ name: "cover.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });

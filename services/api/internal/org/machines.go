@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 // The org half of `public."Machine"`: enrolment, workspace assignment and the liveness stamp.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { b64, generateSigningKeyPair } from "@cadre/crypto";
-import type { ShareManifestBody, SignedShareManifest } from "@cadre/protocol";
+import { b64, generateSigningKeyPair } from "@kax/crypto";
+import type { ShareManifestBody, SignedShareManifest } from "@kax/protocol";
 import {
   canonicalShareManifestBytes,
   deriveShareManifestEntries,
@@ -12,11 +12,11 @@ import {
 describe("owner-signed share manifest (#941, #981)", () => {
   it("matches the Go and Rust cross-language golden vector byte for byte", () => {
     // Fixed deterministic 32-byte seed (0x07) matching Go's share_manifest_test.go and Rust's
-    // cadre-forwarder/src/share_manifest.rs.
+    // kax-forwarder/src/share_manifest.rs.
     const OWNER_UPK = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=";
     const SHAREE_UPK = "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=";
     const SIG =
-      "UcRSqpvMCSVEOWeQWfVPPin63ctfxrQkgtTzjoKXIv545xzQ1U/S3/64Ocj23g5GWg69ODABp9Rqh+CxB7msBg==";
+      "maD41tHBw0oWa5AVYmXAd/9q/LCyKbY3EtEekwkvyg9XhtHxUhjBNRICUoYD3BogmAvTFaz4wUkBZT+eGfHzDA==";
 
     const manifest: ShareManifestBody = {
       machineId: "m-1",
@@ -36,7 +36,7 @@ describe("owner-signed share manifest (#941, #981)", () => {
 
     // Verify canonical byte encoding matches exactly.
     const wantText =
-      `cadre-share-manifest:v1:{"machineId":"m-1","ownerUserId":"u-owner","ownerUpk":"${OWNER_UPK}",` +
+      `kax-share-manifest:v1:{"machineId":"m-1","ownerUserId":"u-owner","ownerUpk":"${OWNER_UPK}",` +
       `"version":1,"issuedAt":"2026-12-08T00:00:00.000Z",` +
       `"entries":[{"userId":"u-sharee","role":"observer","upk":"${SHAREE_UPK}"}]}`;
     expect(new TextDecoder().decode(canonicalShareManifestBytes(manifest))).toBe(wantText);

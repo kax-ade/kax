@@ -5,7 +5,7 @@ import { gotoScenario } from "./_ready";
 declare global {
   interface Window {
     /** Installed by `session-rounds-windowed*`. See the scenario's `installStreamHook`. */
-    __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
+    __kaxStreamEvent?: (event: { kind: string; data: unknown }) => void;
   }
 }
 
@@ -31,7 +31,7 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
   async function stream(page: Page, label: string, chunks: number): Promise<void> {
     for (let i = 0; i < chunks; i += 1) {
       await page.evaluate(
-        ([text]) => window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text } }),
+        ([text]) => window.__kaxStreamEvent?.({ kind: "assistant_text", data: { text } }),
         [`${label} ${i}. ${"More of the reply, long enough to wrap onto a further line of the transcript. ".repeat(3)}`] as const,
       );
       await page.waitForTimeout(60);
@@ -101,7 +101,7 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
       turn.push({ kind: "assistant_text", data: { text: `Summary part ${i}. ${"Everything passed in this part of the run. ".repeat(4)}` } });
     }
     for (const [index, event] of turn.entries()) {
-      await page.evaluate((e) => window.__cadreStreamEvent?.(e), event);
+      await page.evaluate((e) => window.__kaxStreamEvent?.(e), event);
       await page.waitForTimeout(80);
       expect(await distanceFromEnd(page), `fell behind at step ${index} (${event.kind})`).toBeLessThan(2);
     }
@@ -115,7 +115,7 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
     await gotoScenario(page, scenario);
     await page.waitForTimeout(600);
     // A running turn, so the composer queues rather than sends.
-    await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "state_update", data: { state: "running" } }));
+    await page.evaluate(() => window.__kaxStreamEvent?.({ kind: "state_update", data: { state: "running" } }));
     const composer = page.getByRole("textbox", { name: "message" });
     await composer.fill("queued behind the running turn");
     await composer.press("Enter");
@@ -123,7 +123,7 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
     // says it on the daemon's behalf, for the session this scenario shows.
     const sessionId = scenario === "session-rounds-windowed-live" ? "session-claude" : "session-editor";
     await page.evaluate((id) => {
-      (window as unknown as { __cadreScenario?: { emit(e: unknown): void } }).__cadreScenario?.emit({
+      (window as unknown as { __kaxScenario?: { emit(e: unknown): void } }).__kaxScenario?.emit({
         type: "queue.state",
         sessionId: id,
         entries: [{ id: "q-1", userId: "gui-scenario", name: "Scenario User", text: "queued behind the running turn", at: new Date().toISOString() }],

@@ -16,7 +16,7 @@ it("keeps the Claude recommendation aligned with the pinned SDK's CLI", () => {
 
 const CODEX_CONTRACT_URL = new URL("../../../../../plugins/codex/native/src/codex_app_server/contract.rs", import.meta.url);
 
-it.skipIf(!existsSync(CODEX_CONTRACT_URL) && process.env.CADRE_REQUIRE_PLUGINS !== "1")(
+it.skipIf(!existsSync(CODEX_CONTRACT_URL) && process.env.KAX_REQUIRE_PLUGINS !== "1")(
   "keeps the Codex recommendation aligned with the recorded app-server contract",
   () => {
     const source = readFileSync(CODEX_CONTRACT_URL, "utf8");

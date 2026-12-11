@@ -44,7 +44,7 @@ describe("createPetActivityTracker", () => {
     let now = 1_000;
     const tracker = createPetActivityTracker(document, window, () => now);
     const composer = document.createElement("textarea");
-    composer.setAttribute("data-cadre-composer", "");
+    composer.setAttribute("data-kax-composer", "");
     document.body.append(composer);
     composer.focus();
 

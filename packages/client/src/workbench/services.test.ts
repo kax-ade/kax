@@ -105,7 +105,7 @@ describe("a workbench that fails to start", () => {
  *
  * These assertions run under jsdom - a client with **posix** rules - which is the platform that
  * could not open a Windows machine at all: `registerWorkspaceRoot` threw `path must be absolute:
- * C:/work/cadre` before the machine had any way to say otherwise, and the Explorer's root list came
+ * C:/work/kax` before the machine had any way to say otherwise, and the Explorer's root list came
  * back empty.
  */
 describe("workspace roots follow each machine's path rules", () => {
@@ -125,11 +125,11 @@ describe("workspace roots follow each machine's path rules", () => {
   it("addresses a Windows machine from a posix client, and a posix machine beside it", async () => {
     install({ "m-win": "windows", "m-posix": "posix" });
 
-    expect(await registerWorkspaceRoot("m-win", "C:/work/cadre")).toBe("cadre://m-win/c%3A/work/cadre");
-    expect(await registerWorkspaceRoot("m-posix", "/home/me/proj")).toBe("cadre://m-posix/home/me/proj");
+    expect(await registerWorkspaceRoot("m-win", "C:/work/kax")).toBe("kax://m-win/c%3A/work/kax");
+    expect(await registerWorkspaceRoot("m-posix", "/home/me/proj")).toBe("kax://m-posix/home/me/proj");
     expect(registeredRoots()).toEqual([
-      "cadre://m-win/c%3A/work/cadre",
-      "cadre://m-posix/home/me/proj",
+      "kax://m-win/c%3A/work/kax",
+      "kax://m-posix/home/me/proj",
     ]);
   });
 
@@ -140,7 +140,7 @@ describe("workspace roots follow each machine's path rules", () => {
   it("falls back to the path when the machine has not said", async () => {
     install({});
 
-    expect(await registerWorkspaceRoot("m-quiet", "C:/work/cadre")).toBe("cadre://m-quiet/c%3A/work/cadre");
-    expect(await registerWorkspaceRoot("m-quiet", "/srv/app")).toBe("cadre://m-quiet/srv/app");
+    expect(await registerWorkspaceRoot("m-quiet", "C:/work/kax")).toBe("kax://m-quiet/c%3A/work/kax");
+    expect(await registerWorkspaceRoot("m-quiet", "/srv/app")).toBe("kax://m-quiet/srv/app");
   });
 });

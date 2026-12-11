@@ -54,7 +54,7 @@ describe("live composer plan gate", () => {
     fireEvent.click(screen.getByText("Approve and start"));
     await waitFor(() => expect(h.onSend).toHaveBeenCalledTimes(1));
     expect(h.writeFile).toHaveBeenCalledTimes(2); // .gitignore plus the held file.
-    expect(h.onSend.mock.calls[0]?.[0]).toMatch(/Approved plan[\s\S]*\/project\/\.cadre\/attachments\/.+reference\.txt$/);
+    expect(h.onSend.mock.calls[0]?.[0]).toMatch(/Approved plan[\s\S]*\/project\/\.kax\/attachments\/.+reference\.txt$/);
     expect(h.enhancePrompt.mock.calls.every((call) => !JSON.stringify(call).includes("original file bytes"))).toBe(true);
   });
 });

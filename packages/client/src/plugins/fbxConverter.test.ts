@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("../../../../plugins/3d-previewer/fbx-converter.worker.mjs?cadre-worker-source", () => ({ default: "c2VsZi5vbm1lc3NhZ2U9KCk9Pnt9Ow==" }));
+vi.mock("../../../../plugins/3d-previewer/fbx-converter.worker.mjs?kax-worker-source", () => ({ default: "c2VsZi5vbm1lc3NhZ2U9KCk9Pnt9Ow==" }));
 import { convertFbx, type FbxSnapshot } from "../../../../plugins/3d-previewer/fbx-converter";
 
 const snapshot: FbxSnapshot = { gameId: "game", path: "assets/person.fbx", sourceVersion: "a".repeat(64), size: 64, resources: [] };

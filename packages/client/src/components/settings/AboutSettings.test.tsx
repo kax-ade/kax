@@ -19,7 +19,7 @@ describe("AboutSettings", () => {
         <AboutSettings />
       </AppProvider>,
     );
-    expect(screen.getByText("CADRE")).toBeDefined();
+    expect(screen.getByText("KAX")).toBeDefined();
     // There is no Tauri runtime under jsdom, which is the *interesting* case: this panel is the one
     // place a preview tester can read the build number without a terminal, and it used to answer
     // "dev" wherever the IPC was absent. `findByText` because the version arrives from an effect.
@@ -35,7 +35,7 @@ describe("AboutSettings", () => {
       </AppProvider>,
     );
     expect(screen.getByTestId("about-trademark").textContent).toBe(
-      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. KAX is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
     );
   });
 
@@ -43,13 +43,13 @@ describe("AboutSettings", () => {
     const store = createSessionStore();
     const { unmount } = render(
       <AppProvider value={{ store, controller: noop() }}>
-        <AboutSettings officialRelayUrl="https://cadre.example.com" />
+        <AboutSettings officialRelayUrl="https://kax.example.com" />
       </AppProvider>,
     );
     // Named as the hosted relay's: this box is read by people on every relay.
-    expect(screen.getByTestId("legal-hosted").textContent).toMatch(/^Hosted relay \(cadre\.example\.com\):/);
-    expect(screen.getByRole("link", { name: "Beta terms" }).getAttribute("href")).toBe("https://cadre.example.com/terms");
-    expect(screen.getByRole("link", { name: "Privacy notice" }).getAttribute("href")).toBe("https://cadre.example.com/privacy");
+    expect(screen.getByTestId("legal-hosted").textContent).toMatch(/^Hosted relay \(kax\.example\.com\):/);
+    expect(screen.getByRole("link", { name: "Beta terms" }).getAttribute("href")).toBe("https://kax.example.com/terms");
+    expect(screen.getByRole("link", { name: "Privacy notice" }).getAttribute("href")).toBe("https://kax.example.com/privacy");
     unmount();
     render(
       <AppProvider value={{ store, controller: noop() }}>
@@ -65,14 +65,14 @@ describe("AboutSettings", () => {
     const { unmount } = render(
       <PlatformProvider value={{ ...platform, openExternal }}>
         <AppProvider value={{ store, controller: noop() }}>
-          <AboutSettings officialRelayUrl="https://cadre.example.com" />
+          <AboutSettings officialRelayUrl="https://kax.example.com" />
         </AppProvider>
       </PlatformProvider>,
     );
     const link = screen.getByRole("link", { name: "Known issues in this alpha" });
-    expect(link.getAttribute("href")).toBe("https://cadre.example.com/known-issues");
+    expect(link.getAttribute("href")).toBe("https://kax.example.com/known-issues");
     fireEvent.click(link);
-    expect(openExternal).toHaveBeenCalledWith("https://cadre.example.com/known-issues");
+    expect(openExternal).toHaveBeenCalledWith("https://kax.example.com/known-issues");
     unmount();
     render(
       <AppProvider value={{ store, controller: noop() }}>
@@ -87,13 +87,13 @@ describe("AboutSettings", () => {
     render(
       <PlatformProvider value={{ ...platform, openExternal: async () => { throw new Error("no browser"); } }}>
         <AppProvider value={{ store, controller: noop() }}>
-          <AboutSettings officialRelayUrl="https://cadre.example.com" />
+          <AboutSettings officialRelayUrl="https://kax.example.com" />
         </AppProvider>
       </PlatformProvider>,
     );
     fireEvent.click(screen.getByRole("link", { name: "Known issues in this alpha" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Could not open your browser. The page is at https://cadre.example.com/known-issues",
+      "Could not open your browser. The page is at https://kax.example.com/known-issues",
     );
   });
 
@@ -139,15 +139,15 @@ describe("AboutSettings diagnostics (#750)", () => {
       ...INERT_LOCAL_DAEMON,
       available: true,
       loadLogs,
-      logLines: [`2026-09-24T10:00:00Z INFO accepted token=${token} from /srv/people/alice/.cadre/daemon.lock`],
+      logLines: [`2026-09-24T10:00:00Z INFO accepted token=${token} from /srv/people/alice/.kax/daemon.lock`],
       status: {
         state: "running",
         url: "ws://127.0.0.1:7878",
         info: {
           // Outside the generic /Users and /home patterns, so only the home derived from the state
           // directory can mask it: this is what pins that the derivation is wired in.
-          pid: 1, port: 7878, stateDir: "/srv/people/alice/.cadre", logFile: "/srv/people/alice/.cadre/logs/daemon.log",
-          startedBy: "app", nonce: "n", cadreVersion: "9.9.9", protocolVersion: "0.1.0",
+          pid: 1, port: 7878, stateDir: "/srv/people/alice/.kax", logFile: "/srv/people/alice/.kax/logs/daemon.log",
+          startedBy: "app", nonce: "n", kaxVersion: "9.9.9", protocolVersion: "0.1.0",
           build: { commit: "feedbee", committedAt: "2026-09-24T09:00:00Z" },
         },
       },
@@ -163,9 +163,9 @@ describe("AboutSettings diagnostics (#750)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
     expect(loadLogs).toHaveBeenCalledTimes(1);
     const text = screen.getByLabelText<HTMLTextAreaElement>("diagnostics bundle").value;
-    expect(text).toContain("engine: cadred 9.9.9 (protocol 0.1.0)");
+    expect(text).toContain("engine: kaxd 9.9.9 (protocol 0.1.0)");
     expect(text).toContain("engine build: feedbee");
-    expect(text).toContain("~/.cadre/daemon.lock");
+    expect(text).toContain("~/.kax/daemon.lock");
     expect(text).not.toContain(token);
     expect(text).not.toContain("alice");
   });
@@ -180,7 +180,7 @@ describe("AboutSettings diagnostics when the log cannot be read (#750)", () => {
       ...INERT_LOCAL_DAEMON,
       available: true,
       loadLogs: () => {},
-      actionError: "cadre daemon logs exited with 1",
+      actionError: "kax daemon logs exited with 1",
     } as unknown as import("../../daemon/useLocalDaemon.js").LocalDaemonControls;
     render(
       <AppProvider value={{ store: createSessionStore(), controller: noop() }}>
@@ -189,7 +189,7 @@ describe("AboutSettings diagnostics when the log cannot be read (#750)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
     const text = screen.getByLabelText<HTMLTextAreaElement>("diagnostics bundle").value;
-    expect(text).toContain("could not be read (cadre daemon logs exited with 1)");
+    expect(text).toContain("could not be read (kax daemon logs exited with 1)");
     expect(text).not.toContain("loading...");
   });
 

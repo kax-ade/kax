@@ -5,8 +5,8 @@ package registry
 //
 // # Authentication is internal/auth's, unchanged
 //
-// The bearer is verified by `auth.RequireUserFrom`, which is the same gate `cadre-api` and
-// `cadre-relay` stand behind: it parses `Bearer `, verifies the signature, the issuer, the audience
+// The bearer is verified by `auth.RequireUserFrom`, which is the same gate `kax-api` and
+// `kax-relay` stand behind: it parses `Bearer `, verifies the signature, the issuer, the audience
 // and the revocation floor, and **refuses a machine token** -- §4.1's rule that a route must never
 // have to remember to check the kind. Every write route here is a *person* publishing or
 // withdrawing a package, so there is no route in this service that admits the wider gate.
@@ -68,10 +68,10 @@ func (a authority) mayPublish(ctx context.Context, userID, pluginID string) (boo
 
 // workflowPublisherOwner resolves the live owner for a verified GitHub workflow. The publisher
 // must be claimed by a person who can still act as its owner, and a
-// CADRE_REGISTRY_TRUSTED_PUBLISHERS entry must grant it to this repository, ref and workflow.
+// KAX_REGISTRY_TRUSTED_PUBLISHERS entry must grant it to this repository, ref and workflow.
 //
 // Requiring the claim is what keeps the mapping from creating a namespace nobody owns. Without it,
-// a workflow could publish `cadre.x` into an unclaimed `cadre`, and whoever claimed `cadre` next
+// a workflow could publish `kax.x` into an unclaimed `kax`, and whoever claimed `kax` next
 // would own -- and could yank -- everything CI had published. One answer for "no such publisher"
 // and "not granted", as for mayPublish.
 func (a authority) workflowPublisherOwner(ctx context.Context, trusted *TrustedPublishing, id TrustedIdentity, pluginID string) (string, error) {

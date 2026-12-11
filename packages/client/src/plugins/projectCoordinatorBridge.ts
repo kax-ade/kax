@@ -4,7 +4,7 @@ const METHODS = ["thread.list", "thread.create", "thread.dispatch", "thread.chec
 const READ_METHODS = new Set(["thread.list", "nested.inspect"]);
 /** Explicit host confirmation for coordinator mutations and bounded binary JSON for histories. */
 export function registerProjectCoordinatorBridge(): () => void {
-  const disposers = METHODS.map(method => registerMachinePluginBridgeMethod("cadre.project-coordinator", "cadre.project-coordinator.editor", method, {
+  const disposers = METHODS.map(method => registerMachinePluginBridgeMethod("kax.project-coordinator", "kax.project-coordinator.editor", method, {
     requiresWrite: !READ_METHODS.has(method), effect: READ_METHODS.has(method) ? "read" : "confirm",
     handler: async (params, identity) => {
       const answer = await requirePluginHostRuntime().call(identity, method, params);

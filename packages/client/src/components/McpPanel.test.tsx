@@ -72,7 +72,7 @@ function withSession(
       vendor,
       status: "running",
       // The control is only offered on a live session, and `state` is the field that says so —
-      // not `status`, which is the legacy axis (see `cadre-session-status-vs-state`).
+      // not `status`, which is the legacy axis (see `kax-session-status-vs-state`).
       state: "alive",
       cwd: "/w",
       startedAt: "2026-09-03T10:00:00.000Z",

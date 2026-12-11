@@ -4,16 +4,16 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // LifecycleFloor reads §4.3's revocation floor from `authorization_epoch`, the table
 // internal/lifecycle already owns.
 //
 // This is the same revocation rule the relay enforces, applied at the other end. The relay
-// derives its floor from `cadre-api`'s outbox stream (`lifecycle-outbox.ts`) because it cannot
-// read the table; `cadre-api` reads the table directly, which is both cheaper and exact -- it
+// derives its floor from `kax-api`'s outbox stream (`lifecycle-outbox.ts`) because it cannot
+// read the table; `kax-api` reads the table directly, which is both cheaper and exact -- it
 // has no consumer lag to account for.
 //
 // The query is a primary-key lookup on a table that is empty until something is revoked, so

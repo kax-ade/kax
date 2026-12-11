@@ -1,5 +1,5 @@
-import type { SelectionMemoryGetResponse, SelectionMemoryPutRequest, SelectionMemoryState } from "@cadre/protocol";
-import type { RelayCredentials } from "@cadre/transport/client";
+import type { SelectionMemoryGetResponse, SelectionMemoryPutRequest, SelectionMemoryState } from "@kax/protocol";
+import type { RelayCredentials } from "@kax/transport/client";
 import {
   SelectionMemoryUnsupportedError,
   fetchSelectionMemory,

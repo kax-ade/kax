@@ -22,7 +22,7 @@
 //! So the crate is a Rust dependency only. `open_url` is a free function — it takes no `AppHandle`
 //! and the plugin is never registered — and this module wraps it in the one verb the app actually
 //! wants: *open this http(s) URL in whatever the user has set as their browser*. The capability
-//! file is unchanged; app-defined commands are not subject to the ACL, exactly as `cadre_exec` and
+//! file is unchanged; app-defined commands are not subject to the ACL, exactly as `kax_exec` and
 //! `reveal_path` already are.
 //!
 //! ## What the check is for
@@ -142,7 +142,7 @@ mod tests {
             "mailto:someone@example.com",
             "tel:+1234567890",
             "smb://server/share",
-            "cadre://open",
+            "kax://open",
         ] {
             assert!(
                 checked_web_url(url).is_err(),

@@ -1,16 +1,16 @@
-# CADRE privacy notice (alpha)
+# KAX privacy notice (alpha)
 
 > **Alpha, pre-release text. Not reviewed by a lawyer.** This is a plain-language description of
-> what the hosted CADRE relay stores while CADRE is in alpha. A full, lawyer-reviewed Privacy Policy
+> what the hosted KAX relay stores while KAX is in alpha. A full, lawyer-reviewed Privacy Policy
 > will replace it before sign-up opens to the general public. Last updated: 5 November 2026.
 
-This notice covers the **hosted relay** that the CADRE maintainers run at `cadre.tc-imba.com`: the
-server that the CADRE desktop app, the `cadre` command-line tool and the web pages at that address
+This notice covers the **hosted relay** that the KAX maintainers run at `kax.tc-imba.com`: the
+server that the KAX desktop app, the `kax` command-line tool and the web pages at that address
 sign in to. If you use a relay that somebody else runs, that person decides what it keeps, and this
-notice does not apply to it. CADRE running on your own machine, with no relay, sends us nothing
+notice does not apply to it. KAX running on your own machine, with no relay, sends us nothing
 except the update check described below, under "Who else handles data".
 
-Using CADRE also means using an agent vendor (Anthropic's Claude Code, OpenAI's Codex, and so on) on
+Using KAX also means using an agent vendor (Anthropic's Claude Code, OpenAI's Codex, and so on) on
 your own account. What those vendors collect is covered by their own policies, not this one; see the
 [beta terms](./beta-terms.md).
 
@@ -29,7 +29,7 @@ In plain text, in its database:
 
 - **Your account:** Clerk issuer and immutable user id, verified email address when available,
   display name, avatar image (if you upload one), when the account was created and when its
-  verified address was recorded, whether it is an administrator, and hashes of CADRE refresh
+  verified address was recorded, whether it is an administrator, and hashes of KAX refresh
   tokens. The hosted relay uses AlayaLab/Clerk for new sign-ins and does not receive your Clerk
   password. Historical local accounts may retain a relay password hash (never the password).
 - **Your devices and machines:** the name of each device and machine you enrol (the machine's
@@ -80,7 +80,7 @@ are never published or shared at a level that identifies an individual.
 
 ## No telemetry, no crash reporter
 
-The desktop app and the `cadre` command-line tool send us **no usage data and no crash reports**.
+The desktop app and the `kax` command-line tool send us **no usage data and no crash reports**.
 There is no Sentry or other remote crash reporter. If you want to report a crash, the app can build a
 diagnostics bundle on your machine for you to read and attach to a report yourself. If that ever
 changes, it will be off by default and require your explicit opt-in, and this notice will say so
@@ -92,13 +92,13 @@ The relay uses these third parties ("sub-processors"):
 
 - **Clerk, through AlayaLab account sign-in,** which handles authentication and any identity
   verification in the browser. Clerk receives the identity and browser information used to sign
-  in. CADRE receives the provider user id, verified email when available and display name. Clerk
-  access tokens are used for the identity lookup and are not stored by CADRE. Clerk does not
-  receive CADRE session content or its encryption keys.
+  in. KAX receives the provider user id, verified email when available and display name. Clerk
+  access tokens are used for the identity lookup and are not stored by KAX. Clerk does not
+  receive KAX session content or its encryption keys.
 - **A TURN server host,** which carries peer-to-peer traffic when a direct connection is not possible.
   That traffic is still end-to-end encrypted; the host sees IP addresses and the TURN user name.
 - **Tencent EdgeOne,** a content-delivery network that serves the download page and the update feed
-  at `cadre-release.tc-imba.com` (mainly for users in China). Installers themselves are downloaded
+  at `kax-release.tc-imba.com` (mainly for users in China). Installers themselves are downloaded
   from GitHub Releases. Both see the IP address and browser or app version of each request, and the
   desktop app checks that update feed.
 - **GitHub,** which hosts the source code, the releases and the issue tracker. Anything you post
@@ -106,7 +106,7 @@ The relay uses these third parties ("sub-processors"):
 
 **Still to be stated, before sign-up opens to the public:** the name of
 the hosting provider and the country the servers are in. During the alpha the relay and the TURN
-server run on hardware operated by the CADRE maintainers.
+server run on hardware operated by the KAX maintainers.
 
 ## How long we keep it
 
@@ -172,7 +172,7 @@ You can delete your account yourself, at any time:
 - in a browser: the **Delete your account** page at `/account` on the relay.
 
 Deleting requires a recent Clerk sign-in in the relay's browser account page and cannot be undone.
-The desktop's deletion controls offer **Open account in browser**. This deletes the CADRE account
+The desktop's deletion controls offer **Open account in browser**. This deletes the KAX account
 and its Clerk binding; it does not delete your external AlayaLab/Clerk account.
 It deletes your account, devices and
 sign-ins, the machines you enrolled and their sessions, your archives, your recovery material, your
@@ -193,7 +193,7 @@ A few records are not deleted, and we want you to know which:
 
 If you cannot sign in to download your data or delete your account, or want something the export
 above does not cover, send the maintainers a private report through
-[GitHub private vulnerability reporting](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new)
+[GitHub private vulnerability reporting](https://github.com/kax-ade/kax/security/advisories/new)
 with "Privacy request" in its title. This form requires access to the private GitHub
 repository. Please do not put personal data in a public issue.
 

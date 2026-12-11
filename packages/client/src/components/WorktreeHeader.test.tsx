@@ -1,11 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { WorktreeHeader } from "./WorktreeHeader.js";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 
 /** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
 const NO_NODE: NodeRuntimeResolutionMsg = {
@@ -158,7 +158,7 @@ function noopController(): Controller {
 const gitProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "local",
-  name: "cadre",
+  name: "kax",
   path: "/repo",
   vcs: {
     kind: "git",
@@ -214,7 +214,7 @@ describe("WorktreeHeader", () => {
 
     expect(screen.getByText("feat/x")).toBeDefined();
     expect(screen.getByText(/branch/i)).toBeDefined();
-    expect(screen.getByText(/cadre/)).toBeDefined();
+    expect(screen.getByText(/kax/)).toBeDefined();
     expect(screen.getByText(/5/)).toBeDefined();
     // The badge never shrinks: the branch name beside it truncates, so "dirty 5" stays one line.
     const badge = screen.getByText(/5/).closest("span")!;

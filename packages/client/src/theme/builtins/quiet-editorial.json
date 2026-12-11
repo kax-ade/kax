@@ -1,7 +1,7 @@
 {
   "id": "quiet-editorial",
   "name": "Quiet Editorial",
-  "author": "cadre",
+  "author": "kax",
   "radius": "0.7rem",
   "density": "comfortable",
   "light": { "bg": "#ffffff", "surface": "#f7f7f8", "fg": "#17171c", "muted": "#70707c", "border": "#8f8f94", "accent": "#5b5bd6", "accentFg": "#ffffff", "ok": "#007d4a", "warn": "#936303", "err": "#c0362c" },

@@ -1,5 +1,5 @@
 /**
- * Roles, enforced by a **real `cadred`** in its own process rather than by a manager this file
+ * Roles, enforced by a **real `kaxd`** in its own process rather than by a manager this file
  * built. What is under test is unchanged: the daemon is the only thing that may refuse a send, and
  * both clients have to hear about the role change.
  */

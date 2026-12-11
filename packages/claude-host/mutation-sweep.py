@@ -2,7 +2,7 @@
 """Revert each review fix the Claude host migration received, one at a time; require a named test
 to go red.
 
-The discipline the deleted `crates/cadre-claude-sdk/mutation-sweep.py` kept, ported with the driver.
+The discipline the deleted `crates/kax-claude-sdk/mutation-sweep.py` kept, ported with the driver.
 A test written after the fix it guards is a description, not a fence, until something shows it
 fails without the fix. Every entry below is one recorded fix — the commit that made it is named —
 applied backwards, and the one test that is supposed to notice.
@@ -15,7 +15,7 @@ applied backwards, and the one test that is supposed to notice.
 
 The fixes are split roughly evenly between `packages/claude-host` (the Node host: frames that were
 built and never sent, fields dropped between the daemon's frame and the SDK, the settings boundary)
-and `crates/cadre-adapter/src/claude_host` (the driver: the gate report, the control bounds, the
+and `crates/kax-adapter/src/claude_host` (the driver: the gate report, the control bounds, the
 roster stamp, the subagent tracker, the spawn guard). They are one feature — a bug on either side of
 the pipe is the same bug to the person whose session it breaks — and several were found precisely
 because one side's test covered a half the other side then dropped. One sweep keeps them in one
@@ -54,7 +54,7 @@ list. Each Node mutation runs one vitest case; each Rust one runs one `cargo tes
   (`a_relayed_roster_says_which_servers_are_the_sessions` builds the session with names); the
   hand-off in `start` is not, for the same reason as the two above — replacing it with an empty set
   turns no offline test red. Raised by an independent review of this sweep.
-- `cadred`'s registry construction order, so an injected Node resolver exists when the Claude
+- `kaxd`'s registry construction order, so an injected Node resolver exists when the Claude
   adapter is built (#1177 review): a property of `daemon.rs`, outside this feature's tests.
 
 Exit status is non-zero when any mutation escapes, any anchor is missing or ambiguous, any baseline
@@ -145,18 +145,18 @@ MUTATIONS = [
 
     # The SDK's `env` replaces process.env; it does not extend it.
     ("the child's environment is substituted rather than merged", "b5f7d94e",
-     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };",
-       "return { CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };")],
-     node("test/host.test.mjs", "stamps the spawned claude as CADRE's over an inherited entrypoint, keeping the host's environment")),
+     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT, ...(env ?? {}) };",
+       "return { CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT, ...(env ?? {}) };")],
+     node("test/host.test.mjs", "stamps the spawned claude as KAX's over an inherited entrypoint, keeping the host's environment")),
 
-    ("the spawned claude is not stamped as CADRE's", "b5f7d94e",
-     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };",
+    ("the spawned claude is not stamped as KAX's", "b5f7d94e",
+     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT, ...(env ?? {}) };",
        "return { ...process.env, ...(env ?? {}) };")],
-     node("test/session.test.mjs", "hands the SDK a whole environment stamped as CADRE's, with the caller's env laid over it")),
+     node("test/session.test.mjs", "hands the SDK a whole environment stamped as KAX's, with the caller's env laid over it")),
 
-    ("CADRE's stamp overrides an entrypoint the caller set", "b5f7d94e",
-     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };",
-       "return { ...process.env, ...(env ?? {}), CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT };")],
+    ("KAX's stamp overrides an entrypoint the caller set", "b5f7d94e",
+     [(SESSION_MJS, "return { ...process.env, CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT, ...(env ?? {}) };",
+       "return { ...process.env, ...(env ?? {}), CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT };")],
      node("test/host.test.mjs", "lets an entrypoint the caller set for this spawn win")),
 
     # ------------------------------------------------------------------ the Rust driver
@@ -246,7 +246,7 @@ MUTATIONS = [
      rust("claude_host::script::tests::a_checkout_shaped_tree_under_resources_is_not_run")),
 
     ("a derived root is searched without the checkout marker", "20b377b3",
-     [(SCRIPT_RS, "            if is_cadre_checkout(up) {", "            if true {")],
+     [(SCRIPT_RS, "            if is_kax_checkout(up) {", "            if true {")],
      rust("claude_host::script::tests::an_unmarked_checkout_or_cwd_is_not_searched")),
 ]
 
@@ -276,7 +276,7 @@ def run_node(file, name):
 
 def build_rust():
     r = subprocess.run(
-        ["cargo", "test", "-p", "cadre-provider-claude", "--lib", "--no-run"],
+        ["cargo", "test", "-p", "kax-provider-claude", "--lib", "--no-run"],
         cwd=CRATES, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return r.returncode == 0, r.stdout + r.stderr
@@ -288,7 +288,7 @@ def run_rust(path):
         return "no-compile", out
     try:
         r = subprocess.run(
-            ["cargo", "test", "-p", "cadre-provider-claude", "--lib", path, "--", "--exact"],
+            ["cargo", "test", "-p", "kax-provider-claude", "--lib", path, "--", "--exact"],
             cwd=CRATES, capture_output=True, text=True, timeout=RUST_TIMEOUT,
             encoding="utf-8", errors="replace",
         )

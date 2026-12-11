@@ -155,7 +155,7 @@ export function startWindowChrome(): void {
     await refreshWindowState();
   })().catch((error: unknown) => {
     // A broken bridge leaves the window frameless with nothing drawn, which is worth hearing about.
-    console.error("[cadre] window chrome did not resolve", error);
+    console.error("[kax] window chrome did not resolve", error);
   });
 }
 
@@ -179,7 +179,7 @@ export function windowActions(): Pick<HostWindow, "minimize" | "toggleMaximize" 
   const target = hostWindow;
   const call = (run: (w: HostWindow) => Promise<void>) => {
     if (!target) return Promise.resolve();
-    return run(target).catch((error: unknown) => console.error("[cadre] window action failed", error));
+    return run(target).catch((error: unknown) => console.error("[kax] window action failed", error));
   };
   return {
     minimize: () => call((w) => w.minimize()),
@@ -194,7 +194,7 @@ export function setTrafficLightInset(x: number, y: number): void {
   if (!inTauri() || !state.native) return;
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_traffic_light_inset", { x, y }))
-    .catch((error: unknown) => console.error("[cadre] traffic-light inset failed", error));
+    .catch((error: unknown) => console.error("[kax] traffic-light inset failed", error));
 }
 
 /** Tests only: put the module back to before {@link startWindowChrome}, or force a state. */

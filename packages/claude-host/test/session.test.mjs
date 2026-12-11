@@ -118,7 +118,7 @@ describe("the settings boundary", () => {
     await expect(session.start({})).rejects.toThrow(/never searches/);
   });
 
-  it("hands the SDK a whole environment stamped as CADRE's, with the caller's env laid over it", async () => {
+  it("hands the SDK a whole environment stamped as KAX's, with the caller's env laid over it", async () => {
     /*
       The options half of the entrypoint fix; `host.test.mjs` reads the same thing back off the
       spawned process. Whole, because the SDK's `env` replaces `process.env` rather than extending it.
@@ -169,7 +169,7 @@ describe("the settings boundary", () => {
   });
 
   /*
-    #1476: the transcript has to be filed under CADRE's own id, or nothing links the chat to it --
+    #1476: the transcript has to be filed under KAX's own id, or nothing links the chat to it --
     discovery lists it a second time, and history and a provider switch report no transcript.
   */
   it("names a fresh session with the daemon's id, and a fork too", async () => {
@@ -217,27 +217,27 @@ describe("the permission bridge", () => {
   }
 
   /**
-   * CADRE's own `cadre` server: the daemon gates every call that changes something itself, so the
+   * KAX's own `kax` server: the daemon gates every call that changes something itself, so the
    * host allows its tools without a second question. Only that server, and only when the daemon
-   * named it -- another server's tool, or a `cadre` server the person configured themselves, asks.
+   * named it -- another server's tool, or a `kax` server the person configured themselves, asks.
    */
   it("allows the daemon's own tool server without asking, and nothing else", async () => {
     const { query, state } = fakeQuery();
     const { frames, emit } = collector();
     const session = new Session(emit, query);
-    await session.start({ executable: "/usr/bin/claude", daemonToolServer: "cadre" });
+    await session.start({ executable: "/usr/bin/claude", daemonToolServer: "kax" });
     const ask = state.options.canUseTool;
-    await expect(ask("mcp__cadre__asset_studio__generate_image", { prompt: "a cat" }, { toolUseID: "t1" }))
+    await expect(ask("mcp__kax__asset_studio__generate_image", { prompt: "a cat" }, { toolUseID: "t1" }))
       .resolves.toEqual({ behavior: "allow", updatedInput: { prompt: "a cat" } });
     expect(frames).toHaveLength(0);
     void ask("mcp__other__thing", {}, { toolUseID: "t2" });
-    void ask("mcp__cadrex__thing", {}, { toolUseID: "t3" });
+    void ask("mcp__kaxx__thing", {}, { toolUseID: "t3" });
     await Promise.resolve();
-    expect(frames.map((frame) => frame.params.tool)).toEqual(["mcp__other__thing", "mcp__cadrex__thing"]);
+    expect(frames.map((frame) => frame.params.tool)).toEqual(["mcp__other__thing", "mcp__kaxx__thing"]);
 
-    // A session the daemon named no server for: even a server called `cadre` asks.
+    // A session the daemon named no server for: even a server called `kax` asks.
     const plain = await started();
-    void plain.ask("mcp__cadre__anything", {}, { toolUseID: "t4" });
+    void plain.ask("mcp__kax__anything", {}, { toolUseID: "t4" });
     await Promise.resolve();
     expect(plain.frames).toHaveLength(1);
   });
@@ -272,14 +272,14 @@ describe("the permission bridge", () => {
     const { query, state } = fakeQuery();
     const { frames, emit } = collector();
     const session = new Session(emit, query);
-    // `cadre__other`'s tools are `mcp__cadre__other__…`, indistinguishable by prefix.
+    // `kax__other`'s tools are `mcp__kax__other__…`, indistinguishable by prefix.
     await session.start({
       executable: "/usr/bin/claude",
-      daemonToolServer: "cadre",
-      mcpServers: { cadre: { type: "http", url: "http://127.0.0.1:1/mcp" }, cadre__other: { command: "x" } },
+      daemonToolServer: "kax",
+      mcpServers: { kax: { type: "http", url: "http://127.0.0.1:1/mcp" }, kax__other: { command: "x" } },
     });
-    void state.options.canUseTool("mcp__cadre__other__delete", {}, { toolUseID: "t1" });
-    void state.options.canUseTool("mcp__cadre__asset_studio__list_projects", {}, { toolUseID: "t2" });
+    void state.options.canUseTool("mcp__kax__other__delete", {}, { toolUseID: "t1" });
+    void state.options.canUseTool("mcp__kax__asset_studio__list_projects", {}, { toolUseID: "t2" });
     await Promise.resolve();
     expect(frames).toHaveLength(2);
   });
@@ -329,7 +329,7 @@ describe("the permission bridge", () => {
 
   it("carries the scope for a session-wide allow, using the SDK's own suggestions", async () => {
     /*
-      CADRE's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
+      KAX's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
       `updatedPermissions` with a destination. The host does not invent a rule — it returns the
       suggestions the CLI itself offered, which is what keeps a remembered decision correct across
       tools rather than a guess about tool names.
@@ -362,7 +362,7 @@ describe("the permission bridge", () => {
 
   it("does not expire a pending permission, however long it waits", async () => {
     /*
-      **The property CADRE's multi-human approval model rests on.** An approval can arrive from a
+      **The property KAX's multi-human approval model rests on.** An approval can arrive from a
       different person on a different machine minutes later; the Rust crate this replaces asserts
       the same thing with a paused clock advanced ten minutes. A host that timed a request out would
       let the model proceed on a decision nobody made — the failure is silent and looks like the
@@ -503,7 +503,7 @@ describe("controls", () => {
 
   it("reports an unknown control as unsupported rather than failing the session", async () => {
     /*
-      The distinction the deleted `cadre-claude-sdk/src/error.rs` drew (#1182): an older `claude`
+      The distinction the deleted `kax-claude-sdk/src/error.rs` drew (#1182): an older `claude`
       that does not know a subtype should degrade, not error. Marking it `unsupported` is what lets
       the daemon say "this build cannot" instead of "this broke".
     */
@@ -596,7 +596,7 @@ describe("no-approval mode (#1417)", () => {
     expect(state.options.permissionMode).toBe("bypassPermissions");
     expect(state.options.allowDangerouslySkipPermissions).toBe(true);
     expect(session.permissionMode).toBe("bypassPermissions");
-    // The settings boundary is unchanged by it: bypass is CADRE's decision, never an ambient file's.
+    // The settings boundary is unchanged by it: bypass is KAX's decision, never an ambient file's.
     expect(state.options.settingSources).toEqual([]);
   });
 

@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
-import type { SearchRangeMsg } from "@cadre/protocol";
+import type { SearchRangeMsg } from "@kax/protocol";
 import { Highlight } from "./SearchResults.js";
 
 const EXCERPT = "the deploy went out at noon";

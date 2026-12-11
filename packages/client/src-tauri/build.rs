@@ -66,8 +66,8 @@ fn prepare_dev_resource_dirs() {
     }
 }
 
-/// `bundle.externalBin` ships the native `cadre` binary as a Tauri **sidecar**, which is the only
-/// executable `cadre_exec` runs (`src/main.rs`, `src/paths.rs`).
+/// `bundle.externalBin` ships the native `kax` binary as a Tauri **sidecar**, which is the only
+/// executable `kax_exec` runs (`src/main.rs`, `src/paths.rs`).
 ///
 /// It inherits the hazard the retired `bundle.resources` engine directory carried (#24: an installer
 /// that shipped an empty `engine/`, with nothing failing at build time), one notch sharper — and
@@ -81,9 +81,9 @@ fn prepare_dev_resource_dirs() {
 ///
 /// So the same shape of answer, for the same reasons. A build with debug assertions gets an **empty
 /// placeholder** created for it, plus a warning naming the command that fills it: a dev build
-/// resolves the repository's own `crates/target/<profile>/cadre` by walking up and never looks
+/// resolves the repository's own `crates/target/<profile>/kax` by walking up and never looks
 /// beside its own executable (`src/paths.rs`), so the placeholder is never run. A release build must
-/// have a **non-empty** sidecar or fail outright — an installer whose `cadre` is a zero-byte file
+/// have a **non-empty** sidecar or fail outright — an installer whose `kax` is a zero-byte file
 /// installs, starts and then fails on the first daemon poll, which is #24's silent breakage wearing
 /// a different hat, and the placeholder is exactly what would let it through unnoticed.
 ///
@@ -118,7 +118,7 @@ fn check_external_bin() {
             dev || usable,
             "`{name}` is missing or empty, so this build would package no `{entry}` sidecar and the \
              installed app would have nothing to run. Run \
-             `pnpm --filter @cadre/client build:sidecar` first (`tauri build` does it through \
+             `pnpm --filter @kax/client build:sidecar` first (`tauri build` does it through \
              `beforeBuildCommand`).",
         );
         if usable {
@@ -131,7 +131,7 @@ fn check_external_bin() {
         if placed {
             println!(
                 "cargo:warning=`{name}` is empty, so this build bundles no native CLI. \
-                 Run `pnpm --filter @cadre/client build:sidecar` before packaging."
+                 Run `pnpm --filter @kax/client build:sidecar` before packaging."
             );
         }
     }
@@ -139,7 +139,7 @@ fn check_external_bin() {
 
 /// The Claude host's resource directory, `claude-host/`, is declared by `tauri.conf.json`: every
 /// installer ships the host, with the owner's approval (#1366). Only a local build that opts out
-/// (`CADRE_BUNDLE_CLAUDE_HOST=0`) removes the declaration, through `scripts/tauri.mjs`'s overlay.
+/// (`KAX_BUNDLE_CLAUDE_HOST=0`) removes the declaration, through `scripts/tauri.mjs`'s overlay.
 ///
 /// When it is declared, a release build must find a non-empty `claude-host/host.mjs` or fail. This
 /// is the guard #1366 asked for: 0.2.20 to 0.2.22 installed apps whose daemon disabled Claude for
@@ -156,7 +156,7 @@ fn check_claude_host() {
     let Some(config) = read_config(manifest_dir) else {
         return;
     };
-    println!("cargo:rerun-if-env-changed=CADRE_UPDATE_FEED_URL");
+    println!("cargo:rerun-if-env-changed=KAX_UPDATE_FEED_URL");
     let declared = config["bundle"]["resources"]
         .as_object()
         .is_some_and(|resources| {
@@ -170,10 +170,10 @@ fn check_claude_host() {
     // such a build, but a `--config` file nulling the entry would remove the declaration without
     // passing through it, and this check would then return early and let #1366 through again.
     // Raised by an independent review.
-    let official = std::env::var("CADRE_UPDATE_FEED_URL").is_ok_and(|url| !url.is_empty());
+    let official = std::env::var("KAX_UPDATE_FEED_URL").is_ok_and(|url| !url.is_empty());
     assert!(
         dev || !official || declared,
-        "this is an official build (CADRE_UPDATE_FEED_URL is set) but its effective config does not \
+        "this is an official build (KAX_UPDATE_FEED_URL is set) but its effective config does not \
          map `claude-host/` to `claude-host/` in `bundle.resources`, so the installer would ship no \
          Claude host and the daemon would disable Claude (#1366). Remove whatever overlay drops it.",
     );
@@ -187,9 +187,9 @@ fn check_claude_host() {
         dev || usable,
         "`claude-host/` is declared as a resource but `claude-host/host.mjs` is missing or empty, \
          so this installer would ship no Claude host and the daemon would disable Claude (#1366). \
-         Run `pnpm --filter @cadre/client build:sidecar` first (`tauri build` does it through \
-         `beforeBuildCommand`). A local build can opt out with `CADRE_BUNDLE_CLAUDE_HOST=0 pnpm \
-         --filter @cadre/client tauri build`, which drops the declaration.",
+         Run `pnpm --filter @kax/client build:sidecar` first (`tauri build` does it through \
+         `beforeBuildCommand`). A local build can opt out with `KAX_BUNDLE_CLAUDE_HOST=0 pnpm \
+         --filter @kax/client tauri build`, which drops the declaration.",
     );
     // No warning for a debug build: a dev app never reads the bundled host (it hands the daemon no
     // path, and the daemon finds the checkout's own `packages/claude-host/src/host.mjs`), so a
@@ -203,20 +203,20 @@ fn check_core_plugins() {
     println!("cargo:rerun-if-changed=../core-plugin-packages.json");
     println!("cargo:rerun-if-changed=core_plugins.rs");
     println!("cargo:rerun-if-changed=plugin-bundles");
-    println!("cargo:rerun-if-env-changed=CADRE_DESKTOP_PACKAGING");
-    let packaging = std::env::var("CADRE_DESKTOP_PACKAGING").as_deref() == Ok("1");
+    println!("cargo:rerun-if-env-changed=KAX_DESKTOP_PACKAGING");
+    let packaging = std::env::var("KAX_DESKTOP_PACKAGING").as_deref() == Ok("1");
     if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() && !packaging {
         return;
     }
     let config = read_config(manifest_dir).expect("the effective Tauri config is valid JSON");
     core_plugins::verify(manifest_dir, &config).unwrap_or_else(|error| {
-        panic!("{error}. Run `pnpm --filter @cadre/client build:sidecar` before packaging.")
+        panic!("{error}. Run `pnpm --filter @kax/client build:sidecar` before packaging.")
     });
 }
 
 fn check_dev_origin() {
-    println!("cargo:rerun-if-env-changed=CADRE_TAURI_DEV");
-    if std::env::var("CADRE_TAURI_DEV").as_deref() != Ok("1") {
+    println!("cargo:rerun-if-env-changed=KAX_TAURI_DEV");
+    if std::env::var("KAX_TAURI_DEV").as_deref() != Ok("1") {
         return;
     }
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
@@ -224,7 +224,7 @@ fn check_dev_origin() {
     let url = config["build"]["devUrl"].as_str();
     assert!(
         matches!(url, Some("http://localhost:3000" | "http://localhost:3000/")),
-        "CADRE desktop dev requires http://localhost:3000, the relay's allowed development origin. Remove the build.devUrl override.",
+        "KAX desktop dev requires http://localhost:3000, the relay's allowed development origin. Remove the build.devUrl override.",
     );
 }
 
@@ -235,9 +235,9 @@ fn main() {
         let mut native = cc::Build::new();
         native.file("src/godot_play/native.m").flag("-fobjc-arc");
         if probe {
-            native.define("CADRE_GODOT_EMBED_PROBE", None);
+            native.define("KAX_GODOT_EMBED_PROBE", None);
         }
-        native.compile("cadre_godot_play");
+        native.compile("kax_godot_play");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rerun-if-changed=src/godot_play/native.m");
@@ -245,7 +245,7 @@ fn main() {
             cc::Build::new()
                 .file("examples/godot_embed_probe.m")
                 .flag("-fobjc-arc")
-                .compile("cadre_godot_probe_input");
+                .compile("kax_godot_probe_input");
             println!("cargo:rerun-if-changed=examples/godot_embed_probe.m");
         }
     }

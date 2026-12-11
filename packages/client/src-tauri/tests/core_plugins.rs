@@ -11,13 +11,13 @@ impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "cadre-core-bundles-{}-{}",
+            "kax-core-bundles-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
         let fixture = Self(root);
-        for id in ["cadre.core", "cadre.git-panel", "cadre.github"] {
+        for id in ["kax.core", "kax.git-panel", "kax.github"] {
             fixture.write(
                 id,
                 "manifest.json",
@@ -57,7 +57,7 @@ fn complete_core_bundle_passes_without_optional_plugins() {
 
 #[test]
 fn every_core_package_is_required() {
-    for id in ["cadre.core", "cadre.git-panel", "cadre.github"] {
+    for id in ["kax.core", "kax.git-panel", "kax.github"] {
         let fixture = Fixture::new();
         std::fs::remove_dir_all(fixture.0.join("plugin-bundles").join(id)).unwrap();
         let error = core_plugins::verify(&fixture.0, &Fixture::config()).unwrap_err();
@@ -81,9 +81,9 @@ fn malformed_or_misidentified_core_manifest_is_refused() {
         "{",
         "{}",
         r#"{"id":"other","contributions":[]}"#,
-        r#"{"id":"cadre.core","contributions":null}"#,
+        r#"{"id":"kax.core","contributions":null}"#,
     ] {
-        fixture.write("cadre.core", "manifest.json", contents);
+        fixture.write("kax.core", "manifest.json", contents);
         assert!(core_plugins::verify(&fixture.0, &Fixture::config()).is_err());
     }
 }
@@ -91,16 +91,16 @@ fn malformed_or_misidentified_core_manifest_is_refused() {
 #[test]
 fn a_manifest_without_its_frame_or_service_is_refused() {
     let fixture = Fixture::new();
-    std::fs::remove_file(fixture.0.join("plugin-bundles/cadre.core/frame/main.html")).unwrap();
+    std::fs::remove_file(fixture.0.join("plugin-bundles/kax.core/frame/main.html")).unwrap();
     assert!(core_plugins::verify(&fixture.0, &Fixture::config()).is_err());
-    fixture.write("cadre.core", "frame/main.html", "");
+    fixture.write("kax.core", "frame/main.html", "");
     assert!(core_plugins::verify(&fixture.0, &Fixture::config()).is_err());
-    fixture.write("cadre.core", "frame/main.html", "<html></html>");
+    fixture.write("kax.core", "frame/main.html", "<html></html>");
     fixture.write(
-        "cadre.git-panel",
+        "kax.git-panel",
         "manifest.json",
         &json!({
-            "id": "cadre.git-panel",
+            "id": "kax.git-panel",
             "contributions": [{ "kind": "service", "entry": "service/service.mjs" }]
         })
         .to_string(),
@@ -118,10 +118,10 @@ fn file_bearing_contributions_require_an_entry() {
                 contribution["entry"] = entry;
             }
             fixture.write(
-                "cadre.core",
+                "kax.core",
                 "manifest.json",
                 &json!({
-                    "id": "cadre.core", "contributions": [contribution]
+                    "id": "kax.core", "contributions": [contribution]
                 })
                 .to_string(),
             );
@@ -135,10 +135,10 @@ fn host_backed_services_need_no_entry() {
     let fixture = Fixture::new();
     for runtime in ["native", "daemon"] {
         fixture.write(
-            "cadre.github",
+            "kax.github",
             "manifest.json",
             &json!({
-                "id": "cadre.github", "contributions": [{ "kind": "service", "runtime": runtime }]
+                "id": "kax.github", "contributions": [{ "kind": "service", "runtime": runtime }]
             })
             .to_string(),
         );

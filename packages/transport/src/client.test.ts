@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { DaemonEventMsg } from "@kax/protocol";
 import { TransportClient, type ClientSocket } from "./client.js";
 
 // In-memory fake socket implementing the ClientSocket contract.

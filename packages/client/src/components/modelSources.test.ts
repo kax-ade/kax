@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { MachineModel } from "@cadre/protocol";
+import type { MachineModel } from "@kax/protocol";
 import { createSessionStore, settingsFromDocument } from "../store/store.js";
 import { modelOptionsFor, shownModelOptions } from "./useAvailableModels.js";
 import { loadHiddenModelSources } from "./modelSources.js";
@@ -21,7 +21,7 @@ describe("the Models list's Show filter in a model menu", () => {
   });
 
   it("keeps an endpoint model the CLI also offers when Upstream is switched off", () => {
-    // The CLI says its `opus[1m]` runs `claude-opus-7` — a model CADRE's alias table has never heard
+    // The CLI says its `opus[1m]` runs `claude-opus-7` — a model KAX's alias table has never heard
     // of — so the endpoint's `claude-opus-7` is still the CLI's model with Upstream off.
     const both = modelOptionsFor([
       ...models,
@@ -53,7 +53,7 @@ describe("the Models list's Show filter in a model menu", () => {
     expect(unstamped.map((option) => option.sourceTag)).toEqual(["cli", "cli"]);
   });
 
-  it("does not read a vendor with only CADRE's default row as one whose CLI answered", () => {
+  it("does not read a vendor with only KAX's default row as one whose CLI answered", () => {
     // Gemini reports no list: its `default` row and a person's id are all there is.
     const gemini = modelOptionsFor([
       { vendor: "gemini", id: "default", label: "Default", source: "vendor" },
@@ -62,7 +62,7 @@ describe("the Models list's Show filter in a model menu", () => {
     expect(gemini.map((option) => option.sourceTag)).toEqual([undefined, "custom"]);
   });
 
-  it("gives the default row CADRE adds no source, so no filter hides it", () => {
+  it("gives the default row KAX adds no source, so no filter hides it", () => {
     const stamped = modelOptionsFor([
       { vendor: "codex", id: "default", label: "Default", source: "vendor" },
       { vendor: "codex", id: "gpt-6.1-sol", label: "GPT-6.1 Sol", source: "vendor", origin: "cli" },
@@ -82,7 +82,7 @@ describe("hiddenModelSources", () => {
   it("survives a restart, per vendor", () => {
     const store = createSessionStore();
     store.getState().setHiddenModelSources("claude", ["upstream"]);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     const reopened = createSessionStore({ settings: saved });
     expect(reopened.getState().hiddenModelSources).toEqual({ claude: ["upstream"] });
     reopened.getState().setHiddenModelSources("claude", []);

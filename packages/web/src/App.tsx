@@ -12,7 +12,7 @@ import { STYLES } from "./styles.js";
 import { ClerkReturn, LoginPolicy } from "./pages/Clerk.js";
 import { useAuthConfig } from "./auth-config.js";
 
-const NAVIGATE_EVENT = "cadre:navigate";
+const NAVIGATE_EVENT = "kax:navigate";
 
 /* Lazy: the markdown renderer and the documents are a third of the bundle, and only these three
    routes need them. A chunk that fails to load -- a tab left open across a deploy that renamed it,

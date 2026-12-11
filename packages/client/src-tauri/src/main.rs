@@ -38,24 +38,24 @@ use tauri::Manager;
 // The whole boundary between the webview and the host is these fifteen commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 //
-// The four `cadre_config_*` commands are the GUI's config store, added when settings, scope
-// selection memory and user themes were unified into `~/.cadre/gui/`. They **shrank** this boundary
+// The four `kax_config_*` commands are the GUI's config store, added when settings, scope
+// selection memory and user themes were unified into `~/.kax/gui/`. They **shrank** this boundary
 // rather than widening it: they replaced `tauri-plugin-fs` and its `fs:scope` grant over
 // `$APPCONFIG/themes`, which was arbitrary read and write of any path the page could name in that
 // tree. The page now names a *document* and `config::resolve` decides where it lands. See
 // `config.rs`.
 //
-// The three `cadre_credentials_*` commands are the app's credential store, added when the relay
-// secrets moved out of webview `localStorage` and into `~/.cadre`. They do not widen `cadre_exec`:
+// The three `kax_credentials_*` commands are the app's credential store, added when the relay
+// secrets moved out of webview `localStorage` and into `~/.kax`. They do not widen `kax_exec`:
 // they build their own argv, so the allowlist's refusal of `login` still holds for anything the page
 // asks for directly. See `credentials.rs`.
 //
-// `cadre_machine_add` is the thirteenth, and the same shape: it enrols this machine on a relay by
-// minting a workspace auth key and redeeming it inside one `cadre` process, so the key never
+// `kax_machine_add` is the thirteenth, and the same shape: it enrols this machine on a relay by
+// minting a workspace auth key and redeeming it inside one `kax` process, so the key never
 // reaches a command line the rest of the machine can read. See `enroll.rs`.
 //
-// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth (with
-// `cadre_update_cancel`, #1477, which can only stop the download `install` started), and they follow
+// `kax_update_check` and `kax_update_install` are the fourteenth and fifteenth (with
+// `kax_update_cancel`, #1477, which can only stop the download `install` started), and they follow
 // `save_recovery_kit`'s pattern rather than `tauri-plugin-updater`'s: the plugin is registered
 // (its managed state is what `updater_builder()` reads) but the capability grants no `updater:`
 // permission, so the page cannot call `plugin:updater|install` on an endpoint of its own choosing.
@@ -70,24 +70,24 @@ use tauri::Manager;
 // the archive (untrusted input from outside the app, with entry names and sizes of its own choosing)
 // is never parsed inside the webview. The daemon opens it. See `plugin_archive.rs`.
 //
-// `cadre_loopback_token` (#746) returns the local daemon's capability token from `daemon.lock`, and
+// `kax_loopback_token` (#746) returns the local daemon's capability token from `daemon.lock`, and
 // only for a `ws://` loopback URL on the port that lock records — the daemon requires it in
 // `client.hello` by default, and the page has no other way to read the file. See
 // `loopback_token.rs`.
 //
-// `cadre_notify` posts one desktop notification and routes its click back to the page as an event
+// `kax_notify` posts one desktop notification and routes its click back to the page as an event
 // carrying the id the page chose. It replaces nothing and is a small widening — a page can put text
-// of its own on the desktop under CADRE's name — bounded to short text and a token id. It exists
+// of its own on the desktop under KAX's name — bounded to short text and a token id. It exists
 // because `tauri-plugin-notification` cannot report a click on any desktop target. See `notify.rs`.
 //
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
-// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
+// *load*, not what a script that is already running may `invoke`. That is why `kax_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
 // directory, `open_external_url` refuses any scheme but http and https, `save_recovery_kit`
 // writes only where a native dialog put the user in charge of the path, and `pick_plugin_archive`
 // hands back a path instead of a file's contents — none of them trusts its caller.
 
-/// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
+/// What the app says when it has no `kax` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
 /// ordinary failure copy rather than as an unclassified string.
 ///
@@ -104,16 +104,16 @@ use tauri::Manager;
 fn cli_missing(is_dev: bool) -> String {
     let (message, hint) = if is_dev {
         (
-            "CADRE could not find the `cadre` binary this app runs. A checkout has to build it \
+            "KAX could not find the `kax` binary this app runs. A checkout has to build it \
              first.",
-            "Run `cargo build -p cadre-cli --manifest-path crates/Cargo.toml`. The app looks in \
+            "Run `cargo build -p kax-cli --manifest-path crates/Cargo.toml`. The app looks in \
              `crates/target/debug` and then `crates/target/release`.",
         )
     } else {
         (
-            "This installation of CADRE shipped no `cadre` binary, so there is nothing for the app \
+            "This installation of KAX shipped no `kax` binary, so there is nothing for the app \
              to run.",
-            "Reinstall CADRE. The binary is packaged beside the app executable; an install missing \
+            "Reinstall KAX. The binary is packaged beside the app executable; an install missing \
              it cannot be repaired from here.",
         )
     };
@@ -128,7 +128,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let resource_dir = app.path().resource_dir().ok();
     let state_dir = paths::state_dir()?;
-    // `is_file`, not `exists`: a *directory* named `cadre.exe` would otherwise resolve and then fail
+    // `is_file`, not `exists`: a *directory* named `kax.exe` would otherwise resolve and then fail
     // at spawn, reporting a launch error for something that was never a program.
     let native_cli =
         paths::resolve_native_cli(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
@@ -143,7 +143,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         &paths::any_child_has_manifest,
     );
     // The bundled Claude host. Every installer ships one (#1366); `None` in dev and in a local
-    // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
+    // build packed with `KAX_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
     // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
     let sandbox_runtime =
@@ -161,12 +161,12 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
 }
 
 #[tauri::command(async)]
-fn cadre_paths(app: tauri::AppHandle) -> Result<paths::Paths, String> {
+fn kax_paths(app: tauri::AppHandle) -> Result<paths::Paths, String> {
     resolve_paths(&app)
 }
 
 #[tauri::command(async)]
-fn cadre_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
+fn kax_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
     let resolved = resolve_paths(&app)?;
     let path = Path::new(&resolved.state_dir)
         .join("logs")
@@ -179,7 +179,7 @@ fn cadre_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
-fn cadre_exec(
+fn kax_exec(
     app: tauri::AppHandle,
     args: Vec<String>,
     timeout_ms: Option<u64>,
@@ -189,39 +189,39 @@ fn cadre_exec(
     let resolved = resolve_paths(&app)?;
     let timeout = exec::clamp_timeout(timeout_ms.unwrap_or(exec::DEFAULT_TIMEOUT_MS));
 
-    // The native `cadre` binary is the only thing this app runs. It is packaged as a Tauri sidecar
+    // The native `kax` binary is the only thing this app runs. It is packaged as a Tauri sidecar
     // (`bundle.externalBin`) in every installer and resolves in any checkout that has run
     // `cargo build`; there is no second implementation to fall back to, so its absence is a failure
     // to report rather than a branch to take.
     //
-    // No env overrides. `CADRE_ENGINE` named a script for Node to run and `CADRE_NODE` named the
+    // No env overrides. `KAX_ENGINE` named a script for Node to run and `KAX_NODE` named the
     // runtime to detach the daemon with; the binary re-execs *itself* for that, so both are inert.
     let native = resolved
         .native_cli
         .as_deref()
         .ok_or_else(|| cli_missing(resolved.is_dev))?;
     // The two things handed down: where the packaged plugin bundles are, and where the bundled
-    // Claude host is. `cadre up` detaches a daemon that inherits this environment, which is how the
+    // Claude host is. `kax up` detaches a daemon that inherits this environment, which is how the
     // daemon finds each bundled package (`<plugin id>/manifest.json`, and its `service/` where there
     // is one) without a path baked into either binary. Absent in dev, where the daemon walks up from
     // its own executable to the checkout's `plugins/` and `packages/claude-host/`. Which *Node* runs
     // a service is the daemon's own business -- found on the machine, or chosen or downloaded from
     // Settings -- and no longer travels in this environment.
     //
-    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a local build packed with
-    // `CADRE_BUNDLE_CLAUDE_HOST=0` ships none, and setting the variable to a directory that does not
+    // `KAX_CLAUDE_HOST` is set only when a host was actually bundled: a local build packed with
+    // `KAX_BUNDLE_CLAUDE_HOST=0` ships none, and setting the variable to a directory that does not
     // exist would send `discover` looking in the wrong place instead of falling through to its own
     // candidates and reporting a clean "not found".
     let mut plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
     if let Some(root) = &resolved.plugin_root {
-        plugin_env.push(("CADRE_PLUGIN_ROOT".into(), root.into()));
+        plugin_env.push(("KAX_PLUGIN_ROOT".into(), root.into()));
     }
     if let Some(root) = &resolved.claude_host {
-        plugin_env.push(("CADRE_CLAUDE_HOST".into(), root.into()));
+        plugin_env.push(("KAX_CLAUDE_HOST".into(), root.into()));
     }
-    plugin_env.push(("CADRE_SANDBOX".into(), "on".into()));
+    plugin_env.push(("KAX_SANDBOX".into(), "on".into()));
     if let Some(runtime) = &resolved.sandbox_runtime {
-        plugin_env.push(("CADRE_SANDBOX_RUNTIME".into(), runtime.into()));
+        plugin_env.push(("KAX_SANDBOX_RUNTIME".into(), runtime.into()));
     }
     let result = match exec::run_engine(Path::new(native), &checked, &plugin_env, timeout) {
         Ok(result) => result,
@@ -236,7 +236,7 @@ fn cadre_exec(
     Ok(result)
 }
 
-/// The `cadre` binary these commands run, or the same refusal `cadre_exec` gives.
+/// The `kax` binary these commands run, or the same refusal `kax_exec` gives.
 fn native_cli(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let resolved = resolve_paths(app)?;
     resolved
@@ -246,9 +246,9 @@ fn native_cli(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| cli_missing(resolved.is_dev))
 }
 
-/// Every account this machine is signed in to, as the JSON `cadre accounts list --json` printed.
+/// Every account this machine is signed in to, as the JSON `kax accounts list --json` printed.
 #[tauri::command(async)]
-fn cadre_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
+fn kax_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
     credentials::list(&native_cli(&app)?)
 }
 
@@ -256,14 +256,14 @@ fn cadre_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
 /// line: it carries a secret key, a usk and a recovery key, and a command line is readable by every
 /// process on the machine.
 #[tauri::command(async)]
-fn cadre_credentials_upsert(app: tauri::AppHandle, account_json: String) -> Result<String, String> {
+fn kax_credentials_upsert(app: tauri::AppHandle, account_json: String) -> Result<String, String> {
     credentials::upsert(&native_cli(&app)?, account_json)
 }
 
 /// Sign one named account out — issue #203 §F. Keeps the keypair, so the account's archives stay
 /// readable; keeps this machine's binding, which is a machine enrolment rather than a human's.
 #[tauri::command(async)]
-fn cadre_credentials_sign_out(
+fn kax_credentials_sign_out(
     app: tauri::AppHandle,
     relay_url: String,
     user_id: String,
@@ -271,45 +271,42 @@ fn cadre_credentials_sign_out(
     credentials::sign_out(&native_cli(&app)?, &relay_url, &user_id)
 }
 
-/// One GUI config document under `~/.cadre/gui/`, or `null` when it does not exist yet.
+/// One GUI config document under `~/.kax/gui/`, or `null` when it does not exist yet.
 ///
 /// These four commands **replace** the `fs:*` permissions the capability used to grant for
 /// `$APPCONFIG/themes`: the webview names a *document*, never a path, and `config::resolve` decides
-/// where it lands. Deliberately not routed through the `cadre` sidecar the way the credential
+/// where it lands. Deliberately not routed through the `kax` sidecar the way the credential
 /// commands above are - nothing outside the GUI reads these, so shelling out would buy no agreement
 /// with the CLI and would make a forgotten theme one more casualty of a missing binary. See
 /// `config.rs`.
 #[tauri::command(async)]
-fn cadre_config_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
+fn kax_config_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
     config::read(Path::new(&resolve_paths(&app)?.state_dir), &name)
 }
 
 /// Replace one document. The body is the client's own JSON and is opaque here; `config` checks only
 /// that the name is allowlisted, that the body parses, and that it is not absurdly large.
 #[tauri::command(async)]
-fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Result<(), String> {
+fn kax_config_write(app: tauri::AppHandle, name: String, body: String) -> Result<(), String> {
     config::write(Path::new(&resolve_paths(&app)?.state_dir), &name, &body)
 }
 
 /// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
 /// config that is a set rather than a single document.
 #[tauri::command(async)]
-fn cadre_config_list(
-    app: tauri::AppHandle,
-    prefix: String,
-) -> Result<Vec<(String, String)>, String> {
+fn kax_config_list(app: tauri::AppHandle, prefix: String) -> Result<Vec<(String, String)>, String> {
     config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
 /// Every document name under one prefix, without reading file bodies.
 #[tauri::command(async)]
-fn cadre_config_list_names(app: tauri::AppHandle, prefix: String) -> Result<Vec<String>, String> {
+fn kax_config_list_names(app: tauri::AppHandle, prefix: String) -> Result<Vec<String>, String> {
     config::list_names(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
 /// Every document under one prefix with at most `max_bytes` of its leading bytes.
 #[tauri::command(async)]
-fn cadre_config_list_heads(
+fn kax_config_list_heads(
     app: tauri::AppHandle,
     prefix: String,
     max_bytes: usize,
@@ -322,17 +319,17 @@ fn cadre_config_list_heads(
 }
 
 #[tauri::command(async)]
-fn cadre_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
+fn kax_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
     config::remove(Path::new(&resolve_paths(&app)?.state_dir), &name)
 }
 
 /// Bring pre-unification themes across from `$APPCONFIG/themes`, once.
 ///
-/// Themes were the one config the webview wrote outside `~/.cadre`. `tauri-plugin-fs` is gone, so
+/// Themes were the one config the webview wrote outside `~/.kax`. `tauri-plugin-fs` is gone, so
 /// without this a user who had exported a theme would find it silently missing. Idempotent; returns
 /// how many it copied so the caller can log a line rather than guess.
 #[tauri::command(async)]
-fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, String> {
+fn kax_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, String> {
     let state_dir = resolve_paths(&app)?.state_dir;
     // The old location, from Tauri itself rather than reconstructed: it is per-OS and per-identifier,
     // and a second derivation of it here could look in a directory the previous build never used.
@@ -349,7 +346,7 @@ fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, Str
 /// on **stdin**: it is a bearer credential for the workspace, and a command line is readable by every
 /// process on the machine.
 #[tauri::command(async)]
-fn cadre_machine_add(
+fn kax_machine_add(
     app: tauri::AppHandle,
     relay_url: String,
     workspace_id: Option<String>,
@@ -424,14 +421,14 @@ fn pick_local_path(
 
 /// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
 /// dismissed dialog. This *export* never routes the key through the webview: this process asks
-/// where, and the `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
+/// where, and the `kax` sidecar reads the key from `~/.kax` and writes it there, owner-only. See
 /// `credentials::export_recovery_key`. That is a property of this path only — the webview already
-/// holds every account record in full, recovery key included, through `cadre_accounts_list`,
+/// holds every account record in full, recovery key included, through `kax_accounts_list`,
 /// because it is the relay client and decrypts archives itself (DESIGN.md §10, #878).
 ///
 /// `async` for the reason [`save_recovery_kit`] gives: the dialog must not block the main thread.
 #[tauri::command(async)]
-fn cadre_export_recovery_key(
+fn kax_export_recovery_key(
     app: tauri::AppHandle,
     relay_url: String,
     user_id: String,
@@ -507,33 +504,33 @@ fn main() {
             }
         })
         .invoke_handler(host_ipc::main_only(tauri::generate_handler![
-            cadre_paths,
-            cadre_sandbox_logs,
-            cadre_exec,
-            cadre_credentials_list,
-            cadre_credentials_upsert,
-            cadre_credentials_sign_out,
-            cadre_config_read,
-            cadre_config_write,
-            cadre_config_list,
-            cadre_config_list_names,
-            cadre_config_list_heads,
-            cadre_config_remove,
-            cadre_config_import_legacy_themes,
-            cadre_machine_add,
+            kax_paths,
+            kax_sandbox_logs,
+            kax_exec,
+            kax_credentials_list,
+            kax_credentials_upsert,
+            kax_credentials_sign_out,
+            kax_config_read,
+            kax_config_write,
+            kax_config_list,
+            kax_config_list_names,
+            kax_config_list_heads,
+            kax_config_remove,
+            kax_config_import_legacy_themes,
+            kax_machine_add,
             reveal_path,
             open_external_url,
             save_recovery_kit,
             pick_plugin_archive,
             pick_local_path,
             pick_blender_program,
-            cadre_export_recovery_key,
+            kax_export_recovery_key,
             studio_export::studio_export_begin,
             studio_export::studio_export_chunk,
             studio_export::studio_export_cancel,
-            update::cadre_update_check,
-            update::cadre_update_install,
-            update::cadre_update_cancel,
+            update::kax_update_check,
+            update::kax_update_install,
+            update::kax_update_cancel,
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
@@ -552,13 +549,13 @@ fn main() {
             game_preview::game_preview_record_stop,
             game_preview::game_preview_record_replay,
             game_preview::game_preview_capture,
-            loopback_token::cadre_loopback_token,
-            notify::cadre_notify,
+            loopback_token::kax_loopback_token,
+            notify::kax_notify,
             window_chrome::window_chrome,
             window_chrome::set_traffic_light_inset
         ]))
         .run(tauri::generate_context!())
-        .expect("error while running CADRE");
+        .expect("error while running KAX");
 }
 
 #[cfg(test)]
@@ -586,7 +583,7 @@ mod tests {
         }
     }
 
-    /// The two situations need different advice, and giving a contributor "reinstall CADRE" or an
+    /// The two situations need different advice, and giving a contributor "reinstall KAX" or an
     /// end user a cargo command is worse than saying nothing.
     #[test]
     fn the_advice_names_what_the_reader_can_actually_do() {

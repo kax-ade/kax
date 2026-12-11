@@ -1,4 +1,4 @@
-import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@kax/protocol";
 
 /**
  * Paged-in history in front of the live stream, with the overlap between them removed.
@@ -17,12 +17,12 @@ import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
  * The two `seq` spaces are not comparable — history counts transcript bytes, the ring counts events
  * it emitted — so there is no shared key to de-duplicate on. There is a shared *clock*: since issue
  * #455 a replayed transcript line carries the vendor's own instant all the way to
- * `SessionEventMsg.ts` (`cadre-daemon`'s `on_emitted` prefers `NormalizedEvent::occurred_at` over
+ * `SessionEventMsg.ts` (`kax-daemon`'s `on_emitted` prefers `NormalizedEvent::occurred_at` over
  * its own clock), and a history event carries the same stamp read from the same record. Both
  * sequences are in time order, and the live set is a *suffix* of the conversation — so "strictly
  * older than the oldest live event" is exactly the part of history the client does not already have.
  *
- * It holds for the cases that are not a mirror, too. A CADRE-spawned session's ring begins when the
+ * It holds for the cases that are not a mirror, too. A KAX-spawned session's ring begins when the
  * session began and its events are stamped by the daemon's clock at that moment; the vendor was
  * writing the transcript at the same moment. A **resumed** conversation is the sharpest case and the
  * one this exists for: weeks of transcript below a ring that starts at the resume, and the cut lands

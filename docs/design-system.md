@@ -8,7 +8,7 @@ be checked mechanically.
 
 The desktop uses React 19, Tailwind CSS 4 and Base UI primitives. `components.json` selects
 the REUI `base-nova` registry; the setup stepper is adapted from its Base UI implementation.
-Use the shared components in `src/components/ui/` so installed components keep CADRE's existing
+Use the shared components in `src/components/ui/` so installed components keep KAX's existing
 tokens, compact sizing and focus behaviour. Radix is no longer a desktop dependency.
 
 Transcript primitives live in `packages/assistant-ui-base/`, a narrow integration of pinned
@@ -261,17 +261,17 @@ built-in and native plugin rows alike, including commit, file, issue, and pull-r
 - **Background commands** - shells the agent left running.
 - **Outputs** - files and images the chat wrote, from the diff model.
 - **Sources** - MCP servers in use.
-- **Git** - not a built-in: the `cadre.git-panel` plugin's section (below). It shows the branch
+- **Git** - not a built-in: the `kax.git-panel` plugin's section (below). It shows the branch
   (marked when it is a worktree) with ahead/behind and clickable uncommitted files, the pull
   requests (from `gh` and from the session's own record, each row saying which), and the commits
   *this session* made with the branch's history behind a disclosure. "This session's" is read off
-  its transcript by the daemon (`crates/cadred/src/session_commits.rs`), never off a time window.
+  its transcript by the daemon (`crates/kaxd/src/session_commits.rs`), never off a time window.
 
 ### Git is a plugin section
 
-The Summary card's Git section is the **`cadre.git-panel` plugin's** `panelSection`
+The Summary card's Git section is the **`kax.git-panel` plugin's** `panelSection`
 (`plugins/git-panel`), drawn in the card through the plugin host like any other contributed
-section. The plugin publishes a [native panel document](./plugin-panel-api.md), and CADRE draws it
+section. The plugin publishes a [native panel document](./plugin-panel-api.md), and KAX draws it
 with the same `SectionGroup`, `Section`, `Row`, and `Overflow` components as built-in sections.
 Its sandbox is a hidden data controller; it supplies no visible HTML or CSS. Branch, commits,
 and changes share one fold and flat subsection labels; rows open the existing Review
@@ -289,7 +289,7 @@ with no role is refused.
 
 Above a **human turn**, and never above the agent's: a centred, muted separator saying when that turn
 was said (#1062). It is `Meta`, the same aside primitive the rebind row uses — `text-xs
-text-muted-foreground`, centred, capped at `min(75ch, 92%)`, and marked `data-cadre-time-divider`.
+text-muted-foreground`, centred, capped at `min(75ch, 92%)`, and marked `data-kax-time-divider`.
 
 The form narrows as the turn gets older, which is the same rule the round header's outcome follows:
 

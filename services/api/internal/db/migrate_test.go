@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 func testContext(t *testing.T) context.Context {
@@ -183,14 +183,14 @@ func TestUnqualifiedMigrationsCreateNothingInPublic(t *testing.T) {
 		if len(added) > 0 {
 			sort.Strings(added)
 			t.Errorf("migrations created %s in public: %v\n"+
-				"Everything cadre-api owns must live in the %q schema. An object in public is "+
+				"Everything kax-api owns must live in the %q schema. An object in public is "+
 				"Prisma drift, and `prisma migrate dev` offers to reset the database over it.",
 				probe.what, added, database.Schema())
 		}
 		if len(removed) > 0 {
 			sort.Strings(removed)
 			t.Errorf("migrations removed %s from public: %v\n"+
-				"`public` is the relay's schema. A cadre-api migration that drops something in it "+
+				"`public` is the relay's schema. A kax-api migration that drops something in it "+
 				"is not drift, it is data loss in another service's tables.", probe.what, removed)
 		}
 	}
@@ -205,7 +205,7 @@ const lastUnqualifiedMigration int64 = 2
 // The other half of the fence, which does apply to every migration.
 //
 // `public` was the relay's schema and is becoming this service's, and through the whole
-// transition a cadre-api migration that *drops* something there is not drift -- it is data loss
+// transition a kax-api migration that *drops* something there is not drift -- it is data loss
 // in tables another process is still writing. The "created nothing" half above cannot see this:
 // a migration that dropped `public."User"` would leave it perfectly green.
 //
@@ -253,7 +253,7 @@ func TestMigrateRemovesNothingFromPublic(t *testing.T) {
 		if len(removed) > 0 {
 			sort.Strings(removed)
 			t.Errorf("migrations removed %s from public: %v\n"+
-				"A cadre-api migration that drops something in public is not drift, it is data "+
+				"A kax-api migration that drops something in public is not drift, it is data "+
 				"loss in tables another service may still be writing.", probe.what, removed)
 		}
 	}

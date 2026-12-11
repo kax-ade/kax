@@ -4,7 +4,7 @@ import { gotoScenario } from "./_ready.js";
 /**
  * #1380 items 2-5: Home lists what the machine found about its own setup, a vendor-file fix shows
  * the edit and asks before anything is sent, and the change can be undone from the panel after its
- * finding has gone. Unserved models are hidden in CADRE's own pickers, with an Undo.
+ * finding has gone. Unserved models are hidden in KAX's own pickers, with an Undo.
  *
  * Serial: the model hide is persisted to the origin the scenarios share.
  */
@@ -33,7 +33,7 @@ test.describe.serial("Home's machine environment check", () => {
 
     const change = panel.getByTestId("environment-change");
     await expect(change).toContainText("Changed mcp_servers.unityMCP.enabled");
-    await expect(change).toContainText("config.toml.cadre-backup-");
+    await expect(change).toContainText("config.toml.kax-backup-");
     await expect(panel.getByTestId("environment-finding-environment:mcp-unreachable:codex:unityMCP")).toHaveCount(0);
     await page.screenshot({ path: "screenshots/local-home-machine-environment-changed.png", animations: "disabled", fullPage: true });
     await change.getByTestId("environment-change-undo").click();
@@ -41,7 +41,7 @@ test.describe.serial("Home's machine environment check", () => {
     await expect(panel.getByTestId("environment-finding-environment:mcp-unreachable:codex:unityMCP")).toBeVisible();
   });
 
-  test("hides the unserved models in CADRE, and Undo brings them back", async ({ page }) => {
+  test("hides the unserved models in KAX, and Undo brings them back", async ({ page }) => {
     await gotoScenario(page, "local-home-machine-environment");
     const panel = page.getByTestId("environment-check");
     await panel.getByTestId("environment-fix-hide-models").click();

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import { emptyContext } from "./context.js";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import type { CachedTranscript, RelaySnapshotStore } from "./relaySnapshot.js";
 
 function harness() {

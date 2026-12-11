@@ -6,16 +6,16 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/recovery"
 )
 
 /*
 The recovery routes (§10.1). This file is the read side; recovery_writes.go is the other seven.
 
-§10.1's ownership transfer is "`cadre-api` deploys read-only against it -> verify equivalence
+§10.1's ownership transfer is "`kax-api` deploys read-only against it -> verify equivalence
 -> transfer the writer generation". The seven GETs below are served against the relay's tables
 unconditionally. The seven mutating ones are served **only when the generation row says this
 service holds the identity group**, and answer notServedHere's 501 until it does -- so the
@@ -68,7 +68,7 @@ type RecoveryRoutes struct {
 	// Writes serves the seven mutating routes, gated by the writer generation.
 	//
 	// **Nil is the correct value until the cutover**, and is what a deployment that has not set
-	// CADRE_API_IDENTITY_WRITER_GENERATION gets: the seven routes are then registered and answer
+	// KAX_API_IDENTITY_WRITER_GENERATION gets: the seven routes are then registered and answer
 	// 501 unconditionally, exactly as they did before this field existed. Non-nil does not mean
 	// "this service writes" either -- it means "this service will write once the generation row
 	// says so", and until then every one of those routes answers the same 501 for the same
@@ -76,7 +76,7 @@ type RecoveryRoutes struct {
 	Writes *recovery.Writer
 	// Lifecycle records device/machine/archive tombstones and bumps the user epoch during rung-4
 	// account reset (`POST /auth/recovery/reset`, #996 §4). Optional in unit tests without a
-	// lifecycle schema; always wired in cadre-api.
+	// lifecycle schema; always wired in kax-api.
 	Lifecycle *lifecycle.Store
 }
 
@@ -219,7 +219,7 @@ func notServedHere(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusNotImplemented, map[string]string{
 		"error": "not served here",
-		"detail": "cadre-api reads the recovery tables and does not write them; the relay holds " +
+		"detail": "kax-api reads the recovery tables and does not write them; the relay holds " +
 			"the writer generation for this table group and still serves this route",
 	})
 }

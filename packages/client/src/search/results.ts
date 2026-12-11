@@ -6,7 +6,7 @@
  * as one homogeneous list would be quietly wrong.
  */
 
-import type { SessionSearchHitMsg } from "@cadre/protocol";
+import type { SessionSearchHitMsg } from "@kax/protocol";
 import type { MachineCoverage } from "./searchClient.js";
 
 export const SORT_MODES = ["relevant", "newest", "oldest"] as const;

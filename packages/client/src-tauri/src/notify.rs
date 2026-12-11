@@ -1,4 +1,4 @@
-//! `cadre_notify`: put one notification on the desktop, and tell the page when it is clicked.
+//! `kax_notify`: put one notification on the desktop, and tell the page when it is clicked.
 //!
 //! ## Why a command of our own rather than `tauri-plugin-notification`
 //!
@@ -32,14 +32,14 @@
 //!
 //! ## What this grants a compromised page
 //!
-//! It can put a notification of its own wording on the desktop under CADRE's name. That is a real,
+//! It can put a notification of its own wording on the desktop under KAX's name. That is a real,
 //! small widening — the same class as `open_external_url` opening any web page — and it is bounded
 //! here to text of a fixed size with an id that cannot carry anything but a token.
 
 use tauri::{AppHandle, Emitter, Manager};
 
-/// What the page listens for. The payload is the id it passed to [`cadre_notify`].
-pub const ACTIVATED_EVENT: &str = "cadre://notification-activated";
+/// What the page listens for. The payload is the id it passed to [`kax_notify`].
+pub const ACTIVATED_EVENT: &str = "kax://notification-activated";
 
 /// Upper bounds on what reaches the OS. Not a security boundary — a toast is drawn as text — but a
 /// transcript line is unbounded and a notification is a glance.
@@ -103,7 +103,7 @@ fn clean(text: &str, max: usize) -> String {
     cut
 }
 
-/// Whether the person is looking at CADRE right now: the main window is shown, not minimised, and
+/// Whether the person is looking at KAX right now: the main window is shown, not minimised, and
 /// has the keyboard. Read here rather than in the page because the native window is the authority —
 /// a webview's `document.hasFocus()` is what the *page* believes, and the page is what is asking.
 fn in_foreground(app: &AppHandle) -> bool {
@@ -123,7 +123,7 @@ fn activate(app: &AppHandle, id: &str) {
         let _ = window.set_focus();
     }
     if let Err(err) = app.emit_to("main", ACTIVATED_EVENT, id) {
-        eprintln!("[cadre] could not route a notification click to the page: {err}");
+        eprintln!("[kax] could not route a notification click to the page: {err}");
     }
 }
 
@@ -136,7 +136,7 @@ fn activate(app: &AppHandle, id: &str) {
 /// it calls is safe off the main thread — the window getters dispatch to it, and the notification
 /// center is thread-safe.
 #[tauri::command(async)]
-pub fn cadre_notify(
+pub fn kax_notify(
     app: AppHandle,
     id: String,
     title: String,
@@ -186,8 +186,8 @@ mod platform {
         unsafe impl NSObjectProtocol for Delegate {}
 
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
-            /// Show the banner even while CADRE is frontmost. Whether to post at all was already
-            /// decided by `cadre_notify` against the user's setting; without this, macOS silently
+            /// Show the banner even while KAX is frontmost. Whether to post at all was already
+            /// decided by `kax_notify` against the user's setting; without this, macOS silently
             /// drops every notification an active app posts, and "always" would mean "never".
             #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
             fn will_present(
@@ -313,7 +313,7 @@ mod platform {
     }
 
     /// Windows attributes a toast to an AppUserModelID. The installer registers the bundle
-    /// identifier as CADRE's; a binary run out of `target/` has no such registration, and a toast
+    /// identifier as KAX's; a binary run out of `target/` has no such registration, and a toast
     /// under an unregistered id is silently dropped — so a dev build borrows PowerShell's, as
     /// `tauri-plugin-notification` does, and its toasts read "Windows PowerShell".
     fn app_id(app: &AppHandle) -> String {
@@ -349,7 +349,7 @@ mod platform {
         // A body click on a freedesktop notification is the action named `default`, offered or
         // not. Offering it is what makes most servers treat the body as clickable at all.
         notification
-            .appname("CADRE")
+            .appname("KAX")
             .summary(&checked.title)
             .body(&checked.body)
             .action("default", "Open");
@@ -364,7 +364,7 @@ mod platform {
         }
         let id = checked.id;
         let spawned = std::thread::Builder::new()
-            .name("cadre-notification".into())
+            .name("kax-notification".into())
             .spawn(move || {
                 handle.wait_for_action(|action| {
                     if action == "default" {
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn accepts_the_ids_the_page_mints() {
-        for id in ["n1", "cadre-n:42", "perm.sess_abc:req-1"] {
+        for id in ["n1", "kax-n:42", "perm.sess_abc:req-1"] {
             assert!(check(id, "t", "").is_ok(), "expected {id} to be accepted");
         }
     }

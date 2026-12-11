@@ -28,7 +28,7 @@ test("authored skills and lessons reach a frozen flow snapshot and an explicit u
   await view.getByRole("button", { name: "Open unsent build chat", exact: true }).click(); await allow(page);
   await expect(view.getByRole("status")).toContainText("The frozen instructions are in an unsent chat.");
   const draft = await page.evaluate(() => window.__gameBuildFixture!.draft!); expect(draft.path).toBe("/games/puzzle-garden"); expect(draft.prompt).toContain("Check keyboard and pointer feedback."); expect(draft.prompt).not.toContain("LATER FLOW EDIT");
-  expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+  expect(await page.evaluate(() => window.__kaxScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
 });
 test("host IndexedDB serializes conflicting writes and keeps account scopes separate", async ({ page }) => {
   await page.goto("/scenarios.html");
@@ -82,7 +82,7 @@ test("sandboxed library backups download saved content and deletion remains expl
   const pending = page.waitForEvent("download");
   await view.getByRole("button", { name: "Export backup", exact: true }).click();
   const download = await pending;
-  expect(download.suggestedFilename()).toBe("cadre-build-library.json");
+  expect(download.suggestedFilename()).toBe("kax-build-library.json");
   const stream = await download.createReadStream();
   let json = "";
   for await (const chunk of stream) json += chunk.toString();

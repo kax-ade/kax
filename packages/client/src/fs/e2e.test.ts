@@ -3,7 +3,7 @@
  *
  * The fakes elsewhere in this directory prove the client's own logic; this proves the two halves
  * agree - that the commands, the binary framing, the errno mapping and the chunk accounting are the
- * ones `cadred` actually speaks. It is the test that would have caught a rename of a field on
+ * ones `kaxd` actually speaks. It is the test that would have caught a rename of a field on
  * either side.
  *
  * The daemon is the **Rust binary in its own process** (`test-support/rust-daemon.ts`). Two things
@@ -210,7 +210,7 @@ let gate: Gate | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), "cadre-fs-e2e-"));
+  dir = await mkdtemp(join(tmpdir(), "kax-fs-e2e-"));
   daemon = await startDaemon();
   // The grant, made the way a user makes one. Everything this suite touches lives under `dir`.
   await addProject(daemon.url, dir);

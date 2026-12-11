@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
  * The split exists twice -- once in deploy/caddy/Caddyfile for every real deployment, once in
  * vite.config.ts so that `pnpm dev` has a single origin answering the whole sign-in flow. Two
  * copies of a routing table drift, and this drift is close to undetectable by hand: a route that
- * lands on the wrong service answers 404, which `probeRelay` reports as "that isn't a CADRE relay"
+ * lands on the wrong service answers 404, which `probeRelay` reports as "that isn't a KAX relay"
  * and every other caller reports as a generic failure. So the expectations here are *parsed out of
  * the Caddyfile* rather than restated.
  *
@@ -86,7 +86,7 @@ function routeOf(proxy: Record<string, unknown>, url: string): string | undefine
 /**
  * Resolve the dev config with the deployment overrides cleared.
  *
- * `CADRE_DEV_API_ORIGIN`, `CADRE_DEV_RELAY_ORIGIN` and `CADRE_OFFICIAL_RELAY_URL` are all
+ * `KAX_DEV_API_ORIGIN`, `KAX_DEV_RELAY_ORIGIN` and `KAX_OFFICIAL_RELAY_URL` are all
  * supported knobs, so a developer or CI job that sets one would otherwise fail this suite for
  * configuring the thing it is allowed to configure. The assertions below are about the defaults.
  */
@@ -98,7 +98,7 @@ async function devProxy(): Promise<Record<string, unknown>> {
 }
 
 async function withCleanEnv<T>(run: () => Promise<T>): Promise<T> {
-  const names = ["CADRE_DEV_API_ORIGIN", "CADRE_DEV_RELAY_ORIGIN", "CADRE_OFFICIAL_RELAY_URL"];
+  const names = ["KAX_DEV_API_ORIGIN", "KAX_DEV_RELAY_ORIGIN", "KAX_OFFICIAL_RELAY_URL"];
   const saved = names.map((name) => [name, process.env[name]] as const);
   for (const name of names) delete process.env[name];
   try {
@@ -112,7 +112,7 @@ async function withCleanEnv<T>(run: () => Promise<T>): Promise<T> {
 }
 
 describe("the dev gateway", () => {
-  it("claims exactly the routes caddy gives cadre-api, no more and no fewer", async () => {
+  it("claims exactly the routes caddy gives kax-api, no more and no fewer", async () => {
     const proxy = await devProxy();
     const mine = viteRoutes(proxy, API);
     expect(mine.unknown).toEqual([]);
@@ -124,7 +124,7 @@ describe("the dev gateway", () => {
     expect(mine.prefix).toEqual(caddy.prefix);
   });
 
-  it("claims exactly the routes caddy gives cadre-relay, minus the socket", async () => {
+  it("claims exactly the routes caddy gives kax-relay, minus the socket", async () => {
     const proxy = await devProxy();
     const mine = viteRoutes(proxy, RELAY);
     expect(mine.unknown).toEqual([]);
@@ -174,6 +174,6 @@ describe("the dev gateway", () => {
     );
     // Vite carries `server` config into a build resolution, so this asserts what the *artifact*
     // depends on: nothing here should make a shipped app expect a gateway on its own origin.
-    expect(built.define?.CADRE_OFFICIAL_RELAY_URL).toBe(JSON.stringify(""));
+    expect(built.define?.KAX_OFFICIAL_RELAY_URL).toBe(JSON.stringify(""));
   });
 });

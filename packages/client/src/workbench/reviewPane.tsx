@@ -2,7 +2,7 @@
  * The Review tab: a session's file edits, as an editor of its own kind in the right-hand panel.
  *
  * The shape is `subagentPane.tsx`'s, which explains each move: a `SimpleEditorInput` under a scheme
- * of its own (`cadre-review:/<sessionId>`), so buddy mode files it as a *reference* - opened in the
+ * of its own (`kax-review:/<sessionId>`), so buddy mode files it as a *reference* - opened in the
  * right group, remembered per session (I4), put away when the reader switches chats - an `EditorPane`
  * that mounts `ReviewView` through `addPortal`, a resolver so buddy mode's memory can reopen it from
  * its resource, and a serializer so an open Review tab survives a reload.
@@ -22,8 +22,8 @@ interface Disposable {
   dispose(): void;
 }
 
-export const REVIEW_SCHEME = "cadre-review";
-export const REVIEW_EDITOR_TYPE_ID = "cadre.reviewEditor";
+export const REVIEW_SCHEME = "kax-review";
+export const REVIEW_EDITOR_TYPE_ID = "kax.reviewEditor";
 const REVIEW_RESOURCE_GLOB = `${REVIEW_SCHEME}:/**`;
 
 /** The id goes in the path, not the authority, which `URI.toString()` would lower-case. */
@@ -31,7 +31,7 @@ export function reviewResource(sessionId: string): URI {
   return URI.from({ scheme: REVIEW_SCHEME, path: `/${sessionId}` });
 }
 
-/** The session a `cadre-review:` resource names; only the canonical form is accepted. */
+/** The session a `kax-review:` resource names; only the canonical form is accepted. */
 export function reviewRefFromResource(resource: URI): { sessionId: string } | undefined {
   if (resource.scheme !== REVIEW_SCHEME) return undefined;
   if (resource.authority || resource.query || resource.fragment) return undefined;
@@ -123,11 +123,11 @@ export function registerReviewPane(): Promise<ReviewPaneApi> {
 
       protected createEditor(parent: HTMLElement): void {
         const host = document.createElement("div");
-        host.className = "cadre-review-pane";
+        host.className = "kax-review-pane";
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-review-pane", "");
+        host.setAttribute("data-kax-review-pane", "");
         parent.appendChild(host);
         this.host = host;
       }

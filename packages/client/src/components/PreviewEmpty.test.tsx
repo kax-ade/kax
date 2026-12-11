@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -63,7 +63,7 @@ function spyOpen(overrides: Partial<PreviewOpen> = {}): PreviewOpen & { calls: s
     calls,
     registerRoot: overrides.registerRoot ?? vi.fn(async (_machineId: string, root: string) => {
       calls.push(`register:${root}`);
-      return "cadre://m1/root";
+      return "kax://m1/root";
     }),
     openFile: overrides.openFile ?? vi.fn(async (_machineId: string, path: string) => {
       calls.push(`open:${path}`);

@@ -1,11 +1,11 @@
--- The `public` baseline: the 23 tables `cadre-api` inherits from the relay's 23 Prisma
+-- The `public` baseline: the 23 tables `kax-api` inherits from the relay's 23 Prisma
 -- migrations, collapsed into one CREATE (spec 2026-08-16-delete-the-typescript-relay §8).
 --
 -- # Every identifier here is qualified `public."Name"`, and that is the inverse of the rule
 -- # migrations 00001 and 00002 follow
 --
 -- Those two are deliberately **unqualified**, because the migrating connection's `search_path`
--- is the single schema `cadre-api` owns (internal/db.open) and an unqualified CREATE therefore
+-- is the single schema `kax-api` owns (internal/db.open) and an unqualified CREATE therefore
 -- cannot land in `public` -- the schema Prisma diffs. This file has the opposite job: it *is*
 -- Prisma's schema, taken over. With `public` absent from the search path, an unqualified
 -- `CREATE TABLE "User"` here would land in `api` and every `public."User"` in internal/ would
@@ -47,7 +47,7 @@
 -- three were loud -- 42P07 naming the table -- rather than silent. Two are since resolved and are
 -- kept here because the reasoning is what makes the third readable:
 --
---   1. **`cadre-api` can no longer boot against a Prisma-populated database.** Applying this to
+--   1. **`kax-api` can no longer boot against a Prisma-populated database.** Applying this to
 --      the development database, which still holds the relay's 26 tables, raises 42P07 on the
 --      first CREATE. That is the intended direction: §5 step 6 proves the baseline on a *newly
 --      created* database and step 11 re-seeds, because with no production data there is no

@@ -26,7 +26,7 @@
  */
 
 import type { ReactNode } from "react";
-import type { MachinePluginStateMsg, PluginIconMsg, PluginPanelIdMsg, PluginScopeLevelMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginIconMsg, PluginPanelIdMsg, PluginScopeLevelMsg } from "@kax/protocol";
 import { contributionOffered, type InstalledPlugins } from "../../workbench/pluginScope.js";
 
 /**

@@ -14,7 +14,7 @@ test("text selection stays in the clicked message, and paste replaces only the s
     return !!selection?.toString() && node.contains(selection.anchorNode) && node.contains(selection.focusNode);
   })).toBe(true);
 
-  const field = page.locator("textarea[data-cadre-composer]");
+  const field = page.locator("textarea[data-kax-composer]");
   await field.fill("First old last");
   await field.click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText(["Copy", "Paste", "Select All"]);
@@ -48,7 +48,7 @@ test("an image menu groups actions, copies image bytes, and works in the lightbo
   const add = menu.getByRole("menuitem", { name: "Add to chat" });
   await expect(add).toBeEnabled();
   await add.click();
-  const composer = page.locator("[data-cadre-composer-root]");
+  const composer = page.locator("[data-kax-composer-root]");
   await expect(composer.getByText("relay-status.svg", { exact: true })).toBeVisible();
   await expect(composer.locator("textarea")).toHaveValue("");
 

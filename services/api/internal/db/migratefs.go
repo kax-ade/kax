@@ -14,7 +14,7 @@ import (
 // setters, so this is the only way to use it correctly from more than one goroutine.
 //
 // With two services applying two different sets through this package, the mutex stopped being
-// theoretical: `cadre-api`'s set and the registry's differ in *both* globals goose keeps, so an
+// theoretical: `kax-api`'s set and the registry's differ in *both* globals goose keeps, so an
 // interleaving does not merely race -- it applies one caller's migrations under the other's
 // version table.
 var gooseMu sync.Mutex
@@ -22,10 +22,10 @@ var gooseMu sync.Mutex
 // MigrateFS applies every pending migration in `set`, recording them in `table`, inside the
 // schema this DB owns.
 //
-// The two parameters exist because goose's configuration is process-global and `cadre-api` is no
-// longer the only service migrating through this package: `cadre-registry` carries its own
+// The two parameters exist because goose's configuration is process-global and `kax-api` is no
+// longer the only service migrating through this package: `kax-registry` carries its own
 // embedded set (`migrations/registry`) and its own version table, in its own schema. Migrate is
-// this function with `cadre-api`'s two values filled in, so there is one code path rather than
+// this function with `kax-api`'s two values filled in, so there is one code path rather than
 // two that can drift.
 //
 // `table` is the caller's, and must differ per set: two sets sharing one version table would each

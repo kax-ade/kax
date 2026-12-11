@@ -93,7 +93,7 @@ test("a cold open never flashes replay contents while indexed history is pending
   const composer = page.getByRole("textbox", { name: "message" });
   await composer.fill("a draft while history settles");
   await expect(composer).toBeFocused();
-  await page.evaluate(() => window.__cadreLoadRoundIndex!());
+  await page.evaluate(() => window.__kaxLoadRoundIndex!());
   await page.clock.resume();
   await expect(answer).toBeVisible();
   await expect(page.locator('[data-round="indexed-round"]')).toBeVisible();
@@ -109,7 +109,7 @@ test("a cold open paints the newest answer while older index pages are still pen
   await expect(page.locator('[data-transcript-first-paint="visible"]')).toBeVisible();
   await expect(page.getByText("Loading this conversation...", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Older prompt", { exact: true })).toHaveCount(0);
-  await page.evaluate(() => window.__cadreLoadRoundIndex!());
+  await page.evaluate(() => window.__kaxLoadRoundIndex!());
   await expect(page.getByText("Older prompt", { exact: true })).toBeVisible();
   await expect(answer).toHaveCount(1);
 });

@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
 )
 
 /*
@@ -29,7 +29,7 @@ value. Both admit bodies zod refuses:
 
 internal/jsonx reads a body the way JavaScript reads an object, and its header records where this
 was found and what it cost: the same two divergences in internal/relay, one of which turned a
-targeted frame into a scope broadcast. Issue #105 is the argument for `cadre-api` using it rather
+targeted frame into a scope broadcast. Issue #105 is the argument for `kax-api` using it rather
 than growing a second answer to a question this repository has answered once with an incident
 behind it.
 

@@ -1,4 +1,4 @@
--- Portable CADRE transcripts: one sealed object per revision, beside an archive's raw chunks.
+-- Portable KAX transcripts: one sealed object per revision, beside an archive's raw chunks.
 --
 -- # What a row is
 --

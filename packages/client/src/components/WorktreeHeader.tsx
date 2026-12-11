@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import { FilePathTooltip } from "./ui/tooltip.js";

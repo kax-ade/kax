@@ -1,4 +1,4 @@
-import type { FsErrorMsg } from "@cadre/protocol";
+import type { FsErrorMsg } from "@kax/protocol";
 
 export interface DirEntry {
   name: string;
@@ -74,7 +74,7 @@ export interface FileSystem {
  * `workbench/fsProvider.ts` maps to a `FileSystemProviderError`. It is carried, never re-derived:
  * the daemon knows what the syscall said and the client does not.
  *
- * `denied` is set only for a **CADRE refusal** - a path outside every granted root, a read-only
+ * `denied` is set only for a **KAX refusal** - a path outside every granted root, a read-only
  * role, a payload over the ceiling. Its `code` is `EACCES`, deliberately, and the daemon touched no
  * filesystem to decide it: a denied path answers identically whether or not it exists, and a
  * refusal must never surface as "missing".
@@ -110,7 +110,7 @@ export class FsRequestError extends Error {
     });
   }
 
-  /** True when CADRE refused, rather than the operating system. */
+  /** True when KAX refused, rather than the operating system. */
   get isDenial(): boolean {
     return this.denied !== undefined;
   }

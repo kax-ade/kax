@@ -11,8 +11,8 @@ const failure = (error: unknown) => error instanceof Error ? error.message : 'Bl
 
 /** Local editor evidence inside the scroll area; it never becomes agent/vendor input. */
 export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextId, writable }: { machineId: string; sessionId: string; workspacePath: string; contextId: string; writable: boolean }) {
-  const enabled = useSyncExternalStore(onMachinePluginsChanged, () => machinePlugin(machineId, 'cadre.3d-previewer')?.enabled === true, () => false);
-  const identity = useMemo<PluginMachineBridgeIdentity>(() => ({ machineId, sessionId, workspacePath, contextId, pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', instanceId: `blender-saves:${sessionId}` }), [machineId, sessionId, workspacePath, contextId]);
+  const enabled = useSyncExternalStore(onMachinePluginsChanged, () => machinePlugin(machineId, 'kax.3d-previewer')?.enabled === true, () => false);
+  const identity = useMemo<PluginMachineBridgeIdentity>(() => ({ machineId, sessionId, workspacePath, contextId, pluginId: 'kax.3d-previewer', contributionId: 'kax.3d-previewer.editor', instanceId: `blender-saves:${sessionId}` }), [machineId, sessionId, workspacePath, contextId]);
   const [rows, setRows] = useState<BlenderSaveRow[]>([]), [older, setOlder] = useState(0), [receipts, setReceipts] = useState<Receipt[]>([]);
   const [notice, setNotice] = useState(''), [feedNotice, setFeedNotice] = useState(''), [busy, setBusy] = useState(false), [visible, setVisible] = useState(40);
   const [restored, setRestored] = useState<ReadonlySet<string>>(new Set()), [exportInspected, setExportInspected] = useState<ReadonlySet<string>>(new Set());
@@ -76,7 +76,7 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
   };
   const inspectModel = async (row: BlenderSaveRow) => {
     current();
-    const model = blenderValue<Model>(await runtime!.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.read', { path: row.editor.sourcePath }));
+    const model = blenderValue<Model>(await runtime!.call({ ...identity, pluginId: 'kax.game-design', contributionId: 'kax.game-design.assets' }, 'model.read', { path: row.editor.sourcePath }));
     current();
     if (model.gameId !== row.editor.gameId || model.path !== row.editor.sourcePath || model.version !== row.editor.sourceVersion || !model.things.some(thing => thing.id === row.editor.thing && thing.file === model.path && !thing.final)) throw new Error('The original model or non-Final thing changed. Inspect the game conflict in 3D Asset Studio.');
     return model;

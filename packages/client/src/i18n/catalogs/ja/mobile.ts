@@ -28,7 +28,7 @@ export const mobile = {
     showMore: "さらに表示"
   },
   install: {
-    title: "Cadreをインストール",
+    title: "Kaxをインストール",
     iosHint: "共有をタップし、「ホーム画面に追加」を選んでください。",
     androidHint: "アプリをインストールすると、全画面でチャットできます。",
     install: "インストール",

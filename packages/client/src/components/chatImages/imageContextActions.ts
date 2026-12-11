@@ -35,7 +35,7 @@ function attachmentField(origin: HTMLElement): HTMLTextAreaElement | undefined {
   const pane = origin.closest("[data-session-panel]");
   if (!pane?.isConnected) return undefined;
   const fields = [...pane.querySelectorAll<HTMLTextAreaElement>(
-    "textarea[data-cadre-attach-images]:not([disabled]):not([readonly])",
+    "textarea[data-kax-attach-images]:not([disabled]):not([readonly])",
   )].filter((field) => field.getClientRects().length > 0 && !field.closest("[hidden],[inert]"));
   // Never guess which draft to modify when there are multiple visible chats.
   return fields.length === 1 ? fields[0] : undefined;

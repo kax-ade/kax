@@ -14,17 +14,17 @@
 # ## Configuration
 #
 # Read from the environment, and otherwise from the same `.env` backup.sh uses - only the
-# `CADRE_OFFSITE_*` lines, parsed rather than sourced, so nothing else in that file is
+# `KAX_OFFSITE_*` lines, parsed rather than sourced, so nothing else in that file is
 # executed or exported:
 #
-#   CADRE_OFFSITE_TARGET      where to send it. Required. One of:
+#   KAX_OFFSITE_TARGET      where to send it. Required. One of:
 #                               s3://bucket/prefix        any S3-compatible store
 #                               rsync:user@host:/path     rsync over ssh
-#                               rsync:/mnt/backup/cadre   rsync to a mounted path
-#   CADRE_OFFSITE_S3_ENDPOINT   S3 endpoint URL, for anything that is not AWS
+#                               rsync:/mnt/backup/kax   rsync to a mounted path
+#   KAX_OFFSITE_S3_ENDPOINT   S3 endpoint URL, for anything that is not AWS
 #                               (e.g. https://<account>.r2.cloudflarestorage.com)
-#   CADRE_OFFSITE_S3_REGION     default us-east-1
-#   CADRE_OFFSITE_S3_ACCESS_KEY_ID / CADRE_OFFSITE_S3_SECRET_ACCESS_KEY
+#   KAX_OFFSITE_S3_REGION     default us-east-1
+#   KAX_OFFSITE_S3_ACCESS_KEY_ID / KAX_OFFSITE_S3_SECRET_ACCESS_KEY
 #                               the *off-host* store's credentials. Deliberately not the
 #                               stack's S3_* pair: the object store's own key must not also
 #                               reach its backups. The key needs s3:ListBucket, PutObject and
@@ -33,8 +33,8 @@
 #                               compromised host can delete its backups: deletion resistance
 #                               comes from the bucket (object lock, or versioning plus a
 #                               lifecycle rule), not from the key.
-#   CADRE_OFFSITE_KEEP          remote backups to keep (s3 only); default 30, 0 keeps all
-#   CADRE_OFFSITE_PASSPHRASE_FILE
+#   KAX_OFFSITE_KEEP          remote backups to keep (s3 only); default 30, 0 keeps all
+#   KAX_OFFSITE_PASSPHRASE_FILE
 #                               a file whose first line is a passphrase (16+ characters).
 #                               When set, the upload is encrypted with it (openssl,
 #                               AES-256-CBC, PBKDF2) before it leaves the host. Strongly
@@ -42,7 +42,7 @@
 #                               hash. This is confidentiality only - CBC carries no MAC - and
 #                               integrity is the manifest's: restore.sh checks every artifact's
 #                               sha256 before it stops or drops anything.
-#   CADRE_OFFSITE_DOCKER_NETWORK
+#   KAX_OFFSITE_DOCKER_NETWORK
 #                               a docker network for the upload container; only the drill
 #                               needs it, to reach its drill-only S3 endpoint.
 #
@@ -63,15 +63,15 @@
 
 set -euo pipefail
 
-export CADRE_OFFSITE_CALLER_PWD="$PWD"
+export KAX_OFFSITE_CALLER_PWD="$PWD"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
-ENV_FILE="${CADRE_ENV_FILE:-$here/.env}"
-BACKUP_DIR="${CADRE_BACKUP_DIR:-$here/backups}"
+ENV_FILE="${KAX_ENV_FILE:-$here/.env}"
+BACKUP_DIR="${KAX_BACKUP_DIR:-$here/backups}"
 # Pinned for the reason docker-compose.yml pins garage: an image that changes underneath a
 # scheduled job is the job that fails at 3am. Bump deliberately.
-AWS_IMAGE="${CADRE_OFFSITE_AWS_IMAGE:-amazon/aws-cli:2.37.2}"
+AWS_IMAGE="${KAX_OFFSITE_AWS_IMAGE:-amazon/aws-cli:2.37.2}"
 
 die() { echo "backup-offsite: $*" >&2; exit 1; }
 log() { echo "backup-offsite: $*"; }
@@ -80,21 +80,21 @@ log() { echo "backup-offsite: $*"; }
 . "$here/offsite-lib.sh"
 offsite_load_env "$ENV_FILE"
 
-target="${CADRE_OFFSITE_TARGET:-}"
-[ -n "$target" ] || die "CADRE_OFFSITE_TARGET is not set (s3://bucket/prefix or rsync:host:/path); see the header of this script"
-keep="${CADRE_OFFSITE_KEEP:-30}"
-case "$keep" in ''|*[!0-9]*) die "CADRE_OFFSITE_KEEP=$keep is not a whole number";; esac
+target="${KAX_OFFSITE_TARGET:-}"
+[ -n "$target" ] || die "KAX_OFFSITE_TARGET is not set (s3://bucket/prefix or rsync:host:/path); see the header of this script"
+keep="${KAX_OFFSITE_KEEP:-30}"
+case "$keep" in ''|*[!0-9]*) die "KAX_OFFSITE_KEEP=$keep is not a whole number";; esac
 
-passphrase_file="$(offsite_abspath "${CADRE_OFFSITE_PASSPHRASE_FILE:-}")"
+passphrase_file="$(offsite_abspath "${KAX_OFFSITE_PASSPHRASE_FILE:-}")"
 if [ -n "$passphrase_file" ]; then
-  [ -r "$passphrase_file" ] || die "CADRE_OFFSITE_PASSPHRASE_FILE=$passphrase_file is not readable"
+  [ -r "$passphrase_file" ] || die "KAX_OFFSITE_PASSPHRASE_FILE=$passphrase_file is not readable"
   offsite_passphrase_ok "$passphrase_file" || die "the passphrase in $passphrase_file (its first line) is under 16 characters"
   command -v openssl >/dev/null || die "openssl is needed to encrypt the upload"
 fi
 
 case "$target" in
   s3://*|rsync:*) ;;
-  *) die "CADRE_OFFSITE_TARGET must start with s3:// or rsync:";;
+  *) die "KAX_OFFSITE_TARGET must start with s3:// or rsync:";;
 esac
 
 # ---------------------------------------------------------------------------
@@ -104,7 +104,7 @@ if [ "${1:-}" = "--upload-only" ]; then
   src="$(offsite_abspath "${2:-}")"
   [ -n "$src" ] || die "--upload-only needs a backup directory"
 else
-  CADRE_ENV_FILE="$ENV_FILE" CADRE_BACKUP_DIR="$BACKUP_DIR" "$here/backup.sh"
+  KAX_ENV_FILE="$ENV_FILE" KAX_BACKUP_DIR="$BACKUP_DIR" "$here/backup.sh"
   manifest="$(find "$BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1)"
   [ -n "$manifest" ] || die "backup.sh finished but no completed backup is in $BACKUP_DIR"
   src="$(dirname "$manifest")"

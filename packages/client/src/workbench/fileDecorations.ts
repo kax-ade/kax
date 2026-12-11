@@ -38,14 +38,14 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
   usesWindowsPaths,
   type FileEntryStatus, type FileStatusEntry, type ProjectInfo, type WorktreeInfo,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { normalize } from "../fs/sandbox.js";
-import { toCadreUri } from "./fsProvider.js";
+import { toKaxUri } from "./fsProvider.js";
 import { isWorkbenchStarted } from "./host.js";
 import type { MachinePathStyles } from "./hostPlatform.js";
 import { byProject } from "./roots.js";
 
-/** One decorated file: the `cadre://` URI the Explorer addresses it by, and what git says about it. */
+/** One decorated file: the `kax://` URI the Explorer addresses it by, and what git says about it. */
 export interface FileDecorationEntry {
   uri: string;
   status: FileEntryStatus;
@@ -79,7 +79,7 @@ export interface FileDecorationInput {
  * `FileStatusEntry.path` is **relative to the worktree root** (it comes from
  * `git status --porcelain`), so the absolute path is the worktree's own path plus that - which is
  * also why this needs the worktree list and not just the project: a worktree lives outside the
- * project directory (`~/.cadre/worktrees`), and resolving a status against the project root would
+ * project directory (`~/.kax/worktrees`), and resolving a status against the project root would
  * decorate a file in the wrong checkout.
  *
  * `clean` entries are dropped rather than decorated: a provider that answers for every file makes
@@ -107,7 +107,7 @@ export function worktreeFileDecorations(input: FileDecorationInput): FileDecorat
         // A `path` that escapes its own worktree is not this worktree's file. `normalize` resolves
         // `..` segments, so the check is on the result rather than on the input.
         if (!path || !isInside(root, path, windows)) continue;
-        const uri = toCadreUri(project.machineId, path, { windows }).toString();
+        const uri = toKaxUri(project.machineId, path, { windows }).toString();
         const key = decorationKey(uri, windows);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -127,7 +127,7 @@ export function decorationKey(uri: string, windows: boolean): string {
  * {@link decorationKey} for a caller holding only the URI - the provider, which is handed one by
  * VS Code and has no project record to read a machine off.
  *
- * The machine is in the URI: `cadre://<machineId>/<path>` addresses by authority, so the same
+ * The machine is in the URI: `kax://<machineId>/<path>` addresses by authority, so the same
  * lookup that decided the key at publish time decides it again here. A URI of another scheme (VS
  * Code asks about `vscode-userdata:` and friends) has no machine and no style to look up, which is
  * correct: it matches nothing in the published set either way.
@@ -155,7 +155,7 @@ function isInside(root: string, path: string, windows: boolean): boolean {
  *
  * The colour ids are deliberately **not** `gitDecoration.*`: those are contributed by VS Code's git
  * extension, which does not exist in this build, so they resolve to no CSS variable at all and the
- * badge would be uncoloured. These four are registered by the base colour registry, and CADRE's own
+ * badge would be uncoloured. These four are registered by the base colour registry, and KAX's own
  * theme maps every one of them (`workbench/theme.ts`): the warning and error ids to `--color-warn`
  * and `--destructive`, `charts.green` to `--color-ok`, `descriptionForeground` to
  * `--muted-foreground` -- the tokens `DiffSummary` and the turn card paint the same states with.
@@ -251,7 +251,7 @@ export function registerFileDecorations(): Promise<{ dispose(): void }> {
     const emitter = new Emitter<readonly ReturnType<typeof URI.parse>[]>();
     announce = (uris) => emitter.fire(uris.map((uri) => URI.parse(uri)));
     const registration = decorations.registerDecorationsProvider({
-      label: "CADRE worktree status",
+      label: "KAX worktree status",
       onDidChange: emitter.event,
       provideDecorations: (uri: { toString(): string }) => {
         const status = fileDecorationFor(uri.toString());

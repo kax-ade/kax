@@ -81,11 +81,11 @@ import type {
   WorktreeInfo,
   WorkspaceMemberInfo,
   WorkspaceRole,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 /**
  * What the question card hands the controller.
  *
- * Declared here rather than imported from `@cadre/protocol` so the card depends on the *action* and
+ * Declared here rather than imported from `@kax/protocol` so the card depends on the *action* and
  * not on the wire: the command carries `sessionId` and `userId`, which the controller owns and a
  * card must not be able to set.
  */
@@ -94,9 +94,9 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { isBuiltinProviderPlugin, PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, SessionErrorData } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, SessionErrorData } from "@kax/protocol";
 
-/** Whether any built-in provider plugin (`cadre.claude`, …) is on in one roster and off in the other. */
+/** Whether any built-in provider plugin (`kax.claude`, …) is on in one roster and off in the other. */
 function providerSwitchesChanged(
   before: readonly { manifest: { id: string }; enabled: boolean }[],
   after: readonly { manifest: { id: string }; enabled: boolean }[],
@@ -110,14 +110,14 @@ function providerSwitchesChanged(
 function providerSwitchedOff(roster: readonly { manifest: { id: string }; enabled: boolean }[]): boolean {
   return roster.some((plugin) => !plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id));
 }
-import { MultiMachineTransport, RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer, relayAuthenticate } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer, relayAuthenticate } from "@kax/transport/client";
 import {
   localHello,
   resolveLoopbackToken,
   type LoopbackCredentials,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
-import type { KeyAccessFailure, MachineKeyPinStore } from "@cadre/transport/client";
+import type { KeyAccessFailure, MachineKeyPinStore } from "@kax/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
   TRANSCRIPT_MAX_EVENTS,
@@ -254,7 +254,7 @@ export interface MachineNameSnapshot {
   /** The configured default, or `null` when this machine advertises none. */
   name: string | null;
   /**
-   * What the machine would fall back to with nothing configured — the value `cadre login --name`
+   * What the machine would fall back to with nothing configured — the value `kax login --name`
    * defaults to.
    *
    * Carried so an editor can render the fallback as a placeholder. It is **the machine's** hostname
@@ -334,7 +334,7 @@ export interface MachineModelsSnapshot {
  * One machine's whole plugin roster, from one reading of `machine.plugins.result`.
  *
  * Every package the daemon loaded from its two roots (bundled and installed --
- * `crates/cadred/src/plugins/packages.rs::load_roster`), joined against whether each is enabled on
+ * `crates/kaxd/src/plugins/packages.rs::load_roster`), joined against whether each is enabled on
  * this machine, echoed back rather than recomputed here; and beside it, the directories it found
  * and could not load. `broken` is always an array: a daemon that predates the loader sends none,
  * and "none reported" and "none broken" read the same to the Store.
@@ -531,9 +531,9 @@ export interface Controller {
    * `created` before it returns, so a caller registering the text after the spawn would already have
    * missed it.
    *
-   * `firstIntent` is the same idea for a draft whose line was a CADRE command (`/goal ship it`):
+   * `firstIntent` is the same idea for a draft whose line was a KAX command (`/goal ship it`):
    * held against the same `requestId`, run on the same `created`, with the same awakening guard and
-   * the same retirement — and never sent as text, because a CADRE command handed to the agent is the
+   * the same retirement — and never sent as text, because a KAX command handed to the agent is the
    * two-engines failure the goal/loop design §11 exists to prevent. A draft passes one or the other.
    *
    * `firstMessage` is a {@link FirstMessage} rather than a bare string so that a turn a *plugin*
@@ -603,7 +603,7 @@ export interface Controller {
    * Set the session's standing objective — what `/goal <condition>` produces.
    *
    * **The composer parses this and the daemon runs it; the vendor never sees the text.** Forwarding
-   * `/goal` would start the vendor's own continuation engine beside CADRE's, giving one session two
+   * `/goal` would start the vendor's own continuation engine beside KAX's, giving one session two
    * loops with no idea of each other — the failure the goal/loop design §11 exists to prevent, and
    * the one the GUI has been walking into since there was no client-side parse at all.
    *
@@ -833,7 +833,7 @@ export interface Controller {
    * rejects when the frame could not be sent, the machine left, or nothing came back in time.
    *
    * For a caller whose *next* write depends on this one having landed. The daemon spawns a task per
-   * project command (`cadred`'s `host.rs`), so a `project.remove` and a `project.add` sent back to back
+   * project command (`kaxd`'s `host.rs`), so a `project.remove` and a `project.add` sent back to back
    * may run in either order -- and for an unfile (remove, then re-add with no parent) the wrong order
    * is the add answering "already registered" and the remove then forgetting the folder outright.
    * `project.remove` carries no `requestId`, so the answer is the broadcast `removed` for the id; that
@@ -880,7 +880,7 @@ export interface Controller {
    *
    * Beside the two `browse` methods rather than folded into them because it is the first
    * *write* on this surface: browsing needs `observer`, and this needs `collaborator` or
-   * better (`cadre-fs/src/authorizer.rs`). The default is mkdir -p semantics. Pass recursive: false when an operation must exclusively create a
+   * better (`kax-fs/src/authorizer.rs`). The default is mkdir -p semantics. Pass recursive: false when an operation must exclusively create a
    * fresh destination and refuse existing directories.
    */
   makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal; recursive?: boolean }): Promise<void>;
@@ -951,7 +951,7 @@ export interface Controller {
   readMachineName(machineId: string): Promise<MachineNameSnapshot>;
   /**
    * Ask one machine which of these folders are worth offering as a project (#1382): which `project.add`
-   * would refuse, and which are temporary, CADRE's own, the system's, a scratch folder, or gone. One
+   * would refuse, and which are temporary, KAX's own, the system's, a scratch folder, or gone. One
    * verdict per path, in the order asked. Read-only.
    *
    * Rejects on a daemon that predates the command, for the reason {@link readMachineModels} gives;
@@ -1019,13 +1019,13 @@ export interface Controller {
   restartMachineCodexDaemon(machineId: string): Promise<void>;
   /**
    * What updating `vendor`'s CLI on this machine would do: the command, every running process of
-   * it that will be closed (CADRE's own and the rest), and how many CADRE chats will be stopped.
+   * it that will be closed (KAX's own and the rest), and how many KAX chats will be stopped.
    * Changes nothing. Rejects with the daemon's sentence when it refuses (not the owner, no update
    * command, no CLI found).
    */
   planProviderCliUpdate(machineId: string, vendor: Vendor): Promise<MachineProviderCliPlanMsg>;
   /**
-   * Run the update `plan` describes -- the one the person confirmed. The daemon stops CADRE's chats
+   * Run the update `plan` describes -- the one the person confirmed. The daemon stops KAX's chats
    * for the vendor, closes **only the processes in that plan** (each while its pid, executable and
    * start time still match), and runs the plan's command; it refuses if the command has changed
    * since. Resolves once the update has finished; rejects with why it failed.
@@ -1085,7 +1085,7 @@ export interface Controller {
    * Replace the user-added ids for one vendor on one machine, and return the state after the write.
    *
    * **A whole-list replace**, because that is the command's shape and not an accident of this
-   * signature: `~/.cadre/config.json` is hand-editable, so an incremental add could only reason about
+   * signature: `~/.kax/config.json` is hand-editable, so an incremental add could only reason about
    * a list it did not last write, and a replace is idempotent across a relay retry. A caller removing
    * one id therefore sends the other ones back.
    *
@@ -1193,7 +1193,7 @@ export interface Controller {
   ): Promise<MachineProvidersSnapshot>;
   /**
    * **Choose how one vendor's program is found on a machine** — auto-detect, a path, or the
-   * `CADRE_*_PATH` variable — and return the providers state after the machine has re-resolved it.
+   * `KAX_*_PATH` variable — and return the providers state after the machine has re-resolved it.
    *
    * `path` absent keeps the stored path, so switching methods never loses one; `""` clears it.
    * `expectedVersion` is that vendor's `executable.configVersion`, with the usual meaning: the
@@ -1218,10 +1218,10 @@ export interface Controller {
   /**
    * **Ask one profile's endpoint which models it serves** (#450).
    *
-   * The reason this exists: CADRE otherwise learns a machine's ids from a built-in floor (the
+   * The reason this exists: KAX otherwise learns a machine's ids from a built-in floor (the
    * vendor's catalogue) and a harvest (what the vendor CLI advertises), neither of which has ever
    * spoken to the endpoint a profile names. Measured against a real proxy, four of the floor's five
-   * Claude ids were not served there and one that was is in no catalogue CADRE ships.
+   * Claude ids were not served there and one that was is in no catalogue KAX ships.
    *
    * **Never called on a render, a mount or a spawn.** It reaches a third-party host with the
    * machine's stored credential, so it is a button and nothing else. The daemon refuses it from
@@ -1251,13 +1251,13 @@ export interface Controller {
    * What a draft's `/` menu may offer on `machineId`, for `vendor` in `cwd` — the same merge a
    * session there would be advertised, read from the machine's disk because no agent is running to
    * be asked (`commands.list`). Rejects on timeout or with no connection; the caller falls back to
-   * CADRE's own commands, which is what the composer offered before the daemon could answer this.
+   * KAX's own commands, which is what the composer offered before the daemon could answer this.
    */
   listCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]>;
   /**
    * Turn one plugin on or off for `machineId`, and return the roster after the change.
    *
-   * The daemon answers with the state *after* the write (`crates/cadred/src/plugins.rs::answer`),
+   * The daemon answers with the state *after* the write (`crates/kaxd/src/plugins.rs::answer`),
    * so a caller never has to re-read to learn what it now has. Disabling never discards the
    * plugin's own configuration or data -- it only stops the daemon from routing a `plugin.call` to
    * it and stops this client from offering its contributions anywhere else in the product.
@@ -1558,14 +1558,14 @@ export interface ControllerOptions {
    * Where the local daemon's loopback capability token comes from (#746) - the desktop host, which
    * reads it from `daemon.lock`. The daemon requires it by default, so a controller with no source
    * dials without one and is refused by any daemon that was not started with
-   * `CADRE_REQUIRE_TOKEN=0`. `undefined` in a browser tab, which has no local daemon to reach.
+   * `KAX_REQUIRE_TOKEN=0`. `undefined` in a browser tab, which has no local daemon to reach.
    */
   loopbackToken?: LoopbackTokenSource;
   /**
    * The deadline on {@link Controller.discoverProviderModels}. Defaults to 20s.
    *
    * Its own knob, and longer than {@link fsTimeoutMs}, because it is the one command whose work is
-   * a request to a **third party's host**: `cadred::discovery` gives that host ten seconds and then
+   * a request to a **third party's host**: `kaxd::discovery` gives that host ten seconds and then
    * answers with a sentence naming the wait, and a client deadline shorter than the daemon's would
    * report a client timeout for a case the machine was about to explain properly.
    */
@@ -1693,7 +1693,7 @@ export interface ControllerOptions {
 
 /**
  * The one machine a local context has (§4.2.1) - the **seed** for it, not the last word on its
- * identity. `machineId: "local"` is only cadred's id while it is bound to no relay; from the first
+ * identity. `machineId: "local"` is only kaxd's id while it is bound to no relay; from the first
  * binding on it renames itself after that binding and stamps every session and project with the
  * cuid, so `daemon.info.result` replaces this id with the one the daemon actually uses. See the
  * handler for what went wrong while this constant was believed.
@@ -1726,7 +1726,7 @@ const TRANSCRIPT_WRITE_DEBOUNCE_MS = 3_000;
 const LOCAL_TRANSCRIPT_PRUNE_EVERY = 25;
 
 /**
- * The pseudo-session `cadred` reports project and worktree failures on.
+ * The pseudo-session `kaxd` reports project and worktree failures on.
  *
  * `ProjectManager.replyError` stamps every refusal - a worktree git refused to remove, a merge
  * conflict, a `project.add` on a path that is not a repository - as a `session.event` on the literal
@@ -2092,7 +2092,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * told "Alice holds the turn" while their own words were already gone, because assistant-ui clears
    * its composer on submit and this is the only surviving copy.
    *
-   * `cadred` now echoes the refused command's `clientMsgId` as `SessionEvent.requestId`, which is
+   * `kaxd` now echoes the refused command's `clientMsgId` as `SessionEvent.requestId`, which is
    * what makes this a correlation rather than a guess - an unrelated error on the same session (a
    * refused rebind, a failed approval) carries no id and hands nothing back.
    *
@@ -2203,7 +2203,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().clearQueues();
     /*
       And the command advertisement, for a sharper version of the same reason. A stale queue shows
-      a message that no longer exists; a stale `cadre` command is one this client would *dispatch*,
+      a message that no longer exists; a stale `kax` command is one this client would *dispatch*,
       against a daemon that has not said it can. There is no shadow copy to restore here and there
       should not be: an advertisement is the daemon's word about its own capabilities, so the honest
       state before it has spoken again is "nothing offered".
@@ -3970,7 +3970,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * A pending `project.add` gives up, because the daemon said no.
    *
    * **`requestId` when the refusal carries one, all of them when it does not.** The relay-side owner
-   * gate (`cadred`'s `RelayProjectHost`) stamps the refused command's id onto the error, so the
+   * gate (`kaxd`'s `RelayProjectHost`) stamps the refused command's id onto the error, so the
    * common case rejects exactly the add that was refused. `ProjectManager`'s own failures - a
    * refused discard, a merge conflict, a bad path - reply with a bare message and no id, and for
    * those the only handle is that the error arrived on this connection's own caller-scoped reply
@@ -4023,7 +4023,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * only when it is provably that wait's:
    *
    * - `unknown project <id>` is `require_project`'s refusal, and names the project (`manager.rs`);
-   * - the owner gate refuses by *caller* (`cadred`'s `RelayProjectHost`), so it is the answer to
+   * - the owner gate refuses by *caller* (`kaxd`'s `RelayProjectHost`), so it is the answer to
    *   every project write this caller has in flight, every removal included.
    *
    * Anything else leaves the wait to its broadcast or its deadline.
@@ -4191,7 +4191,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   /**
    * A `machine.models` command the daemon **refused or failed**, which does not arrive as a result.
    *
-   * `crates/cadred/src/models.rs` answers a refused write ("only the machine's owner can change which
+   * `crates/kaxd/src/models.rs` answers a refused write ("only the machine's owner can change which
    * models it offers") and an unwritable config file with a `session.event{kind: error}` on the `vcs`
    * sentinel, carrying the command's `requestId` -- the same channel `ProjectManager` uses, because it
    * is the only one the protocol gives an arbitrary failure. Without this the promise would sit for
@@ -6168,7 +6168,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /**
      * A refusal, surfaced where a dismissable notice can render it - by two routes, in this order.
      *
-     * §7.2 R3 enforces every write in `cadred`, and it refuses **by name** - "Alice holds the turn",
+     * §7.2 R3 enforces every write in `kaxd`, and it refuses **by name** - "Alice holds the turn",
      * "observer role is read-only". Those arrive as ordinary `session.event` errors, which is fine
      * for a chat view (the transcript renders them) and useless for a terminal, which shows no
      * transcript at all. So a keystroke that reached nothing would be perfectly silent.
@@ -6236,23 +6236,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The environment check and its fixes (#1380), refused through `models::refusal` too.
           || failEnvironment(event.requestId, reason)
           || failCodexDaemon(event.requestId, reason)
-          // The CLI update pair refuses through `models::refusal` too (`crates/cadred/src/provider_cli.rs`).
+          // The CLI update pair refuses through `models::refusal` too (`crates/kaxd/src/provider_cli.rs`).
           || failCli(event.requestId, reason)
-          // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
+          // The Node runtime triple rides the same sentinel too (`crates/kaxd/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
           // Computer use answers a refusal or a failed install the same way
-          // (`crates/cadred/src/computer_use.rs`).
+          // (`crates/kaxd/src/computer_use.rs`).
           || failComputerUse(event.requestId, reason)
           // Prompt enhancement's settings pair answers a refused write through `models::refusal`
-          // too (`crates/cadred/src/prompt_enhance.rs`), on the same sentinel.
+          // too (`crates/kaxd/src/prompt_enhance.rs`), on the same sentinel.
           || failPromptSettings(event.requestId, reason)
           // And the discovery command, which rides the same sentinel and needs the same claim:
           // every way an endpoint can decline arrives here, and unclaimed it would be filed as a
           // version-control failure and take every pending folder registration down with it.
           || failDiscovery(event.requestId, reason)
           // The plugin roster's own pair, riding the same sentinel for the same reason
-          // (`crates/cadred/src/plugins.rs::answer`, e.g. an unknown plugin id or a non-owner
+          // (`crates/kaxd/src/plugins.rs::answer`, e.g. an unknown plugin id or a non-owner
           // write): unclaimed, it would be filed as a version-control failure too.
           || failPlugins(event.requestId, reason)
           || failPluginConfig(event.requestId, reason));
@@ -6345,14 +6345,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /**
      * A spawn that produced no session at all - the one failure nothing in the UI could show.
      *
-     * `cadred` refuses a spawn with `emitError(this.newId(), …)`: a session event carrying an id it
+     * `kaxd` refuses a spawn with `emitError(this.newId(), …)`: a session event carrying an id it
      * mints for the refusal and then never registers. So the error arrives for a session that has no
      * roster entry, no sidebar row and no panel; `applyEvent` files it under `transcripts` where
      * nothing is watching, and the user sees the Spawn dialog close and then *nothing*, with no clue
      * whether the agent is starting or the request died.
      *
      * **Two gates, the precise one first.** `session.spawn` now carries a `requestId` the daemon
-     * echoes on the refusal (`@cadre/protocol`, `SessionEvent.requestId`), so a refusal that names a
+     * echoes on the refusal (`@kax/protocol`, `SessionEvent.requestId`), so a refusal that names a
      * request *this controller* is still waiting on is attributed outright - no guessing from the
      * session id, which is one the daemon invented for the refusal and never registered. That closes
      * the residual this comment used to record: with two spawns in flight the banner now shows the
@@ -6368,7 +6368,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * comment called the gate "unambiguous", which a Codex review was right to reject:
      *
      * - On the fallback path only, an orphan error that is **not** a spawn refusal. The other
-     *   producer is a failed archive fork, which `cadred` reports on the `newSessionId` the fork
+     *   producer is a failed archive fork, which `kaxd` reports on the `newSessionId` the fork
      *   dialog minted (`manager.ts`). That path is REST rather than this engine and its dialog shows
      *   its own error, but the daemon's session event still arrives here - so a fork failing inside a
      *   spawn's window can be reported as the spawn's. Both messages amount to "no session was
@@ -6562,7 +6562,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /**
      * A rebind, which invalidates everything this client knows about that session's terminal.
      *
-     * `cadred` is explicit about whose job this is: it replaces the `PtyBridge` on a rebind and
+     * `kaxd` is explicit about whose job this is: it replaces the `PtyBridge` on a rebind and
      * "subscribers are not carried across either - a client learns of the restart from
      * `binding_changed` and re-attaches, which is what gets it a snapshot of the *new* terminal"
      * (`manager.ts`). Nothing did. A size change keeps `mode: "pty"`, so `TerminalView`'s attach
@@ -6763,15 +6763,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       /**
        * The id the daemon stamps its own work with, **adopted rather than assumed**.
        *
-       * {@link LOCAL_MACHINE} can only claim `"local"`, which is cadred's own id right up to the
+       * {@link LOCAL_MACHINE} can only claim `"local"`, which is kaxd's own id right up to the
        * moment it is bound to a relay. From the first binding on, the daemon renames itself after
-       * that binding - `bindings.first().machine_id`, `crates/cadred/src/daemon.rs` - and stamps
+       * that binding - `bindings.first().machine_id`, `crates/kaxd/src/daemon.rs` - and stamps
        * every `SessionSummary` and every registered project with the cuid.
        *
        * The client went on saying `"local"`, so the roster held one machine and every session named
        * another. `groupSessionsByMachine` did the only thing it could with that: synthesize an
        * off-roster group, titled by the raw cuid, holding *all* of the daemon's sessions, with
-       * `known: false` on it - which surfaces as "CADRE does not know what you may do on this
+       * `known: false` on it - which surfaces as "KAX does not know what you may do on this
        * machine, so its settings are read-only until it does", said about the box the user is
        * sitting at, over a loopback socket. The real machine row sat beside it holding nothing.
        *
@@ -7133,7 +7133,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           `open` listener, a microtask ahead of the pool's `client.hello` - so it would reach the
           daemon on a connection with no identity, which its authorizers refuse outright. The pool
           then sends its own hello too; a repeated hello carrying the same identity is a no-op by
-          design (`crates/cadre-daemon/src/manager.rs` - "a hello arrives on every connect").
+          design (`crates/kax-daemon/src/manager.rs` - "a hello arrives on every connect").
         */
         clientFactory: (machineId) => {
           const current = store.getState();
@@ -8718,7 +8718,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         /*
           **The daemon's own budget plus a margin, not `fsTimeoutMs`.**
 
-          `cadred::discovery::DISCOVERY_TIMEOUT` gives the endpoint ten seconds and then answers
+          `kaxd::discovery::DISCOVERY_TIMEOUT` gives the endpoint ten seconds and then answers
           with a sentence naming the wait. A client deadline shorter than that would report a
           *client* timeout for a case the machine was about to explain properly, so this one is
           longer on purpose and only fires when the daemon itself has gone quiet.

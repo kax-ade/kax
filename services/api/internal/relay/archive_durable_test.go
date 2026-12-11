@@ -37,7 +37,7 @@ func TestRawArchiveLifecycleEncodingDigestAuditAndDelete(t *testing.T) {
 		Region:           "us-east-1",
 		AccessKeyID:      "AKIAIOSFODNN7EXAMPLE",
 		SecretAccessKey:  "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		Bucket:           "cadre-archives",
+		Bucket:           "kax-archives",
 		URLTTLSeconds:    300,
 		RawURLTTLSeconds: 45,
 		SSEAlgorithm:     "AES256",

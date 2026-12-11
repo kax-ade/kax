@@ -5,7 +5,7 @@
  * # Why a proxy rather than two servers and a CORS header
  *
  * `packages/web` makes **same-origin** requests -- `fetch("/auth/register")`, relative on purpose --
- * because in every real deployment the bundle and `cadre-api` share an origin behind caddy
+ * because in every real deployment the bundle and `kax-api` share an origin behind caddy
  * (`deploy/caddy/Caddyfile`). A test setup that changed that would be testing a different program:
  * the pages have no base URL to configure, and adding one for the test's convenience would be
  * adding production surface for a test.
@@ -17,7 +17,7 @@
  * # Plain `node:http`, not `vite preview`
  *
  * `vite preview` can proxy, but only through the config file, and the target differs per test
- * group (each group boots its own `cadre-api` with its own settings on a port picked at run time).
+ * group (each group boots its own `kax-api` with its own settings on a port picked at run time).
  * A static server and a path-prefix proxy are a few dozen lines, need no dependency, and serve the
  * *built* bundle -- which is what a gateway serves, rather than vite's dev transform of the source.
  */
@@ -38,7 +38,7 @@ const TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
-/** Paths `cadre-api` owns, by the Caddyfile's `/auth/*` entry. */
+/** Paths `kax-api` owns, by the Caddyfile's `/auth/*` entry. */
 function isApiPath(pathname: string): boolean {
   return pathname === "/auth" || pathname.startsWith("/auth/");
 }
@@ -62,7 +62,7 @@ function serveStatic(root: string, pathname: string, response: ServerResponse): 
 
 export type WebOrigin = {
   origin: string;
-  /** Where `/auth/*` is forwarded. Set after the origin is up, because `cadre-api`'s own
+  /** Where `/auth/*` is forwarded. Set after the origin is up, because `kax-api`'s own
    *  configuration (`WEB_BASE_URL`) needs this origin before it can start. */
   setApiPort(port: number): void;
   stop(): Promise<void>;
@@ -92,7 +92,7 @@ export async function startWebOrigin(options: {
     );
     upstream.on("error", () => {
       if (!response.headersSent) response.writeHead(502, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "bad gateway (cadre-api is not listening)" }));
+      response.end(JSON.stringify({ error: "bad gateway (kax-api is not listening)" }));
     });
     incoming.pipe(upstream);
   });

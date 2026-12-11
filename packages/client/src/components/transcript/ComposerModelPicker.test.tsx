@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineInfo, SessionSummary, SessionEventMsg } from "@cadre/protocol";
+import type { MachineInfo, SessionSummary, SessionEventMsg } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -56,7 +56,7 @@ function stub(over: Record<string, unknown> = {}): Controller {
 }
 
 /**
- * A machine whose claude sessions authenticate through a CADRE profile, with the ids that profile's
+ * A machine whose claude sessions authenticate through a KAX profile, with the ids that profile's
  * endpoint actually named.
  *
  * The list is the one measured on 2026-08-25 against this machine's proxy `ANTHROPIC_BASE_URL`:
@@ -211,7 +211,7 @@ describe("composer model picker", () => {
     expect(controller.resumeSession).toHaveBeenCalledWith("s-1");
   });
 
-  it("shows Codex's recorded approval policy without treating it as a CADRE mode", async () => {
+  it("shows Codex's recorded approval policy without treating it as a KAX mode", async () => {
     setup({ machine: MACHINE, summary: { vendor: "codex", state: "occupied", permissionMode: undefined,
       occupant: { kind: "process", pid: 4821 } }, metadata: { model: "gpt-5.6-sol", approvalPolicy: "never" } });
     expect(await screen.findByTestId("composer-native-approval-policy")).toHaveProperty("disabled", true);
@@ -789,7 +789,7 @@ describe("what the picker calls a model", () => {
     ...MACHINE,
     models: [
       { vendor: "claude", id: "default", label: "Default", source: "vendor" },
-      // What the CLI says `opus` runs: the only source CADRE takes that from.
+      // What the CLI says `opus` runs: the only source KAX takes that from.
       { vendor: "claude", id: "opus", label: "Opus", source: "vendor", resolvedModel: "claude-opus-5-5" },
       { vendor: "claude", id: "claude-opus-5-5", label: "Opus 5.5", source: "vendor" },
     ],
@@ -811,7 +811,7 @@ await openModels(user);
     expect(await open(user)).toContain("Opusopus · opus → claude-opus-5-5");
   });
 
-  /** Without the CLI's word, an alias is shown as itself: CADRE keeps no table to guess with. */
+  /** Without the CLI's word, an alias is shown as itself: KAX keeps no table to guess with. */
   it("never spells an alias out without the CLI's word", async () => {
     const user = userEvent.setup();
     const unresolved: MachineInfo = {
@@ -911,7 +911,7 @@ await openModels(user);
   /**
    * **A stored profile that is not the one in use says nothing about this session.**
    *
-   * `cadred::providers::session_env` injects nothing under `cli` or `settings-file`, so the vendor
+   * `kaxd::providers::session_env` injects nothing under `cli` or `settings-file`, so the vendor
    * resolves its own endpoint and the profile's list describes a gateway this session will never
    * talk to. Naming rows from it would be the same confidently-wrong claim as the alias table,
    * sourced one step further away.

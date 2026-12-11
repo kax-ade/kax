@@ -1,7 +1,7 @@
 /**
  * How an unsent chat gets a tab, without becoming a second kind of editor.
  *
- * A draft is not a session, so the obvious move -- a `cadre.draftEditor` type with its own input
+ * A draft is not a session, so the obvious move -- a `kax.draftEditor` type with its own input
  * class, resolver entry and serializer -- would duplicate every line of `panes.tsx`'s editor
  * registration for a pane that holds one textarea. The *cheap* move is the one taken here: a draft
  * rides the session editor under a **namespaced synthetic id**, and `panes.tsx` branches on the shape

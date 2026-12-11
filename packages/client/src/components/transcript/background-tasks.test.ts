@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { backgroundTasks, pluginJobOf, toolAnswer } from "./background-tasks.js";
 
 /** #1387: which background tasks a chat has, and where each stands. */
@@ -15,8 +15,8 @@ function ev(kind: string, data: unknown, ms = 0): SessionEventMsg {
   return { type: "session.event", sessionId: "s1", seq, ts: at(ms), event: { kind, data } } as SessionEventMsg;
 }
 
-const GEN = "mcp__cadre__asset_studio__generate_image";
-const POLL = "mcp__cadre__asset_studio__operation_status";
+const GEN = "mcp__kax__asset_studio__generate_image";
+const POLL = "mcp__kax__asset_studio__operation_status";
 const claudeOutput = (value: unknown) => JSON.stringify([{ type: "text", text: JSON.stringify(value, null, 2) }]);
 const op = (status: string, extra: Record<string, unknown> = {}) => ({
   id: "op-1", kind: "create", status, prompt: "a knight, idle pose", createdAt: at(0), ...extra,
@@ -76,8 +76,8 @@ describe("backgroundTasks", () => {
   });
 
   it("reads an Unreal run, at the top of a start answer and under `run` in a status answer", () => {
-    const BUILD = "mcp__cadre__unreal_build__build";
-    const STATUS = "mcp__cadre__unreal_build__build_status";
+    const BUILD = "mcp__kax__unreal_build__build";
+    const STATUS = "mcp__kax__unreal_build__build_status";
     const run = (state: string, extra: Record<string, unknown> = {}) => ({ id: "run-1", kind: "build", label: "Build MyGameEditor", state, createdAt: at(0), ...extra });
     const start = tool("b1", BUILD, claudeOutput(run("starting")));
     expect(backgroundTasks(start, T0, STALL).map((task) => [task.status, task.label])).toEqual([["queued", "Build MyGameEditor"]]);
@@ -153,7 +153,7 @@ describe("backgroundTasks", () => {
   it("keeps two plugins' jobs apart when they use the same id", () => {
     const events = [
       ...tool("c1", GEN, claudeOutput(op("running", { id: "1" }))),
-      ...tool("c2", "mcp__cadre__unreal_build__build", claudeOutput({ id: "1", state: "succeeded", label: "Build" })),
+      ...tool("c2", "mcp__kax__unreal_build__build", claudeOutput({ id: "1", state: "succeeded", label: "Build" })),
     ];
     expect(backgroundTasks(events, T0, STALL).map((task) => [task.key, task.status])).toEqual([
       ["job:asset_studio:1", "running"],

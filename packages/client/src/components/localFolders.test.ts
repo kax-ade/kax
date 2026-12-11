@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { buildChatListModel } from "./session-list.js";
 import { importLocalFolders, inferredFoldersFor } from "./localFolders.js";
 import type { AddFolderController } from "./addFolder.js";

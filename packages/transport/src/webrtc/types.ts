@@ -1,4 +1,4 @@
-import type { IceServer, SignalMessage } from "@cadre/protocol";
+import type { IceServer, SignalMessage } from "@kax/protocol";
 
 export type PeerRole = "offerer" | "answerer";
 

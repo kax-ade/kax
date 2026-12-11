@@ -1,4 +1,4 @@
-import type { MachineProvider } from "@cadre/protocol";
+import type { MachineProvider } from "@kax/protocol";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";

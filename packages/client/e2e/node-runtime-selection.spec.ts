@@ -45,6 +45,6 @@ test("an installed Bundled source can be selected after opening a Path draft", a
   await bundled.check();
   await expect(bundled).toBeChecked();
   await expect(runtime.getByLabel("node path", { exact: true })).toHaveCount(0);
-  await expect(runtime.getByTestId("node-runtime-status").locator("dd[title]")).toHaveText("C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe");
+  await expect(runtime.getByTestId("node-runtime-status").locator("dd[title]")).toHaveText("C:\\Users\\you\\.kax\\node\\node-v22.12.0-win-x64\\node.exe");
   await expect(runtime.getByTestId("node-runtime-status").getByText("Source", { exact: true })).toHaveCount(0);
 });

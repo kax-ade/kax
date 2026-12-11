@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { PTY_GATED } from "../test-support/pty-gate.js";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
@@ -121,7 +121,7 @@ describe("SessionModeBadge", () => {
    * to somebody who has simply never installed the CLI is the wrong one of the three.
    */
   it("blames the missing CLI, not the Preview gate, on a machine that cannot launch the vendor", () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH.";
     mount({}, [{
       machineId: "local", name: "This machine", online: true, lastSeenAt: "",
       capabilities: [], adapters: [{ vendor: "codex", mode: "sdk" }],

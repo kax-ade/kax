@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, Split, RotateCcw } from "lucide-react";
-import type { BranchSide } from "@cadre/protocol";
+import type { BranchSide } from "@kax/protocol";
 import { useLocale, useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { buttonVariants } from "../ui/button.js";

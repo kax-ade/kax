@@ -1,4 +1,4 @@
-module github.com/AlayaGear/gear-cadre/services/api
+module github.com/kax-ade/kax/services/api
 
 // A floor, not a pin, and it is the migration runner's floor rather than this module's - which is
 // a price paid on purpose, not an accident to apologise for.
@@ -56,8 +56,8 @@ module github.com/AlayaGear/gear-cadre/services/api
 // `SetReadLimit`, which enforces the protocol's 1 MiB ceiling and answers close 1009 itself.
 go 1.26.0
 
-// Update the matching full Go version in deploy/cadre-api.Dockerfile,
-// deploy/cadre-relay.Dockerfile and deploy/cadre-registry.Dockerfile.
+// Update the matching full Go version in deploy/kax-api.Dockerfile,
+// deploy/kax-relay.Dockerfile and deploy/kax-registry.Dockerfile.
 toolchain go1.26.11
 
 require (

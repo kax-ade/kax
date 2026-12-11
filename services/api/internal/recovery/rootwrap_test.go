@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*

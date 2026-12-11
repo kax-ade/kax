@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/accountexport"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
 )
 
 func newClerkHarness(t *testing.T, name string, only bool, profile clerk.Profile) *accountHarness {
@@ -38,7 +38,7 @@ func newClerkHarness(t *testing.T, name string, only bool, profile clerk.Profile
 		}
 	}))
 	t.Cleanup(provider.Close)
-	client, err := clerk.New(clerk.Config{Issuer: provider.URL, ClientID: "cadre-web", ClientSecret: "secret", CookieKey: make([]byte, 32)})
+	client, err := clerk.New(clerk.Config{Issuer: provider.URL, ClientID: "kax-web", ClientSecret: "secret", CookieKey: make([]byte, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func (h *accountHarness) clerkBegin(t *testing.T, next string) (*http.Cookie, st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authorize.Query().Get("code_challenge_method") != "S256" || authorize.Query().Get("client_id") != "cadre-web" {
+	if authorize.Query().Get("code_challenge_method") != "S256" || authorize.Query().Get("client_id") != "kax-web" {
 		t.Fatal("no client-bound PKCE request")
 	}
 	for _, cookie := range response.Result().Cookies() {
@@ -121,7 +121,7 @@ func TestClerkSignInApprovesADeviceAndRetainsItsIdentity(t *testing.T) {
 	}
 	principal, err := h.flooredVerifier(t).Verify(h.ctx, login.Token)
 	if err != nil || !principal.IsUser() {
-		t.Fatalf("not a CADRE user token: %v", err)
+		t.Fatalf("not a KAX user token: %v", err)
 	}
 	started := decode[deviceStartResponse](t, h.post(t, "/auth/device/start", "", map[string]any{"deviceKind": "cli"}), 200)
 	if r := h.post(t, "/auth/device/approve", login.Token, map[string]any{"userCode": started.UserCode}); r.Code != 200 {

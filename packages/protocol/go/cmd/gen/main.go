@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	protocol "github.com/AlayaGear/gear-cadre/packages/protocol/go"
+	protocol "github.com/kax-ade/kax/packages/protocol/go"
 )
 
 func main() {

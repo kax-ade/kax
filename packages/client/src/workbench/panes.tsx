@@ -83,7 +83,7 @@ import { editorTitle } from "../lib/tooltip.js";
  * One type id for one kind of editor - a session - whichever of its views the
  * pane happens to be showing.
  */
-export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
+export const SESSION_EDITOR_TYPE_ID = "kax.sessionEditor";
 
 /**
  * The scheme a session tab is addressed by. **Identity only, never storage.**
@@ -99,7 +99,7 @@ export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
  * - `IEditorResolverService` turns that untyped form back into a typed input, by
  *   matching a glob against `<scheme>:<path>`.
  *
- * Kept distinct from `cadre://` (files) on purpose: that scheme *does* have a
+ * Kept distinct from `kax://` (files) on purpose: that scheme *does* have a
  * provider, and a session id colliding with a machine authority would route file
  * reads at a session.
  *
@@ -109,17 +109,17 @@ export const SESSION_EDITOR_TYPE_ID = "cadre.sessionEditor";
  * layer down, exactly the second tab {@link sessionEditorMatches} exists to
  * prevent.
  */
-export const SESSION_SCHEME = "cadre-session";
+export const SESSION_SCHEME = "kax-session";
 
 /**
  * Scheme-scoped, and that is load-bearing.
  *
  * `globMatchesResource` matches against the **basename** unless the pattern
  * contains a `/`, in which case it matches `${scheme}:${path}`. A bare `*` would
- * therefore claim every resource in the app - including `cadre://` files - and
+ * therefore claim every resource in the app - including `kax://` files - and
  * open them as session panes. The `/` in this pattern is what confines it.
  *
- * `**` spans separators, which the canonical path (`cadre-session:/s-1`) does not
+ * `**` spans separators, which the canonical path (`kax-session:/s-1`) does not
  * need for an ordinary id but does for one containing a `/`.
  */
 const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
@@ -350,7 +350,7 @@ function closeFromHeader(sessionId: string): void {
 }
 
 /** The class on the node `panes.tsx` lends the editor group's title bar. */
-export const SESSION_TITLEBAR_CLASS = "cadre-session-titlebar";
+export const SESSION_TITLEBAR_CLASS = "kax-session-titlebar";
 
 /**
  * On the pane host while it is showing an unsent chat rather than a conversation.
@@ -361,7 +361,7 @@ export const SESSION_TITLEBAR_CLASS = "cadre-session-titlebar";
  * hoists {@link DraftTitleBar} - its name and the close button - and loses its tab like a session.
  * The attribute stays as the hook tests and styles use to tell the two kinds of pane apart.
  */
-export const DRAFT_PANE_ATTR = "data-cadre-draft";
+export const DRAFT_PANE_ATTR = "data-kax-draft";
 
 /**
  * Claim the strip the session's tabs used to fill, and hand it to the pane's header.
@@ -440,7 +440,7 @@ function titleBarSlot(pane: HTMLElement, existing: HTMLElement | undefined): HTM
 }
 
 /**
- * `cadre-session:/<sessionId>`.
+ * `kax-session:/<sessionId>`.
  *
  * The id goes in the **path**, not the authority: `URI.toString()` lower-cases an
  * authority, so a session id with upper-case characters would not survive the
@@ -465,7 +465,7 @@ export function sessionResource(ref: { sessionId: string }): URI {
  * Nothing needed this while no file icon theme was registered: with the theme
  * off, `EditorInput.getIcon()` returning nothing left the tab bare and so did
  * everything else. With Seti on, `getIconClasses` falls back to the *resource* -
- * `cadre-session:/<id>` - and an extensionless path resolves to Seti's
+ * `kax-session:/<id>` - and an extensionless path resolves to Seti's
  * `_default` glyph, so every session tab would wear a generic text-file icon
  * next to the real one on `sample.ts`. That is worse than no icon: it asserts
  * something false about what the tab holds.
@@ -489,19 +489,19 @@ export function sessionEditorIcon(): { id: string } {
 }
 
 /**
- * The session a `cadre-session:` resource names, or undefined for anything else.
+ * The session a `kax-session:` resource names, or undefined for anything else.
  *
  * Strict about the *shape*, not just the scheme, and that is the point.
  * `globMatchesResource` matches on `${scheme}:${path}` alone - authority, query
- * and fragment are not part of the comparison - so `cadre-session://host/s-1`
- * and `cadre-session:/s-1?v=2` would both reach this resolver and, on a laxer
+ * and fragment are not part of the comparison - so `kax-session://host/s-1`
+ * and `kax-session:/s-1?v=2` would both reach this resolver and, on a laxer
  * reading, both alias one tab. Only the canonical form {@link sessionResource}
  * emits is accepted; everything else is somebody else's problem, or nobody's.
  *
  * **The kinded form `/<kind>/<sessionId>` an earlier build emitted is *not*
  * accepted**, and the reason is that accepting it cannot be done unambiguously.
  * A session whose id begins `chat/` has the canonical resource
- * `cadre-session:/chat/s-1`, which is character-for-character the legacy resource
+ * `kax-session:/chat/s-1`, which is character-for-character the legacy resource
  * of the session `s-1` - so a parser that honoured both would have to pick, and
  * whichever it picked would sometimes focus a different conversation than the one
  * addressed. Nothing is lost by declining: a resource is derived from a live
@@ -514,7 +514,7 @@ export function sessionRefFromResource(resource: URI): { sessionId: string } | u
   if (resource.scheme !== SESSION_SCHEME) return undefined;
   if (resource.authority || resource.query || resource.fragment) return undefined;
   // The leading slash is required, not stripped opportunistically: `URI.parse`
-  // reads `cadre-session:s-1` as an opaque path with no slash, which is a
+  // reads `kax-session:s-1` as an opaque path with no slash, which is a
   // *different* resource string for the same tab.
   if (!resource.path.startsWith("/")) return undefined;
   // Everything after it is the id, separators and all - so a `/` in an id is
@@ -734,7 +734,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     ] = loaded;
 
     /**
-     * Carries a `sessionId` and a `cadre-session:` resource that is **identity,
+     * Carries a `sessionId` and a `kax-session:` resource that is **identity,
      * not storage** (see {@link SESSION_SCHEME}). `matches()` and `typeId` are
      * what let the editor part de-duplicate tabs and restore them - without a
      * stable `typeId` the restored tab comes back as an unknown editor.
@@ -898,11 +898,11 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       protected createEditor(parent: HTMLElement): void {
         // Runs exactly once. Everything session-specific happens in setInput.
         const host = document.createElement("div");
-        host.className = "cadre-session-pane";
+        host.className = "kax-session-pane";
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-session-pane", "");
+        host.setAttribute("data-kax-session-pane", "");
         // Ctrl/Cmd+W typed in the composer stays there instead of closing the chat (#975).
         host.addEventListener("keydown", keepCloseChordInTextField);
         parent.appendChild(host);
@@ -1114,7 +1114,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * nowhere to go but the text editor, which cannot read it.
        *
        * `exclusive`, so a user editor association cannot point this scheme at
-       * something else, and glob-confined to `cadre-session:` so it cannot claim
+       * something else, and glob-confined to `kax-session:` so it cannot claim
        * anything it does not own.
        */
       () =>
@@ -1128,7 +1128,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             // they supply no `createDiffEditorInput`/`createMergeEditorInput`, and
             // we supply neither because a session has no text to compare. So these
             // are a declaration of intent, not a guarantee - the guarantee that a
-            // `cadre-session:` resource cannot be opened as something else is
+            // `kax-session:` resource cannot be opened as something else is
             // `canSupportResource` plus the glob, below.
             priority: {
               editor: RegisteredEditorPriority.exclusive,
@@ -1137,7 +1137,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             },
           },
           // The glob decides the scheme; this decides the *shape*. Without it a
-          // request for `cadre-session:/` - which matches the glob - would reach a
+          // request for `kax-session:/` - which matches the glob - would reach a
           // factory with no session to build, and a throw inside `resolveEditor`
           // would surface as a broken `openEditor` rather than as "no editor for
           // this resource".
@@ -1216,7 +1216,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
 
       `registerEditorPane`, `registerEditor` and `registerEditorSerializer` all throw on a duplicate
       type id - the serializer's message is literally "A editor serializer with type ID
-      'cadre.sessionEditor' was already registered." A rejection down here drops the memo (the
+      'kax.sessionEditor' was already registered." A rejection down here drops the memo (the
       `.catch` at the bottom, deliberately: a cached failure could never be retried), so the next
       `openSessionEditor` re-runs this whole body and reaches those three calls again with the ids
       they already hold. The second attempt therefore dies *at the registration* rather than at

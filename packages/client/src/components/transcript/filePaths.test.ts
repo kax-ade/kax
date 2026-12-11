@@ -37,7 +37,7 @@ describe("parseFileRef", () => {
   });
 
   it("takes a windows path, and does not read the drive as a url scheme", () => {
-    expect(parseFileRef("C:/work/cadre/notes.md")?.path).toBe("C:/work/cadre/notes.md");
+    expect(parseFileRef("C:/work/kax/notes.md")?.path).toBe("C:/work/kax/notes.md");
     expect(parseFileRef("C:\\work\\out.log")?.path).toBe("C:\\work\\out.log");
   });
 
@@ -81,7 +81,7 @@ describe("parseFileRef", () => {
   it("rejects a url", () => {
     expect(parseFileRef("https://example.com/a/b.ts")).toBeUndefined();
     expect(parseFileRef("mailto:someone@example.com")).toBeUndefined();
-    expect(parseFileRef("cadre://join?relay=x")).toBeUndefined();
+    expect(parseFileRef("kax://join?relay=x")).toBeUndefined();
   });
 
   /**
@@ -107,7 +107,7 @@ describe("parseFileRef", () => {
   it("rejects a directory, including one that really existed", () => {
     // 735 occurrences of one worktree path like this — real when it was written, deleted by a merge.
     expect(parseFileRef("/home/dev/proj/.claude/worktrees/summary-git-width")).toBeUndefined();
-    expect(parseFileRef("/work/cadre")).toBeUndefined();
+    expect(parseFileRef("/work/kax")).toBeUndefined();
     expect(parseFileRef("packages/client/src/components")).toBeUndefined();
   });
 
@@ -146,7 +146,7 @@ describe("parseFileRef", () => {
   });
 
   it("rejects a github import path, which has a known extension in the wrong place", () => {
-    expect(parseFileRef("github.com/AlayaGear/gear-cadre/services/api/internal/relay")).toBeUndefined();
+    expect(parseFileRef("github.com/kax-ade/kax/services/api/internal/relay")).toBeUndefined();
     expect(parseFileRef("github.com/a/b")).toBeUndefined();
   });
 
@@ -160,7 +160,7 @@ describe("parseFileRef", () => {
   it("takes a home-relative path, which is a path and is resolved against the machine's home", () => {
     // It is a *candidate*; `pathScope` resolves it and `FileLink` checks whether it exists. The
     // grammar's job is only to say that an agent wrote a path here.
-    expect(parseFileRef("~/.cadre/config.json")?.path).toBe("~/.cadre/config.json");
+    expect(parseFileRef("~/.kax/config.json")?.path).toBe("~/.kax/config.json");
     expect(parseFileRef("~/notes.md")?.path).toBe("~/notes.md");
   });
 
@@ -247,16 +247,16 @@ describe("trustedFileRef", () => {
 
 describe("parseFileLinkUrl", () => {
   it("resolves Antigravity file:// URLs on Windows and POSIX, including line ranges and spaces", () => {
-    expect(parseFileLinkUrl("file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx")).toBe(
-      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx",
+    expect(parseFileLinkUrl("file:///D:/kax/packages/client/src/components/diff/DiffBlock.tsx")).toBe(
+      "D:/kax/packages/client/src/components/diff/DiffBlock.tsx",
     );
-    expect(parseFileLinkUrl("file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20")).toBe(
-      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20",
+    expect(parseFileLinkUrl("file:///D:/kax/packages/client/src/components/diff/DiffBlock.tsx#L10-L20")).toBe(
+      "D:/kax/packages/client/src/components/diff/DiffBlock.tsx#L10-L20",
     );
     expect(parseFileLinkUrl("file:///Users/me/my%20repo/notes.md#L5-12")).toBe(
       "/Users/me/my repo/notes.md#L5-12",
     );
-    expect(parseFileLinkUrl("file://localhost/work/cadre/src/App.tsx")).toBe("/work/cadre/src/App.tsx");
+    expect(parseFileLinkUrl("file://localhost/work/kax/src/App.tsx")).toBe("/work/kax/src/App.tsx");
   });
 
   it("resolves Claude and Codex relative, POSIX, and Windows markdown link destinations", () => {
@@ -265,19 +265,19 @@ describe("parseFileLinkUrl", () => {
     );
     expect(parseFileLinkUrl("./notes.md")).toBe("./notes.md");
     expect(parseFileLinkUrl("my%20dir/my%20notes.md")).toBe("my dir/my notes.md");
-    expect(parseFileLinkUrl("/work/cadre/src/App.tsx#L42")).toBe("/work/cadre/src/App.tsx#L42");
-    expect(parseFileLinkUrl("D:\\cadre\\packages\\client\\src\\App.tsx:42:7")).toBe(
-      "D:\\cadre\\packages\\client\\src\\App.tsx:42:7",
+    expect(parseFileLinkUrl("/work/kax/src/App.tsx#L42")).toBe("/work/kax/src/App.tsx#L42");
+    expect(parseFileLinkUrl("D:\\kax\\packages\\client\\src\\App.tsx:42:7")).toBe(
+      "D:\\kax\\packages\\client\\src\\App.tsx:42:7",
     );
   });
 
   it("rejects non-file targets, remote file hosts, queries, non-line hashes, and schemes", () => {
     expect(parseFileLinkUrl("file:///etc/passwd")).toBeUndefined();
     expect(parseFileLinkUrl("file://evil.host/work/App.tsx")).toBeUndefined();
-    expect(parseFileLinkUrl("file:///D:/cadre/App.tsx?raw=1")).toBeUndefined();
-    expect(parseFileLinkUrl("file:///D:/cadre/notes.md#section")).toBeUndefined();
-    expect(parseFileLinkUrl("file:///D:/cadre/notes.md#L0")).toBeUndefined();
-    expect(parseFileLinkUrl("file:///D:/cadre/notes.md%23L10")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/kax/App.tsx?raw=1")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/kax/notes.md#section")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/kax/notes.md#L0")).toBeUndefined();
+    expect(parseFileLinkUrl("file:///D:/kax/notes.md%23L10")).toBeUndefined();
     expect(parseFileLinkUrl("https://example.com/App.tsx")).toBeUndefined();
     expect(parseFileLinkUrl("command:workbench.action.open.ts")).toBeUndefined();
     expect(parseFileLinkUrl("javascript:alert(1)")).toBeUndefined();
@@ -286,7 +286,7 @@ describe("parseFileLinkUrl", () => {
 
 describe("concealsFileTarget", () => {
   it("accepts a label that matches the target filename or trailing path segments", () => {
-    const target = { path: "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx", line: 10 };
+    const target = { path: "D:/kax/packages/client/src/components/diff/DiffBlock.tsx", line: 10 };
     expect(concealsFileTarget("DiffBlock.tsx", `${target.path}#L10-L20`, target)).toBe(false);
     expect(concealsFileTarget("DiffBlock.tsx:10", `${target.path}#L10-L20`, target)).toBe(false);
     expect(concealsFileTarget("DiffBlock.tsx#L10-L20", `${target.path}#L10-L20`, target)).toBe(false);
@@ -306,9 +306,9 @@ describe("concealsFileTarget", () => {
 
 describe("formatFileTargetPath", () => {
   it("formats paths with optional line and column", () => {
-    expect(formatFileTargetPath("D:/cadre/App.tsx", {})).toBe("D:/cadre/App.tsx");
-    expect(formatFileTargetPath("D:/cadre/App.tsx", { line: 10 })).toBe("D:/cadre/App.tsx:10");
-    expect(formatFileTargetPath("D:/cadre/App.tsx", { line: 10, column: 4 })).toBe("D:/cadre/App.tsx:10:4");
+    expect(formatFileTargetPath("D:/kax/App.tsx", {})).toBe("D:/kax/App.tsx");
+    expect(formatFileTargetPath("D:/kax/App.tsx", { line: 10 })).toBe("D:/kax/App.tsx:10");
+    expect(formatFileTargetPath("D:/kax/App.tsx", { line: 10, column: 4 })).toBe("D:/kax/App.tsx:10:4");
   });
 });
 

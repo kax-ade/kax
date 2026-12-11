@@ -1,4 +1,4 @@
-import { pluginLevelOf, type MachinePluginStateMsg } from "@cadre/protocol";
+import { pluginLevelOf, type MachinePluginStateMsg } from "@kax/protocol";
 import { gitPanelPreview, isGitPanelLoading } from "./gitPanelPreview.js";
 import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
@@ -26,12 +26,12 @@ import type { BundledNativeFrame } from "../plugins/bundled/api.js";
 import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
 import { SessionFiles, sessionFilesHosted } from "../components/SessionFiles.js";
-import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import type { PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 
-export const PLUGIN_PANE_SCHEME = "cadre-plugin";
-export const PLUGIN_EDITOR_TYPE_ID = "cadre.pluginEditor";
+export const PLUGIN_PANE_SCHEME = "kax-plugin";
+export const PLUGIN_EDITOR_TYPE_ID = "kax.pluginEditor";
 
-/** The plugin and bound session or checkout a `cadre-plugin:` resource names. */
+/** The plugin and bound session or checkout a `kax-plugin:` resource names. */
 export interface PluginPaneRef extends PluginScope {
   machineId?: string;
   scopeLabel?: string;
@@ -40,11 +40,11 @@ export interface PluginPaneRef extends PluginScope {
 }
 
 /**
- * `cadre-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>` -- "encoded" describing the
+ * `kax-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>` -- "encoded" describing the
  * **wire form**, not a manual step this function performs. `URI.from` is what does the encoding
  * (exactly as `panes.tsx`'s `sessionResource` documents: "a path segment is preserved verbatim, and
  * percent-encoded where it has to be"), and it has to be the one that does: `URI.parse` decodes a
- * percent-escape the moment it reads one (`URI.parse("cadre-plugin:/a/b/a%2Fb").path === "/a/b/a/b"`,
+ * percent-escape the moment it reads one (`URI.parse("kax-plugin:/a/b/a%2Fb").path === "/a/b/a/b"`,
  * measured against this package's own build), so a caller that percent-encodes by hand before
  * handing a string to `URI.parse` only produces a string that decodes right back into the
  * ambiguous form it was trying to avoid.
@@ -116,7 +116,7 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
   const str = (key: string): string | undefined => (typeof r[key] === "string" && (r[key] as string).length > 0 ? (r[key] as string) : undefined);
   const storedPluginId = str("pluginId"), storedContributionId = str("contributionId"), machineId = str("machineId"), title = str("title");
   if (!storedPluginId || !storedContributionId || !machineId || !title) return undefined;
-  // A tab written before the `cadre.*` rename carries flat ids; restored inputs bypass openPlugin,
+  // A tab written before the `kax.*` rename carries flat ids; restored inputs bypass openPlugin,
   // so this is the one place they are renamed -- before the Gear Zero checks below read them.
   const pluginId = migratedPluginId(storedPluginId);
   const contributionId = migratedContributionId(storedPluginId, storedContributionId);
@@ -138,12 +138,12 @@ export function deserializePluginEditor(raw: string): PluginEditorRef | undefine
     out.input = r.input;
   }
   if (!validPluginScope(out)) return undefined;
-  if (pluginId === "cadre.gear-zero-sync" && contributionId === "cadre.gear-zero-sync.help") {
+  if (pluginId === "kax.gear-zero-sync" && contributionId === "kax.gear-zero-sync.help") {
     // Restored inputs bypass openPlugin; the retired lobby now belongs to the machine-scoped Help package.
-    return { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", machineId,
+    return { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", machineId,
       contextId: out.contextId, title: "Gear Zero Assistant" };
   }
-  if (pluginId === "cadre.gear-zero-sync" || pluginId === "cadre.gear-zero-help" || pluginId === "cadre.gear-zero-assets") {
+  if (pluginId === "kax.gear-zero-sync" || pluginId === "kax.gear-zero-help" || pluginId === "kax.gear-zero-assets") {
     const contribution = bundledPluginManifest(pluginId)?.contributions.find(c => c.id === contributionId);
     if (contribution?.kind === "editor") out.title = contribution.title;
   }
@@ -759,7 +759,7 @@ export class PluginFrameController {
     // needs. Neither is reachable from the frame except by asking.
     (request, signal) => confirmPluginCall(request, signal),
     (request) => pluginHostRuntime()?.dataRegistration?.(request),
-    // The host's own open family, at its own arm: `cadre-plugin-bridge.open` must be answered here
+    // The host's own open family, at its own arm: `kax-plugin-bridge.open` must be answered here
     // for every plugin, because the alternative is the service forward — a plugin's own `service`
     // answering a name the host owns. See `plugins/pluginBridgeOpen.ts`.
     (request) => pluginHostRuntime()?.openRegistration?.(request),
@@ -893,7 +893,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       /**
-       * Re-point this tab at another view input -- what a second `cadre-plugin-bridge.open` for the
+       * Re-point this tab at another view input -- what a second `kax-plugin-bridge.open` for the
        * same view and anchors does, since the input is not part of the tab's identity. The pane
        * showing this tab rebuilds its frame so the new `init` carries the new input; a no-op when
        * nothing changed, so refocusing a tab does not reload its frame.
@@ -971,7 +971,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       // sibling would get half the column. The column is positioned for exactly this.
       const host = document.createElement("div");
       host.style.cssText = "position:absolute;inset:0;display:none;background:var(--background)";
-      host.setAttribute("data-cadre-plugin-placeholder-host", "");
+      host.setAttribute("data-kax-plugin-placeholder-host", "");
       if (getComputedStyle(column).position === "static") column.style.position = "relative";
       column.appendChild(host);
       // A slot, not a bare `addPortal`: showing one commits synchronously and can reconcile the
@@ -1031,14 +1031,14 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         column.style.cssText = "height:100%;display:flex;flex-direction:column;overflow:hidden";
         const contextLabel = document.createElement("div");
         contextLabel.className = "shrink-0 truncate border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground";
-        contextLabel.setAttribute("data-cadre-plugin-context", "");
+        contextLabel.setAttribute("data-kax-plugin-context", "");
         contextLabel.hidden = true;
         const host = document.createElement("div");
         host.style.flex = "1";
         host.style.minHeight = "0";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-plugin-pane", "");
+        host.setAttribute("data-kax-plugin-pane", "");
         column.append(contextLabel, host);
         parent.appendChild(column);
         this.contextLabel = contextLabel;
@@ -1107,7 +1107,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
             container.appendChild(this.contextLabel!.cloneNode(true));
             const pane = document.createElement("div");
             pane.style.cssText = "flex:1;min-height:0;overflow:hidden";
-            pane.setAttribute("data-cadre-plugin-pane", "");
+            pane.setAttribute("data-kax-plugin-pane", "");
             container.appendChild(pane);
             if (getComputedStyle(this.nativeParent!).position === "static") this.nativeParent!.style.position = "relative";
             this.nativeParent!.appendChild(container);

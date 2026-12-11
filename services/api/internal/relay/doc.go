@@ -21,12 +21,12 @@
 //   - **Every REST route but the archive control plane and the machine plane.** This binary serves
 //     `/relay/v1`, `/health`, the nine `/archives` routes of §6 and the ten `/machines` +
 //     `/ice-servers` routes of §9, and nothing else. Both groups are here rather than in
-//     `cadre-api` because spec §3 partitions the path space by prefix so a gateway can route
+//     `kax-api` because spec §3 partitions the path space by prefix so a gateway can route
 //     without a route table -- and the archive plane has a second reason: every chunk operation is
 //     authorised against `public."MachineFence"`, this service's own table, advanced only by a
 //     machine-authenticated uplink, and a service that had to ask another one "does this writer
 //     still hold the lease?" would be deciding against a value that could move between the answer
-//     and the write. Archive *settings* are `cadre-api`'s (§6) and are read here, never written.
+//     and the write. Archive *settings* are `kax-api`'s (§6) and are read here, never written.
 //     See archive_routes.go and machines.go for the route lists and for what each deliberately
 //     does not port.
 //   - **`Machine.lastSeenAt`.** Read, never written: `touchMachine` is not ported. See
@@ -35,7 +35,7 @@
 //   - **Backpressure beyond a bounded per-connection queue.** See Conn.
 //
 // `uplink.key.grant` used to head this list and no longer belongs on it. `public."KeyGrant"` is
-// relay-owned by every test §10.1 applies -- `cadre-api` neither reads nor writes it, and the
+// relay-owned by every test §10.1 applies -- `kax-api` neither reads nor writes it, and the
 // identity transfer does not name it -- so it joins `Session` and `MachineFence` on the registry
 // side of the split. What refusing it cost was a grantee unable to decrypt an archive with nothing
 // on any client to say why; what it now takes is the ownership check the reparenting escalation
@@ -50,7 +50,7 @@
 // are: room fan-out crosses over Redis pub/sub because a missed registry event is corrected by the
 // next one, and **no enforcement crosses at all** -- revocation, visibility re-derivation and F1's
 // writer fence are each a node-local loop over authoritative Postgres state, so each is exactly as
-// durable with ten nodes as with one. Multi-node is opt-in (`CADRE_RELAY_REDIS_URL`); with it unset
+// durable with ten nodes as with one. Multi-node is opt-in (`KAX_RELAY_REDIS_URL`); with it unset
 // this is byte for byte the single-node relay it was, which is why nothing that was already tested
 // changed.
 //
@@ -59,7 +59,7 @@
 // **All four REST-side bridges are now emitted from this binary.** `session.fork` and
 // `session.rotate-key` came with the archive plane; `share` and `share.revoked` came with the
 // machine plane, which serves the routes that raise them. `org` is the one that still arrives from
-// elsewhere -- `cadre-api` serves the member routes that decide it -- and orgbus.go is the carrier.
+// elsewhere -- `kax-api` serves the member routes that decide it -- and orgbus.go is the carrier.
 // What used to be listed here as the cost of their absence, "a daemon does not learn from this relay
 // that a share changed", is answered twice over: by the route that changed it, and by sharesweep.go
 // when that announcement is lost.
@@ -77,13 +77,13 @@
 // # Read-only where it must be, read-write where it owns the table
 //
 // §10.1's ownership transfer is "deploy read-only -> verify equivalence -> transfer the writer
-// generation", and the transfer sends **identity** to `cadre-api` while the **registry** stays with
+// generation", and the transfer sends **identity** to `kax-api` while the **registry** stays with
 // the relay. So this service holds two database handles with different privileges: PostgresStore
 // reads identity and the lattice through a handle with no write method at all, and
 // PostgresRegistryStore writes `public."Session"`, `public."MachineFence"`, `public."KeyGrant"` and
 // `public."Share"` through a separate one. dbhandles.go is the whole argument, including what the split does *not* enforce.
 //
-// # Why this lives in the `cadre-api` module rather than its own
+// # Why this lives in the `kax-api` module rather than its own
 //
 // It is a different *service* -- its own binary, its own port, its own configuration -- but it
 // is not its own *module*, and that is forced rather than chosen. Go's internal rule keys on
@@ -98,29 +98,29 @@
 //     service, for the benefit of a directory name;
 //  3. share the module and keep the binaries separate.
 //
-// (3). `cmd/cadre-api` and `cmd/cadre-relay` link nothing in common but internal/auth and
+// (3). `cmd/kax-api` and `cmd/kax-relay` link nothing in common but internal/auth and
 // internal/db, a module is a unit of dependency versioning rather than of deployment, and the
-// two services still ship as two binaries. If the relay later grows dependencies `cadre-api`
+// two services still ship as two binaries. If the relay later grows dependencies `kax-api`
 // must not carry -- an S3 SDK for the archive plane, a Redis client for cross-node fan-out --
 // that is the point to revisit it, and the split then costs a `go.mod` plus whatever
 // arrangement `internal/auth` needs at that time.
 //
 // The Redis client has since arrived (redisbus.go), and the answer was still (3): Go links what is
-// imported, and at the time `cmd/cadre-api` imported nothing from this package, so its binary
+// imported, and at the time `cmd/kax-api` imported nothing from this package, so its binary
 // contained no Redis code whatever `go.mod` said.
 //
 // **That is no longer true, and the change strengthens (3) rather than weakening it.** orgbus.go
-// gave `cadre-api` a reason to import this package: the org plane's wire format and its publisher
+// gave `kax-api` a reason to import this package: the org plane's wire format and its publisher
 // live here, because the format has to be *one* definition or the two binaries can disagree about
-// what a `share` means. So `cadre-api` now links the Redis client, and the honest reading is that
+// what a `share` means. So `kax-api` now links the Redis client, and the honest reading is that
 // the two services no longer link "nothing in common but internal/auth and internal/db" -- they
 // share this package's org-bus surface as well.
 //
 // Splitting the module would now be actively harmful rather than merely expensive: it would put the
 // wire format on one side of a module boundary and one of its two speakers on the other, which is
-// how two implementations of one protocol come to exist. What is still true is that `cadre-api`
+// how two implementations of one protocol come to exist. What is still true is that `kax-api`
 // links none of the *connection plane* -- no hub, no conn, no archive, no S3 SDK -- because it
 // imports the org types, the publisher, `NewRedis` and nothing else. The condition to watch for is
-// unchanged and is not the dependency count: it is `cadre-api` acquiring a *conflicting* version
+// unchanged and is not the dependency count: it is `kax-api` acquiring a *conflicting* version
 // constraint.
 package relay

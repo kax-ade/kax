@@ -1,12 +1,12 @@
-//! `cadre machine add` — enrol *this* machine on the active relay, from a click.
+//! `kax machine add` — enrol *this* machine on the active relay, from a click.
 //!
-//! # Why this is a host command rather than `cadre_exec`
+//! # Why this is a host command rather than `kax_exec`
 //!
 //! Enrolling a machine means minting a workspace auth key and redeeming it. The key is a bearer
 //! credential for a workspace, so it must never reach a command line, a file, or a log — which rules
-//! out the webview holding it and rules out doing the two halves as two `cadre_exec` calls.
-//! `cadre machine add` does both inside one process for exactly that reason (see
-//! `crates/cadre-cli/src/verbs/machine_verb.rs`), and this module is the one caller the webview gets.
+//! out the webview holding it and rules out doing the two halves as two `kax_exec` calls.
+//! `kax machine add` does both inside one process for exactly that reason (see
+//! `crates/kax-cli/src/verbs/machine_verb.rs`), and this module is the one caller the webview gets.
 //!
 //! The member path is the same verb with `--key-stdin`: a person who cannot mint (`canManage` is
 //! owner-or-admin) is handed a key by an admin and pastes it into the Join box. It arrives here as a
@@ -14,7 +14,7 @@
 //!
 //! # What this does not widen
 //!
-//! `argv.rs` remains the boundary for `cadre_exec`, and its refusal of `login` is untouched. This
+//! `argv.rs` remains the boundary for `kax_exec`, and its refusal of `login` is untouched. This
 //! command builds its own argv in Rust; the webview supplies values, never flags. That distinction is
 //! what [`checked_value`] enforces — a `workspaceId` of `--json` must not arrive as one.
 
@@ -78,7 +78,7 @@ fn add_args(input: &MachineAddInput) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// Run `cadre machine add` and return its JSON verbatim.
+/// Run `kax machine add` and return its JSON verbatim.
 ///
 /// Returned as a string and parsed in the webview for the same reason the account listing is: the
 /// shape belongs to the CLI, and a third definition of it in this crate would be a third thing to keep
@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn an_all_whitespace_key_is_refused_with_a_sentence_about_the_key() {
         let err = add(
-            Path::new("cadre-that-does-not-exist"),
+            Path::new("kax-that-does-not-exist"),
             MachineAddInput {
                 relay_url: "https://relay.test".to_string(),
                 auth_key: Some("   \n".to_string()),

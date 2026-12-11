@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 // The library's own conversion, run over our converter's output, so the part shapes these rules are
 // tested against are the ones a renderer actually receives. See the last block in this file.
-import { unstable_convertExternalMessages as convertExternalMessages } from "@cadre/assistant-ui-base";
-import type { SessionEventMsg } from "@cadre/protocol";
+import { unstable_convertExternalMessages as convertExternalMessages } from "@kax/assistant-ui-base";
+import type { SessionEventMsg } from "@kax/protocol";
 
 import { DATA_PART, eventsToMessages, type ConverterMessage } from "./convert.js";
 import {
@@ -152,7 +152,7 @@ describe("splitRounds", () => {
    * A warning is not a failure, and the distinction is why this is a level test rather than a
    * membership test. The terminal dying is worth a visible row that survives a fold; it is not the
    * round reporting that its own work broke, and colouring the round red for it would teach readers
-   * to ignore the colour - the same argument `CadreRoundSpan.outcome` records.
+   * to ignore the colour - the same argument `KaxRoundSpan.outcome` records.
    */
   it("does not mark a round failed for a warning", () => {
     const rounds = splitRounds([user("u1", "go"), agent("a1", [log("warn")])]);
@@ -420,7 +420,7 @@ describe("planAgentRun", () => {
   });
 
   it("keeps a read steer in order without displacing the active tool group", () => {
-    const steer = { type: "data", name: "cadre-log", data: { level: "info", kind: "user_message" } };
+    const steer = { type: "data", name: "kax-log", data: { level: "info", kind: "user_message" } };
     const work = [tool("Bash"), steer, tool("Read")];
     expect(planAgentRun(work, false)).toEqual([
       { kind: "tool-run", indices: [0], tools: ["Bash"] },
@@ -506,11 +506,11 @@ describe("planAgentRun", () => {
 
 describe("dataPartName", () => {
   it("reads the converter's spelling", () => {
-    expect(dataPartName({ type: "data-cadre-error", data: {} })).toBe("cadre-error");
+    expect(dataPartName({ type: "data-kax-error", data: {} })).toBe("kax-error");
   });
 
   it("reads the library's spelling, which is what a renderer receives", () => {
-    expect(dataPartName({ type: "data", name: "cadre-error", data: {} })).toBe("cadre-error");
+    expect(dataPartName({ type: "data", name: "kax-error", data: {} })).toBe("kax-error");
   });
 
   it("is undefined for a part that is not a data part", () => {
@@ -526,7 +526,7 @@ describe("dataPartName", () => {
  * converter emits.
  *
  * This block exists because of a defect it would have caught. `fromThreadMessageLike` rewrites
- * `{ type: "data-cadre-error" }` to `{ type: "data", name: "cadre-error" }`, and the first version of
+ * `{ type: "data-kax-error" }` to `{ type: "data", name: "kax-error" }`, and the first version of
  * `ALWAYS_VISIBLE` compared against the converter's spelling — so every test above passed while an
  * `error` part was folded away with the work it exists to outlive, and a `data-*` part rendered as
  * nothing at all. Feeding the tests the same objects the renderer gets is the only way that class of

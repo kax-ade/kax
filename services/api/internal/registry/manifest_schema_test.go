@@ -36,7 +36,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/auth"
 )
 
 // artifactPath locates the emitted artifact relative to this package, the way
@@ -98,7 +98,7 @@ To fix, copy the artifact over the copy -- do not hand-edit either one:
     cp packages/protocol/schema/generated/protocol.schema.json \
        services/api/internal/registry/manifest.schema.json
 
-If the artifact itself is what changed, regenerate it first (pnpm --filter @cadre/protocol generate)
+If the artifact itself is what changed, regenerate it first (pnpm --filter @kax/protocol generate)
 and commit both files together. Re-run this test with -count=1: it reads the artifact from outside
 this package directory, which Go's test cache does not track.`
 
@@ -134,7 +134,7 @@ func TestValidateManifestAcceptsTheBundledManifests(t *testing.T) {
 			}
 			if err := ValidateManifest(raw); err != nil {
 				t.Fatalf("a manifest this repo ships is refused by the registry, which means the "+
-					"registry would reject packages every CADRE can already load:\n%s\n%v", path, err)
+					"registry would reject packages every KAX can already load:\n%s\n%v", path, err)
 			}
 		})
 	}
@@ -381,7 +381,7 @@ func TestValidateManifestRefusesUnparseableJSON(t *testing.T) {
 // zod *strips* unknown keys; it does not refuse them (packages/protocol/schema/README.md, "Why two
 // artifacts"). The codegen artifact inverts that with `additionalProperties: false` and exists only
 // so a struct generator has closed objects to work from. Embedding that one would make this
-// registry refuse a manifest written against a newer protocol -- a package every current CADRE can
+// registry refuse a manifest written against a newer protocol -- a package every current KAX can
 // load, rejected at publish time by a server that is merely older.
 func TestValidateManifestAcceptsAnUnknownField(t *testing.T) {
 	m := decodeBaseManifest(t)

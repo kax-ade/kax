@@ -268,7 +268,7 @@ describe("controller machine.models", () => {
     const { controller, engine, sent } = harness();
     const p = controller.writeMachineModels("m-1", "claude", [{ id: "x" }]);
     const requestId = sent().requestId;
-    // `crates/cadred/src/models.rs` answers a refused write with an error on the `vcs` sentinel
+    // `crates/kaxd/src/models.rs` answers a refused write with an error on the `vcs` sentinel
     // carrying the command's id, not with a result. Settling only on the result would spend the whole
     // timeout and then report a *timeout* - the one thing this failure was not.
     engine.emit({

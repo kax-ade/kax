@@ -14,7 +14,7 @@ import (
 //
 // Emitted into generated.go as `DegradingEnumDefs`, where packages/protocol/schema/portability.test.ts
 // cross-checks it against every `z.ZodCatch` export from the TypeScript barrel (mirroring Rust's
-// `OPEN_ENUM_DEFS` in crates/cadre-protocol/src/generated.rs).
+// `OPEN_ENUM_DEFS` in crates/kax-protocol/src/generated.rs).
 var degradingEnumDefs = []string{"PathStyleField"}
 
 type jsonSchemaDoc struct {

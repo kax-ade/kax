@@ -3,7 +3,7 @@ import { requirePluginHostRuntime } from "./hostRuntime.js";
 const METHODS = ["run.list", "run.read", "run.start", "run.approve", "run.stop", "run.resume", "run.wrap", "run.land", "run.repair", "run.acceptRepair", "run.observeLanding", "run.resolve", "run.recover", "run.abandon"];
 /** The owner's accepted settings and every subsequent control pass through the host. */
 export function registerGameBuildExecutionBridge(): () => void {
-  const disposers = METHODS.map(method => registerMachinePluginBridgeMethod("cadre.game-build", "cadre.game-build.execution-editor", method, {
+  const disposers = METHODS.map(method => registerMachinePluginBridgeMethod("kax.game-build", "kax.game-build.execution-editor", method, {
     requiresWrite: method !== "run.list" && method !== "run.read", effect: method === "run.list" || method === "run.read" ? "read" : "confirm",
     handler: async (params, identity) => {
       const answer = await requirePluginHostRuntime().call(identity, method, params);

@@ -1,5 +1,5 @@
 import { Bot } from "lucide-react";
-import type { SessionEventMsg, Vendor } from "@cadre/protocol";
+import type { SessionEventMsg, Vendor } from "@kax/protocol";
 import { useOptionalSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { sessionActivity } from "./transcript/activity.js";

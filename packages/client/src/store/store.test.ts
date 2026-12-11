@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { PERMISSION_MODES } from "@cadre/protocol";
-import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionEventMsg, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import { PERMISSION_MODES } from "@kax/protocol";
+import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionEventMsg, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
 import { createSessionStore, DEFAULT_KEYBINDINGS, RECENT_SEARCH_LIMIT } from "./store.js";
@@ -28,7 +28,7 @@ const summary: SessionSummary = {
 const project: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
+  name: "kax",
   path: "/repo",
   vcs: {
     kind: "git",
@@ -642,7 +642,7 @@ describe("settings persistence", () => {
   });
 
   it("falls back to defaults on corrupt stored JSON", () => {
-    localStorage.setItem("cadre.settings", "{not valid json");
+    localStorage.setItem("kax.settings", "{not valid json");
     expect(createSessionStore().getState().daemonUrl).toBe("ws://127.0.0.1:7878");
   });
 
@@ -673,7 +673,7 @@ describe("settings persistence", () => {
     expect(store.getState().layoutMode).toBe("workbench");
 
     for (const saved of ["workbench", "ide"]) {
-      localStorage.setItem("cadre.settings", JSON.stringify({ layoutMode: saved, themeId: "warm-refined" }));
+      localStorage.setItem("kax.settings", JSON.stringify({ layoutMode: saved, themeId: "warm-refined" }));
       const loaded = createSessionStore().getState();
       expect(loaded.layoutMode).toBe("buddy");
       expect(loaded.themeId).toBe("warm-refined");
@@ -687,10 +687,10 @@ describe("settings persistence", () => {
    */
   it("keeps buddy references in memory and does not persist them", () => {
     const store = createSessionStore();
-    store.getState().rememberBuddyReferences("s-1", { resources: ["cadre://m/a.ts"], active: "cadre://m/a.ts" });
+    store.getState().rememberBuddyReferences("s-1", { resources: ["kax://m/a.ts"], active: "kax://m/a.ts" });
     expect(store.getState().buddyReferences.get("s-1")).toEqual({
-      resources: ["cadre://m/a.ts"],
-      active: "cadre://m/a.ts",
+      resources: ["kax://m/a.ts"],
+      active: "kax://m/a.ts",
     });
     expect(createSessionStore().getState().buddyReferences.size).toBe(0);
   });
@@ -964,7 +964,7 @@ describe("multi-relay settings", () => {
   /**
    * The collapse has to reach the list a **packaged desktop** actually runs on.
    *
-   * `resolveCredentials` reads `~/.cadre` and `createSessionStore`'s `servers` option overrides the
+   * `resolveCredentials` reads `~/.kax` and `createSessionStore`'s `servers` option overrides the
    * settings copy wholesale, so a collapse applied only inside `loadSettings` would fix the one
    * path where this bug is least likely to be seen -- and the machine store keys accounts on
    * `(relayUrl, userId)` too, so it holds the duplicate pair and re-materialises it every launch.
@@ -974,7 +974,7 @@ describe("multi-relay settings", () => {
     const base = {
       userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Ada", recoveryPublicKey: upk,
     };
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       pinnedWorkspaces: [{ serverId: "http://localhost:8880#u-1", workspaceId: "w-1" }],
       lastContextId: "http://localhost:8880#u-1",
     }));
@@ -1150,14 +1150,14 @@ describe("multi-relay settings", () => {
       displayName: "Yihao",
       relayOnly: true,
     };
-    localStorage.setItem("cadre.settings", JSON.stringify({ relayUser: legacy }));
+    localStorage.setItem("kax.settings", JSON.stringify({ relayUser: legacy }));
 
     const store = createSessionStore();
 
     // The upgraded row carries the derived `serverId`, which is what a context is keyed by now.
     const migrated = { ...legacy, serverId: "https://relay.test#u-1" };
     expect(store.getState().servers).toEqual([migrated]);
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.servers).toEqual([migrated]);
     expect(persisted.relayUser).toBeUndefined();
   });
@@ -1174,7 +1174,7 @@ describe("multi-relay settings", () => {
    * rewritten to the id of the row on that relay.
    */
   it("migrates relayAccounts into servers, keeping ids and both pin shapes", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       relayAccounts: [
         // Two identities on one server, which is the case #194 introduced the id for.
         { accountId: "https://relay.test#u-1", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk1", secretKey: "sk1", displayName: "Yihao" },
@@ -1202,7 +1202,7 @@ describe("multi-relay settings", () => {
     // An `accountId` *is* a context id, so this one needed no translation to keep resolving.
     expect(state.lastContextId).toBe("https://relay.test#u-2");
 
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.servers).toEqual(state.servers);
     // Retired, not left beside `servers`: two lists in storage is one that gets read and one that
     // silently rots, and the next join would write only to the new one.
@@ -1216,14 +1216,14 @@ describe("multi-relay settings", () => {
    */
   it("retires an empty relayAccounts list", () => {
     const { setItem, restore } = recordedStorage({
-      "cadre.settings": JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }),
+      "kax.settings": JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }),
     });
     try {
       const state = createSessionStore().getState();
 
       expect(state.servers).toEqual([]);
       expect(setItem).toHaveBeenCalledTimes(1);
-      const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+      const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
       expect(persisted.relayAccounts).toBeUndefined();
       expect(persisted.servers).toEqual([]);
     } finally {
@@ -1243,7 +1243,7 @@ describe("multi-relay settings", () => {
    * both keys stays one row, under the newer key's id.
    */
   it("merges a stale relayAccounts list into servers instead of dropping it", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [
         { serverId: "opaque-new", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
       ],
@@ -1260,7 +1260,7 @@ describe("multi-relay settings", () => {
     expect(state.servers.map((server) => server.serverId)).toEqual(["opaque-new", "https://stale.test#u-9"]);
     expect(state.pinnedWorkspaces).toEqual([{ serverId: "https://stale.test#u-9", workspaceId: "w-9" }]);
     // And the key goes, so the next boot has one list to read rather than two.
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.relayAccounts).toBeUndefined();
   });
 
@@ -1271,7 +1271,7 @@ describe("multi-relay settings", () => {
    * no group in the rail, and a boot that falls back to the local daemon.
    */
   it("migrates legacy servers, pins and lastContextId onto derived server ids", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
         { relayUrl: "https://other.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Ada" },
@@ -1294,7 +1294,7 @@ describe("multi-relay settings", () => {
     expect(state.lastContextId).toBe("https://other.test#u-2");
 
     // Written back, so the next load is not a second migration of the same blob.
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as {
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as {
       servers: { serverId: string }[];
       pinnedWorkspaces: unknown[];
       lastContextId: string;
@@ -1319,7 +1319,7 @@ describe("multi-relay settings", () => {
    */
   it("collapses one account reached at two urls, moving its pins and last context", () => {
     const upk = "L5umaE06hNRWxlIoSon0AKo95XIf4oQP/jCrLJk8jnI=";
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [
         // Rootless first, deliberately: the survivor has to be chosen by *which one holds the root*
         // rather than by list order, or the collapse would keep the half-identity.
@@ -1350,7 +1350,7 @@ describe("multi-relay settings", () => {
 
     // Written back, or every boot would re-collapse the same blob and the duplicate would keep
     // reappearing in whatever else still reads storage directly.
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as {
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as {
       servers: { serverId: string; usk?: string }[];
     };
     expect(persisted.servers).toHaveLength(1);
@@ -1361,7 +1361,7 @@ describe("multi-relay settings", () => {
   // share. `sameAccount` needs a matching recovery key precisely so that a relay cannot claim
   // another's `userId` and be handed its row.
   it("keeps two accounts that share a user id but not a recovery key", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [
         {
           serverId: "https://a.test#u-1", relayUrl: "https://a.test", userId: "u-1",
@@ -1383,7 +1383,7 @@ describe("multi-relay settings", () => {
   // applies to a `lastContextId` whose server is gone. A pin the rail cannot group is a workspace
   // nobody can reach and nobody can unpin.
   it("drops a legacy pin whose relay has no server", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
       ],
@@ -1421,7 +1421,7 @@ describe("multi-relay settings", () => {
       localKeptFolders: [],
     };
     // Seeded through the fixture rather than written, so the store's writes are the only ones counted.
-    const { setItem, restore } = recordedStorage({ "cadre.settings": JSON.stringify(settings) });
+    const { setItem, restore } = recordedStorage({ "kax.settings": JSON.stringify(settings) });
     try {
       const state = createSessionStore().getState();
 
@@ -1430,7 +1430,7 @@ describe("multi-relay settings", () => {
       expect(state.servers).toEqual(settings.servers);
       expect(state.pinnedWorkspaces).toEqual(settings.pinnedWorkspaces);
       expect(state.lastContextId).toBe("acct-opaque");
-      expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}")).toEqual(settings);
+      expect(JSON.parse(localStorage.getItem("kax.settings") ?? "{}")).toEqual(settings);
       expect(setItem).not.toHaveBeenCalled();
     } finally {
       restore();
@@ -1441,7 +1441,7 @@ describe("multi-relay settings", () => {
   // ids outlive this launch rather than being re-derived on the next one.
   it("writes back a blob it upgraded", () => {
     const { setItem, restore } = recordedStorage({
-      "cadre.settings": JSON.stringify({
+      "kax.settings": JSON.stringify({
         servers: [
           { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
         ],
@@ -1452,7 +1452,7 @@ describe("multi-relay settings", () => {
       createSessionStore();
 
       expect(setItem).toHaveBeenCalledTimes(1);
-      const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as { servers: { serverId: string }[] };
+      const written = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as { servers: { serverId: string }[] };
       expect(written.servers[0]?.serverId).toBe("https://relay.test#u-1");
     } finally {
       restore();
@@ -1810,7 +1810,7 @@ describe("theme slice", () => {
     expect(createSessionStore().getState().workspaceRailAutoHide).toBe(true);
     store.getState().setWorkspaceRailAutoHide(false);
     expect(createSessionStore().getState().workspaceRailAutoHide).toBe(false);
-    localStorage.setItem("cadre.settings", JSON.stringify({ workspaceRailAutoHide: "yes" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ workspaceRailAutoHide: "yes" }));
     expect(createSessionStore().getState().workspaceRailAutoHide).toBe(false);
   });
 
@@ -1824,10 +1824,10 @@ describe("theme slice", () => {
     expect(store.getState().sessionSidebarWidth).toBe(334);
 
     // A hand-edited document: an out-of-range width, a width that is not a number, a truthy string.
-    localStorage.setItem("cadre.settings", JSON.stringify({ sessionSidebarWidth: 5000, sessionSidebarHidden: "yes" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ sessionSidebarWidth: 5000, sessionSidebarHidden: "yes" }));
     expect(createSessionStore().getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_MAX_WIDTH);
     expect(createSessionStore().getState().sessionSidebarHidden).toBe(false);
-    localStorage.setItem("cadre.settings", JSON.stringify({ sessionSidebarWidth: "wide" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ sessionSidebarWidth: "wide" }));
     expect(createSessionStore().getState().sessionSidebarWidth).toBe(SESSION_SIDEBAR_DEFAULT_WIDTH);
   });
 });
@@ -1900,7 +1900,7 @@ describe("project + worktree slice", () => {
   it("project.list.result + project.lifecycle populate the projects map", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [project] });
-    expect(store.getState().projects.get("p-1")?.name).toBe("cadre");
+    expect(store.getState().projects.get("p-1")?.name).toBe("kax");
     const removed = { ...project, name: "removed-not-shown" };
     store.getState().applyEvent({ type: "project.lifecycle", change: "removed", project: removed });
     expect(store.getState().projects.has("p-1")).toBe(false);
@@ -1998,7 +1998,7 @@ describe("keybindings slice", () => {
    */
   it("fills a binding an older install never stored, keeping the ones it did", () => {
     localStorage.setItem(
-      "cadre.settings",
+      "kax.settings",
       JSON.stringify({ keybindings: { navBack: "Ctrl+9", navForward: "Ctrl+0" } }),
     );
     expect(createSessionStore().getState().keybindings).toEqual({
@@ -2014,7 +2014,7 @@ describe("keybindings slice", () => {
 
   it("ignores a stored binding that is not a usable string", () => {
     localStorage.setItem(
-      "cadre.settings",
+      "kax.settings",
       JSON.stringify({ keybindings: { navBack: "", navForward: 7, openSearch: null } }),
     );
     expect(createSessionStore().getState().keybindings).toEqual(DEFAULT_KEYBINDINGS);
@@ -2045,7 +2045,7 @@ describe("recent searches", () => {
 
   it("drops junk out of a stored list rather than rendering it", () => {
     localStorage.setItem(
-      "cadre.settings",
+      "kax.settings",
       JSON.stringify({ recentSearches: ["deploy", 7, "", "  deploy  ", null, "relay"] }),
     );
     expect(createSessionStore().getState().recentSearches).toEqual(["deploy", "relay"]);
@@ -2065,7 +2065,7 @@ describe("lastContextId persistence", () => {
   afterEach(() => localStorage.clear());
 
   function persisted(): Record<string, unknown> {
-    return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    return JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
   }
 
   // What is persisted is the *server* id, not the relay: two servers on one server are two
@@ -2083,7 +2083,7 @@ describe("lastContextId persistence", () => {
     expect(createSessionStore().getState().lastContextId).toBeUndefined();
   });
 
-  it("setActiveScope persists the context id into cadre.settings", () => {
+  it("setActiveScope persists the context id into kax.settings", () => {
     const store = createSessionStore();
     store.getState().addServer(server);
     store.getState().ensureContextForServer(server);
@@ -2213,7 +2213,7 @@ describe("drafts: durability and the active marker", () => {
   /** A folder does not buy a draft a second life. The pane is what it lasts for. */
   it("throws away a draft with a folder too", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+    store.getState().setDraft("m-1", { path: "C:/work/kax", text: "keep me" });
 
     store.getState().closeDraft("m-1");
 
@@ -2229,20 +2229,20 @@ describe("drafts: durability and the active marker", () => {
    * is what changes now.
    */
   it("takes a closed draft out of the persisted settings too", () => {
-    createSessionStore().getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+    createSessionStore().getState().setDraft("m-1", { path: "C:/work/kax", text: "keep me" });
     const store = createSessionStore();
     expect(store.getState().drafts["m-1"]).toBeDefined();
 
     store.getState().closeDraft("m-1");
 
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.drafts).toEqual({});
     expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
   });
 
   it("puts the highlight out when the draft it was on closes", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setDraft("m-1", { path: "C:/work/kax" });
     store.getState().setActiveDraft("m-1");
 
     store.getState().closeDraft("m-1");
@@ -2263,7 +2263,7 @@ describe("drafts: durability and the active marker", () => {
 
   it("clears the marker when the draft is discarded outright", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setDraft("m-1", { path: "C:/work/kax" });
     store.getState().setActiveDraft("m-1");
 
     store.getState().discardDraft("m-1");
@@ -2286,16 +2286,16 @@ describe("drafts: durability and the active marker", () => {
   });
 
   it("persists a draft with a folder", () => {
-    createSessionStore().getState().setDraft("m-1", { path: "C:/work/cadre", text: "keep me" });
+    createSessionStore().getState().setDraft("m-1", { path: "C:/work/kax", text: "keep me" });
 
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
-    expect((persisted.drafts as Record<string, unknown>)["m-1"]).toMatchObject({ path: "C:/work/cadre" });
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
+    expect((persisted.drafts as Record<string, unknown>)["m-1"]).toMatchObject({ path: "C:/work/kax" });
     expect(createSessionStore().getState().drafts["m-1"]).toMatchObject({ text: "keep me" });
   });
 
   it.each(PERMISSION_MODES)("restores a draft's %s permission mode from settings", (permissionMode) => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "/work/cadre" });
+    store.getState().setDraft("m-1", { path: "/work/kax" });
     store.getState().setDraft("m-1", { permissionMode });
 
     expect(createSessionStore().getState().drafts["m-1"].permissionMode).toBe(permissionMode);
@@ -2309,7 +2309,7 @@ describe("drafts: durability and the active marker", () => {
   it("does not persist a draft with no folder", () => {
     createSessionStore().getState().setDraft("m-1", { text: "typed, but nowhere to run" });
 
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.drafts).toEqual({});
     expect(createSessionStore().getState().drafts["m-1"]).toBeUndefined();
   });
@@ -2325,11 +2325,11 @@ describe("drafts: durability and the active marker", () => {
   it("keeps the whole typed text in the store while writing a bounded copy to the document", () => {
     const pasted = "x".repeat(MAX_DRAFT_TEXT + 4096);
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre", text: pasted });
+    store.getState().setDraft("m-1", { path: "C:/work/kax", text: pasted });
 
     expect(store.getState().drafts["m-1"].text).toBe(pasted);
 
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     const written = (persisted.drafts as Record<string, { text: string }>)["m-1"];
     expect(written.text).toHaveLength(MAX_DRAFT_TEXT);
   });
@@ -2341,8 +2341,8 @@ describe("drafts: durability and the active marker", () => {
   it("rehydrates a draft longer than this build's cap without cutting it", () => {
     const written = "y".repeat(MAX_DRAFT_TEXT * 2);
     localStorage.setItem(
-      "cadre.settings",
-      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+      "kax.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/kax", text: written } } }),
     );
 
     expect(createSessionStore().getState().drafts["m-1"].text).toBe(written);
@@ -2358,8 +2358,8 @@ describe("drafts: durability and the active marker", () => {
   it("shortens an over-cap draft it inherited at the next write, whatever caused the write", () => {
     const written = "y".repeat(MAX_DRAFT_TEXT * 2);
     localStorage.setItem(
-      "cadre.settings",
-      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/cadre", text: written } } }),
+      "kax.settings",
+      JSON.stringify({ drafts: { "m-1": { machineId: "m-1", path: "C:/work/kax", text: written } } }),
     );
     const store = createSessionStore();
 
@@ -2367,7 +2367,7 @@ describe("drafts: durability and the active marker", () => {
     store.getState().setThemeMode("dark");
 
     expect(store.getState().drafts["m-1"].text).toBe(written);
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect((persisted.drafts as Record<string, { text: string }>)["m-1"].text).toHaveLength(MAX_DRAFT_TEXT);
   });
 
@@ -2379,10 +2379,10 @@ describe("drafts: durability and the active marker", () => {
    */
   it("drops a folderless draft a previous build had already written", () => {
     localStorage.setItem(
-      "cadre.settings",
+      "kax.settings",
       JSON.stringify({
         drafts: {
-          "m-1": { machineId: "m-1", path: "C:/work/cadre", text: "keep me" },
+          "m-1": { machineId: "m-1", path: "C:/work/kax", text: "keep me" },
           "m-2": { machineId: "m-2", text: "written before the rule existed" },
         },
       }),
@@ -2395,7 +2395,7 @@ describe("drafts: durability and the active marker", () => {
 
   it("persists the last created chat's project and folder after its draft is gone", () => {
     const store = createSessionStore();
-    const location = { projectKey: "p-1", path: "C:/work/cadre" };
+    const location = { projectKey: "p-1", path: "C:/work/kax" };
     store.getState().setDraft("m-1", location);
     store.getState().rememberChatLocation("local-m-1", location);
     store.getState().discardDraft("m-1");
@@ -2405,7 +2405,7 @@ describe("drafts: durability and the active marker", () => {
 
   it("does not replace the saved location when a different draft is canceled", () => {
     const store = createSessionStore();
-    const location = { projectKey: "p-1", path: "C:/work/cadre" };
+    const location = { projectKey: "p-1", path: "C:/work/kax" };
     store.getState().rememberChatLocation("local-m-1", location);
     store.getState().setDraft("m-1", { projectKey: "p-2", path: "C:/work/notes" });
     store.getState().closeDraft("m-1");
@@ -2415,7 +2415,7 @@ describe("drafts: durability and the active marker", () => {
   /** The marker is window state: which pane is open says nothing worth carrying to the next launch. */
   it("does not persist the active draft marker", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
+    store.getState().setDraft("m-1", { path: "C:/work/kax" });
     store.getState().setActiveDraft("m-1");
 
     expect(createSessionStore().getState().activeDraftMachineId).toBeUndefined();
@@ -2561,10 +2561,10 @@ describe("the remembered machine names", () => {
   /**
    * The write-site fix cannot reach a document already on disk, and this is the entry no roster can
    * ever correct — `"local"` is not an id any relay hands out. Taken verbatim from a real
-   * `~/.cadre/gui/settings.json` that had been poisoned this way.
+   * `~/.kax/gui/settings.json` that had been poisoned this way.
    */
   it("drops a placeholder a previous build already persisted under the seed id", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       machineNames: { "cmt1ikuzw0002sfsu8fv5nd51": "DESKTOP-GKK8GOB", local: "This machine" },
     }));
 
@@ -2580,7 +2580,7 @@ describe("the remembered machine names", () => {
  * from the daemon about one session, so it is replaced wholesale and dropped on disconnect.
  */
 describe("session commands", () => {
-  const goal = { name: "goal", source: "cadre" } as const;
+  const goal = { name: "goal", source: "kax" } as const;
   const compact = { name: "compact", source: "vendor", description: "Compact" } as const;
 
   it("holds one session's list and replaces it wholesale", () => {
@@ -2622,7 +2622,7 @@ describe("session commands", () => {
 
   /**
    * A reconnect must not leave a menu offering what a restarted daemon has not re-advertised: a
-   * `cadre` command this client would *dispatch* is worse to be wrong about than a queue entry,
+   * `kax` command this client would *dispatch* is worse to be wrong about than a queue entry,
    * because dispatching it acts on the session.
    */
   it("drops everything on disconnect", () => {

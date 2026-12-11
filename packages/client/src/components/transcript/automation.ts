@@ -12,13 +12,13 @@
  * halfway through the work it is causing.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { elapsedParts } from "./elapsed.js";
 
 /** One loop, coerced. Every field is untrusted wire data — see {@link automationOf}. */
 export interface LoopRow {
   status: string;
-  /** `cadre` means CADRE's engine owns it and the controls work. Anything else is read-only. */
+  /** `kax` means KAX's engine owns it and the controls work. Anything else is read-only. */
   source: string;
   mode: string;
   /** The period, for `interval` mode. */
@@ -42,14 +42,14 @@ export interface Automation {
 /**
  * Whether a row's controls should do anything.
  *
- * `source` is the gate rather than a separate capability flag, and that holds *because* CADRE owns
+ * `source` is the gate rather than a separate capability flag, and that holds *because* KAX owns
  * the engine: a `vendor` row can only come from a mirrored session, which is read-only by
  * definition, so "who owns it" and "can I control it" are the same question. An unknown source is
  * treated as read-only, which is the safe direction — offering a stop button that cannot work is
  * worse than offering none.
  */
 export function isControllable(row: LoopRow): boolean {
-  return row.source === "cadre";
+  return row.source === "kax";
 }
 
 /** A loop nothing will ever fire again. Terminal states are a summary, not a control surface. */

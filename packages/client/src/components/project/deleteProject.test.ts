@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { OrgProjectNode, ProjectInfo } from "@cadre/protocol";
+import type { OrgProjectNode, ProjectInfo } from "@kax/protocol";
 import type { ProjectEntry } from "../session-list.js";
 import { localRecord, orgRecord } from "./projectSource.js";
 import { deleteProject, deleteRequestFor } from "./deleteProject.js";
@@ -24,21 +24,21 @@ function daemon(projectId: string, path: string, parentProjectId?: string): Proj
 /** A local project as `projectIndex` builds one: root first, then everything filed under it. */
 function localEntry(): ProjectEntry {
   const checkouts = [
-    { project: daemon("p-root", "/work/cadre") },
+    { project: daemon("p-root", "/work/kax") },
     { project: daemon("p-docs", "/work/docs", "p-root") },
     { project: daemon("p-site", "/work/site", "p-root") },
   ];
   return {
     key: "p-root",
-    name: "Cadre Platform",
-    path: "/work/cadre",
+    name: "Kax Platform",
+    path: "/work/kax",
     kind: "registered",
     sessionCount: 0,
     checkouts,
     health: "ok",
     record: localRecord(
-      { projectId: "p-root", rootPath: "/work/cadre" },
-      "Cadre Platform",
+      { projectId: "p-root", rootPath: "/work/kax" },
+      "Kax Platform",
       checkouts.map(({ project }) => ({ machineId: project.machineId, path: project.path, daemonProjectId: project.projectId })),
     ),
   };
@@ -47,7 +47,7 @@ function localEntry(): ProjectEntry {
 const orgProject: OrgProjectNode = {
   projectId: "op-1",
   workspaceId: "w-1",
-  name: "cadre",
+  name: "kax",
   createdAt: "2026-10-05T00:00:00.000Z",
   checkouts: [],
 };
@@ -74,7 +74,7 @@ function recordingController() {
 describe("what deleting a project deletes", () => {
   it("is the relay's row for a workspace project", () => {
     const entry: ProjectEntry = {
-      key: "org:op-1", name: "cadre", kind: "registered", sessionCount: 0, checkouts: [], health: "ok",
+      key: "org:op-1", name: "kax", kind: "registered", sessionCount: 0, checkouts: [], health: "ok",
       record: orgRecord(orgProject, "org:op-1"),
     };
     expect(deleteRequestFor(entry)).toEqual({ kind: "org", projectId: "op-1" });
@@ -82,7 +82,7 @@ describe("what deleting a project deletes", () => {
 
   it("reads a hand-built workspace entry's relay node, as every other reader does", () => {
     const entry: ProjectEntry = {
-      key: "org:op-1", name: "cadre", kind: "registered", sessionCount: 0, checkouts: [], health: "ok", orgProject,
+      key: "org:op-1", name: "kax", kind: "registered", sessionCount: 0, checkouts: [], health: "ok", orgProject,
     };
     expect(deleteRequestFor(entry)).toEqual({ kind: "org", projectId: "op-1" });
   });

@@ -1,4 +1,4 @@
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { lastActivityAt } from "./session-list.js";
 
 /** User-chosen age thresholds offered by the bulk Done gesture (#998 §3 / #372). */

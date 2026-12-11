@@ -1,6 +1,6 @@
 # Desktop transcript cold-open performance (#1775)
 
-Measured on Windows 11 against sanitized, immutable synthetic fixtures (empty control, short ~80 KiB Codex/Claude, ~74 MiB Codex rollout modeled on real record/key distributions with a 1.5 MiB trailing tool burst, and ~21 MiB Claude DAG transcript) using the release `cadre` daemon (`--port 0`, isolated `CODEX_HOME`/`CLAUDE_CONFIG_DIR`) and the production `@cadre/client` bundle in Chromium.
+Measured on Windows 11 against sanitized, immutable synthetic fixtures (empty control, short ~80 KiB Codex/Claude, ~74 MiB Codex rollout modeled on real record/key distributions with a 1.5 MiB trailing tool burst, and ~21 MiB Claude DAG transcript) using the release `kax` daemon (`--port 0`, isolated `CODEX_HOME`/`CLAUDE_CONFIG_DIR`) and the production `@kax/client` bundle in Chromium.
 
 Each run starts a fresh daemon (empty in-memory `round_indexes` cache) and a fresh browser context (empty transcript cache), waits for initial app boot traffic to settle, then measures click-to-first-visible-message, click-to-first-visible-answer, and full round-index completion over repeated cold opens (`n = 3`, median reported). OS file caches were warm across baseline and fix runs; app launch is excluded.
 
@@ -16,7 +16,7 @@ Each run starts a fresh daemon (empty in-memory `round_indexes` cache) and a fre
 
 ## Changes
 
-- **Daemon (`crates/cadre-adapter/src/history.rs`, `crates/cadred/src/round_history.rs`, `crates/cadred/src/history.rs`, `crates/cadred/src/host.rs`)**:
+- **Daemon (`crates/kax-adapter/src/history.rs`, `crates/kaxd/src/round_history.rs`, `crates/kaxd/src/history.rs`, `crates/kaxd/src/host.rs`)**:
   - Expanded `CompactIndexValue` to stream-skip `aggregated_output`, `guardian_history`, `replacement_history`, `parsed_cmd`, `internal_chat_message_metadata_passthrough`, `rate_limits`, `thread_token_usage`, `turn_token_usage`, and string-valued `input` (preserving object-valued `TodoWrite` input and `FileChange.changes`).
   - Added `read_opening_window` using `CompactIndexValue` + `compact_index_record` for `opening_preview`, and cached `summary_bytes` on `IndexedRound`.
   - Added `HistoryService::begin_opening_read` / `wait_opening_settled` (bounded at 250 ms) in both `DaemonHost` and `RelayHistoryHost` so a `session.attach` arriving right behind `recent:opening` waits until the 3 KiB opening reply is enqueued onto the outbound transport before emitting replay frames.

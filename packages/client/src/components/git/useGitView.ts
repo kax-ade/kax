@@ -27,7 +27,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { VcsDiffResultMsg, VcsRemoteResultMsg, VcsSummaryResultMsg } from "@cadre/protocol";
+import type { VcsDiffResultMsg, VcsRemoteResultMsg, VcsSummaryResultMsg } from "@kax/protocol";
 import { useController } from "../../react/context.js";
 import { repoSummary, type RepoView } from "./gitModel.js";
 

@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fixtureHumanoid} from '../../../plugins/game-design/model-test-fixture.mjs';
-import {encodeFrame} from '../../../plugins/game-design/cadre-ipc.mjs';
+import {encodeFrame} from '../../../plugins/game-design/kax-ipc.mjs';
 import {motionLibrary} from '../../../plugins/game-design/model-motion-library.mjs';
-const root=mkdtempSync(join(tmpdir(),'cadre-model-motion-fixture-'));
+const root=mkdtempSync(join(tmpdir(),'kax-model-motion-fixture-'));
 async function call(op,params){
  const child=spawn(process.execPath,[new URL('../../../plugins/game-design/service.mjs',import.meta.url).pathname],{stdio:['pipe','pipe','pipe']});
  let bytes=Buffer.alloc(0);const timer=setTimeout(()=>child.kill(),5000);
@@ -23,7 +23,7 @@ async function call(op,params){
 }
 try{
  mkdirSync(join(root,'assets'));mkdirSync(join(root,'data'));const target=await fixtureHumanoid();writeFileSync(join(root,'assets/humanoid.glb'),target);
- writeFileSync(join(root,'.cadre-game.json'),JSON.stringify({version:1,id:'motion-fixture',title:'Mannequin',engine:'web',notes:'NOTES.md',references:[]}));
+ writeFileSync(join(root,'.kax-game.json'),JSON.stringify({version:1,id:'motion-fixture',title:'Mannequin',engine:'web',notes:'NOTES.md',references:[]}));
  const things=JSON.stringify({things:[{id:'humanoid',kind:'model',name:'Mannequin',file:'assets/humanoid.glb'}]});writeFileSync(join(root,'data/things.json'),things);
  const info=await call('model.read',{path:'assets/humanoid.glb'}),library=await call('model.library',{path:info.path,expectedGameId:info.gameId,expectedVersion:info.version,query:'sword'});
  const preview=await call('model.preview',{mode:'library',path:info.path,expectedGameId:info.gameId,expectedVersion:info.version,expectedLibraryVersion:library.version,actions:['ual1-sword-attack','ual2-sword-aerial-combo-loop'],mapping:library.suggestedMapping,rootMotionScale:library.suggestedRootMotionScale});

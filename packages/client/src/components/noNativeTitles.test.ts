@@ -2,7 +2,7 @@
  * No native HTML `title` attributes anywhere in the UI.
  *
  * Native browser `title="..."` popups use inconsistent OS styling, delay unpredictably, ignore
- * keyboard focus, and cannot be hovered to read or copy. Every visible hover explanation in CADRE
+ * keyboard focus, and cannot be hovered to read or copy. Every visible hover explanation in KAX
  * uses `<Tooltip>` or `<FilePathTooltip>` (`components/ui/tooltip.tsx`), or is omitted if
  * redundant.
  *

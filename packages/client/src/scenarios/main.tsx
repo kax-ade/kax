@@ -18,7 +18,7 @@ function ScenarioIndex({ unknownId }: { unknownId?: string }) {
     <div className="scenario-index">
       <main className="mx-auto flex max-w-4xl flex-col gap-4 px-6 py-8">
         <div>
-          <h1 className="font-display text-2xl font-semibold">CADRE GUI Scenarios</h1>
+          <h1 className="font-display text-2xl font-semibold">KAX GUI Scenarios</h1>
           {unknownId ? (
             <p className="mt-2 text-sm text-destructive">Unknown scenario: {unknownId}</p>
           ) : null}
@@ -80,7 +80,7 @@ function ScenarioMount({ children }: { children: ReactNode }) {
  * Measured, at 20x CPU throttling on this machine (`Emulation.setCPUThrottlingRate`), for
  * `workbench-shell`: `data-scenario-ready=true` was set at t=9246 ms with `document.body`
  * 323 characters long - the static `scenarios.html` shell - React's first commit landed at
- * t=10313 ms, and `window.__cadreWorkbench` at t=42301 ms. A 33-second lie. On a loaded CI runner
+ * t=10313 ms, and `window.__kaxWorkbench` at t=42301 ms. A 33-second lie. On a loaded CI runner
  * the same gap is milliseconds, so the spec's next statement usually wins the race and
  * occasionally does not; the loser fails as
  * `TypeError: Cannot read properties of undefined (reading 'openFile')`, blamed on whichever spec
@@ -99,7 +99,7 @@ function ScenarioMount({ children }: { children: ReactNode }) {
  *
  * ## Why it ends on the workbench handle
  *
- * `WorkbenchBoot` publishes `window.__cadreWorkbench` and *then* drops its loading marker, so with
+ * `WorkbenchBoot` publishes `window.__kaxWorkbench` and *then* drops its loading marker, so with
  * the commit waited for, the absence above already implies the handle. Waiting for it directly
  * anyway costs one frame in the healthy case and buys two things: the guarantee stops being a
  * chain of inferences about another module's ordering, and a boot that throws before publishing
@@ -172,7 +172,7 @@ async function bounded(settled: () => boolean): Promise<boolean> {
  */
 function fail(): void {
   const reason = `waited out the frame budget on ${document.documentElement.dataset.scenarioStep}`;
-  console.error(`[cadre] the scenario page never became ready: it ${reason}`);
+  console.error(`[kax] the scenario page never became ready: it ${reason}`);
   document.documentElement.setAttribute("data-scenario-error", reason);
   document.documentElement.setAttribute("data-scenario-ready", "failed");
 }
@@ -258,7 +258,7 @@ async function workbenchParts(bootsWorkbench: boolean): Promise<boolean> {
 async function workbenchHandle(bootsWorkbench: boolean): Promise<boolean> {
   if (!bootsWorkbench) return true;
   if (!document.querySelector("[data-workbench-boot]")) return true;
-  return bounded(() => window.__cadreWorkbench !== undefined);
+  return bounded(() => window.__kaxWorkbench !== undefined);
 }
 
 const scenarioId = new URLSearchParams(window.location.search).get("scenario") ?? undefined;
@@ -288,7 +288,7 @@ const element = scenario ? scenario.render() : <ScenarioIndex unknownId={scenari
 // re-runs them, and VS Code can only be initialized once per page.
 //
 // After scenario.render(), which is what seeds the store and writes the theme
-// tokens onto :root - registerCadreThemes snapshots those tokens, so starting
+// tokens onto :root - registerKaxThemes snapshots those tokens, so starting
 // the workbench first would register colourless themes and the editor would fall
 // back to Monaco's stock palette.
 setWorkspaceSource(scenarioWorkspaceSource);
@@ -298,7 +298,7 @@ setWorkspaceSource(scenarioWorkspaceSource);
 // here would be reported as a scenario failure rather than as the boot failure it is.
 if (scenario?.startsWorkbench !== false) {
   initWorkbench(host).catch((error: unknown) => {
-    console.error("[cadre] the scenario page could not start the workbench", error);
+    console.error("[kax] the scenario page could not start the workbench", error);
   });
 }
 
@@ -309,12 +309,12 @@ void markReady(scenario?.startsWorkbench !== false);
   Resolved exactly as `src/main.tsx` resolves it, and for the same reason a plugin pane must never
   build a frame before this settles: the loader document is fetched from the dev server's
   `/plugin-frames/` -- matching the app's own behaviour -- unless a test forces the answer first
-  through `window.__cadreWorkbench!.setPluginFrameLoader(...)`.
+  through `window.__kaxWorkbench!.setPluginFrameLoader(...)`.
 */
 void resolvePluginFrameLoader();
 /*
   The scenario harness has no daemon to ask for a package's frame document or icon, so the dev
-  server's copy of each built package stands in: `vite.config.ts` (`cadre-plugin-frames`) serves
+  server's copy of each built package stands in: `vite.config.ts` (`kax-plugin-frames`) serves
   `plugins/<dir>/dist/<path>` at `/plugin-frames/<pluginId>/<path>`. The app installs the
   engine-backed source instead (`plugins/hostInstall.ts`); the machine id is meaningless here.
 */

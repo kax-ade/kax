@@ -11,7 +11,7 @@ var shift_edges = []
 var side_edges = []
 var back_mask = false
 func _play_test_tone():
-    if OS.get_environment("CADRE_GODOT_PROBE_INPUT") == "1":
+    if OS.get_environment("KAX_GODOT_PROBE_INPUT") == "1":
         var generator = AudioStreamGenerator.new()
         generator.mix_rate = 22050
         generator.buffer_length = 0.5
@@ -33,7 +33,7 @@ func _process(delta):
     if Input.is_physical_key_pressed(KEY_LEFT): $Cube.position.x -= 2 * delta
     $CanvasLayer/Label.text = "Godot 4.7 — native embedded 3D\nKeyboard events: %d    Mouse clicks: %d\nArrow keys move the rotating cube" % [keys, clicks]
     elapsed += delta
-    if not checked and OS.get_environment("CADRE_GODOT_PROBE_INPUT") == "1" and ((elapsed > 8 and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE) or elapsed > 20):
+    if not checked and OS.get_environment("KAX_GODOT_PROBE_INPUT") == "1" and ((elapsed > 8 and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE) or elapsed > 20):
         checked = true
         var passed = keys >= 3 and clicks >= 1 and $Cube.position.x > 0.2 and not Input.is_physical_key_pressed(KEY_RIGHT) and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE
         print("EVIDENCE_AUDIO ", "PASS" if audio_peak > -80 and AudioServer.get_driver_name() != "Dummy" else "FAIL", " driver=", AudioServer.get_driver_name(), " peak_db=", audio_peak)

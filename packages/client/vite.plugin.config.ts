@@ -1,8 +1,8 @@
 /**
  * A plugin frame as **one self-contained HTML file** -- one frame per build, chosen by
- * `CADRE_PLUGIN_FRAME` (`scripts/build-plugin-packages.mjs` runs this once per frame, since Rollup
+ * `KAX_PLUGIN_FRAME` (`scripts/build-plugin-packages.mjs` runs this once per frame, since Rollup
  * refuses `inlineDynamicImports` with more than one input), written to
- * `CADRE_PLUGIN_FRAME_OUT/CADRE_PLUGIN_FRAME_FILE`: a package's `plugins/<dir>/dist/frame/
+ * `KAX_PLUGIN_FRAME_OUT/KAX_PLUGIN_FRAME_FILE`: a package's `plugins/<dir>/dist/frame/
  * <contribution>.html`, or `dist-plugin/plugin-frame-loader.html` for the loader.
  *
  * The frame is `sandbox="allow-scripts"` and loaded through `iframe.srcdoc`, so its document has an
@@ -43,13 +43,13 @@ const __dirname = fileURLToPath(new URL(".", import.meta.url));
  */
 const PLUGIN_FRAMES = JSON.parse(readFileSync(resolve(__dirname, "plugin-frames.json"), "utf8")) as Record<string, FrameSpec>;
 
-const FRAME = process.env.CADRE_PLUGIN_FRAME ?? "plugin-frame-loader";
+const FRAME = process.env.KAX_PLUGIN_FRAME ?? "plugin-frame-loader";
 const spec = PLUGIN_FRAMES[FRAME];
-if (spec === undefined) throw new Error(`CADRE_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
+if (spec === undefined) throw new Error(`KAX_PLUGIN_FRAME=${FRAME} names no plugin frame; one of: ${Object.keys(PLUGIN_FRAMES).join(", ")}`);
 if (spec.plugin === undefined && !spec.loader) throw new Error(`plugin frame ${FRAME} names no plugin`);
 /** Where the assembled document goes; the build script points each frame at its package. */
-const OUT_DIR = process.env.CADRE_PLUGIN_FRAME_OUT ?? resolve(__dirname, "dist-plugin");
-const OUT_FILE = process.env.CADRE_PLUGIN_FRAME_FILE ?? `${FRAME}.html`;
+const OUT_DIR = process.env.KAX_PLUGIN_FRAME_OUT ?? resolve(__dirname, "dist-plugin");
+const OUT_FILE = process.env.KAX_PLUGIN_FRAME_FILE ?? `${FRAME}.html`;
 
 /** The assembly for the frame this invocation was asked to build. */
 const singleFile = frameAssembly({
@@ -66,7 +66,7 @@ export default defineConfig(async (env) => {
   const output = Array.isArray(rollup.output) ? {} : (rollup.output ?? {});
   return {
     ...config,
-    plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "cadre-plugin-frames"),
+    plugins: [...(config.plugins ?? []).flat().filter((plugin) => plugin && (plugin as Plugin).name !== "kax-plugin-frames"),
       fbxWorkerSource(resolve(__dirname, "../../plugins/3d-previewer/fbx-converter.worker.mjs")), singleFile],
     // The app's `public/` (its favicon) is not part of a plugin package; nothing is copied.
     publicDir: false as const,

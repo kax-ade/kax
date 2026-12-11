@@ -67,7 +67,7 @@ caddy_bin="${CADDY_BIN:-$(command -v caddy || true)}"
 if [ -z "$caddy_bin" ]; then
   echo "error: no caddy binary (set CADDY_BIN) -- refusing to pass without running caddy" >&2; exit 1
 fi
-CADRE_RELAY_DOMAIN=":$caddy_port" CADDY_TLS_DIRECTIVE="" XDG_DATA_HOME="$work" XDG_CONFIG_HOME="$work" \
+KAX_RELAY_DOMAIN=":$caddy_port" CADDY_TLS_DIRECTIVE="" XDG_DATA_HOME="$work" XDG_CONFIG_HOME="$work" \
   "$caddy_bin" run --config "$work/Caddyfile" --adapter caddyfile >"$work/caddy.log" 2>&1 & pids+=($!)
 # Ready means the stub answers *through* caddy, not merely that caddy is listening.
 ready() { [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$caddy_port/auth/challenge")" = 200 ]; }

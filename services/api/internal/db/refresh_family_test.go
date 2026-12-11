@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // Migration 00026, from the version before it: every pre-existing refresh token receives its own

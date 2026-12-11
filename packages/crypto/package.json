@@ -1,8 +1,8 @@
 {
-  "name": "@cadre/crypto",
+  "name": "@kax/crypto",
   "version": "0.0.0",
   "private": true,
-  "description": "Browser-safe nacl wrapper: ed25519 identities, ed2curve conversion, secretbox/box seal+open, base64 codecs. See DESIGN.md §6. Also the ALTCHA proof-of-work solver at `@cadre/crypto/altcha`, a dependency-free subpath so the sign-in page can take it without the nacl half.",
+  "description": "Browser-safe nacl wrapper: ed25519 identities, ed2curve conversion, secretbox/box seal+open, base64 codecs. See DESIGN.md §6. Also the ALTCHA proof-of-work solver at `@kax/crypto/altcha`, a dependency-free subpath so the sign-in page can take it without the nacl half.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

@@ -1,4 +1,4 @@
-# The CADRE alpha tester programme
+# The KAX alpha tester programme
 
 A public alpha is an experiment with outside people. This directory is the small amount of
 process that turns their time into findings instead of lost goodwill. It implements #756,
@@ -8,7 +8,7 @@ part of the alpha-release EPIC #757; the gates below come from that EPIC's §8 e
 |---|---|---|
 | this page | the team | cohorts, the gate into each wave, the gate out of it, the weekly rhythm |
 | [feedback.md](./feedback.md) | testers and the team | where to report, what a good report holds, the triage owner and the response time |
-| [onboarding.md](./onboarding.md) | testers | what CADRE is, what to try, what not to rely on yet, how to send diagnostics |
+| [onboarding.md](./onboarding.md) | testers | what KAX is, what to try, what not to rely on yet, how to send diagnostics |
 | [known-issues.md](./known-issues.md) | testers | what we already know is broken or missing, so nobody spends an afternoon reporting it |
 | [questions.md](./questions.md) | the team | the DESIGN.md §13 questions the alpha exists to answer, and a short survey per wave |
 | [metrics.md](./metrics.md) | the team, and whoever writes the privacy policy | the only numbers we collect, all of them aggregate and relay-side |
@@ -43,7 +43,7 @@ follow from that:
    hosted sign-up to strangers (wave 1 of the tester programme)"). That leaves a real gap,
    and it is **not** bounded by who we invite. The published installers compile in the
    hosted relay's URL and offer it as the one-click "use the official relay" choice at first
-   run (`CADRE_OFFICIAL_RELAY_URL`, `packages/client/src/platform/officialRelay.ts`). So
+   run (`KAX_OFFICIAL_RELAY_URL`, `packages/client/src/platform/officialRelay.ts`). So
    anyone who downloads a public build can register during wave 0, with no terms in place.
    Wave 0 also has no fixed end: it lasts *at least* one week. **This is an owner
    decision.** Either accept the gap for wave 0, or move the ToS/PP box from the wave 1 gate
@@ -77,7 +77,7 @@ anything listed under that next wave. Numbers in brackets are the issues that ow
 - [ ] The loopback daemon fix is released as a patch build, and the hosted relay's
       `minClientVersion` is raised past the vulnerable builds [#746].
 - [ ] Browser registration works with ALTCHA on [#745], and the hosted relay runs
-      `CADRE_API_DEPLOYMENT=public` [#747]: email verification is on once SMTP is configured,
+      `KAX_API_DEPLOYMENT=public` [#747]: email verification is on once SMTP is configured,
       and off (with a boot WARN) until then, per the owner's 2026-09-26 decision.
 - [ ] #747's in-scope abuse controls are live on the hosted relay: the shared limiter, the
       `/relay/v1` per-IP socket cap, coturn quotas, and an admin CLI that can suspend or

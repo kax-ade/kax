@@ -92,7 +92,7 @@ export function reportWorkbenchProblem(
     offerReload?: boolean;
   } = {},
 ): string {
-  console.error(`[cadre] ${what}`, error);
+  console.error(`[kax] ${what}`, error);
   const problem: WorkbenchProblem = {
     id: what,
     what,

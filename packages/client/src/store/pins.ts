@@ -9,7 +9,7 @@
  *
  * A pin is identified by the tuple that identifies the thing, JSON-encoded: `["m1","s7"]` rather
  * than `"m1:s7"`. Separator-joined keys were the obvious alternative and they are ambiguous the
- * moment any component can contain the separator -- a project key is `cwd:/work/cadre` and already
+ * moment any component can contain the separator -- a project key is `cwd:/work/kax` and already
  * holds a colon, so `machineId + ":" + key` could be produced by two different pairs. JSON has an
  * escape for every character, so the encoding is injective by construction.
  *

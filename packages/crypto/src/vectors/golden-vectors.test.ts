@@ -1,5 +1,5 @@
 /**
- * Golden-vector suite — pins the exact byte format `@cadre/crypto` produces.
+ * Golden-vector suite — pins the exact byte format `@kax/crypto` produces.
  *
  * Covers the eight categories of
  * `docs/superpowers/specs/2026-08-06-rust-engine-port-evaluation.md` §4.3.1.
@@ -7,7 +7,7 @@
  * WHEN A TEST HERE FAILS, DO NOT REGENERATE THE VECTORS. The vectors describe
  * bytes that already exist: encrypted archive chunks in object storage,
  * `ArchiveKeyWrap` rows, `User.recoveryCodeWrap`, guardian/org Shamir shares,
- * and 64-byte secret keys in `~/.cadre` and `localStorage`. A red test means
+ * and 64-byte secret keys in `~/.kax` and `localStorage`. A red test means
  * either
  *
  *   (a) the implementation or a dependency changed behaviour — in which case
@@ -17,7 +17,7 @@
  *       change as part of that work, alongside a format version discriminator,
  *       a dual-read path and a migration for data already persisted (§4.3.2).
  *
- * Only in case (b): `pnpm --filter @cadre/crypto vectors:regenerate`.
+ * Only in case (b): `pnpm --filter @kax/crypto vectors:regenerate`.
  */
 import { argon2id, sha512 } from "hash-wasm";
 import { describe, expect, it } from "vitest";
@@ -146,7 +146,7 @@ describe("golden vectors: ed25519 identities", () => {
   it("pins the tweetnacl secret-key SHAPE: 64 bytes of seed ‖ publicKey", () => {
     // This is the assertion a 32-byte-seed API (ed25519-dalek's
     // SigningKey::from_bytes) would get wrong: every secretKey persisted in
-    // ~/.cadre and localStorage is the 64-byte concatenation, not the seed.
+    // ~/.kax and localStorage is the 64-byte concatenation, not the seed.
     const secretKey = b64decode(v.secretKeyB64);
     const publicKey = b64decode(v.publicKeyB64);
     expect(secretKey.length).toBe(64);
@@ -576,7 +576,7 @@ describe("golden vectors: end-to-end archive fixture", () => {
 //
 // Every section above records bytes that must keep decoding. This one records
 // bytes that must never be accepted, and it exists so the TypeScript and Rust
-// hardenings are pinned to one shared corpus: `crates/cadre-crypto/tests/
+// hardenings are pinned to one shared corpus: `crates/kax-crypto/tests/
 // golden_vectors.rs` reads these same values out of this same file and asserts
 // the same refusals, so "the two agree" is a fact about one fixture rather than
 // two suites that happen to have been written to match.

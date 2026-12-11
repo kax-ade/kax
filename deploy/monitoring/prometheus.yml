@@ -1,6 +1,6 @@
 # Prometheus for the self-host stack (#749). Loaded by docker-compose.monitoring.yml, which puts
 # Prometheus on the same compose network as the services so it can reach their internal metrics
-# listeners (CADRE_METRICS_ADDR, :9464) -- which nothing outside that network can.
+# listeners (KAX_METRICS_ADDR, :9464) -- which nothing outside that network can.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -14,12 +14,12 @@ alerting:
         - targets: ["alertmanager:9093"]
 
 scrape_configs:
-  - job_name: cadre-api
+  - job_name: kax-api
     static_configs:
-      - targets: ["cadre-api:9464"]
-  - job_name: cadre-relay
+      - targets: ["kax-api:9464"]
+  - job_name: kax-relay
     static_configs:
-      - targets: ["cadre-relay:9464"]
-  - job_name: cadre-registry
+      - targets: ["kax-relay:9464"]
+  - job_name: kax-registry
     file_sd_configs:
       - files: ["/etc/prometheus/registry-targets.yml"]

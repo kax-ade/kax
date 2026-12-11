@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createSessionStore } from "../store/store.js";
 import { observeBuildProject } from "./gameBuildObservations.js";
-import type { SessionSummary } from "@cadre/protocol";
-const identity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.editor", contextId: "local", machineId: "m1", instanceId: "tab" };
+import type { SessionSummary } from "@kax/protocol";
+const identity = { pluginId: "kax.game-build", contributionId: "kax.game-build.editor", contextId: "local", machineId: "m1", instanceId: "tab" };
 const session = (sessionId: string, cwd: string, patch: Partial<SessionSummary> = {}) => ({ sessionId, name: sessionId, machineId: "m1", cwd, vendor: "codex", state: "running", status: "idle", startedAt: "2026-11-06T00:00:00Z", lastSeq: 0, ...patch }) as SessionSummary;
 describe("build board actual observations", () => {
   it("reads only this project's actual sessions and selected-chat children, never claiming delivery or judged health", async () => {

@@ -53,5 +53,5 @@ test("Builds reads actual selector data and separates imported scores, provenanc
   await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__gameBuildFixture!.draft?.prompt)).toContain("Prioritize Jump (4/10)");
   const prompt = await page.evaluate(() => window.__gameBuildFixture!.draft!.prompt); expect(prompt).toContain("call-2"); expect(prompt).toContain("reading 2"); expect(prompt).toContain("unverified");
-  expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+  expect(await page.evaluate(() => window.__kaxScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
 });

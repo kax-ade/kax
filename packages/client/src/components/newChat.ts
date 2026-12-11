@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useStoreApi } from "../react/context.js";
 import { openDraftPane } from "../workbench/openDraft.js";
 import { closeWorkspacePage } from "./workspacePages/route.js";

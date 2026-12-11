@@ -48,13 +48,13 @@ test.describe("the Summary card", () => {
     */
     await expect(page.locator("[data-testid='agent-board'], [data-testid='subagent-strip']")).toHaveCount(0);
     await expect(page.locator("[data-machinery-row='plan'], [data-testid='plan-part']")).toHaveCount(0);
-    await expect(page.locator("[data-machinery-row='cadre-plan']")).toHaveCount(0);
+    await expect(page.locator("[data-machinery-row='kax-plan']")).toHaveCount(0);
     /*
       The card is what is pinned, and it holds every section the seeded session has: goals,
       subagents, the background command, outputs and sources. Asserted as an exact set rather than a
       count, so a section that stopped drawing - or one that started - says which.
 
-      **No built-in git.** Git is the `cadre.git-panel` plugin's section (not installed in this
+      **No built-in git.** Git is the `kax.git-panel` plugin's section (not installed in this
       scenario); the card's own copy drew beside it until #1103, and this is where it would show up
       again.
     */

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/altcha"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // A valid 32-byte seed, base64. Derived here rather than hard-coded so the file contains no
@@ -35,11 +35,11 @@ func envOf(pairs map[string]string) Env {
 
 // A DSN shaped like a real one, with a password, so tests can assert it never appears in an
 // error message.
-const testDatabaseURL = "postgresql://cadre:sup3rs3cr3t@127.0.0.1:5432/cadre"
+const testDatabaseURL = "postgresql://kax:sup3rs3cr3t@127.0.0.1:5432/kax"
 
 func minimalEnv() map[string]string {
 	return map[string]string{
-		EnvIssuer:         "cadre-api",
+		EnvIssuer:         "kax-api",
 		EnvSigningKey:     validKey,
 		EnvDatabaseURL:    testDatabaseURL,
 		EnvDatabaseSchema: "api",
@@ -135,7 +135,7 @@ func TestLoadRejectsAnUnusableListenAddress(t *testing.T) {
 		env := minimalEnv()
 		env[EnvAddr] = addr
 		if _, err := Load(envOf(env)); err == nil {
-			t.Errorf("accepted CADRE_API_ADDR=%q", addr)
+			t.Errorf("accepted KAX_API_ADDR=%q", addr)
 		}
 	}
 	// Controls, including the two legitimate ways to say "every interface".
@@ -143,7 +143,7 @@ func TestLoadRejectsAnUnusableListenAddress(t *testing.T) {
 		env := minimalEnv()
 		env[EnvAddr] = addr
 		if _, err := Load(envOf(env)); err != nil {
-			t.Errorf("rejected CADRE_API_ADDR=%q: %v", addr, err)
+			t.Errorf("rejected KAX_API_ADDR=%q: %v", addr, err)
 		}
 	}
 }
@@ -168,8 +168,8 @@ func TestLoadRequiresAnIssuer(t *testing.T) {
 
 func TestLoadRefusesEqualAudiences(t *testing.T) {
 	env := minimalEnv()
-	env[EnvUserAudience] = "cadre-relay"
-	env[EnvMachineAudience] = "cadre-relay"
+	env[EnvUserAudience] = "kax-relay"
+	env[EnvMachineAudience] = "kax-relay"
 	if _, err := Load(envOf(env)); err == nil {
 		t.Fatal("accepted one audience for both kinds; a machine credential would pass every user route")
 	}
@@ -448,7 +448,7 @@ func TestLoadResolvesTheDatabaseConfiguration(t *testing.T) {
 	}
 }
 
-// The design's central claim depends on cadre-api owning a schema that is *not* the one
+// The design's central claim depends on kax-api owning a schema that is *not* the one
 // Prisma manages. Accepting "public" here would put every goose-created table in Prisma's
 // diff scope, so `prisma migrate dev` would offer to reset the database.
 func TestLoadRefusesThePublicSchema(t *testing.T) {
@@ -456,7 +456,7 @@ func TestLoadRefusesThePublicSchema(t *testing.T) {
 	env[EnvDatabaseSchema] = ReservedSchema
 	_, err := Load(envOf(env))
 	if err == nil {
-		t.Fatal("accepted CADRE_API_DB_SCHEMA=public; goose would then create Prisma drift")
+		t.Fatal("accepted KAX_API_DB_SCHEMA=public; goose would then create Prisma drift")
 	}
 	if !strings.Contains(err.Error(), "Prisma") {
 		t.Errorf("the error does not explain why public is refused: %v", err)
@@ -469,7 +469,7 @@ func TestLoadRequiresAnExplicitSchema(t *testing.T) {
 	env := minimalEnv()
 	delete(env, EnvDatabaseSchema)
 	if _, err := Load(envOf(env)); err == nil {
-		t.Fatal("accepted a missing CADRE_API_DB_SCHEMA")
+		t.Fatal("accepted a missing KAX_API_DB_SCHEMA")
 	}
 }
 
@@ -498,7 +498,7 @@ func TestLoadRejectsUnsafeSchemaNames(t *testing.T) {
 }
 
 func TestLoadAcceptsReasonableSchemaNames(t *testing.T) {
-	for _, name := range []string{"api", "cadre_api", "api2", "_api"} {
+	for _, name := range []string{"api", "kax_api", "api2", "_api"} {
 		t.Run(name, func(t *testing.T) {
 			env := minimalEnv()
 			env[EnvDatabaseSchema] = name
@@ -515,19 +515,19 @@ func TestLoadAcceptsReasonableSchemaNames(t *testing.T) {
 
 func TestLoadRejectsUnusableDatabaseURLs(t *testing.T) {
 	for _, tc := range []struct{ name, dsn string }{
-		{"no scheme", "cadre:pw@localhost:5432/cadre"},
-		{"wrong scheme", "mysql://cadre:pw@localhost:3306/cadre"},
-		{"no host", "postgresql:///cadre"},
-		{"no database", "postgresql://cadre:pw@localhost:5432"},
-		{"no database with slash", "postgresql://cadre:pw@localhost:5432/"},
+		{"no scheme", "kax:pw@localhost:5432/kax"},
+		{"wrong scheme", "mysql://kax:pw@localhost:3306/kax"},
+		{"no host", "postgresql:///kax"},
+		{"no database", "postgresql://kax:pw@localhost:5432"},
+		{"no database with slash", "postgresql://kax:pw@localhost:5432/"},
 		// Correctly shaped and still unusable. These pass every coarse check here and fail in
 		// the driver, which used to make them a *second* startup failure after this function had
 		// already reported the configuration valid -- exactly what the collect-every-problem
 		// contract at the top of this package exists to prevent. An operator fixing a fresh .env
 		// gets one restart per typo again.
-		{"invalid sslmode", "postgresql://cadre:pw@localhost:5432/cadre?sslmode=bogus"},
-		{"invalid connect_timeout", "postgresql://cadre:pw@localhost:5432/cadre?connect_timeout=soon"},
-		{"invalid target_session_attrs", "postgresql://cadre:pw@localhost:5432/cadre?target_session_attrs=maybe"},
+		{"invalid sslmode", "postgresql://kax:pw@localhost:5432/kax?sslmode=bogus"},
+		{"invalid connect_timeout", "postgresql://kax:pw@localhost:5432/kax?connect_timeout=soon"},
+		{"invalid target_session_attrs", "postgresql://kax:pw@localhost:5432/kax?target_session_attrs=maybe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := minimalEnv()
@@ -548,7 +548,7 @@ func TestLoadRejectsUnusableDatabaseURLs(t *testing.T) {
 func TestLoadDoesNotRepeatTheDriversParseError(t *testing.T) {
 	const password = "sup3rs3cr3t-pgpassword"
 	env := minimalEnv()
-	env[EnvDatabaseURL] = "postgresql://cadre:" + password + "@localhost:5432/cadre?sslmode=bogus"
+	env[EnvDatabaseURL] = "postgresql://kax:" + password + "@localhost:5432/kax?sslmode=bogus"
 	_, err := Load(envOf(env))
 	if err == nil {
 		t.Fatal("accepted a DSN the driver cannot parse")
@@ -568,10 +568,10 @@ func TestLoadDoesNotRepeatTheDriversParseError(t *testing.T) {
 func TestLoadNeverEchoesTheDatabasePassword(t *testing.T) {
 	const password = "sup3rs3cr3t-pgpassword"
 	for _, dsn := range []string{
-		"mysql://cadre:" + password + "@localhost:3306/cadre",
-		"postgresql://cadre:" + password + "@localhost:5432",
-		"cadre:" + password + "@localhost/cadre",
-		"postgresql://cadre:" + password + "@/cadre",
+		"mysql://kax:" + password + "@localhost:3306/kax",
+		"postgresql://kax:" + password + "@localhost:5432",
+		"kax:" + password + "@localhost/kax",
+		"postgresql://kax:" + password + "@/kax",
 	} {
 		env := minimalEnv()
 		env[EnvDatabaseURL] = dsn
@@ -651,7 +651,7 @@ func TestEmailVerificationIsParsedStrictly(t *testing.T) {
 		// concession to the test: a deployment that requires verification and has stated neither
 		// a transport nor a link origin is one where every registration silently goes nowhere.
 		env[EnvEmailTransport] = "console"
-		env[EnvWebBaseURL] = "https://cadre.example"
+		env[EnvWebBaseURL] = "https://kax.example"
 		cfg, err := Load(envOf(env))
 		if err != nil {
 			t.Fatalf("Load(%q): %v", raw, err)
@@ -791,7 +791,7 @@ func TestLoadRejectsATransportThatIsNeitherConsoleNorSMTP(t *testing.T) {
 func TestLoadRequiresTheTransportToBeStatedWhenVerificationIsRequired(t *testing.T) {
 	env := minimalEnv()
 	env[EnvRequireEmailVerification] = "true"
-	env[EnvWebBaseURL] = "https://cadre.example"
+	env[EnvWebBaseURL] = "https://kax.example"
 	_, err := Load(envOf(env))
 	if err == nil || !strings.Contains(err.Error(), EnvEmailTransport) {
 		t.Fatalf("error is %v, want one naming %s", err, EnvEmailTransport)
@@ -819,11 +819,11 @@ func TestLoadRequiresAUsableWebBaseURLWhenVerificationIsRequired(t *testing.T) {
 		t.Fatalf("an unset %s was accepted in a verifying deployment: %v", EnvWebBaseURL, err)
 	}
 	for _, bad := range []string{
-		"cadre.example",                // no scheme, so the link is relative to nothing
-		"ftp://cadre.example",          // not a browser URL
-		"https://",                     // no host
-		"https://cadre.example?next=/", // a query string the token would be appended after
-		"https://cadre.example#frag",   // likewise
+		"kax.example",                // no scheme, so the link is relative to nothing
+		"ftp://kax.example",          // not a browser URL
+		"https://",                   // no host
+		"https://kax.example?next=/", // a query string the token would be appended after
+		"https://kax.example#frag",   // likewise
 	} {
 		env := minimalEnv()
 		for k, v := range base {
@@ -841,12 +841,12 @@ func TestLoadRequiresAUsableWebBaseURLWhenVerificationIsRequired(t *testing.T) {
 	}
 	// Trailing slashes are trimmed, matching the relay: the route appends "/verify?token=",
 	// and a doubled slash in a link somebody pastes is a link that 404s.
-	env[EnvWebBaseURL] = "https://cadre.example//"
+	env[EnvWebBaseURL] = "https://kax.example//"
 	cfg, err := Load(envOf(env))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.WebBaseURL != "https://cadre.example" {
+	if cfg.WebBaseURL != "https://kax.example" {
 		t.Errorf("web base url %q, want the trailing slashes trimmed", cfg.WebBaseURL)
 	}
 }
@@ -870,7 +870,7 @@ func TestLoadRequiresTheSMTPSettingsWhenTheTransportIsSMTP(t *testing.T) {
 		"not a URL":            {"relay.example:25", "a@b.co"},
 		"scheme only, no host": {"smtp:mail", "a@b.co"},
 		"the wrong scheme":     {"https://mail.example", "a@b.co"},
-		"a from with no @":     {"smtp://mail.example:587", "cadre relay"},
+		"a from with no @":     {"smtp://mail.example:587", "kax relay"},
 	} {
 		env := minimalEnv()
 		env[EnvEmailTransport] = "smtp"
@@ -884,7 +884,7 @@ func TestLoadRequiresTheSMTPSettingsWhenTheTransportIsSMTP(t *testing.T) {
 	env = minimalEnv()
 	env[EnvEmailTransport] = "smtp"
 	env[EnvSMTPURL] = "smtps://user:pw@mail.example:465"
-	env[EnvEmailFrom] = "CADRE <cadre@relay.example>"
+	env[EnvEmailFrom] = "KAX <kax@relay.example>"
 	cfg, err := Load(envOf(env))
 	if err != nil {
 		t.Fatalf("a complete SMTP configuration was refused: %v", err)
@@ -1044,7 +1044,7 @@ func TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads(t *testing.T) {
 	env := minimalEnv()
 	env[EnvS3AccessKey] = "key"
 	env[EnvS3Secret] = "s3-test-secret-0123456789"
-	env[EnvS3Bucket] = "cadre-archives"
+	env[EnvS3Bucket] = "kax-archives"
 
 	cfg, err := Load(envOf(env))
 	if err != nil {
@@ -1061,12 +1061,12 @@ func TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads(t *testing.T) {
 // like an idle session.
 //
 // Refusing here rather than reporting `false` matters for a second reason on this side: the relay
-// would fail to start on the same environment, so a `cadre-api` that came up regardless would
+// would fail to start on the same environment, so a `kax-api` that came up regardless would
 // answer 200 to a request to enable archiving in a deployment whose relay is down.
 func TestPartlyConfiguredArchiveStorageIsRefused(t *testing.T) {
 	env := minimalEnv()
 	env[EnvS3AccessKey] = "key"
-	env[EnvS3Bucket] = "cadre-archives"
+	env[EnvS3Bucket] = "kax-archives"
 
 	_, err := Load(envOf(env))
 	if err == nil {
@@ -1098,7 +1098,7 @@ func TestTheOrgBusIsUnconfiguredByDefault(t *testing.T) {
 func TestTheOrgBusReadsTheRelaysRedisVariables(t *testing.T) {
 	env := minimalEnv()
 	env[EnvRedisURL] = "redis://127.0.0.1:6379/2"
-	env[EnvRedisPrefix] = "cadre:go-relay:"
+	env[EnvRedisPrefix] = "kax:go-relay:"
 
 	cfg, err := Load(envOf(env))
 	if err != nil {
@@ -1107,7 +1107,7 @@ func TestTheOrgBusReadsTheRelaysRedisVariables(t *testing.T) {
 	if cfg.RedisURL != "redis://127.0.0.1:6379/2" {
 		t.Errorf("redis url %q", cfg.RedisURL)
 	}
-	if cfg.RedisPrefix != "cadre:go-relay:" {
+	if cfg.RedisPrefix != "kax:go-relay:" {
 		t.Errorf("redis prefix %q", cfg.RedisPrefix)
 	}
 }
@@ -1148,7 +1148,7 @@ func TestTheRedisURLIsNeverQuotedIntoAnError(t *testing.T) {
 //
 // Asserted at the config boundary because that is where the raw value stops existing: once
 // Load returns bytes, a wire-up has nothing else to reach for. An earlier version put the
-// binding in cmd/cadre-api and tested the helper directly, which left the actual wiring free
+// binding in cmd/kax-api and tested the helper directly, which left the actual wiring free
 // to go back to the raw key with every test still green.
 func TestTheAltchaKeyLeavesConfigBoundToTheIssuer(t *testing.T) {
 	const configured = "one-key-copied-into-two-deployments!!"
@@ -1165,8 +1165,8 @@ func TestTheAltchaKeyLeavesConfigBoundToTheIssuer(t *testing.T) {
 		return cfg.AltchaHMACKey
 	}
 
-	production := load(t, "cadre-api")
-	staging := load(t, "cadre-api-staging")
+	production := load(t, "kax-api")
+	staging := load(t, "kax-api-staging")
 
 	if bytes.Equal(production, []byte(configured)) {
 		t.Error("the configured key reached Config unbound")
@@ -1174,7 +1174,7 @@ func TestTheAltchaKeyLeavesConfigBoundToTheIssuer(t *testing.T) {
 	if bytes.Equal(production, staging) {
 		t.Error("two issuers produced the same key; one solved proof would be spendable in both")
 	}
-	if want := altcha.DeriveKey([]byte(configured), "cadre-api"); !bytes.Equal(production, want) {
+	if want := altcha.DeriveKey([]byte(configured), "kax-api"); !bytes.Equal(production, want) {
 		t.Error("Config does not agree with altcha.DeriveKey")
 	}
 }
@@ -1192,7 +1192,7 @@ func TestAnUnsetAltchaKeyStaysUnset(t *testing.T) {
 	}
 }
 
-// #748: the example file's secrets, and weak ones, stop cadre-api at boot. Each case is one
+// #748: the example file's secrets, and weak ones, stop kax-api at boot. Each case is one
 // variable changed from a minimal environment that otherwise loads, so a refusal can only be
 // that variable's; and no message may quote the value it refuses.
 func TestLoadRefusesPlaceholderAndWeakSecrets(t *testing.T) {
@@ -1203,9 +1203,9 @@ func TestLoadRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 		leak   string
 		refuse string
 	}{
-		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:change-me@postgres:5432/cadre"}, "change-me", EnvDatabaseURL},
-		{"short postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:hunter2@postgres:5432/cadre"}, "hunter2", EnvDatabaseURL},
-		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
+		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://kax:change-me@postgres:5432/kax"}, "change-me", EnvDatabaseURL},
+		{"short postgres password", map[string]string{EnvDatabaseURL: "postgresql://kax:hunter2@postgres:5432/kax"}, "hunter2", EnvDatabaseURL},
+		{"example s3 secret", map[string]string{EnvS3AccessKey: "kax-access", EnvS3Secret: "kax-dev-secret-please-change", EnvS3Bucket: "kax-archives"}, "please-change", EnvS3Secret},
 		{"placeholder altcha key", map[string]string{EnvAltchaHMACKey: "CHANGE_ME_openssl_rand_hex_32_padding"}, "CHANGE_ME", EnvAltchaHMACKey},
 		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
 		{"example smtp password", map[string]string{EnvEmailTransport: "smtp", EnvSMTPURL: "smtp://user:password@mail.example.com:587", EnvEmailFrom: "a@b.example"}, "user:password", EnvSMTPURL},
@@ -1231,9 +1231,9 @@ func TestLoadRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 
 	// And the same variables with real values load.
 	env := minimalEnv()
-	env[EnvDatabaseURL] = "postgresql://cadre:" + strong + "@postgres:5432/cadre"
+	env[EnvDatabaseURL] = "postgresql://kax:" + strong + "@postgres:5432/kax"
 	env[EnvRedisURL] = "redis://:" + strong + "@redis:6379"
-	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "cadre-access", strong, "cadre-archives"
+	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "kax-access", strong, "kax-archives"
 	env[EnvAltchaHMACKey] = strong
 	if _, err := Load(envOf(env)); err != nil {
 		t.Fatalf("Load refused generated secrets: %v", err)

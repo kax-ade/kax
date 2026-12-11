@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, PluginCallMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, PluginCallMsg } from "@kax/protocol";
 import type { Engine, EngineStatus } from "../engine/engine.js";
 import {
   PLUGIN_CALL_DISCONNECTED_MESSAGE,
@@ -15,7 +15,7 @@ import {
 const IDENTITY: PluginIdentity = {
   machineId: "machine-1",
   sessionId: "session-1",
-  pluginId: "cadre.asset-studio",
+  pluginId: "kax.asset-studio",
   contributionId: "studio-service",
   instanceId: "tab-7",
 };
@@ -107,7 +107,7 @@ describe("PluginClient", () => {
     expect(command).toEqual({
       type: "plugin.call",
       context: { machineId: "machine-1", sessionId: "session-1" },
-      pluginId: "cadre.asset-studio",
+      pluginId: "kax.asset-studio",
       contributionId: "studio-service",
       instanceId: "tab-7",
       method: "assets.list",
@@ -126,7 +126,7 @@ describe("PluginClient", () => {
     const client = new PluginClient(fake.engine);
     const stateless: PluginIdentity = {
       machineId: "machine-1",
-      pluginId: "cadre.asset-studio",
+      pluginId: "kax.asset-studio",
       contributionId: "studio-service",
     };
 
@@ -242,7 +242,7 @@ describe("PluginClient", () => {
     const client = new PluginClient(fake.engine);
     const pending = client.call(IDENTITY, "assets.list");
     const command = fake.calls()[0]!;
-    const leaky = "permission denied reading /Users/someone/.cadre/relay-token: sk-live-abc123";
+    const leaky = "permission denied reading /Users/someone/.kax/relay-token: sk-live-abc123";
 
     fake.emit({
       type: "plugin.error",

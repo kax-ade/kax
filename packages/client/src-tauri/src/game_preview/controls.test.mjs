@@ -9,14 +9,14 @@ function fixture() {
     let calls=0,values={},state=0,saved={score:12};
     const d={version:1,schemaRevision:'schema-1',lastSequence:0,capabilities:{pause:true,rates:[1,2,4],starts:true,values:true,reset:true,clearRuntimeSaves:true},saveScope:{id:'sample',revision:'v1',label:'Sample saves'},simulation:{paused:false,rate:1,tick:0,timeMs:0,seed:7,startId:null,faulted:false,droppedMs:0},starts:[{id:'finish',label:'Near finish'}],values:[{id:'speed',label:'Speed',kind:'number',value:2,min:0,max:10,step:0.5},{id:'sound',label:'Sound',kind:'boolean',value:true},{id:'mode',label:'Mode',kind:'enum',value:'easy',options:['easy','hard']}],moments:[]};
     const live={describe:()=>structuredClone(d),getSave:()=>saved,apply(command){d.lastSequence=command.sequence;if(command.kind==='pause')d.simulation.paused=command.paused;if(command.kind==='rate')d.simulation.rate=command.rate;if(command.kind==='start'){state=100;d.simulation.startId=command.startId;d.simulation.seed=command.seed}if(command.kind==='reset'){state=0;d.simulation.startId=null;d.simulation.seed=command.seed;if(command.clearRuntimeSaves)saved=null}if(command.kind==='setValues')for(const change of command.changes){values[change.id]=change.value;d.values.find(item=>item.id===change.id).value=change.value}return {version:1,commandId:command.commandId,sequence:command.sequence,schemaRevision:command.schemaRevision,accepted:true,source:'game-reported'}}};
-    window.cadreGame={version:1,controls:{version:1,describe:()=>live.describe(),apply:command=>{calls++;return live.apply(command)}}};`,context);
-  const evaluate = request => JSON.parse(runInContext(script.replaceAll('__CADRE_CONTROL_REQUEST__',JSON.stringify(request)),context));
+    window.kaxGame={version:1,controls:{version:1,describe:()=>live.describe(),apply:command=>{calls++;return live.apply(command)}}};`,context);
+  const evaluate = request => JSON.parse(runInContext(script.replaceAll('__KAX_CONTROL_REQUEST__',JSON.stringify(request)),context));
   const command = (kind,fields={},sequence=1) => evaluate({kind:'apply',command:{kind,commandId:`cmd-${sequence}`,sequence,schemaRevision:'schema-1',...fields}});
   return {context,evaluate,command,read:code=>runInContext(code,context)};
 }
 test('game code cannot substitute the submitted command identity for receipt validation',()=>{
   const {context,command}=fixture();
-  runInContext("window.cadreGame.controls.apply=command=>{command.commandId='substituted';command.sequence=44;return live.apply(command)}",context);
+  runInContext("window.kaxGame.controls.apply=command=>{command.commandId='substituted';command.sequence=44;return live.apply(command)}",context);
   assert.equal(command('pause',{paused:true}).status,'unavailable');
 });
 
@@ -29,14 +29,14 @@ test('Unicode descriptor budgets are measured in bytes before game-side effects'
 
 test('an oversized post-apply descriptor reports unknown completion without claiming acceptance',()=>{
   const {context,command,read}=fixture();
-  runInContext("window.cadreGame.controls.apply=command=>{const receipt=live.apply(command);d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));return receipt}",context);
+  runInContext("window.kaxGame.controls.apply=command=>{const receipt=live.apply(command);d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));return receipt}",context);
   const answer=command('pause',{paused:true});
   assert.equal(answer.status,'unavailable');assert.match(answer.reason,/may have changed/);
   assert.equal(read('d.simulation.paused'),true);
 });
 test('unintegrated and malformed controls stay unavailable without affecting play',()=>{
   const {context,evaluate}=fixture();
-  runInContext('window.cadreGame.controls = undefined',context);
+  runInContext('window.kaxGame.controls = undefined',context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');
 });
 test('source bindings are copied only for exact supported paths and SHA-256 versions',()=>{
@@ -82,11 +82,11 @@ test('stale schemas, replays, save scope changes and invalid values never dispat
 });
 test('malformed schema and asynchronous or forged receipts cannot publish acceptance',()=>{
   for (const mutation of [
-    "window.cadreGame.controls.describe=()=>({...live.describe(),extra:true})",
-    "window.cadreGame.controls.describe=()=>({...live.describe(),values:[{id:'speed',label:'Speed',kind:'number',value:2,min:0,max:10,step:0}]})",
-    "window.cadreGame.controls.describe=()=>Promise.reject(Error('private text'))",
-    "window.cadreGame.controls.apply=command=>({...live.apply(command),commandId:'forged'})",
-    "window.cadreGame.controls.apply=()=>Promise.reject(Error('private text'))",
+    "window.kaxGame.controls.describe=()=>({...live.describe(),extra:true})",
+    "window.kaxGame.controls.describe=()=>({...live.describe(),values:[{id:'speed',label:'Speed',kind:'number',value:2,min:0,max:10,step:0}]})",
+    "window.kaxGame.controls.describe=()=>Promise.reject(Error('private text'))",
+    "window.kaxGame.controls.apply=command=>({...live.apply(command),commandId:'forged'})",
+    "window.kaxGame.controls.apply=()=>Promise.reject(Error('private text'))",
   ]) {
     const {context,command}=fixture();runInContext(mutation,context);
     const answer=command('pause',{paused:true});assert.equal(answer.status,'unavailable');assert.ok(!JSON.stringify(answer).includes('private text'));
@@ -94,13 +94,13 @@ test('malformed schema and asynchronous or forged receipts cannot publish accept
 });
 test('schema accessors are rejected without invocation or a side effect',()=>{
   const {context,evaluate,read}=fixture();
-  runInContext("let getters=0;window.cadreGame.controls.describe=()=>{const d=live.describe();Object.defineProperty(d,'schemaRevision',{enumerable:true,get(){getters++;return 'schema-1'}});return d}",context);
+  runInContext("let getters=0;window.kaxGame.controls.describe=()=>{const d=live.describe();Object.defineProperty(d,'schemaRevision',{enumerable:true,get(){getters++;return 'schema-1'}});return d}",context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');assert.equal(read('getters'),0);
 });
 test('negative zero refuses source snapshot before JSON serialization while temporary controls remain available',()=>{
   for(const key of ['value','min','max']) {
     const {context,evaluate}=fixture();
-    runInContext(`window.cadreGame.controls.describe=()=>{const result=live.describe();result.values[0].${key}=-0;${key==='max'?'result.values[0].value=0;':''}return result}`,context);
+    runInContext(`window.kaxGame.controls.describe=()=>{const result=live.describe();result.values[0].${key}=-0;${key==='max'?'result.values[0].value=0;':''}return result}`,context);
     assert.equal(evaluate({kind:'describe'}).status,'available');
     const result=evaluate({kind:'sourceDescribe'});assert.equal(result.status,'unavailable');assert.match(result.reason,/negative zero/);
   }

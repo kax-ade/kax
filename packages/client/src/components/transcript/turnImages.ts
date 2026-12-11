@@ -20,7 +20,7 @@
  */
 
 import { imageMimeType, MAX_IMAGE_BYTES } from "../markdown/images.js";
-import type { CadreAttachment } from "./convert.js";
+import type { KaxAttachment } from "./convert.js";
 
 /** One image a round produced. */
 export type TurnImage =
@@ -51,17 +51,17 @@ interface ToolCallLike {
   readonly argsText?: unknown;
   readonly result?: unknown;
   readonly isError?: unknown;
-  /** `cadre.attachments`: media an archive carried beside the result (`convert.ts`'s `stampOutcome`). */
+  /** `kax.attachments`: media an archive carried beside the result (`convert.ts`'s `stampOutcome`). */
   readonly providerMetadata?: unknown;
 }
 
 /** The attachments a part's metadata carries, as `convert.ts` stamped them. */
-export function partAttachments(providerMetadata: unknown): readonly CadreAttachment[] {
+export function partAttachments(providerMetadata: unknown): readonly KaxAttachment[] {
   if (typeof providerMetadata !== "object" || providerMetadata === null) return [];
-  const cadre = (providerMetadata as { cadre?: unknown }).cadre;
-  if (typeof cadre !== "object" || cadre === null) return [];
-  const attachments = (cadre as { attachments?: unknown }).attachments;
-  return Array.isArray(attachments) ? (attachments as readonly CadreAttachment[]) : [];
+  const kax = (providerMetadata as { kax?: unknown }).kax;
+  if (typeof kax !== "object" || kax === null) return [];
+  const attachments = (kax as { attachments?: unknown }).attachments;
+  return Array.isArray(attachments) ? (attachments as readonly KaxAttachment[]) : [];
 }
 
 /**
@@ -69,7 +69,7 @@ export function partAttachments(providerMetadata: unknown): readonly CadreAttach
  * {@link INLINE_MIMES} an inline block may claim. A file of any other kind, and an image the
  * archive did not keep, are the caller's to show some other way.
  */
-export function attachmentImages(attachments: readonly CadreAttachment[], keyPrefix: string, label: string): TurnImage[] {
+export function attachmentImages(attachments: readonly KaxAttachment[], keyPrefix: string, label: string): TurnImage[] {
   const out: TurnImage[] = [];
   for (const attachment of attachments) {
     const mime = attachment.mediaType.toLowerCase();
@@ -88,7 +88,7 @@ export function attachmentImages(attachments: readonly CadreAttachment[], keyPre
 }
 
 /** Whether {@link attachmentImages} would draw this attachment. */
-export function isDrawnImage(attachment: CadreAttachment): boolean {
+export function isDrawnImage(attachment: KaxAttachment): boolean {
   return attachmentImages([attachment], "probe", "probe").length > 0;
 }
 
@@ -101,7 +101,7 @@ export function isInlineImageMime(mime: string): boolean {
  * Whether an attachment (inline base64 or file-backed path) should render as an image thumbnail
  * in `ImageStrip` rather than as a file chip in `AttachedFiles`.
  */
-export function isImageAttachment(attachment: CadreAttachment): boolean {
+export function isImageAttachment(attachment: KaxAttachment): boolean {
   if (attachment.path !== undefined) {
     const mime = attachment.mediaType.toLowerCase();
     return mime === "image/*" || INLINE_MIMES.has(mime) || imageMimeType(attachment.path) !== undefined;
@@ -281,7 +281,7 @@ function computeImagesOfPart(call: ToolCallLike): readonly TurnImage[] {
  * Image attachments the reader sent, split off the end of their message.
  *
  * `withAttachments` (`Transcript.tsx`) appends each staged file's absolute path on a line of its
- * own after a blank line, under `<cwd>/.cadre/attachments/`. Those trailing lines are what this
+ * own after a blank line, under `<cwd>/.kax/attachments/`. Those trailing lines are what this
  * recognises — **only** those: a path the person typed mid-sentence is prose, and a path under any
  * other directory is not something this app staged. Everything else stays text.
  */
@@ -303,7 +303,7 @@ export function splitAttachmentImages(text: string): { text: string; paths: stri
 
 function isStaged(line: string): boolean {
   if (!/^(?:\/|[A-Za-z]:[\\/])/.test(line)) return false;
-  return /[\\/]\.cadre[\\/]attachments[\\/][^\\/]+$/.test(line);
+  return /[\\/]\.kax[\\/]attachments[\\/][^\\/]+$/.test(line);
 }
 
 /** What {@link imagesOfToolCall} reads of a tool row's view. Structural, so this stays row-agnostic. */
@@ -316,7 +316,7 @@ export interface ToolCallImageSource {
   readonly running: boolean;
   readonly failed: boolean;
   /** Media an archive carried beside the result. */
-  readonly attachments?: readonly CadreAttachment[];
+  readonly attachments?: readonly KaxAttachment[];
 }
 
 const VIEW_IMAGES = new WeakMap<object, readonly TurnImage[]>();
@@ -343,7 +343,7 @@ export function imagesOfToolCall(call: ToolCallImageSource): readonly TurnImage[
     argsText,
     result: call.result ?? call.output,
     isError: false,
-    ...(call.attachments === undefined ? {} : { providerMetadata: { cadre: { attachments: call.attachments } } }),
+    ...(call.attachments === undefined ? {} : { providerMetadata: { kax: { attachments: call.attachments } } }),
   };
   const raw = computeImagesOfPart(part);
   const found = raw.length === 0 && part.result !== call.output ? computeImagesOfPart({ ...part, result: call.output }) : raw;

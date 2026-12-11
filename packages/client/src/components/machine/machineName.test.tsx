@@ -1,4 +1,4 @@
-import type { MachineInfo } from "@cadre/protocol";
+import type { MachineInfo } from "@kax/protocol";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";

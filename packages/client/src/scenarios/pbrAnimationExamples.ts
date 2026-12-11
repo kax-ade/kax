@@ -200,7 +200,7 @@ class Model {
 
   glb(): Uint8Array {
     const json = new TextEncoder().encode(JSON.stringify({
-      asset: { version: "2.0", generator: "Cadre original animation examples" },
+      asset: { version: "2.0", generator: "Kax original animation examples" },
       extensionsUsed: ["KHR_materials_clearcoat", "KHR_materials_iridescence"],
       scene: 0, scenes: [{ nodes: this.roots }], nodes: this.nodes, meshes: this.meshes,
       materials: this.materials, animations: this.animations,

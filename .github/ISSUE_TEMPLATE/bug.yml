@@ -11,7 +11,7 @@ body:
         before you paste, and remove anything you would rather not share. Never paste keys, tokens
         or recovery phrases.
 
-        CADRE sends no crash reports on its own; a report from you is the only way a failure reaches us.
+        KAX sends no crash reports on its own; a report from you is the only way a failure reaches us.
 
   - type: textarea
     id: diagnostics
@@ -20,8 +20,8 @@ body:
       description: >-
         In the app, use **Settings → About → Copy diagnostics** (preferred: it includes the
         daemon log), or the **Copy diagnostics** button on an error screen, and paste the result.
-        If you only use the command line, paste the output of `cadre --version`,
-        `cadre daemon status` and `cadre daemon logs --lines 50` instead (see docs/alpha/onboarding.md,
+        If you only use the command line, paste the output of `kax --version`,
+        `kax daemon status` and `kax daemon logs --lines 50` instead (see docs/alpha/onboarding.md,
         "Sending diagnostics"). That command-line output is **not** masked: read it and remove
         anything you would rather not share.
       render: text
@@ -57,7 +57,7 @@ body:
     attributes:
       label: Crash report
       description: >-
-        If `cadre` printed a message containing "please report this" (a crash, or an internal
+        If `kax` printed a message containing "please report this" (a crash, or an internal
         error it survived), paste everything it printed. It is **not** masked and names your
         home directory: read it first. Otherwise leave this empty.
       render: text

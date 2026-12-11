@@ -11,8 +11,8 @@ import { Button } from "./ui/button.js";
  * # The failure this replaces
  *
  * A feature was reported missing five times in one session while the code was present and correct
- * each time; a `cadred` built before it merged was serving the app. Nothing on the wire said so —
- * `cadreVersion` and `protocolVersion` are both a static `0.1.0` that has never been bumped — so
+ * each time; a `kaxd` built before it merged was serving the app. Nothing on the wire said so —
+ * `kaxVersion` and `protocolVersion` are both a static `0.1.0` that has never been bumped — so
  * the only diagnosis available was comparing file mtimes against PR merge times by hand. The user
  * saw a missing feature and concluded the feature did not exist.
  *
@@ -40,7 +40,7 @@ import { Button } from "./ui/button.js";
  *
  * # Why it cannot fire for a remote machine
  *
- * It reads `useLocalDaemonControls`, whose status is `cadre daemon status --json` — a loopback
+ * It reads `useLocalDaemonControls`, whose status is `kax daemon status --json` — a loopback
  * probe of a process on this machine. A daemon over the relay is never described by it, and never
  * carries a build stamp at all (see the protocol field's own note). A colleague's machine on a
  * different build is normal, and this must stay silent about it.

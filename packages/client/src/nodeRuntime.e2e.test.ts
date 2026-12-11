@@ -1,5 +1,5 @@
 /**
- * `machine.node.*` against a **real `cadred`** -- the same harness as `e2e.test.ts`: the Rust binary
+ * `machine.node.*` against a **real `kaxd`** -- the same harness as `e2e.test.ts`: the Rust binary
  * in its own process, over a real socket, the shipping engine/store/controller above it.
  *
  * What this proves that the unit suites cannot: the schema the client sends is the one the daemon

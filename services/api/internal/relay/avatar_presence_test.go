@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
 The avatar's one hop through the relay: `public."User"` -> attach -> the presence roster.
 
-The picture itself is `cadre-api`'s -- §10.1 gives that table's writes to the other binary, and
+The picture itself is `kax-api`'s -- §10.1 gives that table's writes to the other binary, and
 `PUT /auth/avatar` lives there. What this side owns is the *token*, read once at attach and stamped
 onto every roster row the relay adds. So the property here is a wiring one, and it is worth a socket
 test rather than a unit one because the value crosses three seams to get out: the store read, the

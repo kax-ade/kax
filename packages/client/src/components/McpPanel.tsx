@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { vendorCanRequeryMcp, type SessionEventMsg } from "@cadre/protocol";
+import { vendorCanRequeryMcp, type SessionEventMsg } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { useController, useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
@@ -41,7 +41,7 @@ const NO_EVENTS: SessionEventMsg[] = [];
  * control that looks broken for one whole vendor.
  *
  * Adding, removing and signing into a server are still absent, and still for `mcpPane.tsx`'s
- * reason: each is a write to a vendor's config or a request no vendor exposes to CADRE.
+ * reason: each is a write to a vendor's config or a request no vendor exposes to KAX.
  */
 export function McpPanel() {
   const t = useT();

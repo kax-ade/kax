@@ -2,10 +2,10 @@
  * The Agent SDK's bundled `claude` is never installed.
  *
  * `@anthropic-ai/claude-agent-sdk` lists one `@anthropic-ai/claude-agent-sdk-<platform>` package
- * per target as an optional dependency, each a native `claude` of roughly 217 MB. CADRE never runs
+ * per target as an optional dependency, each a native `claude` of roughly 217 MB. KAX never runs
  * it — `Session.start` refuses to run without an executable and passes the machine's own as
  * `pathToClaudeCodeExecutable` (`src/session.mjs`) — so installing it is pure weight, and shipping
- * it would be redistributing a binary CADRE exists to *drive*.
+ * it would be redistributing a binary KAX exists to *drive*.
  *
  * Two installers reach this package, and each has its own off switch:
  * - **pnpm** (every checkout, every CI job, the client's bundle): `ignoredOptionalDependencies` in

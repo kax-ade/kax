@@ -16,8 +16,8 @@ func TestCheckAcceptsGeneratedSecrets(t *testing.T) {
 		generated,
 		generated[:MinPassword],
 		"k7Qp2Zr9Vx4Lm8Nw3Bt6Yc1Hf5Dj0Gs=", // openssl rand -base64 24
-		"cadre-drill-secret-value",         // deploy-drill.yml's own values must keep booting
-		"cadre-drill-password",
+		"kax-drill-secret-value",           // deploy-drill.yml's own values must keep booting
+		"kax-drill-password",
 	} {
 		if problem := Check("S", value, MinPassword); problem != "" {
 			t.Errorf("Check(%q) = %q, want accepted", value, problem)
@@ -34,7 +34,7 @@ func TestCheckRefusesPlaceholdersWeakAndDegenerateValues(t *testing.T) {
 		{"change-me", MinPassword, "placeholder"},
 		{"CHANGE-ME", MinPassword, "placeholder"},
 		{"CHANGE_ME_openssl_rand_hex_32", MinHMAC, "placeholder"},
-		{"cadre-dev-secret-please-change", MinPassword, "placeholder"},
+		{"kax-dev-secret-please-change", MinPassword, "placeholder"},
 		{"base64-32-bytes-from-openssl-rand", MinPassword, "placeholder"},
 		{"my-changeme-password-1234567890", MinPassword, "placeholder"},
 		{"replace-me-with-something-long-enough", MinPassword, "placeholder"},
@@ -86,21 +86,21 @@ func TestCheckPostgresPassword(t *testing.T) {
 		dsn    string
 		refuse bool
 	}{
-		{"compose, example password", "postgresql://cadre:change-me@postgres:5432/cadre", true},
-		{"compose, short password", "postgresql://cadre:hunter2@postgres:5432/cadre", true},
-		{"compose, generated password", "postgresql://cadre:" + generated + "@postgres:5432/cadre", false},
-		{"query-string password", "postgresql://cadre@db.internal/cadre?password=change-me", true},
-		{"query-string host", "postgresql://cadre:hunter2@/cadre?host=db.internal", true},
-		{"query-string host overrides a loopback authority", "postgresql://cadre:hunter2@localhost/cadre?host=db.remote", true},
-		{"multi-host list failing over to a remote", "postgresql://cadre:hunter2@/cadre?host=/tmp,db.remote", true},
-		{"keyword/value DSN", "host=db.remote password=change-me dbname=cadre user=cadre", true},
-		{"keyword/value DSN on loopback", "host=127.0.0.1 password=cadre dbname=cadre user=cadre", false},
-		{"unix socket directory", "postgresql://cadre:cadre@/cadre?host=/var/run/postgresql", false},
-		{"loopback CI harness", "postgresql://cadre:cadre@127.0.0.1:5432/cadre_api_test_ci", false},
-		{"localhost", "postgresql://cadre:cadre@localhost:15433/cadre", false},
-		{"IPv6 loopback", "postgresql://cadre:cadre@[::1]:5432/cadre", false},
-		{"no password at all", "postgresql://cadre@db.internal/cadre", false},
-		{"unparseable is the caller's to report", "postgresql://cadre:%zz@db/cadre", false},
+		{"compose, example password", "postgresql://kax:change-me@postgres:5432/kax", true},
+		{"compose, short password", "postgresql://kax:hunter2@postgres:5432/kax", true},
+		{"compose, generated password", "postgresql://kax:" + generated + "@postgres:5432/kax", false},
+		{"query-string password", "postgresql://kax@db.internal/kax?password=change-me", true},
+		{"query-string host", "postgresql://kax:hunter2@/kax?host=db.internal", true},
+		{"query-string host overrides a loopback authority", "postgresql://kax:hunter2@localhost/kax?host=db.remote", true},
+		{"multi-host list failing over to a remote", "postgresql://kax:hunter2@/kax?host=/tmp,db.remote", true},
+		{"keyword/value DSN", "host=db.remote password=change-me dbname=kax user=kax", true},
+		{"keyword/value DSN on loopback", "host=127.0.0.1 password=kax dbname=kax user=kax", false},
+		{"unix socket directory", "postgresql://kax:kax@/kax?host=/var/run/postgresql", false},
+		{"loopback CI harness", "postgresql://kax:kax@127.0.0.1:5432/kax_api_test_ci", false},
+		{"localhost", "postgresql://kax:kax@localhost:15433/kax", false},
+		{"IPv6 loopback", "postgresql://kax:kax@[::1]:5432/kax", false},
+		{"no password at all", "postgresql://kax@db.internal/kax", false},
+		{"unparseable is the caller's to report", "postgresql://kax:%zz@db/kax", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestCheckURLPassword(t *testing.T) {
 		refuse bool
 	}{
 		{"example password", "redis://:change-me@redis:6379", true},
-		{"ACL user, short password", "redis://cadre:hunter2@redis:6379", true},
+		{"ACL user, short password", "redis://kax:hunter2@redis:6379", true},
 		{"generated password", "redis://:" + generated + "@redis:6379", false},
 		{"TLS, generated password", "rediss://:" + generated + "@cache.example.net:6380", false},
 		{"no password", "redis://redis:6379", false},
@@ -130,7 +130,7 @@ func TestCheckURLPassword(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			problem := CheckURLPassword("CADRE_RELAY_REDIS_URL", tc.url, MinPassword)
+			problem := CheckURLPassword("KAX_RELAY_REDIS_URL", tc.url, MinPassword)
 			if (problem != "") != tc.refuse {
 				t.Fatalf("CheckURLPassword(%q) = %q, want refused=%v", tc.url, problem, tc.refuse)
 			}
@@ -152,14 +152,14 @@ func TestEnvExampleSecretsAreRefused(t *testing.T) {
 	// The secrets the binaries check, and the minimum each is checked against. A secret the
 	// example file leaves empty (ALTCHA_HMAC_KEY) is skipped: empty is "off", not a placeholder.
 	// POSTGRES_PASSWORD and REDIS_PASSWORD reach the binaries inside DATABASE_URL and
-	// CADRE_RELAY_REDIS_URL, which compose builds from them.
+	// KAX_RELAY_REDIS_URL, which compose builds from them.
 	rules := map[string]int{
-		"POSTGRES_PASSWORD":     MinPassword,
-		"REDIS_PASSWORD":        MinPassword,
-		"S3_SECRET_ACCESS_KEY":  MinPassword,
-		"TURN_SECRET":           MinHMAC,
-		"ALTCHA_HMAC_KEY":       MinHMAC,
-		"CADRE_API_SIGNING_KEY": MinHMAC,
+		"POSTGRES_PASSWORD":    MinPassword,
+		"REDIS_PASSWORD":       MinPassword,
+		"S3_SECRET_ACCESS_KEY": MinPassword,
+		"TURN_SECRET":          MinHMAC,
+		"ALTCHA_HMAC_KEY":      MinHMAC,
+		"KAX_API_SIGNING_KEY":  MinHMAC,
 	}
 	seen := map[string]bool{}
 	scanner := bufio.NewScanner(file)

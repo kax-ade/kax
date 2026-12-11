@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { buildProvisioning, openUskFromDeviceWrap, recoverUskFromCode, sealUskForDevice } from "./recovery.js";
 
 describe("client recovery orchestration", () => {

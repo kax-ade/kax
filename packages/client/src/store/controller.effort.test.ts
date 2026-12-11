@@ -3,8 +3,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import type { Engine } from "../engine/engine.js";

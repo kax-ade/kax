@@ -12,7 +12,7 @@
 -- are left exactly as they are -- which of them is the address's owner, and what becomes of the
 -- other, is not something a migration can decide, and merging accounts would move one person's
 -- sessions, machines and archives to another. They are reported instead: a WARNING here, and on
--- every start of cadre-api (identity.EmailCaseCollisions, by account id -- addresses are personal
+-- every start of kax-api (identity.EmailCaseCollisions, by account id -- addresses are personal
 -- data). Login and registration treat such an address as ambiguous: an exact spelling still
 -- reaches its own account, any other spelling reaches neither, and nobody can register it again.
 --
@@ -57,7 +57,7 @@ BEGIN
   IF colliding IS NULL THEN
     EXECUTE 'CREATE UNIQUE INDEX "User_email_lower_key" ON public."User" (lower("email"))';
   ELSE
-    RAISE WARNING 'cadre #880: % accounts share an email address with another account up to case. They are left unchanged and excluded from "User_email_lower_key" until an operator resolves them: %', collisions, colliding;
+    RAISE WARNING 'kax #880: % accounts share an email address with another account up to case. They are left unchanged and excluded from "User_email_lower_key" until an operator resolves them: %', collisions, colliding;
     EXECUTE 'CREATE UNIQUE INDEX "User_email_lower_key" ON public."User" (lower("email")) WHERE "id" NOT IN (' || colliding || ')';
   END IF;
 END

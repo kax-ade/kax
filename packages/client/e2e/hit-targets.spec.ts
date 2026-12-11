@@ -133,9 +133,9 @@ test("the group heading's two controls are each a 24px target, and they do not o
 
     The density constraint carried over unchanged: the row must still fit in 28.5px.
   */
-  // The heading inside the `cadre` group: its name button carries no `aria-label` since it folds the
+  // The heading inside the `kax` group: its name button carries no `aria-label` since it folds the
   // project, so the group's own name is what finds it.
-  const header = page.locator("div[role='group'][aria-label='cadre'] h3").first();
+  const header = page.locator("div[role='group'][aria-label='kax'] h3").first();
   await expect(header).toBeVisible();
   // Both are revealed on hover. Their boxes exist either way -- `opacity: 0` is laid out and is still
   // hit-testable - but measuring them while they are on screen is measuring what a reader aims at.

@@ -1,4 +1,4 @@
-import { mountAssetStudio } from "@cadre/asset-studio-plugin/browser";
+import { mountAssetStudio } from "@kax/asset-studio-plugin/browser";
 import "./assetStudioFrame.css";
 
 const root = document.getElementById("root");

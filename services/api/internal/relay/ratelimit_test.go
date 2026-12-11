@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // The per-client bound this binary puts in front of its REST surface, and the two paths it

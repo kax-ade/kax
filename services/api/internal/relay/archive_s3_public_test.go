@@ -23,7 +23,7 @@ func storageWith(t *testing.T, endpoint, public string) *S3ArchiveStorage {
 	storage, err := NewS3ArchiveStorage(ArchiveS3Config{
 		Endpoint: endpoint, PublicEndpoint: public, Region: "us-east-1",
 		AccessKeyID: "AKIAIOSFODNN7EXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		Bucket: "cadre-plugins", URLTTLSeconds: 300,
+		Bucket: "kax-plugins", URLTTLSeconds: 300,
 		Now: fixedClock("2026-09-27T15:00:00Z"),
 	})
 	if err != nil {
@@ -37,7 +37,7 @@ func TestAPublicEndpointSignsTheURLsAClientFollows(t *testing.T) {
 	publicOnly := storageWith(t, "https://relay.example.com", "")
 	internalOnly := storageWith(t, "http://garage:3900", "")
 
-	const key = "plugins/cadre.zero-theme/0.1.0/any.tgz"
+	const key = "plugins/kax.zero-theme/0.1.0/any.tgz"
 	for _, method := range []struct {
 		name   string
 		split  func(string) (string, error)
@@ -55,7 +55,7 @@ func TestAPublicEndpointSignsTheURLsAClientFollows(t *testing.T) {
 			t.Errorf("%s with a public endpoint =\n  %s\nwant the URL a signer for that origin mints:\n  %s",
 				method.name, got, want)
 		}
-		if !strings.HasPrefix(got, "https://relay.example.com/cadre-plugins/") {
+		if !strings.HasPrefix(got, "https://relay.example.com/kax-plugins/") {
 			t.Errorf("%s = %s, want the public origin with the path-style bucket", method.name, got)
 		}
 	}
@@ -80,7 +80,7 @@ func TestWithNoPublicEndpointEveryURLIsSignedForTheInternalOne(t *testing.T) {
 		t.Errorf("with no public endpoint PresignPut = %s and PresignPutInternal = %s; want them equal", put, internal)
 	}
 	get, _ := storage.PresignGet(key)
-	if !strings.HasPrefix(get, "http://garage:3900/cadre-plugins/") {
+	if !strings.HasPrefix(get, "http://garage:3900/kax-plugins/") {
 		t.Errorf("PresignGet = %s, want the internal origin, which is the behaviour before the setting existed", get)
 	}
 }
@@ -95,7 +95,7 @@ func TestServerSideRequestsNeverUseThePublicEndpoint(t *testing.T) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/xml")
 			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
-<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>cadre-plugins</Name>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>kax-plugins</Name>
 <IsTruncated>false</IsTruncated></ListBucketResult>`)
 			return
 		}
@@ -132,7 +132,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 	} {
 		_, err := NewS3ArchiveStorage(ArchiveS3Config{
 			Endpoint: "http://garage:3900", PublicEndpoint: public, Region: "us-east-1",
-			AccessKeyID: "a", SecretAccessKey: "s", Bucket: "cadre-plugins", URLTTLSeconds: 300,
+			AccessKeyID: "a", SecretAccessKey: "s", Bucket: "kax-plugins", URLTTLSeconds: 300,
 		})
 		if err == nil {
 			t.Errorf("NewS3ArchiveStorage accepted PublicEndpoint=%q", public)
@@ -142,11 +142,11 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 	// normalises away -- a default port, upper case, an expanded IPv6 literal -- are normalised
 	// here first. Signed as typed, `:443` would be a `host:` line no browser sends.
 	for typed, want := range map[string]string{
-		"https://relay.example.com:443":  "https://relay.example.com/cadre-plugins/",
-		"http://127.0.0.1:80":            "http://127.0.0.1/cadre-plugins/",
-		"https://Relay.Example.COM":      "https://relay.example.com/cadre-plugins/",
-		"https://relay.example.com:8443": "https://relay.example.com:8443/cadre-plugins/",
-		"https://[0:0:0:0:0:0:0:1]:8443": "https://[::1]:8443/cadre-plugins/",
+		"https://relay.example.com:443":  "https://relay.example.com/kax-plugins/",
+		"http://127.0.0.1:80":            "http://127.0.0.1/kax-plugins/",
+		"https://Relay.Example.COM":      "https://relay.example.com/kax-plugins/",
+		"https://relay.example.com:8443": "https://relay.example.com:8443/kax-plugins/",
+		"https://[0:0:0:0:0:0:0:1]:8443": "https://[::1]:8443/kax-plugins/",
 	} {
 		got, err := storageWith(t, "http://garage:3900", typed).PresignGet("k")
 		if err != nil {
@@ -156,7 +156,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 		if !strings.HasPrefix(got, want) {
 			t.Errorf("PublicEndpoint=%q signed %s, want the canonical authority %s", typed, got, want)
 		}
-		oracle, _ := storageWith(t, strings.TrimSuffix(strings.TrimSuffix(want, "cadre-plugins/"), "/"), "").PresignGet("k")
+		oracle, _ := storageWith(t, strings.TrimSuffix(strings.TrimSuffix(want, "kax-plugins/"), "/"), "").PresignGet("k")
 		if got != oracle {
 			t.Errorf("PublicEndpoint=%q = %s, want the URL a signer for %s mints: %s", typed, got, want, oracle)
 		}
@@ -164,7 +164,7 @@ func TestAMalformedPublicEndpointIsRefused(t *testing.T) {
 	// A trailing slash is an origin, not a path.
 	if _, err := NewS3ArchiveStorage(ArchiveS3Config{
 		Endpoint: "http://garage:3900", PublicEndpoint: "https://relay.example.com/", Region: "us-east-1",
-		AccessKeyID: "a", SecretAccessKey: "s", Bucket: "cadre-plugins", URLTTLSeconds: 300,
+		AccessKeyID: "a", SecretAccessKey: "s", Bucket: "kax-plugins", URLTTLSeconds: 300,
 	}); err != nil {
 		t.Errorf("NewS3ArchiveStorage refused a public origin with a trailing slash: %v", err)
 	}

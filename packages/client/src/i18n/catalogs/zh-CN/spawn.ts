@@ -78,7 +78,7 @@ export const spawn = {
     reasonModel: "请选择模型。",
     reasonText: "写一条消息来开始对话。",
     overflowNote:
-      "已超过 {{limit}} 个字符。整条消息都会完整发出——但如果在发送前关闭 CADRE，只有前 {{limit}} 个字符会被保留。",
+      "已超过 {{limit}} 个字符。整条消息都会完整发出——但如果在发送前关闭 KAX，只有前 {{limit}} 个字符会被保留。",
   },
 
   spawnModeChoice: {
@@ -99,13 +99,13 @@ export const spawn = {
       "只有在一个完整片段结束时对话才会更新——要么是一条消息，要么是一次工具调用，绝不会只更新其中一部分——所以它可能比终端慢上片段本身所需的时间。终端则是边输出边流式显示。",
     costApprovalDeadline:
       "会写入、执行命令或访问网络的工具调用会在这里等待“允许 / 拒绝”，最长十分钟。无人应答即视为拒绝，因此无人看管的会话会停下来，而不是继续运行。",
-    costApprovalSettings: "审批设置来自命令行工具自己的配置，而不是来自 CADRE。",
+    costApprovalSettings: "审批设置来自命令行工具自己的配置，而不是来自 KAX。",
     chatOnly: "这里是逐字流式的对话，带“允许 / 拒绝”提示，但没有终端。",
   },
 
   vendorCli: {
     fallback:
-      "CADRE 在这台机器上没有找到可用的 <exe>{{exe}}</exe> 可执行文件：请在那里安装 {{vendor}}，或者把 <env>{{env}}</env> 指向该可执行文件。",
+      "KAX 在这台机器上没有找到可用的 <exe>{{exe}}</exe> 可执行文件：请在那里安装 {{vendor}}，或者把 <env>{{env}}</env> 指向该可执行文件。",
     pathVariable: "路径变量",
   },
 

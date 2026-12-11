@@ -1,5 +1,5 @@
 /**
- * Prompt enhancement's settings and gate against a **real `cadred`** (#1001) -- the same harness as
+ * Prompt enhancement's settings and gate against a **real `kaxd`** (#1001) -- the same harness as
  * `nodeRuntime.e2e.test.ts`: the Rust binary in its own process, over a real socket, the shipping
  * engine/store/controller above it.
  *
@@ -10,7 +10,7 @@
  *
  * It never enhances with the feature switched on: that would start a real vendor turn and spend
  * whatever credits the test host's CLI is signed in with. The turn itself is covered hermetically in
- * `crates/cadred/src/prompt_enhance/tests.rs`, with a fake adapter.
+ * `crates/kaxd/src/prompt_enhance/tests.rs`, with a fake adapter.
  */
 import { describe, it, expect, afterEach } from "vitest";
 import { DAEMON_TEST_TIMEOUT_MS, startDaemon, type RunningDaemon, loopbackTokenOf } from "./test-support/rust-daemon.js";

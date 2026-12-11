@@ -42,7 +42,7 @@ await page.evaluate(() => {
   window.__emit = (n) => {
     for (let k = 0; k < n; k += 1) {
       const s = seq++;
-      window.__cadreScenario.emit({
+      window.__kaxScenario.emit({
         type: "session.event",
         sessionId: "session-claude",
         seq: s,

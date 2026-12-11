@@ -5,7 +5,7 @@
 // use Uint8Array" from inside `secretboxSeal`. `src/crypto/recovery.test.ts` carries the same pragma
 // for the same reason. Nothing here touches the DOM.
 import { describe, expect, it, vi } from "vitest";
-import { b64, generateSigningKeyPair, openWithRecoveryCode, type RecoveryCodeWrap } from "@cadre/crypto";
+import { b64, generateSigningKeyPair, openWithRecoveryCode, type RecoveryCodeWrap } from "@kax/crypto";
 import { rotateRecoveryCode } from "./recovery-rotation.js";
 
 /**

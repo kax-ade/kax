@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
  * How often does a mirrored Claude conversation that is still open read as **not running** or as
- * **ended** in CADRE? Issue #571 Part 1; the method and the numbers are in
+ * **ended** in KAX? Issue #571 Part 1; the method and the numbers are in
  * docs/perf/mirror-liveness.md.
  *
  * A mirror carries two fields a person reads, and they come from different places:
  *
  * - `state` (`occupied` | `dead`) is liveness: `occupied` only while `~/.claude/sessions/<pid>.json`
- *   names the transcript's id and that pid is alive (crates/cadre-daemon-support/src/liveness/claude.rs).
+ *   names the transcript's id and that pid is alive (crates/kax-daemon-support/src/liveness/claude.rs).
  *   A client that never registers there reads `dead` for its whole life.
  * - `status` (`running` | `ended`) is growth: `ended` once the transcript has not grown for five
- *   minutes (`DEFAULT_IDLE`, crates/cadre-daemon-support/src/mirror/mod.rs), whatever liveness says.
+ *   minutes (`DEFAULT_IDLE`, crates/kax-daemon-support/src/mirror/mod.rs), whatever liveness says.
  *   The sidebar's dot is drawn from `status` alone (packages/client/src/components/ChatList.tsx).
  *
  * So the question is asked against **ground truth the daemon does not use**, per sample:
@@ -27,7 +27,7 @@
  *
  * Usage:
  *
- *   node scripts/mirror-liveness.mjs sample --duration 600 --interval 10 [--state-dir ~/.cadre] --out s.jsonl
+ *   node scripts/mirror-liveness.mjs sample --duration 600 --interval 10 [--state-dir ~/.kax] --out s.jsonl
  *   node scripts/mirror-liveness.mjs drive --sessions 3 --schedule 0,60,480,540 --duration 660 \
  *        [--state-dir DIR] --out d.jsonl
  *   node scripts/mirror-liveness.mjs summarize s.jsonl [d.jsonl ...]
@@ -41,7 +41,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The daemon's idle window, `DEFAULT_IDLE` in crates/cadre-daemon-support/src/mirror/mod.rs. */
+/** The daemon's idle window, `DEFAULT_IDLE` in crates/kax-daemon-support/src/mirror/mod.rs. */
 export const DAEMON_IDLE_MS = 5 * 60_000;
 
 // --- pure part: everything the test file pins ------------------------------------------------
@@ -354,7 +354,7 @@ async function runSampler(opts, known) {
  * between prompts, until `duration` ends: that is the ground truth `open`.
  */
 async function runDriver(opts) {
-  const cwd = mkdtempSync(join(tmpdir(), "cadre-mirror-liveness-"));
+  const cwd = mkdtempSync(join(tmpdir(), "kax-mirror-liveness-"));
   const byId = new Map(); // session id -> child
   const children = [];
   for (let i = 0; i < opts.sessions; i += 1) {

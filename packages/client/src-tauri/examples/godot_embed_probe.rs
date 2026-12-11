@@ -1,6 +1,6 @@
 //! macOS integration probe. Run with an isolated Godot fixture path as argv[1].
 //! The official Godot binary runs out of process; its shared layer is rendered in Tauri.
-//! GODOT selects the executable; CADRE_GODOT_PROBE_INPUT=1 runs fixed AppKit input events.
+//! GODOT selects the executable; KAX_GODOT_PROBE_INPUT=1 runs fixed AppKit input events.
 #[cfg(target_os = "macos")]
 #[path = "../src/godot_play/codec.rs"]
 #[allow(dead_code)]
@@ -40,11 +40,11 @@ fn main() {
                 "godot-probe",
                 tauri::WebviewUrl::External("about:blank".parse().unwrap()),
             )
-            .title("Gear Cadre — Godot native embedding probe")
+            .title("Kax — Godot native embedding probe")
             .inner_size(1000.0, 650.0)
             .build()?;
             let event_writer = writer.clone();
-            let drop_input = std::env::var("CADRE_GODOT_PROBE_DROP_INPUT").as_deref() == Ok("1");
+            let drop_input = std::env::var("KAX_GODOT_PROBE_DROP_INPUT").as_deref() == Ok("1");
             let view = NativeView::new(&window, move |event| {
                 // Negative control: prove the fixture fails when native forwarding is absent.
                 if drop_input && matches!(event, NativeEvent::Input { .. }) {

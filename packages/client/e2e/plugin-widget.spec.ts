@@ -15,7 +15,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-const WIDGET = "[data-cadre-plugin-widget='cadre.desktop-pet:cadre.desktop-pet.widget']";
+const WIDGET = "[data-kax-plugin-widget='kax.desktop-pet:kax.desktop-pet.widget']";
 
 function widget(page: Page): Locator {
   return page.locator(WIDGET);
@@ -23,7 +23,7 @@ function widget(page: Page): Locator {
 
 async function openScenario(page: Page): Promise<void> {
   await gotoScenario(page, "buddy-desktop-pet");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 }
 
 test.describe("plugin widget", () => {
@@ -62,7 +62,7 @@ test.describe("plugin widget", () => {
     expect(box!.height).toBe(160);
     expect(await page.evaluate(([x, y]) => {
       const hit = document.elementFromPoint(x, y);
-      return hit !== null && hit.tagName !== "IFRAME" && !hit.closest("[data-cadre-plugin-widget]");
+      return hit !== null && hit.tagName !== "IFRAME" && !hit.closest("[data-kax-plugin-widget]");
     }, [box!.x + box!.width / 2, box!.y - 30] as const)).toBe(true);
 
     await page.setViewportSize({ width: 600, height: 320 });
@@ -79,8 +79,8 @@ test.describe("plugin widget", () => {
     // The session errors: the pet has something to say, the bubble shows, and the box grows with it
     // -- by the bubble's height, not to the fixed maximum.
     await page.evaluate(() => {
-      const summary = { ...window.__cadreWorkbench!.session("session-editor")!, status: "error" as const };
-      window.__cadreScenario!.emit({ type: "session.lifecycle", sessionId: "session-editor", change: "error", summary });
+      const summary = { ...window.__kaxWorkbench!.session("session-editor")!, status: "error" as const };
+      window.__kaxScenario!.emit({ type: "session.lifecycle", sessionId: "session-editor", change: "error", summary });
     });
     await expect(pet).toHaveAttribute("data-pet-mood", "error");
     await expect.poll(async () => (await widget(page).boundingBox())!.height, { timeout: 5_000 }).toBeGreaterThan(160);
@@ -110,7 +110,7 @@ test.describe("plugin widget", () => {
   test("uninstalling the plugin removes the widget and its menu entry", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.desktop-pet", false));
+    await page.evaluate(() => window.__kaxWorkbench!.setPluginInstalled("kax.desktop-pet", false));
     await expect(widget(page)).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: "Desktop Pet", exact: true })).toHaveCount(0);
   });
@@ -118,8 +118,8 @@ test.describe("plugin widget", () => {
   test("an app-level widget needs no daemon: it stays through the machine going offline and its roster switch turning off", async ({ page }) => {
     await openScenario(page);
     await expect(widget(page)).toHaveCount(1);
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.desktop-pet", false));
-    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachinePluginEnabled("kax.desktop-pet", false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachineOnline(false));
     // A frame still alive after both is the proof: neither the roster nor the machine was consulted.
     await expect(widget(page)).toHaveCount(1);
     await expect(widget(page).locator("iframe").contentFrame().getByTestId("desktop-pet")).toBeVisible();

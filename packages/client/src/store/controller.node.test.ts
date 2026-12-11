@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 

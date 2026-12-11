@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 /** Codex may yield a JavaScript cell, then return its output through a separate host wait. */
 export function foldCodexCellWaits(events: readonly SessionEventMsg[]) {

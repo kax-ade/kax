@@ -16,7 +16,7 @@
  */
 
 import type { StoreApi } from "zustand";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 import type { SessionState } from "../store/store.js";
 import type { LabelSource } from "../workbench/panes.js";

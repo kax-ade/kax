@@ -10,15 +10,15 @@
  *
  * # The daemon picks a new binding up on its own, so nothing here schedules a restart
  *
- * `cadred` used to read `bindings/` once, at boot, and this file used to carry the consequence: a
+ * `kaxd` used to read `bindings/` once, at boot, and this file used to carry the consequence: a
  * predicate deciding whether a restart could be taken silently, a banner for when it could not, and a
- * sentence telling people to run `cadre daemon restart`. All of it is gone. The daemon now watches
- * `bindings/` and reconciles — `crates/cadred/src/bindings.rs` — so writing a binding *is* bringing
+ * sentence telling people to run `kax daemon restart`. All of it is gone. The daemon now watches
+ * `bindings/` and reconciles — `crates/kaxd/src/bindings.rs` — so writing a binding *is* bringing
  * the uplink up, and the flow is: enrol, binding written, uplink live, roster refreshed.
  *
  * What survives is the distinction that mattered underneath all of it: **what the config directory
  * says is not what the process is doing.** {@link bindingState} answers the second, off the daemon's
- * own `bindings` (via `daemon.info`, which `cadre daemon status --json` embeds), because that is the
+ * own `bindings` (via `daemon.info`, which `kax daemon status --json` embeds), because that is the
  * only honest source — and it is what decides whether to *offer* an enrolment at all. A wrong guess
  * there mints a second machine row for one box, which is the one mistake with no undo: the relay
  * serves no machine-delete.
@@ -42,7 +42,7 @@ export interface EnrolmentTarget {
 /**
  * Whether two relay URLs name the same relay, ignoring a trailing slash.
  *
- * The same rule as `same_relay` in `crates/cadre-cli/src/verbs/machine_verb.rs`, and it has to be:
+ * The same rule as `same_relay` in `crates/kax-cli/src/verbs/machine_verb.rs`, and it has to be:
  * the binding stores whatever URL the enrolment used, the client holds whatever the membership was
  * saved with, and `https://relay.test` against `https://relay.test/` deciding they are two relays is
  * how a machine gets enrolled twice.
@@ -63,14 +63,14 @@ export function sameRelay(a: string, b: string): boolean {
  * # This is two of the three legs of the one-machine invariant
  *
  * The engine's rule is `(relayUrl, workspaceId, accountId)` —
- * `cadred::paths::binding_serves`, which is what actually *enforces* it, at the mint site. The third
+ * `kaxd::paths::binding_serves`, which is what actually *enforces* it, at the mint site. The third
  * leg is missing here because `DaemonBindingInfo` does not carry an account id: §7.3 keeps
  * `daemon.info` to ids and URLs, and adding one is a protocol change this does not make.
  *
  * The consequence is one-directional and safe. Without the account leg this matches **more** than the
  * engine does, so the row is offered *less* often than it strictly could be: a box another account on
  * this machine already enrolled reads as bound, and the second human has to use
- * `cadre machine add` rather than the button. That is the right way round — the mistake with no undo
+ * `kax machine add` rather than the button. That is the right way round — the mistake with no undo
  * is offering an enrolment that mints a second machine row, because the relay serves no
  * machine-delete.
  */
@@ -100,7 +100,7 @@ function servesTarget(
  * `"unbound"` — reasoning that it "is carrying no uplink at all, which is a fact rather than an
  * absence of one". True, and beside the point: the question here is not what the process is doing
  * but what this box is **enrolled as**, and a stopped daemon has not forgotten that. Its bindings
- * are sitting in `~/.cadre/bindings/`.
+ * are sitting in `~/.kax/bindings/`.
  *
  * The consequence was the mistake this file says has no undo. With the daemon down, `bindingState`
  * said `"unbound"` and the app offered to enrol a box that was already on the relay — drawn as a
@@ -115,7 +115,7 @@ function servesTarget(
  * names is positive evidence, while neither naming one is only the absence of it. Letting the
  * directory answer *alone* whenever it was reported would say `"unbound"` for an empty directory
  * beside a live uplink that plainly serves the target — reachable whenever the two disagree about
- * where they are reading (a daemon started under a different `CADRE_CONFIG_DIR` than this CLI
+ * where they are reading (a daemon started under a different `KAX_CONFIG_DIR` than this CLI
  * resolves), or in the window after a binding file is removed and before the daemon reconciles. The
  * consequence of getting that wrong is the undeletable second machine, so evidence wins over
  * absence. Raised by an independent review.

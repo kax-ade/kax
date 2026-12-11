@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { compactTokens, ContextMeter, contextLevel } from "./ContextMeter.js";
 import { contextUsageOf } from "./longConversation.js";
 

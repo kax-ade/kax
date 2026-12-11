@@ -1,4 +1,4 @@
-import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import type { PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 import type { PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginFrameTarget } from "./pluginPane.js";
 
@@ -10,7 +10,7 @@ const caches = new WeakMap<PluginHostRuntime, Map<string, { document: PluginPane
 export function gitPanelPreview(runtime: PluginHostRuntime | undefined, target: PluginFrameTarget, version: string) {
   if (runtime === undefined || target.contextId !== "local" || target.machineId === undefined ||
     target.sessionId === undefined || (target.rosterMachineId ?? target.machineId) !== target.machineId ||
-    target.pluginId !== "cadre.git-panel" || target.contributionId !== "cadre.git-panel.summary") return undefined;
+    target.pluginId !== "kax.git-panel" || target.contributionId !== "kax.git-panel.summary") return undefined;
   let cache = caches.get(runtime);
   if (!cache) caches.set(runtime, cache = new Map());
   const entries = cache;

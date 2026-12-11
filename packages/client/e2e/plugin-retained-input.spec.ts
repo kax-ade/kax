@@ -3,8 +3,8 @@ import { expect, test } from "./_fixtures.js";
 import { openPluginStore } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready.js";
 
-const FIXTURE = "cadre.panel-fixture";
-const CONTRIBUTION = "cadre.panel-fixture.commit";
+const FIXTURE = "kax.panel-fixture";
+const CONTRIBUTION = "kax.panel-fixture.commit";
 
 async function openFixture(page: Page, input: string) {
   await page.evaluate(async ({ pluginId, contributionId, input }) => {
@@ -12,22 +12,22 @@ async function openFixture(page: Page, input: string) {
     const api = await (await import(modulePath)).registerPluginEditor();
     await api.open({ pluginId, contributionId, input }, "machine-studio", "Fixture commit");
   }, { pluginId: FIXTURE, contributionId: CONTRIBUTION, input });
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 }
 
 async function setKind(page: Page, kind: "editor" | "panelView") {
   await page.evaluate(({ pluginId, contributionId, kind }) =>
-    window.__cadreWorkbench!.patchMachinePluginContribution(pluginId, contributionId, { kind }),
+    window.__kaxWorkbench!.patchMachinePluginContribution(pluginId, contributionId, { kind }),
   { pluginId: FIXTURE, contributionId: CONTRIBUTION, kind });
 }
 
 async function startNativeFixture(page: Page) {
   await gotoScenario(page, "panel-view-native");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await setKind(page, "editor");
   await openFixture(page, "commit:before");
   const frame = page.locator("iframe[title='Fixture commit']");
-  const input = frame.contentFrame().locator("[data-cadre-fixture-input]");
+  const input = frame.contentFrame().locator("[data-kax-fixture-input]");
   await expect(frame).toBeVisible();
   await expect(input).toHaveAttribute("data-value", "commit:before");
   return { frame, input };
@@ -36,7 +36,7 @@ async function startNativeFixture(page: Page) {
 async function switchToAssetStudio(page: Page) {
   await openPluginStore(page);
   await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await expect(page.locator("iframe[title='2D Asset Studio']")).toBeVisible();
 }
 

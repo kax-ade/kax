@@ -11,8 +11,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // TestTheSharedStoreReachesTheLimiter pins the wiring from Config.RateLimit.Shared to the
@@ -20,7 +20,7 @@ import (
 // "Redis did not answer" is if it was handed the store, so a dropped field fails here rather than
 // silently reverting the deployment to per-process counting.
 func TestTheSharedStoreReachesTheLimiter(t *testing.T) {
-	seed := sha256.Sum256([]byte("cadre-api shared limiter test seed"))
+	seed := sha256.Sum256([]byte("kax-api shared limiter test seed"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("NewSignerFromSeed: %v", err)

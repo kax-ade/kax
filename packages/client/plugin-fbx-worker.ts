@@ -2,8 +2,8 @@ import { dirname, resolve } from "node:path";
 import { realpathSync } from "node:fs";
 import { build, normalizePath, type Plugin, type Rollup } from "vite";
 
-const QUERY = "?cadre-worker-source";
-const VIRTUAL_ID = "\0cadre-fbx-worker-source";
+const QUERY = "?kax-worker-source";
+const VIRTUAL_ID = "\0kax-fbx-worker-source";
 
 /** A worker in an opaque frame cannot fetch another chunk or an emitted asset. */
 export function singleWorkerSource(result: Rollup.RollupOutput | Rollup.RollupOutput[]): string {
@@ -28,7 +28,7 @@ export async function bundleFbxWorker(entry: string): Promise<string> {
       target: "es2022",
       sourcemap: false,
       minify: "esbuild",
-      lib: { entry, name: "CadreFbxWorker", formats: ["iife"] },
+      lib: { entry, name: "KaxFbxWorker", formats: ["iife"] },
       rollupOptions: { output: { inlineDynamicImports: true } },
     },
   });
@@ -41,7 +41,7 @@ export function fbxWorkerSource(entry: string): Plugin {
   const workerEntry = normalizePath(realpathSync(resolve(entry)));
   let source: Promise<string> | undefined;
   return {
-    name: "cadre-fbx-worker-source",
+    name: "kax-fbx-worker-source",
     enforce: "pre",
     async resolveId(id, importer) {
       if (!id.endsWith(QUERY)) return;

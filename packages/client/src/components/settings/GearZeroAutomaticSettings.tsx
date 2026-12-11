@@ -11,7 +11,7 @@ type Status = { supported?: boolean; server: string; decisions: Decision[] };
 export function GearZeroAutomaticSettings() {
   const machineId = useLocalMachineId();
   const { hasLocalDaemon } = usePlatform();
-  const identity = useMemo(() => machineId ? { machineId, contextId: LOCAL_CONTEXT_ID, pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", instanceId: "cadre-settings-auto-coins" } : undefined, [machineId]);
+  const identity = useMemo(() => machineId ? { machineId, contextId: LOCAL_CONTEXT_ID, pluginId: "kax.gear-zero-assets", contributionId: "kax.gear-zero-assets.editor", instanceId: "kax-settings-auto-coins" } : undefined, [machineId]);
   return hasLocalDaemon && identity ? <AutomaticSpendingControl identity={identity} /> : null;
 }
 export function AutomaticSpendingControl({ identity }: { identity: PluginIdentity }) {

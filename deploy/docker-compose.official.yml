@@ -1,10 +1,10 @@
 # Official relay policy. Apply after docker-compose.yml; missing Clerk credentials
 # fail at compose resolution, and the API rejects any local-login override.
 services:
-  cadre-api:
+  kax-api:
     environment:
-      CADRE_API_DEPLOYMENT: official
-      CADRE_API_AUTH_MODE: clerk
-      CADRE_CLERK_ISSUER: ${CADRE_CLERK_ISSUER:?Set the AlayaLab Clerk issuer}
-      CADRE_CLERK_CLIENT_ID: ${CADRE_CLERK_CLIENT_ID:?Register a CADRE web OAuth application in Clerk}
-      CADRE_CLERK_CLIENT_SECRET: ${CADRE_CLERK_CLIENT_SECRET:?Set the CADRE web OAuth client secret}
+      KAX_API_DEPLOYMENT: official
+      KAX_API_AUTH_MODE: clerk
+      KAX_CLERK_ISSUER: ${KAX_CLERK_ISSUER:?Set the AlayaLab Clerk issuer}
+      KAX_CLERK_CLIENT_ID: ${KAX_CLERK_CLIENT_ID:?Register a KAX web OAuth application in Clerk}
+      KAX_CLERK_CLIENT_SECRET: ${KAX_CLERK_CLIENT_SECRET:?Set the KAX web OAuth client secret}

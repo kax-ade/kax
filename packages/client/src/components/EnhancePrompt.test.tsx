@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineInfo, ProjectInfo, PromptEnhanceResultMsg } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, PromptEnhanceResultMsg } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import type { PromptEnhancementSnapshot } from "../store/context.js";
@@ -26,8 +26,8 @@ const STUDIO: MachineInfo = {
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -128,7 +128,7 @@ describe("what an enhancement does to the draft", () => {
     expect(controller.enhancePrompt).toHaveBeenCalledWith(
       "m-1",
       "fix the upload retry",
-      expect.objectContaining({ context: "Claude chat in C:/work/cadre" }),
+      expect.objectContaining({ context: "Claude chat in C:/work/kax" }),
     );
     // Review, not send: no spawn happened.
     expect(controller.spawnTo).not.toHaveBeenCalled();

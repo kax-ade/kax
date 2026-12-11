@@ -12,7 +12,7 @@ vi.mock('./pluginConfirm.js', async original => ({
     confirmPluginAction: confirm,
 }));
 const id = '11111111-1111-4111-8111-111111111111', job = '22222222-2222-4222-8222-222222222222';
-const identity: PluginMachineBridgeIdentity = { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.toolbox', instanceId: 'toolbox', machineId: 'machine', workspacePath: '/game', sessionId: 'chat', contextId: 'local' };
+const identity: PluginMachineBridgeIdentity = { pluginId: 'kax.game-design', contributionId: 'kax.game-design.toolbox', instanceId: 'toolbox', machineId: 'machine', workspacePath: '/game', sessionId: 'chat', contextId: 'local' };
 const custody = { game: '', workspace: '/game', workspaceIdentity: { dev: '1', ino: '2' }, gameIdentity: { dev: '1', ino: '2' }, manifestSha256: 'a'.repeat(64) };
 const signal = new AbortController().signal;
 const scope = { game: '', expectedGameId: 'garden' };
@@ -41,12 +41,12 @@ function fixture() {
             expect(rows[0]!.phase).toBe('dispatching');
             expect(params.expectedToolboxCustody).toEqual(custody);
             expect(params.expectedAccountRevision).toBe('subscription');
-            expect(who.pluginId).toBe('cadre.asset-studio');
+            expect(who.pluginId).toBe('kax.asset-studio');
             value = { id: job, status: 'running' };
         }
         else if (method === 'nativeImages.get')
             value = { id: job, status: 'completed', result: { bytes: 3, sha256: 'a'.repeat(64) } };
-        else if (method === 'readiness' && who.pluginId === 'cadre.tripo')
+        else if (method === 'readiness' && who.pluginId === 'kax.tripo')
             value = { ready: tripoReady, connected: tripoReady, accountId: 'tripo-account' };
         else if (method === TRIPO_REVIEW) {
             tripoDispatchId = params.id;
@@ -83,7 +83,7 @@ function fixture() {
             value = { cost: 10, server: 'local', accountId: 'account', coins: 100 };
         else if (method === 'generation.allowance')
             value = { server: 'local', accountId: 'account', authorizationCurrent: true, allowance: { active: true, remaining: 30 } };
-        else if (method === 'generation.submit' && who.pluginId === 'cadre.tripo') {
+        else if (method === 'generation.submit' && who.pluginId === 'kax.tripo') {
             expect(rows[0]).toMatchObject({ id: params.id, route: 'tripo', phase: 'dispatching' });
             value = { id: params.id, accountId: 'tripo-account', status: 'working' };
         }
@@ -331,7 +331,7 @@ it('copies native bytes only after fingerprint verification into reference stagi
         expect(p.path).toBe(destination);
         expect(p.placement).toBe('reference');
         expect(p.requestId).toBe(id);
-        return { ok: true, value: { recorded: true, result: { id: job, path: '.cadre/toolbox/results/result.png' } } };
+        return { ok: true, value: { recorded: true, result: { id: job, path: '.kax/toolbox/results/result.png' } } };
     } return impl(who, method, p); });
     expect(await f.actions.copy({ ...scope, id: f.rows[0]!.id, path: 'assets/forged.png' }, identity, signal)).toMatchObject({ recorded: true, copiedPath: destination });
     expect(f.rows[0]!.copies).toEqual([{ source: job, path: destination, snapshotId: job }]);
@@ -469,7 +469,7 @@ it('free-first probes host Blender, action-library, and refuses forged Freesound
     expect(actionChoice).toEqual({ kind: 'action', provider: 'action-library', free: true });
 
     // Forged freesound hint cannot bypass paid fallback when no Freesound provider is installed.
-    f.support.providerReady = (_who, pluginId) => pluginId !== 'cadre.freesound';
+    f.support.providerReady = (_who, pluginId) => pluginId !== 'kax.freesound';
     confirm.mockResolvedValueOnce(false);
     const soundChoice = await f.actions.freeFirst({
         operation: 'elevenlabs.sfx',
@@ -488,8 +488,8 @@ it('routes direct Tripo image, multiview, simplify, and retexture operations thr
     const tripoReviews: Record<string, unknown>[] = [];
     let reviewSha = 'a'.repeat(64);
     call.mockImplementation(async (who, method, params) => {
-        if (method === 'readiness' && who.pluginId === 'cadre.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
-        if (method === 'cadre-plugin-bridge.tripo.review') {
+        if (method === 'readiness' && who.pluginId === 'kax.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
+        if (method === 'kax-plugin-bridge.tripo.review') {
             tripoReviews.push(params);
             const pics = Array.isArray(params.pictures)
                 ? (params.pictures as { path: string }[]).map(pic => ({ path: pic.path, sha256: reviewSha, bytes: 128, format: 'png' }))
@@ -510,8 +510,8 @@ it('routes direct Tripo image, multiview, simplify, and retexture operations thr
                 },
             };
         }
-        if (method === 'cadre-plugin-bridge.tripo.authorize') return { ok: true, value: { id: tripoReviews.at(-1)!.id, accountId: 'tripo-1', status: 'approved' } };
-        if (method === 'generation.submit' && who.pluginId === 'cadre.tripo') return { ok: true, value: { id: params.id, accountId: 'tripo-1', status: 'working' } };
+        if (method === 'kax-plugin-bridge.tripo.authorize') return { ok: true, value: { id: tripoReviews.at(-1)!.id, accountId: 'tripo-1', status: 'approved' } };
+        if (method === 'generation.submit' && who.pluginId === 'kax.tripo') return { ok: true, value: { id: params.id, accountId: 'tripo-1', status: 'working' } };
         return impl(who, method, params);
     });
 
@@ -583,15 +583,15 @@ it('requires a Tripo coin exception when choosing Gear Zero for local tripo.imag
     (f.request as { inputVersion: string | null }).inputVersion = 'a'.repeat(64);
     const exceptionId = '33333333-3333-4333-8333-333333333333';
     call.mockImplementation(async (who, method, params) => {
-        if (method === 'readiness' && who.pluginId === 'cadre.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
-        if (method === 'cadre-plugin-bridge.tripo.coin.review') {
+        if (method === 'readiness' && who.pluginId === 'kax.tripo') return { ok: true, value: { ready: true, connected: true, accountId: 'tripo-1' } };
+        if (method === 'kax-plugin-bridge.tripo.coin.review') {
             return { ok: true, value: { token: 'c'.repeat(32), request: params.request, reason: params.reason, detail: params.detail, tripoAccountId: 'tripo-1', zeroAccountId: 'account', server: 'local' } };
         }
-        if (method === 'cadre-plugin-bridge.tripo.coin.confirm') return { ok: true, value: { tripoException: exceptionId } };
+        if (method === 'kax-plugin-bridge.tripo.coin.confirm') return { ok: true, value: { tripoException: exceptionId } };
         return impl(who, method, params);
     });
     await f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal);
-    const submitted = call.mock.calls.find(row => row[1] === 'generation.submit' && row[0].pluginId === 'cadre.gear-zero-assets')!;
+    const submitted = call.mock.calls.find(row => row[1] === 'generation.submit' && row[0].pluginId === 'kax.gear-zero-assets')!;
     expect(submitted[2].tripoException).toBe(exceptionId);
     expect(confirm).toHaveBeenCalledTimes(2);
 });

@@ -1,24 +1,24 @@
 // A real CLI and the desktop controller exercise the same loopback protocol. The real-relay
-// fan-out tests in cadre-forwarder separately cover routing those frames to two machines.
+// fan-out tests in kax-forwarder separately cover routing those frames to two machines.
 import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import type { DaemonEventMsg, SessionHistoryResultMsg, SessionInputAcceptedMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionHistoryResultMsg, SessionInputAcceptedMsg } from "@kax/protocol";
 import { expect, it, vi } from "vitest";
 import { createEngine } from "./engine/engine.js";
 import { createController } from "./store/controller.js";
 import { createSessionStore } from "./store/store.js";
 import {
-  DAEMON_TEST_TIMEOUT_MS, loopbackTokenOf, resolveCadreBinary, startDaemon,
+  DAEMON_TEST_TIMEOUT_MS, loopbackTokenOf, resolveKaxBinary, startDaemon,
 } from "./test-support/rust-daemon.js";
 
 const exec = promisify(execFile);
 
 function watch(args: string[]) {
-  const child = spawn(resolveCadreBinary(), args, { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(resolveKaxBinary(), args, { stdio: ["ignore", "pipe", "pipe"] });
   const events: DaemonEventMsg[] = [];
   let stderr = "";
   let error: Error | undefined;
@@ -42,7 +42,7 @@ function watch(args: string[]) {
 }
 
 it("the desktop sees a CLI send, and both clients read the same conversation history", async () => {
-  const home = await mkdtemp(join(tmpdir(), "cadre-cli-collaboration-"));
+  const home = await mkdtemp(join(tmpdir(), "kax-cli-collaboration-"));
   const engine = createEngine();
   const store = createSessionStore();
   const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
@@ -67,7 +67,7 @@ it("the desktop sees a CLI send, and both clients read the same conversation his
     store.getState().setName("Desktop test");
     await controller.connect();
     const cli = async <T>(verb: string, sessionId: string, ...args: string[]): Promise<T> => {
-      const result = await exec(resolveCadreBinary(), ["session", verb, sessionId,
+      const result = await exec(resolveKaxBinary(), ["session", verb, sessionId,
         "--state-dir", target.stateDir, "--url", target.url, ...args], { timeout: 15_000 });
       return JSON.parse(result.stdout) as T;
     };

@@ -1,7 +1,7 @@
 # Mirrored Claude sessions: how often an open one reads as not running or ended
 
 Issue #571, Part 1. The question was whether a Claude Code session started in **Claude Desktop**
-stays visibly live when CADRE mirrors it, or reads as `dead` and then `ended` while it is still
+stays visibly live when KAX mirrors it, or reads as `dead` and then `ended` while it is still
 open. Until now the answer was inference from reading the code. This page records:
 
 - a harness that measures it against ground truth the daemon does not use;
@@ -19,7 +19,7 @@ sit idle between prompts the way an open app tab does.
 ## Headline
 
 Four driven SDK-mode sessions over 20 minutes gave 469 samples in which the conversation's process
-was known to be alive. In 468 of them the daemon listed the session; the other one is below. Sampling was every 10 s against a real `cadre up`. Raw data is in
+was known to be alive. In 468 of them the daemon listed the session; the other one is below. Sampling was every 10 s against a real `kax up`. Raw data is in
 [`mirror-liveness-2026-09-25.json`](./mirror-liveness-2026-09-25.json).
 
 | | measured |
@@ -36,9 +36,9 @@ was known to be alive. In 468 of them the daemon listed the session; the other o
 
 **The "ended" finding is not specific to Claude Desktop, and not a registration problem.** A
 mirror's `status` is growth: `ended` once its transcript has not grown for five minutes
-(`DEFAULT_IDLE`, `crates/cadre-daemon-support/src/mirror/mod.rs`), whatever the liveness registry
+(`DEFAULT_IDLE`, `crates/kax-daemon-support/src/mirror/mod.rs`), whatever the liveness registry
 says. The sidebar dot is drawn from `status` alone (`packages/client/src/components/ChatList.tsx`),
-so any conversation started outside CADRE that is left open and quiet for five minutes shows grey:
+so any conversation started outside KAX that is left open and quiet for five minutes shows grey:
 
 - a terminal Claude Code session;
 - a Codex CLI or Codex Desktop session;
@@ -62,7 +62,7 @@ A mirrored conversation carries two fields a person reads, and they come from di
 
 - **`state`** (`occupied` or `dead`) is **liveness**. It is `occupied` only while
   `~/.claude/sessions/<pid>.json` names the transcript's id and that pid is alive and started after
-  boot (`crates/cadre-daemon-support/src/liveness/claude.rs`). A client that never registers reads
+  boot (`crates/kax-daemon-support/src/liveness/claude.rs`). A client that never registers reads
   `dead` for its whole life. The session pane uses this: an `occupied` session shows who holds it
   and offers no Stop, and a `dead` one looks writable.
 - **`status`** (`running` or `ended`) is **growth**, as above. Nothing in the daemon consults the
@@ -77,12 +77,12 @@ effect is on `status`, and it applies to every mirrored vendor.
 
 ```sh
 # Passive: sample whatever is open on this machine, against the daemon you already run.
-node scripts/mirror-liveness.mjs sample --duration 1800 --interval 10 --state-dir ~/.cadre --out s.jsonl
+node scripts/mirror-liveness.mjs sample --duration 1800 --interval 10 --state-dir ~/.kax --out s.jsonl
 
 # Controlled: start N SDK-mode CLIs (the mode Claude Desktop drives its CLI in), prompt each on a
 # schedule (seconds), keep them open and idle in between, and sample throughout.
 node scripts/mirror-liveness.mjs drive --sessions 4 --schedule 0,45,90,480,540,1020 --stagger 15 \
-  --duration 1200 --interval 10 --state-dir ~/.cadre --out d.jsonl
+  --duration 1200 --interval 10 --state-dir ~/.kax --out d.jsonl
 
 # Re-summarize any set of runs.
 node scripts/mirror-liveness.mjs summarize s.jsonl d.jsonl
@@ -92,7 +92,7 @@ node scripts/mirror-liveness.mjs summarize s.jsonl d.jsonl
 `daemon.lock` and asks `session.list` over the loopback socket. Without `--state-dir` it still
 reports what the two rules predict, but it cannot show the daemon agreeing. To leave a daemon you
 use alone, run a second one on a scratch directory and port:
-`cadre up --port 7979 --state-dir /tmp/mirror-liveness`. It only reads `~/.claude`.
+`kax up --port 7979 --state-dir /tmp/mirror-liveness`. It only reads `~/.claude`.
 
 `drive` spends real model calls: one short prompt per schedule entry per session, on `--model`
 (default `haiku`).
@@ -120,9 +120,9 @@ When a daemon was asked (`--state-dir`) and did not list a session, or could not
 sample is recorded as `unobserved` and left out of every percentage, rather than letting the
 model's prediction stand in for what the roster showed.
 
-**What CADRE said and what the rules predict:**
+**What KAX said and what the rules predict:**
 
-- the daemon's `status` and `state` for that session id (a mirror's CADRE id is its transcript
+- the daemon's `status` and `state` for that session id (a mirror's KAX id is its transcript
   stem);
 - what the two rules above predict from the same inputs;
 - `staleDead` (in use, but the roster says nothing runs it), `showsEnded` (known open, and the dot
@@ -135,7 +135,7 @@ The pure part — the classification and the summary — is tested in
 
 - macOS (Darwin 27.0) on Apple silicon, shared with other agents' builds and sessions at the time.
 - Claude Code CLI 2.1.280.
-- `cadre` built from `25e56653`, run as `cadre up --port 7979` on a scratch state dir with default
+- `kax` built from `25e56653`, run as `kax up --port 7979` on a scratch state dir with default
   mirror tuning (idle 300 s, rescan 15 s).
 - Two runs:
   - a **pilot**: 3 sessions, prompts at 0/60/480/540 s, 13 minutes. Driven sessions: 225 open
@@ -169,7 +169,7 @@ Other conversations open on the machine were sampled passively in the same runs:
 
 - **Claude Desktop itself.** The measurement above is of the CLI mode the app uses, not of the app.
   On a machine with Claude Desktop, start a session in its Claude Code tab and then run:
-  1. `sample --state-dir ~/.cadre` for 20–30 minutes while you use the app normally, including
+  1. `sample --state-dir ~/.kax` for 20–30 minutes while you use the app normally, including
      leaving it idle for more than five minutes;
   2. the three checks in #571 Part 1.
 
@@ -180,7 +180,7 @@ Other conversations open on the machine were sampled passively in the same runs:
     seeing it registered can look "in use" for a minute. Confirm with the records themselves: the
     `registered` field on the stale samples, and `~/.claude/sessions/*.json` while the app is open
     (check 2 in #571). Only if the app's CLI never registers does the fix belong in
-    `crates/cadre-daemon-support/src/liveness/claude.rs`, from the app's own index as #571
+    `crates/kax-daemon-support/src/liveness/claude.rs`, from the app's own index as #571
     describes.
 
   The passive sampler's blind spot applies: an unregistered session that is idle is invisible to

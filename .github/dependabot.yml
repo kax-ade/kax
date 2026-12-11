@@ -22,19 +22,19 @@ version: 2
 # `secrets.PLUGINS_READ_TOKEN` here is a **Dependabot** secret (Settings > Secrets > Dependabot),
 # which is a separate store from the Actions secret of the same name.
 registries:
-  gear-cadre-plugins:
+  kax-plugins:
     type: git
     url: https://github.com
     username: x-access-token
     password: ${{secrets.PLUGINS_READ_TOKEN}}
 
 updates:
-  # --- The official plugins: plugins/ is a submodule of DASHUIBOJI/gear-cadre-plugins -------------
+  # --- The official plugins: plugins/ is a submodule of kax-ade/kax-plugins -------------
   # A bump is how a plugin change arrives here. No cooldown: the other side is our own repository,
   # and its CI has already built and tested the commit being proposed.
   - package-ecosystem: gitsubmodule
     directory: /
-    registries: [gear-cadre-plugins]
+    registries: [kax-plugins]
     schedule:
       interval: weekly
       day: monday
@@ -59,10 +59,10 @@ updates:
       cargo-minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # `webrtc`/`dtls` 0.17 compile rcgen 0.13, and `cadre-transport` pins 0.13 so that its
+      # `webrtc`/`dtls` 0.17 compile rcgen 0.13, and `kax-transport` pins 0.13 so that its
       # certificate generator reuses that copy (see its manifest). 0.14 only adds a second rcgen
       # plus a second asn1-rs tree. Revisit when webrtc moves, and then bump all three pins
-      # together: cadre-transport, cadre-relay-client and cadred (#779 was closed for this).
+      # together: kax-transport, kax-relay-client and kaxd (#779 was closed for this).
       - dependency-name: rcgen
         versions: ['>= 0.14']
       # 0.23 changes no output, but it turns on a new `simd-unsafe` engine by default in the codec
@@ -72,7 +72,7 @@ updates:
         versions: ['>= 0.23']
 
   # --- Rust: the Tauri shell, its own workspace and lockfile -------------------------------------
-  # The shell also depends on `crates/cadre-protocol` and `crates/cadre-transport` by path, which
+  # The shell also depends on `crates/kax-protocol` and `crates/kax-transport` by path, which
   # reach outside this directory. Dependabot has been unreliable about path dependencies that
   # leave the configured directory, so if its cargo updater reports "path dependency not found"
   # here, the fallback is to drop this entry and rely on the `/crates` one plus `cargo update`
@@ -92,7 +92,7 @@ updates:
       tauri-shell-minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # The shell's pin is the /crates workspace one (it reaches it through `cadre-transport`), and
+      # The shell's pin is the /crates workspace one (it reaches it through `kax-transport`), and
       # this entry's updater edits that manifest (#781 did). The shell already carries 0.21, 0.22
       # and 0.23 through `swift-rs`, `reqwest`/`wry` and `plist`, so here the reason is only the
       # default unsafe SIMD engine in our own codec, not a new copy.
@@ -152,7 +152,7 @@ updates:
     # The pnpm workspace includes `plugins/*`, and plugins/ is a private submodule. Dependabot clones
     # with --recurse-submodules, and without this credential the plugins are missing and every update
     # fails with "No package named ... present in workspace".
-    registries: [gear-cadre-plugins]
+    registries: [kax-plugins]
     schedule:
       interval: weekly
       day: monday
@@ -229,7 +229,7 @@ updates:
       # esbuild moves only together with a repack of the vendored UI Studio.
       - dependency-name: esbuild
         versions: ['>= 0.26']
-      # Zod is the schema source of truth: `@cadre/protocol` emits the JSON Schema that the Go and
+      # Zod is the schema source of truth: `@kax/protocol` emits the JSON Schema that the Go and
       # Rust types are generated from. Zod 4 changes that emission and the error shapes, so it is a
       # protocol migration with a conformance run, not a bump (#824).
       - dependency-name: zod

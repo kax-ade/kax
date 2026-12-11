@@ -1,0 +1,20 @@
+# `kax-plugin-sdk` — minimal, zero-bloat Rust SDK for out-of-process KAX plugins.
+#
+# Designed so plugins in `kax-plugins` (and third-party repositories) depend ONLY on this
+# tiny SDK + `kax-plugin-ipc`, with zero compile-time dependency on `kaxd`, `kax-daemon`,
+# `rusqlite`, `webrtc`, or any core daemon internals.
+[package]
+name = "kax-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Ergonomic Rust SDK for building native out-of-process KAX plugins over Plugin IPC v2."
+
+[dependencies]
+async-trait = { workspace = true }
+kax-plugin-ipc = { path = "../kax-plugin-ipc" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

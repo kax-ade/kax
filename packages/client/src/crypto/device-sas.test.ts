@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { deviceKeyFingerprint, deviceSas } from "./device-sas.js";
 
 /**

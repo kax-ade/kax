@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // `upsertWorkspaceMember` is the manager's route: it may change a role that already exists. That

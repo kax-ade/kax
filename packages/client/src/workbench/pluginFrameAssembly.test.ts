@@ -15,9 +15,9 @@ import { frameAssembly, type FrameSpec } from "../../plugin-frame-assembly.js";
  *
  * Every build failure in a plugin frame therefore surfaced as `ENOENT: ... dist-plugin/<frame>.html`
  * — a complaint about a file that was never going to exist — with the actual cause discarded. It
- * cost an hour of looking at the wrong thing: a stale `@cadre/protocol/dist` missing its
+ * cost an hour of looking at the wrong thing: a stale `@kax/protocol/dist` missing its
  * `plugin-anchors` subpath made `pnpm dev:gui` fail with that ENOENT and nothing else, and the real
- * message (`Rollup failed to resolve import "@cadre/protocol/plugin-anchors"`) only appeared after a
+ * message (`Rollup failed to resolve import "@kax/protocol/plugin-anchors"`) only appeared after a
  * placeholder document was put in place by hand so the read could succeed.
  *
  * The hooks are driven directly rather than through a real `vite build`: the failure paths are about
@@ -57,7 +57,7 @@ function hooks(outDir: string) {
 
 /** A frame's hooks over a directory of its own, so no case can touch the real `dist-plugin`. */
 async function assembly() {
-  const outDir = await mkdtemp(join(tmpdir(), "cadre-frame-"));
+  const outDir = await mkdtemp(join(tmpdir(), "kax-frame-"));
   return { outDir, ...hooks(outDir) };
 }
 
@@ -129,7 +129,7 @@ describe("the plugin frame single-file assembly", () => {
    * iframe cannot fetch. Loud at config time beats silent at build time and broken at runtime.
    */
   it("refuses a build configured not to write", async () => {
-    const outDir = await mkdtemp(join(tmpdir(), "cadre-frame-"));
+    const outDir = await mkdtemp(join(tmpdir(), "kax-frame-"));
     const plugin = frameAssembly({ frame: "asset-studio", spec: SPEC, outDir, packageRoot: outDir });
     const configResolved = (plugin as { configResolved?: (config: unknown) => void }).configResolved;
 

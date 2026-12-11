@@ -1,16 +1,16 @@
-// Package auth verifies the bearer tokens `cadre-api` issued, and is the gate every
+// Package auth verifies the bearer tokens `kax-api` issued, and is the gate every
 // authenticated route stands behind (go-services-migration architecture §4.1, §4.3).
 //
 // # Why this exists at all
 //
 // internal/tokens can *mint* a token and publish the key set the relay verifies against. It
-// cannot check one. Until now that was fine: `cadre-api` served two public GETs and had no
+// cannot check one. Until now that was fine: `kax-api` served two public GETs and had no
 // caller to identify. A service that serves a recovery route has to know who is asking, and
 // there is exactly one honest way to find out -- verify the credential it minted itself.
 //
 // # The reference implementation was the TypeScript relay's `auth.ts`
 //
-// That relay (deleted in #112) verified `cadre-api`'s EdDSA tokens from spec 2a on, and its
+// That relay (deleted in #112) verified `kax-api`'s EdDSA tokens from spec 2a on, and its
 // rules were hardened over four review rounds. This package reproduces them rather than reinventing
 // them, because two services that disagree about what a token means is worse than either
 // rule set being marginally wrong:
@@ -78,7 +78,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // Principal is the verified caller. Mirrors the relay's `Principal` in auth.ts, including the

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 const squatPassword = "hunter2-Long-enough"

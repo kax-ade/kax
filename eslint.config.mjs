@@ -119,7 +119,7 @@ export default defineConfig(
     },
   },
   {
-    // `plugins/` is the gear-cadre-plugins submodule, with its own repository, PRs and CI. Whether
+    // `plugins/` is the kax-plugins submodule, with its own repository, PRs and CI. Whether
     // its code may use `any` is decided there, not by this repository's lint floor.
     files: ['plugins/**'],
     rules: { '@typescript-eslint/no-explicit-any': 'off' },

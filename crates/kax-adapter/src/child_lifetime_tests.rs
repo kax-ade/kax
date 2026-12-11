@@ -1,0 +1,41 @@
+use super::*;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+
+#[tokio::test]
+async fn stdout_eof_does_not_confirm_exit() {
+    let mut child = kax_process::tokio_command("sh")
+        .args(["-c", "exec 1>&-; exec sleep 30"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let lifetime = ChildLifetime::new(child);
+    let mut bytes = Vec::new();
+    stdout.read_to_end(&mut bytes).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), lifetime.wait())
+            .await
+            .is_err()
+    );
+    lifetime.close();
+    tokio::time::timeout(Duration::from_secs(5), lifetime.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    // Late observers see the same wait receipt.
+    lifetime.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn natural_exit_is_observed_without_close() {
+    let child = kax_process::tokio_command("sh")
+        .args(["-c", "exit 7"])
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), ChildLifetime::new(child).wait())
+        .await
+        .unwrap()
+        .unwrap();
+}

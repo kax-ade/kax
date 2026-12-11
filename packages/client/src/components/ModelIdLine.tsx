@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { DEFAULT_MODEL_ID, nameModel, splitModifier } from "./modelIdentity.js";
 import type { EndpointModels } from "./useEndpointModels.js";
@@ -30,7 +30,7 @@ import { Tooltip } from "./ui/tooltip.js";
  *   ids no vendor serves, so nothing here may promise a turn will work — the same honesty
  *   `machine.providers.models.notValidated` already carries.
  *
- * `default` renders nothing. It is CADRE's sentinel, never sent, never suffixed, and its resolution
+ * `default` renders nothing. It is KAX's sentinel, never sent, never suffixed, and its resolution
  * text comes from the machine (#449) — a second line calling it `default` would displace the one
  * line on that row that says something.
  *

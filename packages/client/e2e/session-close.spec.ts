@@ -14,9 +14,9 @@ import { chooseGroupMenuItem, groupMenuItem, openGroupMenu } from "./_groupMenu.
  * reload case reads storage its own boot wrote, so the file stays parallel.
  */
 
-const home = (page: Page) => page.locator("[data-cadre-workspace-page='home']");
+const home = (page: Page) => page.locator("[data-kax-workspace-page='home']");
 const pane = (page: Page, sessionId: string) =>
-  page.locator(`[data-cadre-session-pane][data-session-id='${sessionId}']`);
+  page.locator(`[data-kax-session-pane][data-session-id='${sessionId}']`);
 const chats = (page: Page) => page.getByRole("region", { name: "chats" });
 /**
  * Close the chat from its header. These scenarios are buddy mode, where the header is the window's
@@ -36,7 +36,7 @@ async function closeChat(page: Page): Promise<void> {
  */
 async function destructiveCommands(page: Page): Promise<string[]> {
   return page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? [])
+    (window.__kaxScenario?.sent ?? [])
       .map((command) => command.type)
       .filter((type) => /^session\.(kill|end|stop|delete|remove|archive|interrupt|setDone|abort)/.test(type)),
   );
@@ -51,7 +51,7 @@ test("closing a local chat returns to the machine's home page, and the chat keep
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(1);
 
   // No second `x` in the strip: the window's close is the only one up there.
-  await expect(page.locator(".cadre-session-titlebar").getByRole("button", { name: "Close" })).toHaveCount(0);
+  await expect(page.locator(".kax-session-titlebar").getByRole("button", { name: "Close" })).toHaveCount(0);
   // One "…" in the strip, the group's own, right of Split Editor; the chat's items are in it.
   await expect(page.getByTestId("session-header-more")).toHaveCount(0);
   await openGroupMenu(page);
@@ -66,14 +66,14 @@ test("closing a local chat returns to the machine's home page, and the chat keep
   await expect(pane(page, "session-editor")).toHaveCount(0);
   // Deselected: the sidebar highlights nothing, and the store agrees.
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(0);
-  expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBeUndefined();
+  expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBeUndefined();
   // Never stopped, ended or deleted: still listed, still running, and no command asked otherwise.
   await expect(rows).toHaveCount(listed);
-  expect(await page.evaluate(() => window.__cadreWorkbench!.session("session-editor")?.state)).toBe("alive");
+  expect(await page.evaluate(() => window.__kaxWorkbench!.session("session-editor")?.state)).toBe("alive");
   expect(await destructiveCommands(page)).toEqual([]);
 
   // Clicking the row reopens it.
-  const name = await page.evaluate(() => window.__cadreWorkbench!.session("session-editor")?.name ?? "");
+  const name = await page.evaluate(() => window.__kaxWorkbench!.session("session-editor")?.name ?? "");
   await chats(page).getByRole("button", { name: new RegExp(`^open session ${name}`) }).click();
   await expect(pane(page, "session-editor")).toBeVisible();
   await expect(home(page)).toHaveCount(0);
@@ -92,7 +92,7 @@ test("closing a chat in a shared workspace returns to the Start page", async ({ 
 test("closing one of two chat tabs shows the other, not the start page", async ({ page }) => {
   await gotoScenario(page, "session-close-tabs");
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
-  const active = await page.evaluate(() => window.__cadreWorkbench!.activeSessionId());
+  const active = await page.evaluate(() => window.__kaxWorkbench!.activeSessionId());
   expect(active).toBeDefined();
   const other = active === "session-editor" ? "session-second" : "session-editor";
 
@@ -105,19 +105,19 @@ test("closing one of two chat tabs shows the other, not the start page", async (
   await expect(pane(page, other)).toBeVisible();
   await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
   await expect(home(page)).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe(other);
+  await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe(other);
 });
 
 test("the workbench's own tab close deselects too, and the last one brings the start page back", async ({ page }) => {
   await gotoScenario(page, "session-close-tabs");
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
   for (let open = 2; open > 0; open -= 1) {
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
     await expect(page.locator(".tabs-container .tab")).toHaveCount(open - 1);
   }
   await expect(home(page)).toBeVisible();
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(0);
-  expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBeUndefined();
+  expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBeUndefined();
 });
 
 test("the close chord closes the chat, but not while the reader is typing", async ({ page }) => {
@@ -142,11 +142,11 @@ test("the close chord closes the chat, but not while the reader is typing", asyn
 test("a closed chat is forgotten by both stores a reload restores from", async ({ page }) => {
   await gotoScenario(page, "session-close-local");
   await expect(pane(page, "session-editor")).toBeVisible();
-  const remembered = () => page.evaluate(() => localStorage.getItem("cadre.settings") ?? "");
+  const remembered = () => page.evaluate(() => localStorage.getItem("kax.settings") ?? "");
   const memento = async () => {
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-    await page.evaluate(() => window.__cadreWorkbench!.flush());
-    return page.evaluate(() => window.__cadreWorkbench!.editorMemento());
+    await page.evaluate(() => window.__kaxWorkbench!.flush());
+    return page.evaluate(() => window.__kaxWorkbench!.editorMemento());
   };
   // The positive halves, so the negatives below are not vacuous: an open chat is in both.
   await expect.poll(async () => (await remembered()).includes("session-editor")).toBe(true);
@@ -166,7 +166,7 @@ test("a rebound close chord closes exactly one of two chat tabs", async ({ page 
   await gotoScenario(page, "session-close-tabs");
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
-  // Rebind through the real settings pane, so the chord is one only CADRE answers.
+  // Rebind through the real settings pane, so the chord is one only KAX answers.
   await page.getByRole("button", { name: "open settings" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Keybindings" }).click();
@@ -176,7 +176,7 @@ test("a rebound close chord closes exactly one of two chat tabs", async ({ page 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  const active = await page.evaluate(() => window.__cadreWorkbench!.activeSessionId());
+  const active = await page.evaluate(() => window.__kaxWorkbench!.activeSessionId());
   await pane(page, active!).getByRole("log").first().click();
   await page.keyboard.press("Alt+q");
   await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
@@ -191,22 +191,22 @@ test("closing one copy of a chat restored into two groups keeps it selected", as
   // The workbench layout: buddy mode holds a chat to one group, so a split is not a state it has.
   await gotoScenario(page, "session-close-tabs");
   // One chat only, so the group that loses its copy has nothing else to show in its place.
-  await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-second"));
+  await page.evaluate(() => window.__kaxWorkbench!.panes.closeSession("session-second"));
   await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
   // Two groups showing it, then a reload: the restore gives each group its own input.
-  await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditor"));
+  await page.evaluate(() => window.__kaxWorkbench!.runCommand("workbench.action.splitEditor"));
   await reloadWorkbenchForRestore(page);
-  const id = (await page.evaluate(() => window.__cadreWorkbench!.activeSessionId()))!;
+  const id = (await page.evaluate(() => window.__kaxWorkbench!.activeSessionId()))!;
   expect(id).toBeDefined();
   const tabsOf = page.locator(".tabs-container .tab", { hasText: new RegExp(`^${id}$`) });
   await expect(tabsOf).toHaveCount(2);
-  expect(await page.evaluate(() => window.__cadreWorkbench!.panes.activeSessionId())).toBe(id);
+  expect(await page.evaluate(() => window.__kaxWorkbench!.panes.activeSessionId())).toBe(id);
 
-  await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+  await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
   await expect(tabsOf).toHaveCount(1);
   await page.waitForTimeout(500);
   // The other group's copy still shows it, so it is still the selected chat.
-  expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe(id);
+  expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe(id);
   await expect(chats(page).locator("[aria-current='page']")).toHaveCount(1);
   await expect(home(page)).toHaveCount(0);
 });

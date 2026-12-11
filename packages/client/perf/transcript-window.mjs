@@ -1,7 +1,7 @@
 /**
  * The measurements the transcript windowing work is judged on, against the **production build**,
  * driven through the real `engine.onEvent` path
- * (`window.__cadreScenario.emit` -> mock transport -> engine -> controller -> store -> React).
+ * (`window.__kaxScenario.emit` -> mock transport -> engine -> controller -> store -> React).
  *
  *   node perf/transcript-window.mjs --dist ../dist --label after [--only dom,burst,frames,settle]
  *
@@ -127,7 +127,7 @@ function installHarness() {
 
   function emitOne(shape) {
     const n = seq++;
-    window.__cadreScenario.emit({
+    window.__kaxScenario.emit({
       type: "session.event",
       sessionId,
       seq: n,

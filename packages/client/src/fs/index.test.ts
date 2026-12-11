@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createDaemonFileSystem, createDaemonFsClient, DaemonUnavailableError } from "./index.js";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 
 /** The smallest wire that answers: every command gets its `*.result`, with no content. */
 function wire(status: () => string = () => "connected") {

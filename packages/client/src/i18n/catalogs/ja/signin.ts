@@ -11,7 +11,7 @@ export const signin = {
   },
   phone: {
     trigger: "スマートフォンでサインイン",
-    intro: "サインイン済みのCADREモバイルアプリでこのQRコードをスキャンするか、下のコードを入力してください。",
+    intro: "サインイン済みのKAXモバイルアプリでこのQRコードをスキャンするか、下のコードを入力してください。",
     starting: "スマートフォンでのサインインを開始中…",
     qrAria: "スマートフォンサインイン用QRコード",
     codeLabel: "サインインコード",
@@ -90,7 +90,7 @@ export const signin = {
     urlAria: "招待リンクまたはアドレス",
     checkingRelay: "{{host}}に接続中…",
     retryCta: "再試行",
-    urlPlaceholder: "cadre://join?relay=... または relay.example.com",
+    urlPlaceholder: "kax://join?relay=... または relay.example.com",
     insecureTitle: "この接続は暗号化されていません",
     insecureBody: "<host>{{host}}</host>には<scheme>http://</scheme>で接続しています。パスワードを含むすべての送信内容が平文で送られ、通信経路上の第三者に読み取られたり改ざんされたりする可能性があります。このアドレスとネットワークを信頼できる場合のみ続行してください。",
     checking: "確認中…",
@@ -99,8 +99,8 @@ export const signin = {
     submitCta: "続行",
     errorInsecure: "{{host}}への接続は暗号化されません。",
     errorUnreachable: "{{host}}に接続できませんでした。アドレスとネットワーク接続を確認してください。",
-    errorNotCadre: "{{host}}から応答がありましたが、CADREリレーではありません。",
-    errorIncompatible: "{{host}}には新しいCADREが必要です。現在のバージョンは{{version}}ですが、{{minimum}}以降が必要です。"
+    errorNotKax: "{{host}}から応答がありましたが、KAXリレーではありません。",
+    errorIncompatible: "{{host}}には新しいKAXが必要です。現在のバージョンは{{version}}ですが、{{minimum}}以降が必要です。"
   },
   legal: {
     consent: "アカウントを作成すると、<terms>ベータ版利用規約</terms>に同意し、<privacy>プライバシー通知</privacy>を読んだことを確認したものとみなされます。",

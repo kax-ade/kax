@@ -4,9 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import { resolveCadreBinary } from "../test-support/rust-daemon.js";
-import type { DeviceCertBody } from "@cadre/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import { resolveKaxBinary } from "../test-support/rust-daemon.js";
+import type { DeviceCertBody } from "@kax/protocol";
 import { verifyDeviceCert } from "../crypto/device-cert.js";
 import { defaultDeps, recoverWithKey } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
@@ -14,8 +14,8 @@ import type { JoinedServer } from "../store/context.js";
 /**
  * #755 / #649, end to end across both languages: **the exported key actually recovers the account.**
  *
- * The file is written by the real `cadre` binary (`cadre account export-recovery-key`), from a store
- * seeded through the same `cadre accounts upsert` the desktop app writes by. It is then read back by
+ * The file is written by the real `kax` binary (`kax account export-recovery-key`), from a store
+ * seeded through the same `kax accounts upsert` the desktop app writes by. It is then read back by
  * the TypeScript recovery path a new device runs (`recoverWithKey`), with the real certificate
  * issuance underneath, and the certificate that path produces is checked with `verifyDeviceCert` --
  * the verdict a daemon reaches before it will seal a session to a device. "ok" there is what
@@ -31,14 +31,14 @@ afterEach(() => {
 });
 
 function tempDir(tag: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `cadre-erk-${tag}-`));
+  const dir = mkdtempSync(join(tmpdir(), `kax-erk-${tag}-`));
   dirs.push(dir);
   return dir;
 }
 
-function cadre(configDir: string, args: string[], input?: string) {
-  return spawnSync(resolveCadreBinary(), args, {
-    env: { ...process.env, CADRE_CONFIG_DIR: configDir },
+function kax(configDir: string, args: string[], input?: string) {
+  return spawnSync(resolveKaxBinary(), args, {
+    env: { ...process.env, KAX_CONFIG_DIR: configDir },
     input,
     encoding: "utf8",
     timeout: 30_000,
@@ -53,7 +53,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
     const relayUrl = "https://relay.test";
     const userId = "u-dee";
     const oldMachine = tempDir("old");
-    const upsert = cadre(
+    const upsert = kax(
       oldMachine,
       ["accounts", "upsert"],
       JSON.stringify({
@@ -69,8 +69,8 @@ describe("an exported recovery key recovers the account on a new device", () => 
     );
     expect(upsert.status, upsert.stderr).toBe(0);
 
-    const out = join(tempDir("out"), "cadre-recovery-key.txt");
-    const exported = cadre(oldMachine, ["account", "export-recovery-key", "--out", out]);
+    const out = join(tempDir("out"), "kax-recovery-key.txt");
+    const exported = kax(oldMachine, ["account", "export-recovery-key", "--out", out]);
     expect(exported.status, exported.stderr).toBe(0);
     if (process.platform !== "win32") expect(statSync(out).mode & 0o777).toBe(0o600);
     const fileText = readFileSync(out, "utf8");
@@ -130,7 +130,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
     const device = generateSigningKeyPair();
     const machine = tempDir("hostile");
     expect(
-      cadre(
+      kax(
         machine,
         ["accounts", "upsert"],
         JSON.stringify({
@@ -145,7 +145,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
       ).status,
     ).toBe(0);
     const out = join(tempDir("out"), "key.txt");
-    expect(cadre(machine, ["account", "export-recovery-key", "--out", out]).status).toBe(0);
+    expect(kax(machine, ["account", "export-recovery-key", "--out", out]).status).toBe(0);
     const text = readFileSync(out, "utf8");
 
     const { parseRecoveryKeyFile } = await import("./recovery-key-file.js");
@@ -159,7 +159,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
     const device = generateSigningKeyPair();
     const machine = tempDir("other");
     expect(
-      cadre(
+      kax(
         machine,
         ["accounts", "upsert"],
         JSON.stringify({
@@ -174,7 +174,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
       ).status,
     ).toBe(0);
     const out = join(tempDir("out"), "key.txt");
-    expect(cadre(machine, ["account", "export-recovery-key", "--out", out]).status).toBe(0);
+    expect(kax(machine, ["account", "export-recovery-key", "--out", out]).status).toBe(0);
 
     const calls: string[] = [];
     const relay: typeof fetch = async (input) => {

@@ -28,7 +28,7 @@ import (
 // `live-core.ts` re-derives from an in-process `org` event that its own REST handlers emit. That
 // signal is an EventEmitter inside one Node process: there is no wire form, nothing writes it to a
 // table, and this binary serves none of the routes that raise it. The other stream that *does*
-// cross the boundary is `cadre-api`'s lifecycle outbox, which revocation.go already consumes -- but
+// cross the boundary is `kax-api`'s lifecycle outbox, which revocation.go already consumes -- but
 // it carries `authorization.epoch.bumped` and tombstones, not workspace membership, and extending
 // another service's outbox is not this change's to do.
 //
@@ -74,7 +74,7 @@ import (
 // index-only lookups with one query, saving one round trip out of two, and on the change path it
 // costs three instead of two. To be more than that it would need a column that does not exist:
 // `public."WorkspaceMember"` and `public."Share"` carry no `updatedAt` at all, so the probe would
-// begin with a schema change to two tables §10.1 hands to `cadre-api`. A 50% saving on the cheapest
+// begin with a schema change to two tables §10.1 hands to `kax-api`. A 50% saving on the cheapest
 // query in the service is not worth owning a second source of truth that can be stale in the
 // direction of "no change here" -- which is precisely the answer that reopens the gap.
 //
@@ -307,7 +307,7 @@ func (w *VisibilityWatcher) sweepUser(ctx context.Context, userID string, conns 
 // # Two callers, one derivation
 //
 // The sweep calls it on a timer for every connected user, and orgbus.go calls it for one user the
-// moment `cadre-api` says their membership moved. They must not be two implementations: the whole
+// moment `kax-api` says their membership moved. They must not be two implementations: the whole
 // point of §7's design is that the message and the ticker converge on the *same* answer, so that a
 // lost message is late rather than different. It lives on the Server rather than on the watcher
 // because the message path has no watcher -- a relay whose ticker was somehow not running would

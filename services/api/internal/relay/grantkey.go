@@ -23,8 +23,8 @@ import (
 
 // RelayGranteeUserID is the reserved grantee id relay-held grants are stored under. Account ids are
 // cuids and never contain `:`, so no account can hold it. Must match the Rust
-// `cadre_forwarder::RELAY_GRANTEE_USER_ID`.
-const RelayGranteeUserID = "cadre:relay"
+// `kax_forwarder::RELAY_GRANTEE_USER_ID`.
+const RelayGranteeUserID = "kax:relay"
 
 // GrantKey is the relay's ed25519 grant identity, with its curve25519 halves precomputed.
 type GrantKey struct {

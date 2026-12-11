@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@cadre/protocol";
+import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@kax/protocol";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import { durableForkDrafts, loadForkDrafts } from "./forkDrafts.js";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { OrgProjectNode, RedeemableRole, WorkspaceMemberInfo } from "@cadre/protocol";
+import type { OrgProjectNode, RedeemableRole, WorkspaceMemberInfo } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
 import { useT } from "../../i18n/index.js";

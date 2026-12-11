@@ -1,6 +1,6 @@
 /**
  * The fields of a `<task-notification>`, parsed once. The browser twin of
- * `crates/cadre-adapter/src/mirror/task_notification.rs`; see there for the measured shape.
+ * `crates/kax-adapter/src/mirror/task_notification.rs`; see there for the measured shape.
  *
  * Claude Code queues one as a user turn when a background task ends — a `Bash` call run with
  * `run_in_background`, or an `Agent` launched asynchronously — and it is the one record that names

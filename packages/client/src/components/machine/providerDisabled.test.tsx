@@ -1,4 +1,4 @@
-import { builtinProviderManifest } from "@cadre/protocol";
+import { builtinProviderManifest } from "@kax/protocol";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -23,6 +23,6 @@ it.each(["claude", "codex", "gemini"] as const)("shows only the disabled %s plug
   expect(screen.queryByTestId("provider-settings")).toBeNull();
   expect(controller.readMachineProviders).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Enable" }));
-  expect(controller.setMachinePluginEnabled).toHaveBeenCalledWith("m1", `cadre.${vendor}`, true);
+  expect(controller.setMachinePluginEnabled).toHaveBeenCalledWith("m1", `kax.${vendor}`, true);
   expect(await screen.findByTestId("provider-settings")).toBeTruthy();
 });

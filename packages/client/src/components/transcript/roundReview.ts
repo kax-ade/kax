@@ -1,4 +1,4 @@
-import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@kax/protocol";
 import { isEditToolName } from "../../diff/fileEdits.js";
 
 /** Retain loaded edits and pairing records after the transcript releases detail pages. */

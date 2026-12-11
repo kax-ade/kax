@@ -7,8 +7,8 @@ import { emptyLibrary, type LibraryDocument, type LibraryRepository } from "./ga
 import type { GameLibrarySupport } from "./bundled/api.js";
 import type { FileSystem } from "../fs/types.js";
 import type { PluginBridgeCallContext, PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
-import type { Library, Review, Starter } from "@cadre/game-library-plugin/model";
-import { visibleGames } from "@cadre/game-library-plugin/model";
+import type { Library, Review, Starter } from "@kax/game-library-plugin/model";
+import { visibleGames } from "@kax/game-library-plugin/model";
 function copy(document: LibraryDocument): LibraryDocument {
   return { library: structuredClone(document.library), covers: Object.fromEntries(Object.entries(document.covers).map(([id, cover]) => [id, { ...cover, bytes: new Uint8Array(cover.bytes) }])) };
 }
@@ -17,11 +17,11 @@ class MemoryLibrary implements LibraryRepository {
   async read(scope: string) { return copy(this.documents.get(scope) ?? emptyLibrary()); }
   async update(scope: string, revision: number, mutate: (document: LibraryDocument) => void) { const value = await this.read(scope); if (value.library.revision !== revision) throw new Error("Library changed"); mutate(value); value.library.revision++; this.documents.set(scope, copy(value)); return value; }
 }
-const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.game-library", contributionId: "cadre.game-library.editor", instanceId: "frame-one", machineId: "machine", contextId: "local" };
+const identity: PluginMachineBridgeIdentity = { pluginId: "kax.game-library", contributionId: "kax.game-library.editor", instanceId: "frame-one", machineId: "machine", contextId: "local" };
 const temporary: string[] = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true }))); vi.unstubAllGlobals(); });
 async function fixture() {
-  const parent = await mkdtemp(join(tmpdir(), "cadre-library-")); temporary.push(parent);
+  const parent = await mkdtemp(join(tmpdir(), "kax-library-")); temporary.push(parent);
   const locks = new Set<string>(); vi.stubGlobal("navigator", { locks: { request: async (name: string, _options: unknown, callback: (lock: object | null) => Promise<unknown>) => { if (locks.has(name)) return callback(null); locks.add(name); try { return await callback({}); } finally { locks.delete(name); } } } });
   let owner = "owner", current = true; const listeners = new Set<() => void>(), cleanups = new Set<() => void>();
   const repository = new MemoryLibrary();
@@ -64,7 +64,7 @@ describe("game library host actions", () => {
     await expect(f.confirm(review)).rejects.toThrow(/metadata unavailable/);
     expect((await f.library()).operation).toMatchObject({ path: review.path, status: "failed" });
     expect((await f.library()).games).toEqual([]);
-    expect(JSON.parse(await readFile(join(review.path, ".cadre-game.json"), "utf8")).id).toBe("id-1");
+    expect(JSON.parse(await readFile(join(review.path, ".kax-game.json"), "utf8")).id).toBe("id-1");
     const retained = await f.preview({ kind: "adopt", path: review.path });
     expect(retained.writes).toEqual([]);
     expect((await f.confirm(retained)).games[0]?.id).toBe("id-1");
@@ -116,7 +116,7 @@ describe("game library host actions", () => {
   });
   it("round trips covers for a manifest ID that names an object prototype property", async () => {
     const f = await fixture();
-    await writeFile(join(f.parent, ".cadre-game.json"), JSON.stringify({ version: 1, id: "__proto__", title: "Special ID", engine: "web", notes: "NOTES.md", references: [], origin: { kind: "adopted" } }));
+    await writeFile(join(f.parent, ".kax-game.json"), JSON.stringify({ version: 1, id: "__proto__", title: "Special ID", engine: "web", notes: "NOTES.md", references: [], origin: { kind: "adopted" } }));
     const review = await f.preview({ kind: "adopt" });
     const library = await f.confirm(review);
     expect(await f.run("cover.get", { id: "__proto__" })).toBeNull();
@@ -128,20 +128,20 @@ describe("game library host actions", () => {
     expect(await readdir(f.parent)).toEqual([]); expect(f.support.writeExclusive).not.toHaveBeenCalled();
     await expect(f.confirm(review, false)).rejects.toThrow(/trust/); expect(await readdir(f.parent)).toEqual([]);
     const library = await f.confirm(review); expect(library.games).toHaveLength(1);
-    const manifest = JSON.parse(await readFile(join(review.path, ".cadre-game.json"), "utf8")); expect(manifest.origin).toEqual({ kind: "starter", starter });
+    const manifest = JSON.parse(await readFile(join(review.path, ".kax-game.json"), "utf8")); expect(manifest.origin).toEqual({ kind: "starter", starter });
     expect(manifest.engine).toBe(starter.split("-")[0]); expect(manifest.dimension).toBe(starter.split("-")[1]);
-    expect(vi.mocked(f.support.writeExclusive).mock.calls.at(-1)?.[1]).toBe(join(review.path, ".cadre-game.json"));
+    expect(vi.mocked(f.support.writeExclusive).mock.calls.at(-1)?.[1]).toBe(join(review.path, ".kax-game.json"));
     expect(f.support.openReviewedDraft).not.toHaveBeenCalled();
     if (starter.startsWith("godot")) expect(await readFile(join(review.path, "project.godot"), "utf8")).toContain('run/main_scene="res://main.tscn"');
     else expect(await readFile(join(review.path, "index.html"), "utf8")).toContain('src="game.js"');
   });
   it("adopts only new metadata and keeps user notes, nested repos and title-only rename intact", async () => {
     const f = await fixture(); await writeFile(join(f.parent, "NOTES.md"), "My notes"); await writeFile(join(f.parent, "project.godot"), "original"); await mkdir(join(f.parent, "nested/.git"), { recursive: true });
-    const review = await f.preview({ kind: "adopt" }); expect(review.writes).toEqual([".cadre-game.json"]);
+    const review = await f.preview({ kind: "adopt" }); expect(review.writes).toEqual([".kax-game.json"]);
     const library = await f.confirm(review), id = library.games[0]!.id;
     await f.run("edit", { revision: library.revision, id, action: "rename", title: "Better title" });
     expect((await f.library()).games[0]?.title).toBe("Better title"); expect(await readFile(join(f.parent, "NOTES.md"), "utf8")).toBe("My notes"); expect(await readFile(join(f.parent, "project.godot"), "utf8")).toBe("original"); expect((await stat(join(f.parent, "nested/.git"))).isDirectory()).toBe(true);
-    expect(JSON.parse(await readFile(join(f.parent, ".cadre-game.json"), "utf8")).title).toBe("Rain garden");
+    expect(JSON.parse(await readFile(join(f.parent, ".kax-game.json"), "utf8")).title).toBe("Rain garden");
   });
   it("reopens the same manifest identity after unlisting and preserves title and cover metadata", async () => {
     const f = await fixture(), review = await f.preview(); let library = await f.confirm(review); const game = library.games[0]!;
@@ -183,8 +183,8 @@ describe("game library host actions", () => {
   });
   it("refuses duplicated manifests and a retained path whose manifest disappeared", async () => {
     const f = await fixture(), review = await f.preview(); const library = await f.confirm(review); const other = join(f.parent, "copied"); await mkdir(other);
-    await writeFile(join(other, ".cadre-game.json"), await readFile(join(review.path, ".cadre-game.json"))); await expect(f.preview({ kind: "adopt", path: other })).rejects.toThrow(/Another folder/);
-    await rm(join(library.games[0]!.path, ".cadre-game.json")); await expect(f.preview({ kind: "adopt", path: library.games[0]!.path })).rejects.toThrow(/identity cannot be verified/);
+    await writeFile(join(other, ".kax-game.json"), await readFile(join(review.path, ".kax-game.json"))); await expect(f.preview({ kind: "adopt", path: other })).rejects.toThrow(/Another folder/);
+    await rm(join(library.games[0]!.path, ".kax-game.json")); await expect(f.preview({ kind: "adopt", path: library.games[0]!.path })).rejects.toThrow(/identity cannot be verified/);
   });
   it("persists the default directory and orders/pins cards without modifying any game file", async () => {
     const f = await fixture(); let library = await f.run("default", { path: f.parent, revision: 0 }) as Library;
@@ -223,7 +223,7 @@ describe("game library host actions", () => {
   });
   it("uses a valid manifest title before validating a long directory basename", async () => {
     const f = await fixture(), path = join(f.parent, "a".repeat(201)); await mkdir(path);
-    await writeFile(join(path, ".cadre-game.json"), JSON.stringify({ version: 1, id: "long-folder", title: "Game", engine: "web", notes: "NOTES.md", references: [], origin: { kind: "adopted" } }));
+    await writeFile(join(path, ".kax-game.json"), JSON.stringify({ version: 1, id: "long-folder", title: "Game", engine: "web", notes: "NOTES.md", references: [], origin: { kind: "adopted" } }));
     await writeFile(join(path, "NOTES.md"), "Game notes");
     const review = await f.preview({ kind: "adopt", path, title: undefined });
     expect(review.title).toBe("Game");
@@ -246,7 +246,7 @@ describe("game library host actions", () => {
 describe('game design metadata in library cards',()=>{
  it('keeps effective project metadata after preparing a reviewed game chat',async()=>{
   const f=await fixture(),created=await f.preview();await f.confirm(created);
-  const path=join(created.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));
+  const path=join(created.path,'.kax-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));
   await writeFile(path,JSON.stringify({...manifest,title:'Current project name',cover:{id:'project-cover',path:'references/cover.png',mime:'image/png'}}));
   const review=await f.preview({kind:'open',path:created.path});
   const result=await f.confirm(review);
@@ -256,27 +256,27 @@ describe('game design metadata in library cards',()=>{
  });
  it('moves search results by effective project titles and retains stored local metadata',async()=>{
   const f=await fixture();const first=await f.preview({title:'Old first'});await f.confirm(first);const second=await f.preview({title:'Old second'});await f.confirm(second);
-  for(const [review,title] of [[first,'Match first'],[second,'Match second']] as const){const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title}));}
+  for(const [review,title] of [[first,'Match first'],[second,'Match second']] as const){const path=join(review.path,'.kax-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title}));}
   const before=await f.library();const after=await f.run('edit',{revision:before.revision,id:second.existing!.id,action:'up',query:'Match'}) as Library;
   expect(visibleGames(after,'Match').map(game=>game.id)).toEqual([second.existing!.id,first.existing!.id]);
   expect(f.repository.documents.get('local:machine:owner')!.library.games.map(game=>game.title)).toEqual(['Old second','Old first']);
  });
  it('new cards follow project names, explicit names remain local and Use game name resets them',async()=>{
-  const f=await fixture(),review=await f.preview();await f.confirm(review);const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title:'Saved design title'}));let list=await f.library();expect(list.games[0]?.title).toBe('Saved design title');
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const path=join(review.path,'.kax-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await writeFile(path,JSON.stringify({...manifest,title:'Saved design title'}));let list=await f.library();expect(list.games[0]?.title).toBe('Saved design title');
   await f.run('edit',{revision:list.revision,id:manifest.id,action:'rename',title:'Local label'});await writeFile(path,JSON.stringify({...manifest,title:'Later design title'}));expect((await f.library()).games[0]?.title).toBe('Local label');list=await f.library();await f.run('edit',{revision:list.revision,id:manifest.id,action:'use-game-name'});expect((await f.library()).games[0]?.title).toBe('Later design title');
  });
  it('project cover changes supersede older local covers, while a new local choice wins until the project changes again',async()=>{
-  const f=await fixture(),review=await f.preview();await f.confirm(review);f.fs.readFileBytes=path=>readFile(path);const path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await mkdir(join(review.path,'references'));const coverPath=join(review.path,'references/cover.png');await writeFile(coverPath,new Uint8Array([1,2,3]));await writeFile(path,JSON.stringify({...manifest,cover:{id:'project-one',path:'references/cover.png',mime:'image/png'}}));let list=await f.library();expect(list.games[0]?.cover).toBe(true);
+  const f=await fixture(),review=await f.preview();await f.confirm(review);f.fs.readFileBytes=path=>readFile(path);const path=join(review.path,'.kax-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));await mkdir(join(review.path,'references'));const coverPath=join(review.path,'references/cover.png');await writeFile(coverPath,new Uint8Array([1,2,3]));await writeFile(path,JSON.stringify({...manifest,cover:{id:'project-one',path:'references/cover.png',mime:'image/png'}}));let list=await f.library();expect(list.games[0]?.cover).toBe(true);
   const project=await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array};expect(Array.from(project.bytes)).toEqual([1,2,3]);
   await f.run('cover',{revision:list.revision,id:manifest.id},{...f.context,bytes:new Uint8Array([7,8,9])});
   expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([7,8,9]);await writeFile(coverPath,new Uint8Array([4,5,6]));await writeFile(path,JSON.stringify({...manifest,cover:{id:'project-two',path:'references/cover.png',mime:'image/png'}}));expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([4,5,6]);
   list=await f.library();await f.run('cover',{revision:list.revision,id:manifest.id,remove:true});expect((await f.library()).games[0]?.cover).toBe(true);expect(Array.from((await f.run('cover.get',{id:manifest.id}) as {bytes:Uint8Array}).bytes)).toEqual([4,5,6]);
  });
  it('a changed but unreadable project cover never revives a superseded local cover',async()=>{
-  const f=await fixture(),review=await f.preview();await f.confirm(review);const id=review.existing!.id,path=join(review.path,'.cadre-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));let library=await f.library();await f.run('cover',{revision:library.revision,id},{...f.context,bytes:new Uint8Array([7,8,9])});
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const id=review.existing!.id,path=join(review.path,'.kax-game.json'),manifest=JSON.parse(await readFile(path,'utf8'));let library=await f.library();await f.run('cover',{revision:library.revision,id},{...f.context,bytes:new Uint8Array([7,8,9])});
   await writeFile(path,JSON.stringify({...manifest,cover:{id:'new-project-cover',path:'references/missing.png',mime:'image/png'}}));expect(await f.run('cover.get',{id})).toBeNull();library=await f.library();expect(library.games[0]?.cover).toBe(true);
  });
  it('legacy names and local covers survive missing, invalid or mismatched game manifests',async()=>{
-  const f=await fixture(),review=await f.preview();await f.confirm(review);const stored=f.repository.documents.get('local:machine:owner')!;delete stored.library.games[0]!.titleOverride;stored.library.games[0]!.title='Legacy name';stored.covers[review.existing!.id]={mime:'image/png',bytes:new Uint8Array([1])};stored.library.games[0]!.cover=true;const path=join(review.path,'.cadre-game.json');for(const content of ['invalid',JSON.stringify({...review.existing,id:'other',title:'Wrong game'})]){await writeFile(path,content);expect((await f.library()).games[0]).toMatchObject({title:'Legacy name',cover:true});expect(Array.from((await f.run('cover.get',{id:review.existing!.id}) as {bytes:Uint8Array}).bytes)).toEqual([1]);}
+  const f=await fixture(),review=await f.preview();await f.confirm(review);const stored=f.repository.documents.get('local:machine:owner')!;delete stored.library.games[0]!.titleOverride;stored.library.games[0]!.title='Legacy name';stored.covers[review.existing!.id]={mime:'image/png',bytes:new Uint8Array([1])};stored.library.games[0]!.cover=true;const path=join(review.path,'.kax-game.json');for(const content of ['invalid',JSON.stringify({...review.existing,id:'other',title:'Wrong game'})]){await writeFile(path,content);expect((await f.library()).games[0]).toMatchObject({title:'Legacy name',cover:true});expect(Array.from((await f.run('cover.get',{id:review.existing!.id}) as {bytes:Uint8Array}).bytes)).toEqual([1]);}
  });
 });

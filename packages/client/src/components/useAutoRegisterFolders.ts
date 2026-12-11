@@ -23,7 +23,7 @@ const NO_FOLDERS: DiscoveredFolder[] = [];
  *
  * **Only folders the machine has vetted as ordinary** (#1382), when `verdict` is given: a folder still
  * being asked about waits, and one `project.add` would refuse (the home directory) or that is
- * temporary, CADRE's own, the system's, a scratch folder or gone is skipped -- and not recorded as
+ * temporary, KAX's own, the system's, a scratch folder or gone is skipped -- and not recorded as
  * handled, so it stays a choice on the Import projects page.
  *
  * **A `null` verdict waits too.** It means no answer came -- a deadline, a refusal, a daemon that

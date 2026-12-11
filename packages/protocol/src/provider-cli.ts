@@ -6,12 +6,12 @@ import { MachineId, RequestId, Vendor } from "./primitives.js";
  * `codex update`). Two round trips, so the person confirms exactly what will happen first:
  *
  * 1. `machine.providerCli.plan` lists every process on the machine running that vendor's CLI --
- *    CADRE's own sessions *and* everything else (a terminal, an IDE agent) -- and the command the
+ *    KAX's own sessions *and* everything else (a terminal, an IDE agent) -- and the command the
  *    update will run. Nothing is changed.
- * 2. `machine.providerCli.update` stops CADRE's own sessions for the vendor, ends every running
+ * 2. `machine.providerCli.update` stops KAX's own sessions for the vendor, ends every running
  *    process of that CLI on the machine, and then runs its update command.
  *
- * Every process is ended, not only CADRE's: a CLI that updates its binary in place leaves any
+ * Every process is ended, not only KAX's: a CLI that updates its binary in place leaves any
  * process still running on the old build, and the reader asked for the update to take effect.
  * Owner only, over every transport. A vendor whose descriptor names no `cliUpdate` is refused.
  */
@@ -50,9 +50,9 @@ export const MachineProviderCliPlan = z.object({
   vendor: Vendor,
   /** The update command, argv-split: the resolved executable then its arguments. */
   command: z.array(z.string()),
-  /** Every running process of this vendor's CLI the daemon can see, CADRE's own included. */
+  /** Every running process of this vendor's CLI the daemon can see, KAX's own included. */
   processes: z.array(ProviderCliProcess),
-  /** How many of CADRE's own sessions on this machine will be stopped first. */
+  /** How many of KAX's own sessions on this machine will be stopped first. */
   sessions: z.number().int().nonnegative(),
   /** Which ones: the update stops these and no others, so a chat started later is not stopped unseen. */
   sessionIds: z.array(z.string()),
@@ -97,9 +97,9 @@ export const MachineProviderCliUpdated = z.object({
   machineId: MachineId,
   requestId: RequestId,
   vendor: Vendor,
-  /** CADRE sessions stopped before the update. */
+  /** KAX sessions stopped before the update. */
   sessions: z.number().int().nonnegative(),
-  /** Processes ended before the update, CADRE's own included. */
+  /** Processes ended before the update, KAX's own included. */
   ended: z.number().int().nonnegative(),
   /** Confirmed processes still running when the update started -- another user's, or one that ignored it. */
   survivors: z.array(ProviderCliProcess),

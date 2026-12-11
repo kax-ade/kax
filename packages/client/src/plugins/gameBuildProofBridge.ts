@@ -1,4 +1,4 @@
-import { parseJudgment, verifyJudgment, verifyProofFrame, type Judgment } from "@cadre/game-build-plugin/proof-model";
+import { parseJudgment, verifyJudgment, verifyProofFrame, type Judgment } from "@kax/game-build-plugin/proof-model";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { nativeBuildValue } from "./gameBuildNativeObservations.js";
 import { pluginHostRuntime, requirePluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
@@ -38,7 +38,7 @@ export function registerGameBuildProofBridge(options: { confirm?: typeof confirm
   const current = (identity: PluginMachineBridgeIdentity, runtime: PluginHostRuntime) => !disposed && pluginHostRuntime() === runtime
     && (identity.contextId ?? "local") === "local" && (!runtime.currentContextId || runtime.currentContextId() === "local")
     && runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)
-    && runtime.isPluginInstalled?.("cadre.game-build") !== false
+    && runtime.isPluginInstalled?.("kax.game-build") !== false
     && runtime.buildProofScope?.(identity) !== undefined;
   const watches = new Set<AuthorityWatch>();
   const watch = (runtime: PluginHostRuntime, authorized: () => boolean, registerCleanup: (cleanup: () => void) => () => void): AuthorityWatch => {
@@ -65,7 +65,7 @@ export function registerGameBuildProofBridge(options: { confirm?: typeof confirm
     }
     return null;
   };
-  const off = ["proof.read", "proof.frame", "proof.play", "proof.selection", "judge.quote", "judge.start", "judge.cancel"].map(method => registerMachinePluginBridgeMethod("cadre.game-build", "cadre.game-build.execution-editor", method, {
+  const off = ["proof.read", "proof.frame", "proof.play", "proof.selection", "judge.quote", "judge.start", "judge.cancel"].map(method => registerMachinePluginBridgeMethod("kax.game-build", "kax.game-build.execution-editor", method, {
     requiresWrite: method !== "proof.read" && method !== "proof.frame" && method !== "proof.selection",
     // judge.start draws its own nonreusable host gesture after reading the frozen native quote.
     // A generic pre-handler confirmation cannot describe the authoritative images and prompt.
@@ -100,7 +100,7 @@ export function registerGameBuildProofBridge(options: { confirm?: typeof confirm
             const accepted = await confirm({ ...identity, nonce: crypto.randomUUID(), method, params: {text}, effect: "gesture" },
               {pluginName: "Game Build", effectLabel: VISION_CONFIRM_EFFECT, vision: {text, images: images.map((image, i) => ({label: i === 0 ? "Exact target image" : "Exact build image", png: image.png}))}}, abort.signal);
             if (!guard.valid()) throw changed();
-            if (!accepted) throw new Error("this call needs a confirmation in CADRE's own interface");
+            if (!accepted) throw new Error("this call needs a confirmation in KAX's own interface");
             const answer = await runtime.call(identity, method, {id: params.id, revision: params.revision, judgeId: judgment.id, promptSha256: judgment.promptSha256, confirmation: "I accept this exact paid vision appraisal"});
             if (!guard.valid()) throw changed();
             return binary(answer);

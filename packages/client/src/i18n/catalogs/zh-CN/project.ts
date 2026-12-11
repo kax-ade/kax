@@ -217,7 +217,7 @@ export const project = {
     neverUsed: "尚无对话在此运行过",
     newCta: "新建工作树…",
     newAria: "新建工作树",
-    notRepo: "该文件夹不是 CADRE 能隔离的仓库，因此没有工作树。",
+    notRepo: "该文件夹不是 KAX 能隔离的仓库，因此没有工作树。",
     createTitle: "新建工作树",
     createLead: "{{project}} 的第二份检出，位于独立分支上。",
     createRefLabel: "分支",

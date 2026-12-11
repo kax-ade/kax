@@ -6,7 +6,7 @@
 // The TypeScript relay registers `@fastify/rate-limit` globally -- 100 requests a minute, keyed
 // on `request.ip`, on an `onRequest` hook so it runs *before* authentication, with `GET /health`
 // the only exemption (`packages/relay/src/app.ts`). That relay is being deleted. Nothing in the
-// Go services replaced it, so `cadre-api` and `cadre-relay` were serving `POST /auth/login`
+// Go services replaced it, so `kax-api` and `kax-relay` were serving `POST /auth/login`
 // -- an argon2 verification, deliberately expensive -- with no bound on how often an anonymous
 // caller could ask for one. This is that protection rebuilt, plus a second, tighter bucket in
 // front of the credential routes, which is a deliberate addition rather than parity. See
@@ -60,7 +60,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/observe"
 )
 
 // DefaultMax and DefaultWindow are `@fastify/rate-limit`'s registration in app.ts:
@@ -162,7 +162,7 @@ type Policy struct {
 // the plugin is registered unconditionally -- and a limiter that can be disabled by a digit is one
 // that gets disabled during an incident and stays that way. An operator who genuinely wants no
 // bound can set a number large enough to say so out loud, which is the same posture
-// `CADRE_RELAY_VISIBILITY_INTERVAL` takes.
+// `KAX_RELAY_VISIBILITY_INTERVAL` takes.
 //
 // The window is a Go duration ("30s", "5m") rather than the seconds the token TTLs use. Those
 // follow the rule "match the relay's spelling so one .env configures both"; here there is nothing

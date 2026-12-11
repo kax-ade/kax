@@ -9,8 +9,8 @@ import { gotoScenario } from './_ready';
  * test of that rule calls `buildChatListModel` directly and supplies the listing itself -- so the
  * hook forgetting to pass it (which it did) is green in every one of them and inert in the app.
  *
- * `C:/work/cadre-sidebar` is a worktree of `C:/work/cadre`. It is *not* a path-prefix match: the
- * prefix test requires a boundary, deliberately, so that `cadre-fix` belonging to somebody else is
+ * `C:/work/kax-sidebar` is a worktree of `C:/work/kax`. It is *not* a path-prefix match: the
+ * prefix test requires a boundary, deliberately, so that `kax-fix` belonging to somebody else is
  * not swallowed. Only `WorktreeInfo.projectId` says these two are one project.
  */
 test('folds a worktree session under its project, and under its checkout when grouping by folder', async ({ page }) => {
@@ -19,8 +19,8 @@ test('folds a worktree session under its project, and under its checkout when gr
   const chats = page.getByRole('region', { name: 'chats' });
   const headings = chats.getByRole('heading', { level: 3 });
   // One heading for the repo, and none for the worktree beside it.
-  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(1);
-  await expect(headings.filter({ hasText: 'cadre-sidebar' })).toHaveCount(0);
+  await expect(headings.filter({ hasText: /^kax$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: 'kax-sidebar' })).toHaveCount(0);
   // The worktree's own session is listed, under that one heading.
   await expect(chats.getByRole('button', { name: /^open session .*Rework the pane splitter/ })).toBeVisible();
 
@@ -28,8 +28,8 @@ test('folds a worktree session under its project, and under its checkout when gr
   // -- its sessions are filed under the checkout it was cut from.
   await gotoScenario(page, 'sidebar-group-by-folder');
   const folders = page.getByRole('region', { name: 'chats' }).getByRole('heading', { level: 3 });
-  await expect(folders.filter({ hasText: 'cadre-sidebar' })).toHaveCount(0);
-  await expect(folders.filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(folders.filter({ hasText: 'kax-sidebar' })).toHaveCount(0);
+  await expect(folders.filter({ hasText: /^kax$/ })).toHaveCount(1);
 });
 
 /**
@@ -41,9 +41,9 @@ test('the project card names every folder the project owns', async ({ page }) =>
   await gotoScenario(page, 'sidebar-project-card');
 
   const card = page.getByRole('dialog');
-  await expect(card).toContainText('C:/work/cadre');
+  await expect(card).toContainText('C:/work/kax');
   // A worktree is part of its checkout, not a folder the project owns (#914).
-  await expect(card).not.toContainText('C:/work/cadre-sidebar');
+  await expect(card).not.toContainText('C:/work/kax-sidebar');
   // The count is what the project *holds*, not the number of rows the horizon let through.
   await expect(card).toContainText(/\d+ sessions/);
   await expect(card.getByText('Edit project')).toBeVisible();

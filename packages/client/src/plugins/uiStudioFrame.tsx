@@ -1,4 +1,4 @@
-import { mountUiStudio } from "@cadre/ui-studio-plugin/browser";
+import { mountUiStudio } from "@kax/ui-studio-plugin/browser";
 import "./uiStudioFrame.css";
 
 const root = document.getElementById("root");

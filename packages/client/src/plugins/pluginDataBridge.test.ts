@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
+import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@kax/protocol";
 import {
   PLUGIN_DATA_EVENTS_MAX_BYTES,
   PLUGIN_DATA_PLAN_ENTRY_CHARS,
@@ -32,7 +32,7 @@ import type { SessionState } from "../store/store.js";
 
 const MACHINE = "m-1";
 const SESSION = "s-1";
-const PLUGIN = "cadre.example";
+const PLUGIN = "kax.example";
 
 function session(sessionId: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -92,7 +92,7 @@ const SCOPE = { machineId: MACHINE, sessionId: SESSION, workspacePath: "/repo/al
 
 function request(method: string, over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call",
+    type: "kax-plugin-bridge.call",
     nonce: "n-1",
     ts: Date.now(),
     pluginId: PLUGIN,
@@ -474,13 +474,13 @@ describe("redaction covers both sources", () => {
     requestId: "r-1",
     sessionId: SESSION,
     repo: {
-      repoName: "gear-cadre",
-      root: `${HOME}/gear/gear-cadre`,
+      repoName: "kax",
+      root: `${HOME}/gear/kax`,
       branch: "main",
       isWorktree: true,
-      mainRoot: `${HOME}/gear/gear-cadre`,
+      mainRoot: `${HOME}/gear/kax`,
       commits: [],
-      changes: [{ path: "crates/cadred/src/git_view.rs", status: "modified" }],
+      changes: [{ path: "crates/kaxd/src/git_view.rs", status: "modified" }],
     },
   };
 
@@ -495,12 +495,12 @@ describe("redaction covers both sources", () => {
     const summary = await call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, dependencies) as
       { repo: { root: string; mainRoot?: string; changes: { path: string }[] } };
 
-    expect(summary.repo.root).toBe("…/gear-cadre");
-    expect(summary.repo.mainRoot).toBe("…/gear-cadre");
+    expect(summary.repo.root).toBe("…/kax");
+    expect(summary.repo.mainRoot).toBe("…/kax");
     expect(JSON.stringify(summary)).not.toContain(HOME);
     // The repository-relative path beside them is **untouched**, and that is the assertion that
     // stops a future "redact every path" from corrupting a git answer rather than withholding one.
-    expect(summary.repo.changes[0]?.path).toBe("crates/cadred/src/git_view.rs");
+    expect(summary.repo.changes[0]?.path).toBe("crates/kaxd/src/git_view.rs");
   });
 
   it("redacts a client-sourced vcs.status, which no branch covered at all", async () => {
@@ -527,10 +527,10 @@ describe("redaction covers both sources", () => {
     */
     const relative = deps({ readVcsSummary: async () => ({
       ...summaryResult,
-      repo: { ...summaryResult.repo, root: "gear-cadre", mainRoot: "gear-cadre" },
+      repo: { ...summaryResult.repo, root: "kax", mainRoot: "kax" },
     }) });
     const summary = await call(PLUGIN_DATA_METHODS.vcsSummary, { sessionId: SESSION }, relative) as { repo: { root: string } };
-    expect(summary.repo.root).toBe("gear-cadre");
+    expect(summary.repo.root).toBe("kax");
   });
 
   it("redacts a local clone's origin, which is a filesystem path rather than a URL", async () => {
@@ -635,7 +635,7 @@ describe("redaction covers both sources", () => {
       readVcsRemote: async () => ({ type: "vcs.remote.result", requestId: "r", sessionId: SESSION, remoteUrl: "https://github.com/o/r.git" }),
       readVcsDiff: async () => ({
         type: "vcs.diff.result", requestId: "r", sessionId: SESSION, target: "commit:deadbee",
-        files: [{ path: "crates/cadred/src/git_view.rs", status: "modified", patch: "diff --git a/x b/x" }],
+        files: [{ path: "crates/kaxd/src/git_view.rs", status: "modified", patch: "diff --git a/x b/x" }],
       }),
     });
     for (const method of Object.values(PLUGIN_DATA_METHODS)) {

@@ -57,7 +57,7 @@ test.describe("a terminal whose renderer reflows", () => {
   /** Every `pty.resize` this view has put on the wire, which is the only place the traffic is visible. */
   async function resizes(page: Page): Promise<{ cols?: number; rows?: number }[]> {
     return await page.evaluate(() =>
-      (window.__cadreScenario?.sent ?? [])
+      (window.__kaxScenario?.sent ?? [])
         .filter((command) => (command as { type?: string }).type === "pty.resize")
         .map((command) => ({
           cols: (command as { cols?: number }).cols,
@@ -156,7 +156,7 @@ test.describe("a terminal whose renderer reflows", () => {
       scenario that exists only to be observed from.
     */
     await page.evaluate(() => {
-      window.__cadreScenario!.emit({
+      window.__kaxScenario!.emit({
         type: "turn",
         sessionId: "session-pty",
         holder: { userId: "u-dana", name: "Dana" },

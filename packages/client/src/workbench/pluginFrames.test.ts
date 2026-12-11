@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PluginContribution, PluginEntry, PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
+import { PluginContribution, PluginEntry, PluginManifest, type MachinePluginStateMsg } from "@kax/protocol";
 import { z } from "zod";
 import { PLUGIN_FRAME_CONTRIBUTION_KINDS, bundledPluginManifest, bundledPluginManifests, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
 import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
@@ -17,7 +17,7 @@ const plugin: MachinePluginStateMsg = {
     id: "studio",
     name: "Studio",
     version: "1.2.3",
-    engines: { cadre: "*" },
+    engines: { kax: "*" },
     permissions: ["network"],
     contributions: [
       { kind: "editor", id: "studio.editor", title: "Studio", entry: "frame/studio.editor.html", scope: { min: "project", max: "session" } },
@@ -100,7 +100,7 @@ describe("declaresDataPermission", () => {
 });
 
 describe("the bundled packages and the data family (#1113)", () => {
-  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("leaves the reference consumer, kax.git-panel, with the family it was built against", () => {
     /*
       The one plugin that reads through the family in production. Its frame calls
       `plugin.data.vcs.summary`, `.vcs.remote` and `.sessions.events`, and its manifest declares
@@ -108,7 +108,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       as it was. Asserted against the **real manifest on disk** rather than a copy here: the point
       is that the package this build ships passes the rule, and a copy would only be a copy.
     */
-    const manifest = bundledPluginManifest("cadre.git-panel");
+    const manifest = bundledPluginManifest("kax.git-panel");
     expect(manifest, "the git panel is bundled by this build").toBeDefined();
     expect(declaresDataPermission(manifest!.permissions)).toBe(true);
   });
@@ -118,7 +118,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       The other direction, over the whole roster rather than one plugin: a bundled package is not
       exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
       refused until its manifest declares one. Two bundled packages declare a `data:*` today —
-      `cadre.git-panel`, which reads `vcs.*` and the session's events, and `cadre.core`, which reads
+      `kax.git-panel`, which reads `vcs.*` and the session's events, and `kax.core`, which reads
       the session's subagents and its transcript — and everything else here reads nothing.
 
       **The lists are written out rather than derived from the predicate they assert.** Selecting the
@@ -129,34 +129,34 @@ describe("the bundled packages and the data family (#1113)", () => {
       somebody decides which side it is on.
     */
     const refused = [
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-export", "cadre.game-ideas", "cadre.game-library", "cadre.gear-zero-assets",
-      "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.remote-file-manager", "cadre.tripo", "cadre.ui-studio", "cadre.zero-theme",
+      "kax.3d-previewer", "kax.asset-studio", "kax.desktop-pet", "kax.game-build", "kax.game-design", "kax.game-export", "kax.game-ideas", "kax.game-library", "kax.gear-zero-assets",
+      "kax.gear-zero-help", "kax.gear-zero-sync", "kax.godot-play", "kax.remote-file-manager", "kax.tripo", "kax.ui-studio", "kax.zero-theme",
       // Game Preview uses its scoped native service, never the data family.
-      "cadre.game-preview", "cadre.phone-check",
+      "kax.game-preview", "kax.phone-check",
       // The forge plugins read nothing through the data family: the daemon's forge routers read the
       // checkout and the session's record themselves, and the frame contributes rows the broker
       // gathered. So they declare no `data:*` and are refused it like any other package.
-      "cadre.github", "cadre.gitlab",
+      "kax.github", "kax.gitlab",
       // Perforce reads its own service, never the data family: `plugin.data.vcs.*` is answered by
       // running `git`, so there is nothing in the family a depot panel could use.
-      "cadre.perforce",
+      "kax.perforce",
       // Project Coordinator reads its native service and declares no data-family access.
-      "cadre.project-coordinator",
+      "kax.project-coordinator",
       // The Unreal plugins read the project through their own Node services, fenced to the
       // workspace the daemon hands over, because `data:files` is not served; their panel sections
       // call only those services. Nothing in them asks the data family for anything.
-      "cadre.unreal-build", "cadre.unreal-project", "cadre.unreal-test",
-      "cadre.unreal-assets", "cadre.unreal-content-audit", "cadre.unreal-crash-triage", "cadre.unreal-datatable",
-      "cadre.unreal-insights", "cadre.unreal-live",
+      "kax.unreal-build", "kax.unreal-project", "kax.unreal-test",
+      "kax.unreal-assets", "kax.unreal-content-audit", "kax.unreal-crash-triage", "kax.unreal-datatable",
+      "kax.unreal-insights", "kax.unreal-live",
       // The farm has no frame and no Node service: a daemon router forwards its calls to another
       // machine's Unreal Build, and nothing it does reads through the data family.
-      "cadre.unreal-farm",
+      "kax.unreal-farm",
       // Native agent-provider plugins ship out-of-process Rust provider binaries and no UI frames.
-      "cadre.claude", "cadre.codex", "cadre.gemini",
+      "kax.claude", "kax.codex", "kax.gemini",
       // Native kernel-extracted service plugins with no UI frames or data-family access.
-      "cadre.computer-use", "cadre.prompt-enhance",
+      "kax.computer-use", "kax.prompt-enhance",
     ];
-    const admitted = ["cadre.git-panel", "cadre.core"];
+    const admitted = ["kax.git-panel", "kax.core"];
     for (const id of refused) {
       const manifest = bundledPluginManifest(id);
       expect(manifest, `${id} is bundled by this build`).toBeDefined();
@@ -173,7 +173,7 @@ describe("the bundled packages and the data family (#1113)", () => {
 
 describe("bundledPluginManifest", () => {
   it.skipIf(!BUNDLED_PLUGINS_PRESENT)("answers for the seven packages this build ships and nothing else", () => {
-    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.zero-theme", "cadre.gear-zero-sync"]) {
+    for (const id of ["kax.asset-studio", "kax.desktop-pet", "kax.ui-studio", "kax.3d-previewer", "kax.godot-play", "kax.zero-theme", "kax.gear-zero-sync"]) {
       expect(bundledPluginManifest(id)?.id, id).toBe(id);
     }
     expect(bundledPluginManifest("aseprite")).toBeUndefined();

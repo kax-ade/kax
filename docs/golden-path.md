@@ -13,8 +13,8 @@ the manual half does *not* need to re-check.
 |---|---|---|
 | The Rust workspace passes on macOS arm64 and Windows x64 | `ci.yml`, `crates-macos` and `crates-windows` | on pushes to `main` and PR updates, with the Windows runner enabled |
 | The Rust workspace, Go tests, client unit tests, and browser tests pass on Linux x64 | `ci.yml` | on pushes to `main` and PR updates |
-| The **published** installer installs, the app starts, and its bundled daemon answers `daemon.info` through the bundled CLI on all three platforms | [Packaged Smoke in the releases repository](https://github.com/DASHUIBOJI/gear-cadre-releases/actions/workflows/packaged-smoke.yml) | on manual dispatch with the release tag |
-| **The sharing core of steps 8 and 11-14**, over a real Go relay. The owner spawns a session. A collaborator with a share attaches, and the daemon lists them as a viewer. Each human's presence names the other. The collaborator's message reaches the agent, and the owner sees it attributed to them. The collaborator approves the agent's permission request: exactly that decision reaches the agent, and the owner sees it resolved by them. Every attribution holds even though the collaborator's commands claim a forged user id. | `golden_path_two_humans_share_one_session_over_the_real_relay` in `crates/cadre-forwarder/tests/live_relay.rs` | in the Rust workspace jobs in `ci.yml` |
+| The **published** installer installs, the app starts, and its bundled daemon answers `daemon.info` through the bundled CLI on all three platforms | [Packaged Smoke in the releases repository](https://github.com/kax-ade/kax-releases/actions/workflows/packaged-smoke.yml) | on manual dispatch with the release tag |
+| **The sharing core of steps 8 and 11-14**, over a real Go relay. The owner spawns a session. A collaborator with a share attaches, and the daemon lists them as a viewer. Each human's presence names the other. The collaborator's message reaches the agent, and the owner sees it attributed to them. The collaborator approves the agent's permission request: exactly that decision reaches the agent, and the owner sees it resolved by them. Every attribution holds even though the collaborator's commands claim a forged user id. | `golden_path_two_humans_share_one_session_over_the_real_relay` in `crates/kax-forwarder/tests/live_relay.rs` | in the Rust workspace jobs in `ci.yml` |
 
 None of these touch a real account, the hosted relay or a real vendor session. The golden-path
 test uses the real relay, forwarder and session manager, but a scripted vendor, and its identity
@@ -39,7 +39,7 @@ along with everything that needs a real account or vendor.
 ## The checklist
 
 Tick each box on the tracking issue, once per platform (macOS, Windows, Linux). A failure stops
-the run: file an issue with the step number and the daemon log (`cadre daemon logs`, or
+the run: file an issue with the step number and the daemon log (`kax daemon logs`, or
 "Copy diagnostics" once #750 ships it).
 
 1. [ ] **Download** the build for this platform from the public download page, not from a CI
@@ -64,13 +64,13 @@ the run: file an issue with the step number and the daemon log (`cadre daemon lo
 13. [ ] **B sends a message** into the Claude session. A sees it, attributed to B.
 14. [ ] **B approves a tool call**. Ask the session to do something that needs a permission,
     such as editing a file. The approval prompt reaches B, B approves it, and the tool runs.
-15. [ ] **A restarts the daemon** (`cadre daemon restart`, or quit and reopen the app), then
+15. [ ] **A restarts the daemon** (`kax daemon restart`, or quit and reopen the app), then
     **reattaches** to the Claude session. The transcript is intact and a new prompt is answered.
 16. [ ] **Nothing unexplained in the logs.** Read both machines' daemon logs
-    (`cadre daemon logs`) for errors that did not show in the UI.
+    (`kax daemon logs`) for errors that did not show in the UI.
 
 ## Recording the result
 
-On the release's tracking issue, per platform: the build (`cadre --version`), who ran it, the
+On the release's tracking issue, per platform: the build (`kax --version`), who ran it, the
 date, and either "all 16 steps passed" or the number of the step that failed with a link to its
 issue. A release is not announced to testers until every platform passes.

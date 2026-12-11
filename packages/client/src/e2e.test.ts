@@ -1,9 +1,9 @@
 /**
- * The GUI against a **real `cadred`** — the Rust binary, in its own process, over a real socket.
+ * The GUI against a **real `kaxd`** — the Rust binary, in its own process, over a real socket.
  *
  * This used to build the daemon in-process (`new SessionManager({ registry })` with a JavaScript
  * `FakeAdapter`) and read `fake.sent` off the object afterwards. The shipping daemon is no longer a
- * library in this workspace, so the agent is scripted through `CADRE_FAKE_ADAPTER` and what it
+ * library in this workspace, so the agent is scripted through `KAX_FAKE_ADAPTER` and what it
  * received is read back from the observation file it appends to. Everything above the socket — the
  * engine, the store, the controller — is unchanged and is still the shipping code.
  */

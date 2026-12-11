@@ -24,8 +24,8 @@ describe("transcriptIsPending", () => {
   });
 
   /**
-   * The other direction, and what stops the line being a permanent lie: a conversation CADRE is
-   * running has nothing on disk this pane is missing. If it had events, CADRE would have sent them.
+   * The other direction, and what stops the line being a permanent lie: a conversation KAX is
+   * running has nothing on disk this pane is missing. If it had events, KAX would have sent them.
    */
   it("is not pending for a live conversation that simply has nothing in it yet", () => {
     expect(transcriptIsPending(summary({ lastSeq: -1, state: "alive" }), 0)).toBe(false);

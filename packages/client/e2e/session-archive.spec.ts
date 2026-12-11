@@ -25,7 +25,7 @@ test('an archived conversation leaves the list, and the foot says where it went'
   await expect(chats.getByText('Fix the transport race')).toBeVisible();
   const count = chats.getByRole('button', { name: '2 archived' });
   await count.click();
-  const archive = page.locator('[data-cadre-workspace-page="archived"]');
+  const archive = page.locator('[data-kax-workspace-page="archived"]');
   await expect(archive.getByRole('list', { name: 'archived conversations' })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByTestId('workspace-page-close').click();
@@ -73,7 +73,7 @@ test('the session card names the machine and the folder', async ({ page }) => {
   const card = page.getByRole('dialog');
   await expect(card).toContainText('Fix the transport race');
   await expect(card).toContainText('Studio Workstation');
-  await expect(card).toContainText('cadre');
+  await expect(card).toContainText('kax');
   await expect(card).toContainText('Claude');
 });
 
@@ -101,7 +101,7 @@ test('an archived conversation opens from its row, and stays archived until some
   await row.click();
 
   await expect(row).toHaveAttribute('aria-current', 'page');
-  const sent = await page.evaluate(() => (window.__cadreScenario?.sent ?? []).map((command) => command.type));
+  const sent = await page.evaluate(() => (window.__kaxScenario?.sent ?? []).map((command) => command.type));
   // Opening it is reading it: no `setDone` is sent. Sending a message is what brings it back, and
   // that is the daemon's rule -- `src/archive.e2e.test.ts` drives it against the real binary.
   expect(sent).not.toContain('session.setDone');
@@ -115,7 +115,7 @@ test('an archived conversation is unarchived from its row', async ({ page }) => 
   await page.getByRole('button', { name: `unarchive session ${title}`, exact: true }).click();
 
   const setDone = await page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
   expect(setDone).toEqual([expect.objectContaining({ done: false })]);
 });
 
@@ -127,6 +127,6 @@ test('the archived row menu offers Unarchive too', async ({ page }) => {
   await page.getByRole('menuitem', { name: `unarchive session ${title}` }).click();
 
   const setDone = await page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === 'session.setDone'));
   expect(setDone).toEqual([expect.objectContaining({ done: false })]);
 });

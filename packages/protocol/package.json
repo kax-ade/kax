@@ -1,5 +1,5 @@
 {
-  "name": "@cadre/protocol",
+  "name": "@kax/protocol",
   "version": "0.0.0",
   "private": true,
   "description": "Shared vendor-agnostic event/command schema (Zod schemas + inferred types) consumed by the daemon, relay, and clients. See DESIGN.md §8.",

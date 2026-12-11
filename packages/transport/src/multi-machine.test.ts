@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@kax/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import {
   MultiMachineTransport,
@@ -319,12 +319,12 @@ describe("MultiMachineTransport", () => {
 
     const commands: ClientCommandMsg[] = [
       { type: "machine.plugins.read", machineId: "b", requestId: "r-1" },
-      { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "cadre.asset-studio", enabled: true, requestId: "r-2" },
-      { type: "machine.plugins.config.read", machineId: "b", pluginId: "cadre.asset-studio", requestId: "r-3" },
-      { type: "machine.plugins.config.write", machineId: "b", pluginId: "cadre.asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
-      { type: "machine.plugins.asset.read", machineId: "b", pluginId: "cadre.asset-studio", path: "frame/asset-studio.editor.html", requestId: "r-4b" },
+      { type: "machine.plugins.setEnabled", machineId: "b", pluginId: "kax.asset-studio", enabled: true, requestId: "r-2" },
+      { type: "machine.plugins.config.read", machineId: "b", pluginId: "kax.asset-studio", requestId: "r-3" },
+      { type: "machine.plugins.config.write", machineId: "b", pluginId: "kax.asset-studio", values: { model: "gpt-image-1" }, requestId: "r-4" },
+      { type: "machine.plugins.asset.read", machineId: "b", pluginId: "kax.asset-studio", path: "frame/asset-studio.editor.html", requestId: "r-4b" },
       { type: "machine.plugins.install", machineId: "b", source: { kind: "url", url: "https://example.test/asset-studio.tgz" }, requestId: "r-4c" },
-      { type: "machine.plugins.uninstall", machineId: "b", pluginId: "cadre.asset-studio", requestId: "r-4d" },
+      { type: "machine.plugins.uninstall", machineId: "b", pluginId: "kax.asset-studio", requestId: "r-4d" },
       { type: "machine.node.read", machineId: "b", requestId: "r-5" },
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
@@ -343,8 +343,8 @@ describe("MultiMachineTransport", () => {
       {
         type: "plugin.call",
         context: { machineId: "b", sessionId: "s-never-heard-of" },
-        pluginId: "cadre.asset-studio",
-        contributionId: "cadre.asset-studio.editor",
+        pluginId: "kax.asset-studio",
+        contributionId: "kax.asset-studio.editor",
         method: "listProjects",
         requestId: "r-8",
       },
@@ -358,8 +358,8 @@ describe("MultiMachineTransport", () => {
     expect(transport.send({
       type: "plugin.call",
       context: { machineId: "zz", sessionId: "s-1" },
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.editor",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.editor",
       method: "listProjects",
       requestId: "r-10",
     })).toBe(false);
@@ -650,7 +650,7 @@ describe("MultiMachineTransport", () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("m-a");
     await transport.addMachine("m-b");
-    expect(transport.send({ type: "vcs.status", requestId: "r-1", machineId: "m-b", root: "/work/cadre" })).toBe(true);
+    expect(transport.send({ type: "vcs.status", requestId: "r-1", machineId: "m-b", root: "/work/kax" })).toBe(true);
     expect(clients.get("m-b")!.sent.filter((c) => c.type === "vcs.status")).toHaveLength(1);
     expect(clients.get("m-a")!.sent.filter((c) => c.type === "vcs.status")).toEqual([]);
     expect(transport.send({ type: "vcs.status", requestId: "r-2", machineId: "gone", root: "/x" })).toBe(false);

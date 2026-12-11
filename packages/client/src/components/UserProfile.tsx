@@ -20,7 +20,7 @@
  */
 
 import { useMemo } from "react";
-import type { PresenceViewer } from "@cadre/protocol";
+import type { PresenceViewer } from "@kax/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectViewerUserId } from "../store/context.js";
 import { useT } from "../i18n/index.js";
@@ -167,7 +167,7 @@ export function UserProfile({
   const heading = found?.name ?? fallbackName ?? userId;
 
   return (
-    <div className="flex flex-col gap-3" data-cadre-profile={userId}>
+    <div className="flex flex-col gap-3" data-kax-profile={userId}>
       <header className="flex items-center gap-2.5">
         <Avatar
           userId={userId}

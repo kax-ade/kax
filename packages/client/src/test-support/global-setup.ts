@@ -1,5 +1,5 @@
 /**
- * Build the `cadre` the daemon-backed suites drive — **once, before any worker exists.**
+ * Build the `kax` the daemon-backed suites drive — **once, before any worker exists.**
  *
  * Shared by vitest (`test.globalSetup`) and Playwright (`globalSetup`), which is the whole point:
  * both need the same binary and neither may build it from inside a test.
@@ -17,18 +17,18 @@
  * rather than as a suite that never finished.
  *
  * CI does not compile here at all: one job builds the binary and publishes it, and the rest are
- * handed `CADRE_TEST_BINARY`. See `.github/workflows/ci.yml`. The plugin packages have the same
- * shape of opt-out: `CADRE_PLUGIN_PACKAGES=reuse` skips their build when every package is already
+ * handed `KAX_TEST_BINARY`. See `.github/workflows/ci.yml`. The plugin packages have the same
+ * shape of opt-out: `KAX_PLUGIN_PACKAGES=reuse` skips their build when every package is already
  * built, for the same reason and with the same caveat -- nothing checks that what is reused is
  * current.
  */
 import { spawnSync } from "node:child_process";
 // @ts-expect-error plain ESM shared with the build scripts
 import { pluginPackageReuseProblems } from "../../scripts/build-plugin-packages.mjs";
-import { buildCadreBinary } from "./rust-daemon.js";
+import { buildKaxBinary } from "./rust-daemon.js";
 
 export default function globalSetup(): void {
-  buildCadreBinary();
+  buildKaxBinary();
   buildPluginPackages();
 }
 
@@ -36,7 +36,7 @@ export default function globalSetup(): void {
  * The plugin packages (`plugins/<dir>/dist/`) and the loader (`dist-plugin/`): the vite dev server
  * serves their frames and the plugin pane and widgets load them.
  *
- * `CADRE_PLUGIN_PACKAGES=reuse` skips the build when everything it would produce already exists.
+ * `KAX_PLUGIN_PACKAGES=reuse` skips the build when everything it would produce already exists.
  * Two reasons to want that: the build runs two `pnpm install`s, and on Windows a live dev daemon
  * holding Asset Studio's `sharp.node` makes the build's `rmSync(dist)` fail with EBUSY.
  * Deliberately not a freshness check: `cpSync` preserves mtimes on Windows, so a timestamp
@@ -47,13 +47,13 @@ export default function globalSetup(): void {
  * hold the one without the other, and reusing it is a package the daemon refuses to serve.
  */
 function buildPluginPackages(): void {
-  if (process.env.CADRE_PLUGIN_PACKAGES === "reuse") {
+  if (process.env.KAX_PLUGIN_PACKAGES === "reuse") {
     const problems = pluginPackageReuseProblems();
     if (problems.length === 0) {
-      console.log("[cadre] CADRE_PLUGIN_PACKAGES=reuse: plugin packages reused as built; nothing checks they are current");
+      console.log("[kax] KAX_PLUGIN_PACKAGES=reuse: plugin packages reused as built; nothing checks they are current");
       return;
     }
-    console.log(`[cadre] CADRE_PLUGIN_PACKAGES=reuse ignored, not built: ${problems.join(", ")}`);
+    console.log(`[kax] KAX_PLUGIN_PACKAGES=reuse ignored, not built: ${problems.join(", ")}`);
   }
   const result = spawnSync("node", ["scripts/build-plugin-packages.mjs"], { stdio: "inherit" });
   if (result.status !== 0) throw new Error(`the plugin packages did not build (exit ${result.status})`);

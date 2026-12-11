@@ -1,4 +1,4 @@
-import type { ClientCommandMsg, DaemonEventMsg, ReplyCommandInfo } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, ReplyCommandInfo } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 
 export interface CommandRun {

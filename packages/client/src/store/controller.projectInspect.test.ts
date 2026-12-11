@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 function harness() {

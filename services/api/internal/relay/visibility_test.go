@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // mutableStore is a FixtureStore whose *visibility* answers can be changed while a relay is

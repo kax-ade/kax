@@ -13,13 +13,13 @@ const SCRIPT = fileURLToPath(new URL("./build-download-site.mjs", import.meta.ur
 const TEMPLATE = fileURLToPath(new URL("../../../deploy/download-site", import.meta.url));
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "cadre-site-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-site-"));
   const dir = join(root, "artifacts", "windows-x86_64");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "Gear.Cadre_0.2.23_x64-setup.exe"), "x");
+  writeFileSync(join(dir, "Kax_0.2.23_x64-setup.exe"), "x");
   const feed = join(root, "feed.json");
   writeFileSync(feed, JSON.stringify({ version: "0.2.23", notes: "", platforms: {
-    "windows-x86_64": { signature: "s", url: "https://gh/v0.2.23/Gear.Cadre_0.2.23_x64-setup.exe" },
+    "windows-x86_64": { signature: "s", url: "https://gh/v0.2.23/Kax_0.2.23_x64-setup.exe" },
   } }));
   const changelog = join(root, "CHANGELOG.md");
   writeFileSync(changelog, "# Changelog\n\n## [0.2.23] — 2026-10-30\n\nNew <b>thing</b>.\n\n## [0.2.22] — 2026-10-15\n\nOld.\n");
@@ -81,7 +81,7 @@ test("both pages scroll wide code and wrap long words; changelog.html has its ow
     assert.match(html, /\.entry, \.notes \{ overflow-wrap: anywhere; \}/);
   }
   const desc = (h) => h.match(/<meta name="description" content="([^"]*)"/)?.[1];
-  assert.equal(desc(page), "What changed in each Gear Cadre release.");
+  assert.equal(desc(page), "What changed in each Kax release.");
   assert.notEqual(desc(page), desc(index));
 });
 
@@ -98,9 +98,9 @@ test("--artifact-base serves the installers and signed updates from the same pub
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const artifacts = join(f.root, "artifacts");
   const assets = [
-    ["windows-x86_64", "Gear.Cadre_0.2.23_x64-setup.exe", "Gear.Cadre_0.2.23_x64-setup.exe"],
-    ["darwin-aarch64", "Gear Cadre.dmg", "Gear Cadre.app.tar.gz"],
-    ["linux-x86_64", "Gear Cadre.AppImage", "Gear Cadre.AppImage"],
+    ["windows-x86_64", "Kax_0.2.23_x64-setup.exe", "Kax_0.2.23_x64-setup.exe"],
+    ["darwin-aarch64", "Kax.dmg", "Kax.app.tar.gz"],
+    ["linux-x86_64", "Kax.AppImage", "Kax.AppImage"],
   ];
   const platforms = {};
   for (const [leg, installer, update] of assets) {
@@ -111,7 +111,7 @@ test("--artifact-base serves the installers and signed updates from the same pub
   }
   writeFileSync(f.feed, JSON.stringify({ version: "0.2.23", notes: "release notes", platforms }));
 
-  const base = "https://downloads.example/cadre/v0.2.23";
+  const base = "https://downloads.example/kax/v0.2.23";
   const result = build({ ...f, omitGitHubBase: true }, "--artifact-base", base + "/");
   assert.equal(result.status, 0, result.stderr);
   const site = join(f.root, "site");

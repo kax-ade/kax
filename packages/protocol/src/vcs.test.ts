@@ -62,8 +62,8 @@ describe("vcs summary / diff / remote", () => {
     at: "2026-09-30T10:00:00+08:00",
   };
   const repo = {
-    repoName: "gear-cadre",
-    root: "/work/gear-cadre",
+    repoName: "kax",
+    root: "/work/kax",
     branch: "summary-git-width",
     isWorktree: false,
     commits: [commit],
@@ -82,12 +82,12 @@ describe("vcs summary / diff / remote", () => {
   it("parses a detached worktree summary, and one with nothing in it", () => {
     const detached = VcsRepoSummary.parse({
       ...repo, branch: "", detachedSha: "3b2d1cd", isWorktree: true,
-      mainRoot: "/work/gear-cadre", upstream: "origin/main", ahead: 2, behind: 1,
+      mainRoot: "/work/kax", upstream: "origin/main", ahead: 2, behind: 1,
       commitsTruncated: true, changesTruncated: true,
     });
     expect(detached.branch).toBe("");
     expect(detached.detachedSha).toBe("3b2d1cd");
-    expect(detached.mainRoot).toBe("/work/gear-cadre");
+    expect(detached.mainRoot).toBe("/work/kax");
 
     // Not a repo, and a refusal: both are answers, and neither carries a `repo`.
     expect(VcsSummaryResult.parse({ type: "vcs.summary.result", requestId: "r1", sessionId: "s1", notRepo: true }).notRepo).toBe(true);
@@ -123,11 +123,11 @@ describe("vcs summary / diff / remote", () => {
   it("parses a remote with and without a forge", () => {
     const withPrs = VcsRemoteResult.parse({
       type: "vcs.remote.result", requestId: "r1", sessionId: "s1",
-      remoteUrl: "git@github.com:AlayaGear/gear-cadre.git",
-      github: { owner: "AlayaGear", repo: "gear-cadre" },
-      prs: [{ number: 1063, title: "session git card", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1063" }],
+      remoteUrl: "git@github.com:kax-ade/kax.git",
+      github: { owner: "kax-ade", repo: "kax" },
+      prs: [{ number: 1063, title: "session git card", branch: "summary-git-width", url: "https://github.com/kax-ade/kax/pull/1063" }],
     });
-    expect(withPrs.github?.owner).toBe("AlayaGear");
+    expect(withPrs.github?.owner).toBe("kax-ade");
     expect(withPrs.prs?.[0].number).toBe(1063);
 
     // A pull request's or an issue's `url` becomes a link, so only a web address is one (#1103).

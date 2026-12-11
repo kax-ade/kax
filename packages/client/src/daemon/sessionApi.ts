@@ -1,4 +1,4 @@
-import type { ClientCommandMsg, SessionHistoryCmdMsg, SessionInputMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, SessionHistoryCmdMsg, SessionInputMsg } from "@kax/protocol";
 
 /** A single pane open can request attachment from several UI components. */
 export const ATTACH_BURST_MS = 2_000;

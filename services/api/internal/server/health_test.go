@@ -70,8 +70,8 @@ func TestHealthNeverLeaksTheProbeError(t *testing.T) {
 	const password = "sup3rs3cr3t-pgpassword"
 	handler := healthHandler(t, HealthProbes{
 		Postgres: func(context.Context) error {
-			return errors.New(`failed to connect to postgres://cadre:` + password +
-				`@db.internal:5432/cadre: connection refused`)
+			return errors.New(`failed to connect to postgres://kax:` + password +
+				`@db.internal:5432/kax: connection refused`)
 		},
 	})
 	_, _, body := healthBody(t, handler)
@@ -253,7 +253,7 @@ func TestHealthStatusesAreAlwaysFromTheAllowlist(t *testing.T) {
 // TestAnUnconfiguredOrgBusIsReportedAsDisabledAndDegraded is the "not silently" half of the rule
 // that Redis is optional in development.
 //
-// A `cadre-api` with the org routes mounted and no carrier drops every `share`, `share.revoked` and
+// A `kax-api` with the org routes mounted and no carrier drops every `share`, `share.revoked` and
 // `member.changed` it decides -- so a daemon keeps a revoked role until it reconnects. That is the
 // pre-#103 behaviour, and nothing else in the process can be seen to be wrong: the routes answer
 // 200, the tokens verify, the database is up. `/health` is the only place it can show.
@@ -309,7 +309,7 @@ func TestAFailingOrgBusIsReportedDown(t *testing.T) {
 
 // TestTheOrgBusKeyIsAbsentWhenNothingReportsIt keeps every existing deployment and every test that
 // only cares about JWKS reading the body it already read: the key appears when a binary wires a
-// reporter for it, which cmd/cadre-api always does.
+// reporter for it, which cmd/kax-api always does.
 func TestTheOrgBusKeyIsAbsentWhenNothingReportsIt(t *testing.T) {
 	handler := healthHandler(t, HealthProbes{Postgres: func(context.Context) error { return nil }})
 	_, report, body := healthBody(t, handler)

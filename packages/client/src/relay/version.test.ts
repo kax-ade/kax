@@ -21,11 +21,11 @@ function stubFetch(
   return { fetch: impl, calls };
 }
 
-const cadreBody = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+const kaxBody = { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
 
 describe("probeRelay", () => {
   it("accepts a relay that answers the marker", async () => {
-    const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+    const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
 
     const result = await probeRelay("https://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
 
@@ -40,13 +40,13 @@ describe("probeRelay", () => {
   });
 
   it("trims a trailing slash so the origin is not doubled", async () => {
-    const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+    const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
     await probeRelay("https://relay.example.com///", { fetchImpl: fetch, clientVersion: "0.1.0" });
     expect(calls).toEqual(["https://relay.example.com/version"]);
   });
 
   it.each(["relay.example.com", "relay.example.com:9443", "localhost:9443", "[::1]:9443"])("assumes https for a bare address (%s)", async (address) => {
-    const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+    const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
     const result = await probeRelay(address, { fetchImpl: fetch, clientVersion: "0.1.0" });
     expect(calls).toEqual([`https://${address}/version`]);
     expect(result).toMatchObject({ kind: "ok", url: `https://${address}` });
@@ -61,7 +61,7 @@ describe("probeRelay", () => {
   it("treats an origin without the marker as not a relay", async () => {
     const { fetch } = stubFetch(() => ({ body: { hello: "world" } }));
     const result = await probeRelay("https://example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
-    expect(result.kind).toBe("not-cadre");
+    expect(result.kind).toBe("not-kax");
   });
 
   it("treats a 404 as not a relay rather than as an outage", async () => {
@@ -69,7 +69,7 @@ describe("probeRelay", () => {
     // "try again later" would be the wrong thing to tell someone.
     const { fetch } = stubFetch(() => ({ status: 404 }));
     const result = await probeRelay("https://old.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
-    expect(result.kind).toBe("not-cadre");
+    expect(result.kind).toBe("not-kax");
   });
 
   it("reports a server error as unreachable, which is the honest answer", async () => {
@@ -80,7 +80,7 @@ describe("probeRelay", () => {
 
   it("refuses a relay that needs a newer client", async () => {
     const { fetch } = stubFetch(() => ({
-      body: { ...cadreBody, minClientVersion: "0.9.0" },
+      body: { ...kaxBody, minClientVersion: "0.9.0" },
     }));
     const result = await probeRelay("https://new.example.com", { fetchImpl: fetch, clientVersion: "0.2.0" });
     expect(result).toMatchObject({ kind: "incompatible", minClientVersion: "0.9.0" });
@@ -89,7 +89,7 @@ describe("probeRelay", () => {
   it("lets an unversioned developer build through", async () => {
     // Refusing here would be a self-inflicted outage: the check exists to explain a real
     // incompatibility to a real user, not to enforce anything.
-    const { fetch } = stubFetch(() => ({ body: { ...cadreBody, minClientVersion: "9.9.9" } }));
+    const { fetch } = stubFetch(() => ({ body: { ...kaxBody, minClientVersion: "9.9.9" } }));
     const result = await probeRelay("https://new.example.com", { fetchImpl: fetch, clientVersion: "dev" });
     expect(result.kind).toBe("ok");
   });
@@ -101,16 +101,16 @@ describe("probeRelay", () => {
       // The attack: a hostile origin redirects only /version to a real relay, passes the
       // probe, and then receives the credentials itself.
       const { fetch } = stubFetch(() => ({
-        body: cadreBody,
+        body: kaxBody,
         finalUrl: "https://real-relay.example.com/version",
       }));
       const result = await probeRelay("https://hostile.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
-      expect(result.kind).toBe("not-cadre");
+      expect(result.kind).toBe("not-kax");
     });
 
     it("allows the http-to-https upgrade of the same host", async () => {
       const { fetch } = stubFetch(() => ({
-        body: cadreBody,
+        body: kaxBody,
         finalUrl: "https://relay.example.com/version",
       }));
       const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
@@ -122,19 +122,19 @@ describe("probeRelay", () => {
     // answered /version directly was blessed and then handed the password in cleartext. This
     // one exercises the default.
     it("refuses a remote http relay under the production default", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody }));
       const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
       expect(result).toEqual({ kind: "insecure", url: "http://relay.example.com" });
     });
 
     it("refuses a relay that redirects http to more http", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "http://elsewhere.example.com/version" }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody, finalUrl: "http://elsewhere.example.com/version" }));
       const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
       expect(result.kind).not.toBe("ok");
     });
 
     it("refuses cleartext to a remote host", async () => {
-      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
       const result = await probeRelay("http://relay.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
@@ -145,7 +145,7 @@ describe("probeRelay", () => {
     });
 
     it("allows cleartext to loopback, which is every dev relay", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody }));
       for (const host of ["http://localhost:7878", "http://127.0.0.1:7878", "http://[::1]:7878"]) {
         const result = await probeRelay(host, { fetchImpl: fetch, clientVersion: "0.1.0", allowUpgrade: false });
         expect(result.kind, host).toBe("ok");
@@ -153,7 +153,7 @@ describe("probeRelay", () => {
     });
 
     it("refuses a URL carrying credentials, a query or a fragment", async () => {
-      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
       for (const url of [
         "https://user:pw@relay.example.com",
         "https://relay.example.com?next=evil",
@@ -166,14 +166,14 @@ describe("probeRelay", () => {
     });
 
     it.each(["file:///etc/passwd", "mailto:user@example.test", "javascript:alert(1)"])("refuses a non-http scheme (%s)", async (address) => {
-      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
       const result = await probeRelay(address, { fetchImpl: fetch, clientVersion: "0.1.0" });
       expect(result.kind).toBe("malformed");
       expect(calls).toEqual([]);
     });
 
     it("refuses an empty address", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody }));
       expect((await probeRelay("   ", { fetchImpl: fetch, clientVersion: "0.1.0" })).kind).toBe("malformed");
     });
   });
@@ -185,7 +185,7 @@ describe("probeRelay", () => {
    */
   describe("continuing over cleartext on purpose", () => {
     it("blesses a remote http relay, and says on the way out that it is cleartext", async () => {
-      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
       const result = await probeRelay("http://relay.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
@@ -204,28 +204,28 @@ describe("probeRelay", () => {
     // The whole reason the click-through re-probes instead of resolving the URL it was already
     // holding: the refusal happens before the body is read, so at the moment the warning is on
     // screen nothing has established that the origin is a relay at all.
-    it("still refuses an origin that is not a CADRE relay", async () => {
+    it("still refuses an origin that is not a KAX relay", async () => {
       const { fetch } = stubFetch(() => ({ body: { hello: "world" } }));
       const result = await probeRelay("http://impostor.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
         allowInsecure: true,
       });
-      expect(result.kind).toBe("not-cadre");
+      expect(result.kind).toBe("not-kax");
     });
 
     it("still refuses a cross-origin redirect", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "http://elsewhere.example.com/version" }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody, finalUrl: "http://elsewhere.example.com/version" }));
       const result = await probeRelay("http://relay.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
         allowInsecure: true,
       });
-      expect(result.kind).toBe("not-cadre");
+      expect(result.kind).toBe("not-kax");
     });
 
     it("still refuses a malformed address, without reaching the network", async () => {
-      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const { fetch, calls } = stubFetch(() => ({ body: kaxBody }));
       const result = await probeRelay("http://relay.example.com?next=evil", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
@@ -236,7 +236,7 @@ describe("probeRelay", () => {
     });
 
     it("still refuses a client too old for the relay", async () => {
-      const { fetch } = stubFetch(() => ({ body: { ...cadreBody, minClientVersion: "9.0.0" } }));
+      const { fetch } = stubFetch(() => ({ body: { ...kaxBody, minClientVersion: "9.0.0" } }));
       const result = await probeRelay("http://relay.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",
@@ -248,7 +248,7 @@ describe("probeRelay", () => {
     // An origin that turned out to be https after all is not "insecurely joined" merely
     // because the user was willing. The flag reports the wire, not the intent.
     it("does not stamp an https relay as insecure just because it was allowed", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "https://relay.example.com/version" }));
+      const { fetch } = stubFetch(() => ({ body: kaxBody, finalUrl: "https://relay.example.com/version" }));
       const result = await probeRelay("http://relay.example.com", {
         fetchImpl: fetch,
         clientVersion: "0.1.0",

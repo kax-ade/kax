@@ -2,7 +2,7 @@
 //
 // # Read-only, and why that is the whole of this slice
 //
-// §10.1's ownership transfer is "`cadre-api` deploys read-only against it -> verify
+// §10.1's ownership transfer is "`kax-api` deploys read-only against it -> verify
 // equivalence -> transfer the writer generation". This package is step one. The relay holds
 // the writer generation for the `identity` group (seeded by migration 00001), so a write from
 // here would not merely be out of scope -- it would be a second writer on a table group that

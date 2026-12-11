@@ -5,13 +5,13 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
 import { GearZeroSyncTasks, getSyncNotices } from "../plugins/gearZeroSyncTasks.js";
 import { openPlugin } from "./openPlugin.js";
-import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { State } from "@kax/gear-zero-sync-plugin/contract";
 
 const language = vi.hoisted(() => ({ value: "zh-CN" }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: { language: language.value } }) }));
 vi.mock("../react/context.js", () => ({ useSessionState: () => "local", useStoreApi: () => ({}) }));
 vi.mock("./openPlugin.js", () => ({ openPlugin: vi.fn(async () => "opened") }));
-const identity = { contextId: "local", machineId: "machine", workspacePath: "/games", pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "frame" };
+const identity = { contextId: "local", machineId: "machine", workspacePath: "/games", pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor", instanceId: "frame" };
 const state: State = { projectId: "one", title: "Game", build: { kind: "static", outputDir: "." }, configured: true,
   action: "pull", operation: "op", server: "https://prod", accountId: "owner", phase: "downloading", log: [], conflicts: [],
   localSyncResult: { operationId: "op", action: "pull", path: "/games/pond", head: "head", completedAt: 1, changes: { added: ["new.gd"], modified: [], deleted: [] } } };
@@ -75,7 +75,7 @@ it("opens the originating project from the result button and permits manual dism
   vi.useFakeTimers(); monitor = new GearZeroSyncTasks(vi.fn(), () => true);
   complete(); render(<GearZeroSyncNotice />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看结果" })); });
-  expect(openPlugin).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pluginId: "cadre.gear-zero-sync" }), identity, { contextId: "local" });
+  expect(openPlugin).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pluginId: "kax.gear-zero-sync" }), identity, { contextId: "local" });
   expect(getSyncNotices()).toHaveLength(0);
   act(() => { complete(); });
   fireEvent.click(screen.getByRole("button", { name: "关闭同步提醒" }));

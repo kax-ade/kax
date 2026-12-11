@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Cpu, FolderOpen, Monitor } from "lucide-react";
 import { ProviderLabel } from "../ProviderIcon.js";
-import { providerCan, type BranchPoint, type SessionSummary, type Vendor } from "@cadre/protocol";
+import { providerCan, type BranchPoint, type SessionSummary, type Vendor } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";

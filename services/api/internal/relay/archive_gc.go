@@ -31,7 +31,7 @@ import (
 //
 // Neither sweep collects an **orphan** -- an object no row names any more -- and no sweep ever
 // will while both delete by the `objectKey` read off a row. That leak is real, bounded and
-// uncollected; `cadre-relay archive-audit` reports one (internal/relay/archive_orphans.go), and
+// uncollected; `kax-relay archive-audit` reports one (internal/relay/archive_orphans.go), and
 // deploy/README.md's "Orphaned archive objects" section is where an operator is told what it costs
 // and what the three moves are.
 //
@@ -41,7 +41,7 @@ import (
 // generation of their own (§10.1), because a sweep running in both binaries is two destructive
 // writers on a table group nothing fences. That argument is answered here by a deployment switch
 // rather than by a generation, and the switch is weaker in one specific way that is worth stating:
-// The writer-generation fence *refused* a second writer, while CADRE_RELAY_ARCHIVE_GC only records
+// The writer-generation fence *refused* a second writer, while KAX_RELAY_ARCHIVE_GC only records
 // that an operator promised there is not one.
 //
 // What makes the weaker mechanism sufficient for this particular sweep is that every step of it is
@@ -61,7 +61,7 @@ import (
 // because the spec sequences code and activation as separate steps. It is not load-bearing for
 // correctness, which is exactly why it can be a flag.
 //
-// The same reasoning answers the multi-replica question: two `cadre-relay` replicas with the flag
+// The same reasoning answers the multi-replica question: two `kax-relay` replicas with the flag
 // on do not need a lease. They race, and the race is benign for the reasons above. A lease over
 // RedisCluster (see fenceguard.go for the pattern) would buy a halving of the scan cost, which is
 // one indexed query per workspace per hour; it is not bought here because a lease that can be held
@@ -76,7 +76,7 @@ import (
 //   - **Row first.** A crash, or an object store that refuses, between the row delete and the
 //     object delete leaves an object whose row is gone. The row was the only record of that
 //     object's key, so no later sweep can ever find it: the leak is permanent, and reclaiming it
-//     takes something outside this file -- `cadre-relay archive-audit` names such an object by
+//     takes something outside this file -- `kax-relay archive-audit` names such an object by
 //     diffing the bucket against the rows (archive_orphans.go), and the deletion is then an
 //     operator's, by hand. A bucket lifecycle rule is **not** the answer and deploy/README.md
 //     says why: an orphan carries no marker separating it from live ciphertext at the same prefix
@@ -170,7 +170,7 @@ type ArchiveObjectDeleter interface {
 //
 // Two fields rather than `org.Workspace`, so `internal/relay` does not take a dependency on
 // `internal/org` for a name and a timestamp it never reads. The *query* is still org's --
-// `cmd/cadre-relay` adapts `org.Repository` to this interface -- which is what keeps the `> 0`
+// `cmd/kax-relay` adapts `org.Repository` to this interface -- which is what keeps the `> 0`
 // rule in one place with one test.
 type ArchiveRetentionWindow struct {
 	WorkspaceID string

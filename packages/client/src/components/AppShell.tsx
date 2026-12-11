@@ -88,7 +88,7 @@ function isScenarioPage(): boolean {
  * What changed at the cutover: the centre is VS Code's **editor part** instead of
  * dockview, and the left column is VS Code's **sidebar part** instead of
  * `WorkspaceSidebar`. What stayed ours: the connection bar, the rail, and the
- * project switcher - all of them CADRE concerns (relay identity, daemon state,
+ * project switcher - all of them KAX concerns (relay identity, daemon state,
  * presence) that no VS Code contribution models. VS Code's activity bar is
  * deliberately not mounted.
  *
@@ -268,7 +268,7 @@ export function AppShell() {
    * Three conditions, each load-bearing. The panel has to be up (so this never fires over a healthy
    * window or over the login gate, which `showDaemonUnavailable` already excludes). The app has to
    * be able to *do* something about it - with no Tauri host Settings has no daemon block to show,
-   * and the panel's `cadre up` hint is the only true advice. And the probe has to have **settled
+   * and the panel's `kax up` hint is the only true advice. And the probe has to have **settled
    * without a diagnosis**: `status` is null while the first probe is in flight, so without that
    * check the dialog would open a beat before a `node-missing` or `port-in-use` diagnosis lands -
    * and that diagnosis, with its log tail and its Change-port button, is on the panel this dialog
@@ -314,7 +314,7 @@ export function AppShell() {
   const workbenchStarted = useWorkbenchStarted();
   /*
     Whether the close chord has a chat to close (#975), read synchronously at the keystroke. Not a
-    draft: CADRE's handler leaves an unsent chat alone, since closing one discards what was typed.
+    draft: KAX's handler leaves an unsent chat alone, since closing one discards what was typed.
     VS Code's own Ctrl/Cmd+W still closes a draft's tab from outside a text field, exactly as it did
     before #975 - that is the stock close-tab gesture, not something this chord adds.
   */
@@ -388,7 +388,7 @@ export function AppShell() {
     if (s.quickSetup.state !== "pending" || s.active.contextId !== "local" || s.activeSessionId || s.activeDraftMachineId || pluginEditors.open || settingsOpen || document.querySelector('[role="dialog"], [role="alertdialog"]') || (workspaceRoute && workspaceRoute.page !== "home")) return;
     beginSetup({ target: "full", fromSettings: false });
   }, [activeContextId, beginSetup, pluginEditors, settingsOpen, store, workbenchStarted, workspaceRoute]);
-  const exitSetup = async (chat?: { machineId: string; vendor: import("@cadre/protocol").Vendor; path?: string }) => {
+  const exitSetup = async (chat?: { machineId: string; vendor: import("@kax/protocol").Vendor; path?: string }) => {
     await setupEntry.current;
     const original = setupReturn.current;
     if (!chat && original && original.contextId !== "local" && store.getState().contexts.has(original.contextId)) {
@@ -681,7 +681,7 @@ export function AppShell() {
             new Error(`not remembered: ${dropped.join(", ")}`),
           );
         }
-        if (missing.length > 0) console.info("[cadre] buddy mode dropped files that no longer exist", missing);
+        if (missing.length > 0) console.info("[kax] buddy mode dropped files that no longer exist", missing);
       },
     })
       .then((started) => {
@@ -713,7 +713,7 @@ export function AppShell() {
     refreshSessionTitleBars();
   }, [layoutMode, workbenchStarted]);
 
-  // The workbench chrome - sidebar, tabs, trees, menus - follows the CADRE
+  // The workbench chrome - sidebar, tabs, trees, menus - follows the KAX
   // palette. Without this the parts render in the stock `vs` palette and a dark
   // app has a white sidebar, which is the loudest possible "views mode is not
   // themed" signal and the one a screenshot catches immediately.
@@ -893,7 +893,7 @@ export function AppShell() {
       </> : null}
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
-        background showing through. The radius is on `.cadre-part-host` (styles.css) and
+        background showing through. The radius is on `.kax-part-host` (styles.css) and
         was all but invisible while the panels met edge to edge - a rounded corner only
         reads as a card when something else is behind it.
 
@@ -948,7 +948,7 @@ export function AppShell() {
         <SessionSidebarFrame>
           {/*
             The column's head row: left-hand drawn window controls where present, the sidebar
-            toggle and the Gear Cadre lockup. macOS hosts the controls and toggle in the title bar.
+            toggle and the Kax lockup. macOS hosts the controls and toggle in the title bar.
             The machine switcher is the second row.
           */}
           <SidebarHead hideWindowControls={!!setup || windowChrome.native} />
@@ -1036,11 +1036,11 @@ export function AppShell() {
                   void controller.connect();
                 }}
                 // The daemon layer knows things the connection state cannot: a port held by another
-                // process reads as "nothing answered", and inviting `cadre up` there is advice that
+                // process reads as "nothing answered", and inviting `kax up` there is advice that
                 // fails the same way.
                 diagnosed={localDaemon.status?.error !== undefined}
                 // Same fact `DaemonActions` gates itself on, told to the panel so its copy and the
-                // buttons in its seam agree: no `cadre up` next to a Start button this app owns.
+                // buttons in its seam agree: no `kax up` next to a Start button this app owns.
                 canManageDaemon={localDaemon.available}
                 onOpenSettings={() => openSettings("connection")}
                 actions={<DaemonActions onOpenSettings={() => openSettings("connection")} />}

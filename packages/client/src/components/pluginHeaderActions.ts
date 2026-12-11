@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@kax/protocol";
 import { bundledPluginManifests } from "../workbench/pluginFrames.js";
 import { contributionOffered, type InstalledPlugins } from "../workbench/pluginScope.js";
 

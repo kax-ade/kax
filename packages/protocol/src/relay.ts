@@ -90,7 +90,7 @@ export const MachineInfo = z.object({
    * they are is strictly less than it has already told them.
    *
    * It exists because a **mirrored** session records no author. The vendor transcript files carry
-   * no identity for whoever typed, and CADRE sharing is relay-level — a grantee gets `fs.*` and
+   * no identity for whoever typed, and KAX sharing is relay-level — a grantee gets `fs.*` and
    * session access, never a shell — so the human at that machine's keyboard is its owner. This is
    * what lets a reader see whose words they are instead of a placeholder. See
    * `packages/client/src/components/transcript/viewer.tsx`.
@@ -447,7 +447,7 @@ export const KeyGrant = z.object({
   /**
    * Which of the grantee's **devices** this box was sealed for.
    *
-   * Every `cadre login` mints a fresh device keypair, so one human signed in on a laptop and a
+   * Every `kax login` mints a fresh device keypair, so one human signed in on a laptop and a
    * desktop holds two unrelated private keys and a single box reaches exactly one of them (issue
    * #180). A machine therefore seals one grant per live device and stamps each with the device it
    * is addressed to; the relay's `KeyGrant` primary key carries this column, so the two rows sit
@@ -503,7 +503,7 @@ export type RoomRequest = z.infer<typeof RoomRequest>;
  * Two entries sharing a `deviceId` (or both omitting it) would seal two boxes onto one relay
  * primary key, so the second would replace the first. `Device.id` is a primary key and the relay's
  * join filters `id <> ''`, so it cannot happen; a consumer that wants to be sure should collapse by
- * id rather than assume, as `cadre-forwarder`'s `devices_of` does.
+ * id rather than assume, as `kax-forwarder`'s `devices_of` does.
  */
 /**
  * What a device certificate asserts, and the exact bytes that get signed.
@@ -557,7 +557,7 @@ export const DeviceKey = z.object({
    * **uncertified rather than invalid**: every device enrolled before certificates existed has no
    * signature, and a daemon that refused those outright would stop sealing to the whole existing
    * fleet on upgrade. What a daemon does with an uncertified device is its own policy -- see
-   * `cadre-forwarder`'s pinning -- and the migration path is that it warns before it refuses.
+   * `kax-forwarder`'s pinning -- and the migration path is that it warns before it refuses.
    */
   cert: DeviceCertBody.optional(),
   sig: z.string().min(1).optional(),
@@ -606,7 +606,7 @@ export const MachineOwnerResponse = z.object({
    */
   relayGrantee: z
     .object({
-      /** Reserved, and never an account id: `cadre:relay`. */
+      /** Reserved, and never an account id: `kax:relay`. */
       userId: UserId,
       /** `relay:<16 hex of sha256(publicKey)>`, so a rotated relay key writes new rows. */
       deviceId: z.string().min(1),
@@ -705,7 +705,7 @@ export type ShareManifestEntry = z.infer<typeof ShareManifestEntry>;
  * Owner-signed share-list manifest for one machine (issues #941, #981).
  *
  * Carries the *complete* list of authorized sharees at a monotonic `version`; omitting a user from
- * a newer version revokes them. Signed over the UTF-8 bytes of `"cadre-share-manifest:v1:"`
+ * a newer version revokes them. Signed over the UTF-8 bytes of `"kax-share-manifest:v1:"`
  * concatenated with compact canonical JSON (fields in declaration order, `expiresAt` omitted when
  * absent) using the machine owner's account root (`usk`), whose public half is `ownerUpk`.
  */
@@ -817,7 +817,7 @@ export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
 /**
  * Whether authenticated users can discover the workspace and request to join it (#999 §1).
  *
- * Defaults to `private`. Public workspaces require a per-deployment opt-in on `cadre-api`.
+ * Defaults to `private`. Public workspaces require a per-deployment opt-in on `kax-api`.
  */
 export const WorkspaceVisibility = z.enum(["private", "public"]);
 export type WorkspaceVisibility = z.infer<typeof WorkspaceVisibility>;
@@ -1266,7 +1266,7 @@ export type AuthKeyInfo = z.infer<typeof AuthKeyInfo>;
  * operator config, and is the only other way to reach a long-lived key).
  *
  * 30 days rather than something shorter because it is the documented lifetime for a long-running
- * fleet key in `deploy/README.md`; the *default* an admin gets from `cadre invite` is an hour.
+ * fleet key in `deploy/README.md`; the *default* an admin gets from `kax invite` is an hour.
  */
 export const AUTH_KEY_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
 
@@ -1297,8 +1297,8 @@ export const EnrollMachineWithKeyRequest = z.object({
   name: z.string().min(1),
   /**
    * Proof that the caller holds `publicKey` (#995 §2): a challenge issued for it, signed over
-   * `cadre-key-binding:v1:enroll-machine:<publicKey>:<nonce>`. Always checked when sent; required
-   * only where the relay sets `CADRE_API_REQUIRE_ENROLL_PROOF`.
+   * `kax-key-binding:v1:enroll-machine:<publicKey>:<nonce>`. Always checked when sent; required
+   * only where the relay sets `KAX_API_REQUIRE_ENROLL_PROOF`.
    */
   proof: KeyProof.optional(),
   /**
@@ -1317,7 +1317,7 @@ export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyReq
  * workspace puts the *person* who redeemed it there too, when the request carries their bearer
  * token. `null` means the request was anonymous (a headless machine nobody signs in on), so the
  * machine joined and no human did — the state the CLI has to tell the user about rather than let
- * them discover through an empty `cadre ps`.
+ * them discover through an empty `kax ps`.
  *
  * `role` is still the key's role, which is what membership is granted at; `membership.role` is the
  * role the redeemer *actually holds* afterwards, and the two differ when they were already a member

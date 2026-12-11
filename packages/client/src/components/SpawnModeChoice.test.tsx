@@ -17,7 +17,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { MachineCapability, Vendor } from "@cadre/protocol";
+import type { MachineCapability, Vendor } from "@kax/protocol";
 import {
   SpawnModeChoice,
   effectiveSpawnInterface,
@@ -152,7 +152,7 @@ describe("spawnModeArgs", () => {
    * here that no client can reconstruct, because only the daemon performed the search.
    */
   it.skipIf(PTY_GATED)("carries the daemon's own reason for a missing CLI, when the daemon sent one", () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH.";
     const local: MachineAdvertisement = {
       capabilities: ["codex"],
       adapters: [{ vendor: "codex", mode: "sdk" }],
@@ -206,7 +206,7 @@ describe("spawnModeArgs", () => {
  * paragraph explaining a refusal next to a button willing to send it.
  */
 describe("vendorAvailability", () => {
-  const said = "Claude Code was not found on PATH (looked for claude.exe). Set CADRE_CLAUDE_PATH.";
+  const said = "Claude Code was not found on PATH (looked for claude.exe). Set KAX_CLAUDE_PATH.";
 
   it("refuses only on a statement, and treats every shape of silence as a yes", () => {
     // Named outright, with the resolver's own words - the local daemon's answer.
@@ -365,7 +365,7 @@ describe("SpawnModeChoice", () => {
    * The accuracy guard, and the reason it asserts wording.
    *
    * **This test was pinned to the opposite claim, and the inversion is the record of why.** It used
-   * to require the copy to say "No Allow / Deny prompt appears in CADRE … never routed or escalated
+   * to require the copy to say "No Allow / Deny prompt appears in KAX … never routed or escalated
    * to other people", because that was true: `permission_request` came from exactly two
    * structured-API adapters, a PTY session's structure channel is the transcript tail, and
    * `manager.ts` reached neither `trackPendingRequest` nor `scheduleEscalation`. Multi-viewer
@@ -384,7 +384,7 @@ describe("SpawnModeChoice", () => {
     await user.click(radio("Terminal + chat"));
 
     // The claims that are no longer true must not survive as copy.
-    expect(costs()).not.toMatch(/No Allow \/ Deny prompt appears in CADRE/i);
+    expect(costs()).not.toMatch(/No Allow \/ Deny prompt appears in KAX/i);
     expect(costs()).not.toMatch(/never routed or escalated/i);
     // What is true: which calls wait, that a person here answers them, and what silence costs.
     expect(costs()).toMatch(/wait for an Allow \/ Deny here/i);
@@ -437,7 +437,7 @@ describe("SpawnModeChoice", () => {
     }
     /*
       ...and it says how you actually do it. This assertion used to read `/typing in the Terminal
-      view/`, which was the honest answer while the TUI owned the prompt. It is now "here", in CADRE,
+      view/`, which was the honest answer while the TUI owned the prompt. It is now "here", in KAX,
       through the same Allow / Deny bar an `sdk` session uses — so the pin moved with the fact rather
       than being dropped, which is what keeps the guard meaningful.
     */
@@ -447,7 +447,7 @@ describe("SpawnModeChoice", () => {
   /**
    * **The sentence D9 rewrote, and the three things it has to keep saying.**
    *
-   * It read "Only Claude can run in a terminal. Codex gives CADRE no way to tie its CLI to a known
+   * It read "Only Claude can run in a terminal. Codex gives KAX no way to tie its CLI to a known
    * conversation" - a per-vendor answer, and false of the one vendor it exempted the moment the gate
    * landed. A reader of a *Claude* spawn was shown a disabled Terminal option above a sentence saying
    * Claude was the one thing that could use it.
@@ -495,7 +495,7 @@ describe("SpawnModeChoice", () => {
    * skipped `resolves a machine that advertises a pair…` can no longer make.
    */
   it("lets capabilities outrank an advertised pty pair, so a missing CLI is still named", () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Set CADRE_CLAUDE_PATH.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Set KAX_CLAUDE_PATH.";
     expect(terminalAvailability({ capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] }, "claude"))
       .toEqual({ supported: false, reason: "cli-missing" });
     expect(terminalAvailability(
@@ -559,7 +559,7 @@ describe("SpawnModeChoice", () => {
    * reader choosing between two hypotheses the daemon had already decided between.
    */
   it.skipIf(PTY_GATED)("names a missing CLI as a missing CLI, and never as node-pty", () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH to the full path of the executable.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH to the full path of the executable.";
     render(<Harness vendor="claude" machine={{
       capabilities: ["codex"],
       adapters: [{ vendor: "codex", mode: "sdk" }],
@@ -594,7 +594,7 @@ describe("SpawnModeChoice", () => {
     const note = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
     expect(note.textContent).toMatch(/This machine cannot run Claude at all/i);
     expect(note.textContent).toMatch(/found no usable claude executable/i);
-    expect(note.textContent).toMatch(/CADRE_CLAUDE_PATH/);
+    expect(note.textContent).toMatch(/KAX_CLAUDE_PATH/);
     expect(note.textContent).not.toMatch(/node-pty/);
   });
 

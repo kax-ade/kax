@@ -138,7 +138,7 @@ export const summary = {
     openLink: "Open {{title}} on GitHub",
   },
   /**
-   * The `cadre.perforce` plugin's section, drawn by the host from the plugin's panel document. The
+   * The `kax.perforce` plugin's section, drawn by the host from the plugin's panel document. The
    * four not-connected states are separate keys on purpose: each is a different fact (the directory,
    * the machine's ticket, the machine's tools, a failure) and a person fixes each differently.
    */
@@ -191,7 +191,7 @@ export const summary = {
     fileTooltip: "{{action}} {{path}}",
   },
   /**
-   * The `cadre.core` plugin's section, drawn by the host from the plugin's panel document. Its
+   * The `kax.core` plugin's section, drawn by the host from the plugin's panel document. Its
    * titles and counts reuse `summary.subagents.*` and `summary.plan.*`, so the plugin and the built-in
    * sections say the same words; these are the sentences only a plugin reading the data API needs.
    */

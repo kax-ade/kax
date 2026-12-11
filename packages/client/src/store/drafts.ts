@@ -1,4 +1,4 @@
-import { PermissionMode, type Vendor } from "@cadre/protocol";
+import { PermissionMode, type Vendor } from "@kax/protocol";
 
 /**
  * An unsent chat: what the composer has been told, before there is a session to tell it to.

@@ -8,11 +8,11 @@ import {registerGamePreviewFrame,resetGamePreviewFrames} from "./gamePreviewNati
 import type {GodotNativeApi} from "./godotPlayNative.js";
 import {id,frameId,png,digest,judgment} from "../../../../plugins/game-build/proof-fixture.js";
 const quoteHash=judgment().promptSha256;
-const identity={pluginId:"cadre.game-build",contributionId:"cadre.game-build.execution-editor",instanceId:"build",machineId:"mac",workspacePath:"/game",contextId:"local"};
-const preview={...identity,pluginId:"cadre.game-preview",contributionId:"cadre.game-preview.editor",instanceId:"preview"};
+const identity={pluginId:"kax.game-build",contributionId:"kax.game-build.execution-editor",instanceId:"build",machineId:"mac",workspacePath:"/game",contextId:"local"};
+const preview={...identity,pluginId:"kax.game-preview",contributionId:"kax.game-preview.editor",instanceId:"preview"};
 let nonce=0;
 const disposers: (() => void)[] = [];
-const req=(method:string,params:unknown,scope:PluginBridgeIdentity=identity):PluginBridgeCallRequest=>({type:"cadre-plugin-bridge.call",...scope,nonce:`proof-${++nonce}`,ts:Date.now(),method,params});
+const req=(method:string,params:unknown,scope:PluginBridgeIdentity=identity):PluginBridgeCallRequest=>({type:"kax-plugin-bridge.call",...scope,nonce:`proof-${++nonce}`,ts:Date.now(),method,params});
 const result=(raw:unknown)=>{const value=raw as {result:{bytes:ArrayBuffer}};return JSON.parse(new TextDecoder().decode(value.result.bytes));};
 function setup(options:{allowed?:boolean;changedImage?:boolean;wrongReceipt?:boolean}={}) {
  vi.stubGlobal("crypto",webcrypto);vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}}); let writable=true,authority="owner/project";const watchers=new Set<()=>void>(), deniedSessions=new Set<string>();
@@ -26,8 +26,8 @@ function setup(options:{allowed?:boolean;changedImage?:boolean;wrongReceipt?:boo
  const handle=(method:string,params:unknown)=>session.handle(req(method,params));return {call,open,confirm,runtime,native,session,handle,changeSession:(session:string,allowed:boolean)=>{if(allowed)deniedSessions.delete(session);else deniedSessions.add(session);watchers.forEach(listener=>listener());},changeAuthority:(next:string)=>{authority=next;watchers.forEach(listener=>listener());},revoke:()=>{writable=false;watchers.forEach(listener=>listener());},restore:()=>{writable=true;watchers.forEach(listener=>listener());}};
 }
 afterEach(()=>{disposers.splice(0).forEach(dispose=>dispose());resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.restoreAllMocks();vi.unstubAllGlobals();});
-it("requires the exact two PNGs and one nonreusable host gesture even when generic confirmations are disabled",async()=>{const {handle,call,confirm}=setup();expect((await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash}))?.type).toBe("cadre-plugin-bridge.result");expect(confirm).toHaveBeenCalledOnce();expect(confirm.mock.calls[0][0]).toMatchObject({effect:"gesture",method:"judge.start"});expect(confirm.mock.calls[0][1]).toMatchObject({vision:{images:[{label:"Exact target image",png},{label:"Exact build image",png}]}});expect(call).toHaveBeenLastCalledWith(identity,"judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash,confirmation:"I accept this exact paid vision appraisal"});});
-it.each([{allowed:false},{changedImage:true}])("does not start a paid turn after denial or corrupt images: %j",async options=>{const {handle,call}=setup(options);expect((await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash}))?.type).toBe("cadre-plugin-bridge.error");expect(call.mock.calls.some(c=>c[1]==="judge.start")).toBe(false);});
+it("requires the exact two PNGs and one nonreusable host gesture even when generic confirmations are disabled",async()=>{const {handle,call,confirm}=setup();expect((await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash}))?.type).toBe("kax-plugin-bridge.result");expect(confirm).toHaveBeenCalledOnce();expect(confirm.mock.calls[0][0]).toMatchObject({effect:"gesture",method:"judge.start"});expect(confirm.mock.calls[0][1]).toMatchObject({vision:{images:[{label:"Exact target image",png},{label:"Exact build image",png}]}});expect(call).toHaveBeenLastCalledWith(identity,"judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash,confirmation:"I accept this exact paid vision appraisal"});});
+it.each([{allowed:false},{changedImage:true}])("does not start a paid turn after denial or corrupt images: %j",async options=>{const {handle,call}=setup(options);expect((await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash}))?.type).toBe("kax-plugin-bridge.error");expect(call.mock.calls.some(c=>c[1]==="judge.start")).toBe(false);});
 it("does not publish a delayed consent after the local owner loses access",async()=>{const {handle,call,confirm,revoke}=setup();confirm.mockImplementationOnce(async()=>{revoke();return true;});await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash});expect(call.mock.calls.some(c=>c[1]==="judge.start")).toBe(false);});
 it("keeps selection empty until an exact native receipt is attached and clears it on detach",async()=>{const {handle,call,open,native}=setup();const handoff=await handle("proof.play",{id,receiptId:id});expect(result(handoff).value.state).toBe("requested");expect(JSON.stringify(result(handoff))).not.toContain("http:");expect(open).toHaveBeenCalledOnce();expect(result(await handle("proof.selection",{id})).value).toBeNull();const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);for(const el of [pane,iframe]){const rect={x:0,y:0,width:600,height:400,top:0,left:0,right:600,bottom:400,toJSON:()=>({})} as DOMRect;vi.spyOn(el,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(el,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList);}const frame=registerGamePreviewFrame(iframe,pane,preview)!;frame.setHint({x:0,y:0,width:600,height:400,visible:true});const player=new PluginBridgeSession(preview,()=>true);const answer=await player.handle(req("host.receipt.play",{},preview));expect(answer).toMatchObject({result:{ok:true,value:{run:{receiptId:id}}}});await vi.waitFor(()=>expect(native.attach).toHaveBeenCalled());expect(result(await handle("proof.selection",{id})).value).toMatchObject({state:"playing",receiptId:id,nativeRunId:frameId});expect(call).toHaveBeenCalledWith(preview,"run.receipt",{receiptId:id});frame.stopAndDetach();expect(result(await handle("proof.selection",{id})).value).toBeNull();player.dispose();});
 it("keeps an authorized native attachment alive when selection is polled before attach completes",async()=>{
@@ -51,7 +51,7 @@ it("reserves one receipt admission per frame before the native call",async()=>{
  let receipts=0;call.mockImplementation(async(...args)=>args[1]==="run.receipt"?(++receipts===1?await new Promise(resolve=>{finish=resolve;}):{ok:false,value:{},error:{code:"ALREADY_RUNNING"}}):await original(...args));
  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);const frame=registerGamePreviewFrame(iframe,pane,preview)!,player=new PluginBridgeSession(preview,()=>true);
  await handle("proof.play",{id,receiptId:id});const first=player.handle(req("host.receipt.play",{},preview));await vi.waitFor(()=>expect(finish).toBeTypeOf("function"));
- await handle("proof.play",{id,receiptId:id});expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("cadre-plugin-bridge.error");expect(call.mock.calls.filter(c=>c[1]==="run.receipt")).toHaveLength(1);
+ await handle("proof.play",{id,receiptId:id});expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("kax-plugin-bridge.error");expect(call.mock.calls.filter(c=>c[1]==="run.receipt")).toHaveLength(1);
  finish(await original(preview,"run.receipt"));await first;await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));expect(result(await handle("proof.selection",{id})).value).toMatchObject({nativeRunId:frameId});player.dispose();
 });
 it("releases a cancelled adoption without revoking its replacement or stopping it on the late reply",async()=>{
@@ -67,7 +67,7 @@ it.each(["run.start","host.receipt.play"])("shares the frame reservation when %s
  const firstRemote=firstMethod==="run.start"?"run.start":"run.receipt";call.mockImplementation(async(...args)=>args[1]===firstRemote?await new Promise(resolve=>{finish=resolve;}):["run.start","run.receipt"].includes(args[1])?{ok:false,value:{},error:{code:"ALREADY_RUNNING"}}:await original(...args));
  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);const frame=registerGamePreviewFrame(iframe,pane,preview)!,player=new PluginBridgeSession(preview,()=>true);await handle("proof.play",{id,receiptId:id});
  const params=(method:string)=>method==="run.start"?{directory:"dist",entry:"index.html"}:{};const first=player.handle(req(firstMethod,params(firstMethod),preview));await vi.waitFor(()=>expect(finish).toBeTypeOf("function"));const secondMethod=firstMethod==="run.start"?"host.receipt.play":"run.start";
- expect((await player.handle(req(secondMethod,params(secondMethod),preview)))?.type).toBe("cadre-plugin-bridge.error");expect(call.mock.calls.filter(c=>c[1]==="run.start"||c[1]==="run.receipt")).toHaveLength(1);finish(nativeAnswer);await first;await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));expect(frame.nativeActive).toBe(true);player.dispose();
+ expect((await player.handle(req(secondMethod,params(secondMethod),preview)))?.type).toBe("kax-plugin-bridge.error");expect(call.mock.calls.filter(c=>c[1]==="run.start"||c[1]==="run.receipt")).toHaveLength(1);finish(nativeAnswer);await first;await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));expect(frame.nativeActive).toBe(true);player.dispose();
 });
 it("a cancelled ordinary start cannot revoke a receipt player or overwrite it on its late reply",async()=>{
  const {handle,call,native}=setup(),original=call.getMockImplementation()!,nativeAnswer=await original(preview,"run.receipt");disposers.push(registerGamePreviewBridge({isLocal:()=>true,native}));let finish!:(value:typeof nativeAnswer)=>void;const otherRun="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -80,11 +80,11 @@ it.each([false,true])("reuses a stopped frame without stopping the replacement (
  const {handle,call,native}=setup();const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);const frame=registerGamePreviewFrame(iframe,pane,preview)!,player=new PluginBridgeSession(preview,()=>true);
  await handle("proof.play",{id,receiptId:id});await player.handle(req("host.receipt.play",{},preview));await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));frame.stopAndDetach();if(refreshed)expect(result(await handle("proof.selection",{id})).value).toBeNull();
  const original=call.getMockImplementation()!,otherRun="cccccccc-cccc-4ccc-8ccc-cccccccccccc";call.mockImplementation(async(...args)=>{const answer=await original(...args);return args[1]==="run.receipt"?{...answer,value:{run:{...(answer.value.run as object),id:otherRun}}}:answer;});
- await handle("proof.play",{id,receiptId:id});expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("cadre-plugin-bridge.result");await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));expect(frame.nativeActive).toBe(true);expect(native.attach).toHaveBeenCalledTimes(2);expect(call.mock.calls.some(c=>c[1]==="run.stop"&&(c[2] as {runId?:string})?.runId===otherRun)).toBe(false);expect(result(await handle("proof.selection",{id})).value).toMatchObject({state:"playing",nativeRunId:otherRun});player.dispose();
+ await handle("proof.play",{id,receiptId:id});expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("kax-plugin-bridge.result");await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));expect(frame.nativeActive).toBe(true);expect(native.attach).toHaveBeenCalledTimes(2);expect(call.mock.calls.some(c=>c[1]==="run.stop"&&(c[2] as {runId?:string})?.runId===otherRun)).toBe(false);expect(result(await handle("proof.selection",{id})).value).toMatchObject({state:"playing",nativeRunId:otherRun});player.dispose();
 });
 it.each([undefined,null,[]])("stops a returned native run when capture parsing fails: %j",async capture=>{
  const {handle,call,native}=setup(),original=call.getMockImplementation()!;call.mockImplementation(async(...args)=>{const answer=await original(...args);return args[1]==="run.receipt"?{...answer,value:{run:{...(answer.value.run as object),capture}}}:answer;});
- await handle("proof.play",{id,receiptId:id});const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);registerGamePreviewFrame(iframe,pane,preview);const player=new PluginBridgeSession(preview,()=>true);expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("cadre-plugin-bridge.error");expect(call).toHaveBeenCalledWith(preview,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();player.dispose();
+ await handle("proof.play",{id,receiptId:id});const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);registerGamePreviewFrame(iframe,pane,preview);const player=new PluginBridgeSession(preview,()=>true);expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("kax-plugin-bridge.error");expect(call).toHaveBeenCalledWith(preview,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();player.dispose();
 });
 
 it("remembers transient permission loss while preparing the authoritative image consent",async()=>{const {handle,call,confirm,revoke,restore}=setup();const original=call.getMockImplementation()!;call.mockImplementationOnce(async(...args)=>{revoke();restore();return await original(...args);});await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash});expect(confirm).not.toHaveBeenCalled();expect(call.mock.calls.some(c=>c[1]==="judge.start")).toBe(false);});
@@ -92,7 +92,7 @@ it("stops a mismatched native receipt before adopting it as a playable",async()=
  const {handle,call,native}=setup({wrongReceipt:true});await handle("proof.play",{id,receiptId:id});
  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);const frame=registerGamePreviewFrame(iframe,pane,preview)!;
  const player=new PluginBridgeSession(preview,()=>true);const answer=await player.handle(req("host.receipt.play",{},preview));
- expect(answer?.type).toBe("cadre-plugin-bridge.error");expect(call).toHaveBeenCalledWith(preview,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();expect(frame.runId).toBeUndefined();expect(result(await handle("proof.selection",{id})).value).toBeNull();player.dispose();
+ expect(answer?.type).toBe("kax-plugin-bridge.error");expect(call).toHaveBeenCalledWith(preview,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();expect(frame.runId).toBeUndefined();expect(result(await handle("proof.selection",{id})).value).toBeNull();player.dispose();
 });
 
 it("remembers a transient viewer or registered-project change even if write access stays available",async()=>{const {handle,call,confirm,changeAuthority}=setup();const original=call.getMockImplementation()!;call.mockImplementationOnce(async(...args)=>{changeAuthority("other-viewer-or-project");changeAuthority("owner/project");return await original(...args);});await handle("judge.start",{id,revision:1,judgeId:id,promptSha256:quoteHash});expect(confirm).not.toHaveBeenCalled();expect(call.mock.calls.some(c=>c[1]==="judge.start")).toBe(false);});
@@ -101,7 +101,7 @@ it.each(["proof.read", "proof.play", "judge.start"])("does not publish %s across
  const {handle,call,changeAuthority,open}=setup(); const original=call.getMockImplementation()!;
  call.mockImplementation(async(...args)=> { const answer=await original(...args); if(args[1]===method){changeAuthority("other-owner");changeAuthority("owner/project");} return answer; });
  const answer=await handle(method,method==="judge.start"?{id,revision:1,judgeId:id,promptSha256:quoteHash}:{id,receiptId:id});
- expect(answer?.type).toBe("cadre-plugin-bridge.error");expect(open).not.toHaveBeenCalled();
+ expect(answer?.type).toBe("kax-plugin-bridge.error");expect(open).not.toHaveBeenCalled();
 });
 it("revokes a pending player handoff permanently across a restored authority",async()=>{
  const {handle,call,changeAuthority}=setup();await handle("proof.play",{id,receiptId:id});
@@ -113,13 +113,13 @@ it("stops an exact native run returned after transient authority loss during pla
  const {handle,call,changeAuthority,native}=setup();await handle("proof.play",{id,receiptId:id});
  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);registerGamePreviewFrame(iframe,pane,preview)!;
  const original=call.getMockImplementation()!;call.mockImplementation(async(...args)=>{const answer=await original(...args);if(args[1]==="run.receipt"){changeAuthority("other-owner");changeAuthority("owner/project");}return answer;});
- const player=new PluginBridgeSession(preview,()=>true);expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("cadre-plugin-bridge.error");
+ const player=new PluginBridgeSession(preview,()=>true);expect((await player.handle(req("host.receipt.play",{},preview)))?.type).toBe("kax-plugin-bridge.error");
  expect(call).toHaveBeenCalledWith(preview,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();player.dispose();
 });
 it("rechecks authority after asynchronous PNG verification",async()=>{
  const {handle,changeAuthority}=setup();const digest=crypto.subtle.digest.bind(crypto.subtle);
  vi.spyOn(crypto.subtle,"digest").mockImplementation(async(...args)=>{const answer=await digest(...args);changeAuthority("other-owner");changeAuthority("owner/project");return answer;});
- expect((await handle("proof.frame",{id,receiptId:id,frameId}))?.type).toBe("cadre-plugin-bridge.error");
+ expect((await handle("proof.frame",{id,receiptId:id,frameId}))?.type).toBe("kax-plugin-bridge.error");
 });
 
 it("latches permission loss on a different target session during exact player adoption",async()=>{
@@ -127,7 +127,7 @@ it("latches permission loss on a different target session during exact player ad
  call.mockImplementation(async(...args)=>{const answer=await original(...args);if(args[1]==="proof.play")return {...answer,value:{...answer.value,sessionId:frameId}};if(args[1]==="run.receipt"){changeSession(frameId,false);changeSession(frameId,true);}return answer;});
  await handle("proof.play",{id,receiptId:id});const target={...preview,sessionId:frameId};
  const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);registerGamePreviewFrame(iframe,pane,target)!;
- const player=new PluginBridgeSession(target,()=>true);expect((await player.handle(req("host.receipt.play",{},target)))?.type).toBe("cadre-plugin-bridge.error");
+ const player=new PluginBridgeSession(target,()=>true);expect((await player.handle(req("host.receipt.play",{},target)))?.type).toBe("kax-plugin-bridge.error");
  expect(call).toHaveBeenCalledWith(target,"run.stop",{runId:frameId});expect(native.attach).not.toHaveBeenCalled();player.dispose();
 });
 
@@ -135,7 +135,7 @@ it.each(["opening", "pending"])("latches target-session revocation while a hando
  const {handle,call,open,changeSession,native}=setup();const original=call.getMockImplementation()!;
  call.mockImplementation(async(...args)=>{const answer=await original(...args);return args[1]==="proof.play"?{...answer,value:{...answer.value,sessionId:frameId}}:answer;});
  const revoke=()=>{changeSession(frameId,false);changeSession(frameId,true);};if(phase==="opening")open.mockImplementationOnce(async()=>{revoke();});
- const result=await handle("proof.play",{id,receiptId:id});if(phase==="opening")expect(result?.type).toBe("cadre-plugin-bridge.error");else revoke();
+ const result=await handle("proof.play",{id,receiptId:id});if(phase==="opening")expect(result?.type).toBe("kax-plugin-bridge.error");else revoke();
  const target={...preview,sessionId:frameId},player=new PluginBridgeSession(target,()=>true);await player.handle(req("host.receipt.play",{},target));
  expect(call.mock.calls.some(c=>c[1]==="run.receipt")).toBe(false);expect(native.attach).not.toHaveBeenCalled();player.dispose();
 });
@@ -147,7 +147,7 @@ it("preserves an existing player when a different target adoption is revoked",as
  const original=call.getMockImplementation()!,otherRun="cccccccc-cccc-4ccc-8ccc-cccccccccccc";
  call.mockImplementation(async(...args)=>{const answer=await original(...args);if(args[1]==="proof.play")return {...answer,value:{...answer.value,sessionId:frameId}};if(args[1]==="run.receipt"){changeSession(frameId,false);changeSession(frameId,true);return {...answer,value:{run:{...(answer.value.run as object),id:otherRun}}};}return answer;});
  await handle("proof.play",{id,receiptId:id});const target={...preview,instanceId:"other-preview",sessionId:frameId};mount(target);
- const secondPlayer=new PluginBridgeSession(target,()=>true);expect((await secondPlayer.handle(req("host.receipt.play",{},target)))?.type).toBe("cadre-plugin-bridge.error");
+ const secondPlayer=new PluginBridgeSession(target,()=>true);expect((await secondPlayer.handle(req("host.receipt.play",{},target)))?.type).toBe("kax-plugin-bridge.error");
  expect(call).toHaveBeenCalledWith(target,"run.stop",{runId:otherRun});expect(first.nativeActive).toBe(true);expect(result(await handle("proof.selection",{id})).value).toMatchObject({state:"playing",nativeRunId:frameId});
  secondPlayer.dispose();firstPlayer.dispose();
 });

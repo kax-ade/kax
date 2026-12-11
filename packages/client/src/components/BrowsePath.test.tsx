@@ -20,7 +20,7 @@ vi.mock("./RemotePathPicker.js", () => ({
   RemotePathPicker: ({ machineId }: { machineId: string }) => <div>File Manager for {machineId}</div>,
 }));
 
-const relay = "https://cadre.test";
+const relay = "https://kax.test";
 const machine = { machineId: "here", name: "Studio", online: true, capabilities: [], lastSeenAt: "" };
 
 function mount({ kind = "tauri", target = "here", remoteUrl = false, select = "directory", shared = false, plugin }: {
@@ -47,7 +47,7 @@ function mount({ kind = "tauri", target = "here", remoteUrl = false, select = "d
     store.getState().setMachinePlugins(target, [{
       enabled: plugin !== "disabled",
       manifest: {
-        id: REMOTE_FILES_ID, name: "File Manager", version: "0.1.0", engines: { cadre: ">=0.2.0" }, permissions: [],
+        id: REMOTE_FILES_ID, name: "File Manager", version: "0.1.0", engines: { kax: ">=0.2.0" }, permissions: [],
         contributions: [{ id: REMOTE_FILES_EDITOR, kind: "editor", title: "Files", entry: "frame/files.html", scope: { min: "project", max: "session" } }],
       },
     }]);

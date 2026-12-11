@@ -43,7 +43,7 @@ let engine: ReturnType<typeof createEngine> | undefined;
 let client: SearchClient | undefined;
 
 beforeAll(async () => {
-  home = await mkdtemp(join(tmpdir(), "cadre-search-e2e-"));
+  home = await mkdtemp(join(tmpdir(), "kax-search-e2e-"));
   // Written *before* the daemon boots, so discovery finds it on its first walk rather than by a
   // watch this test would then have to wait on.
   writeClaudeTranscript(home, {
@@ -127,8 +127,8 @@ describe("global search, against the daemon that ships", () => {
   it("reports a machine the pool cannot route to, keeping the one that answered", async () => {
     /*
      * The pool's own contract, and the reason this case is not simply two machine ids over the
-     * daemon socket: a direct connection has no notion of an unreachable machine. `cadred` echoes
-     * `cmd.machineId` back exactly as the `fs.*` replies do (`crates/cadred/src/search.rs`), so a
+     * daemon socket: a direct connection has no notion of an unreachable machine. `kaxd` echoes
+     * `cmd.machineId` back exactly as the `fs.*` replies do (`crates/kaxd/src/search.rs`), so a
      * daemon asked about "no-such-machine" answers about its own history under that name - which is
      * correct for a socket the client chose to dial, and useless as a test of a gap.
      *

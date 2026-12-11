@@ -175,8 +175,8 @@ describe("a Windows path keeps its backslashes (#1374)", () => {
   it("keeps the backslashes of a path in prose, so it links to the real file", async () => {
     const host = windowsHost();
     const { container } = mount("截图在 C:\\Users\\admin\\Desktop\\GameDesinger\\.tools\\viewer.png 里", { host });
-    await waitFor(() => expect(container.querySelector("[data-cadre-file-link]")).not.toBeNull());
-    expect(container.querySelector("[data-cadre-file-link]")?.getAttribute("data-cadre-file-link")).toBe(
+    await waitFor(() => expect(container.querySelector("[data-kax-file-link]")).not.toBeNull());
+    expect(container.querySelector("[data-kax-file-link]")?.getAttribute("data-kax-file-link")).toBe(
       "C:/Users/admin/Desktop/GameDesinger/.tools/viewer.png",
     );
     expect(container.textContent).toContain("C:\\Users\\admin\\Desktop\\GameDesinger\\.tools\\viewer.png");
@@ -186,7 +186,7 @@ describe("a Windows path keeps its backslashes (#1374)", () => {
     const host = windowsHost();
     const { container } = mount("[viewer](C:\\work\\.tools\\viewer.md)", { host });
     await waitFor(() =>
-      expect(container.querySelector("[data-cadre-file-link]")?.getAttribute("data-cadre-file-link")).toBe(
+      expect(container.querySelector("[data-kax-file-link]")?.getAttribute("data-kax-file-link")).toBe(
         "C:/work/.tools/viewer.md",
       ),
     );
@@ -217,7 +217,7 @@ describe("a Windows path keeps its backslashes (#1374)", () => {
     const host = windowsHost();
     const { container } = mount("[`](C:\\work\\.tools\\a.md)`](C:\\work.tools\\a.md)", { host });
     await waitFor(() =>
-      expect(container.querySelector("[data-cadre-file-link]")?.getAttribute("data-cadre-file-link")).toBe(
+      expect(container.querySelector("[data-kax-file-link]")?.getAttribute("data-kax-file-link")).toBe(
         "C:/work.tools/a.md",
       ),
     );

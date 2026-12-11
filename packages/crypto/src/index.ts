@@ -62,7 +62,7 @@ export function generateSigningKeyPair(): { publicKey: string; secretKey: string
  * caller gets a 64-byte string that looks exactly like a signature and is not one, and finds out
  * at the peer.
  *
- * So the halves are compared here and a mismatch is refused, matching `cadre-crypto`'s
+ * So the halves are compared here and a mismatch is refused, matching `kax-crypto`'s
  * `CryptoError::SecretKeyMismatch` (issue #144 C1). The alternative — ignore `sk[32..64]` and
  * sign under the key the seed really derives — was rejected twice over: it would open a *new*
  * divergence (Rust errors where TypeScript would silently succeed), and the resulting signature
@@ -119,7 +119,7 @@ export function verifyDetached(messageB64: string, signatureB64: string, publicK
  *
  * Returns `false` — never throws — for undecodable base64, a wrong length, or an invalid point,
  * because every caller is asking one question and a malformed key is not a different answer.
- * A bare 32-byte seed is refused rather than accepted-and-derived, matching `cadre-crypto`'s
+ * A bare 32-byte seed is refused rather than accepted-and-derived, matching `kax-crypto`'s
  * `signing_key_from_64`, which the golden vectors pin.
  */
 export function signingKeyMatchesPublicKey(secretKeyB64: string, expectedPublicKeyB64: string): boolean {
@@ -141,7 +141,7 @@ export function signingKeyMatchesPublicKey(secretKeyB64: string, expectedPublicK
   }
   // `nacl.verify` is the constant-time comparison. Both operands are public here (the trailing
   // half of the key *is* the public key), so this is habit rather than necessity — the same
-  // reasoning `cadre-crypto` records on its `ct_eq`.
+  // reasoning `kax-crypto` records on its `ct_eq`.
   return nacl.verify(derived, expected) && nacl.verify(secret.subarray(32), expected);
 }
 
@@ -191,7 +191,7 @@ function isLowOrder(curvePublicKey: Uint8Array): boolean {
  * throws on undecodable base64, so `convertPublicKey("!!!")` raised a `DOMException` at a caller
  * that had been told to expect `null`. Recipient keys arrive from outside — grantee keys in key
  * grants, `senderPublicKey` on an archive key wrap — so "outside" is exactly where they come from.
- * `cadre-crypto` (the Rust port) already refuses all three; this is the TypeScript catching up, so
+ * `kax-crypto` (the Rust port) already refuses all three; this is the TypeScript catching up, so
  * the two implementations can be compared as one contract.
  */
 export function convertPublicKey(edPublicKeyB64: string): string | null {
@@ -216,7 +216,7 @@ export function convertPublicKey(edPublicKeyB64: string): string | null {
  *
  * Anything shorter than 32 bytes throws instead of returning a key: `ed2curve` would hash a short
  * array and effectively zero-pad it, minting a plausible-looking curve secret for a key that was
- * never valid. Matches `cadre-crypto`'s `convert_secret_key`.
+ * never valid. Matches `kax-crypto`'s `convert_secret_key`.
  */
 export function convertSecretKey(edSecretKeyB64: string): string {
   const decoded = b64decode(edSecretKeyB64);
@@ -249,7 +249,7 @@ export async function splitShares(secretB64: string, threshold: number, total: n
  * - **Fewer than `threshold` shares does not fail.** The format carries no threshold either, so
  *   interpolating an under-determined polynomial simply returns garbage of the right length.
  *
- * Both are inherited from the format, not from this wrapper, and `cadre-crypto`'s `combine_shares`
+ * Both are inherited from the format, not from this wrapper, and `kax-crypto`'s `combine_shares`
  * records them identically — diverging would break interchange. See DESIGN.md §10.
  *
  * **Do not "fix" this by adding a check here** (issue #143). It cannot be done without changing
@@ -321,7 +321,7 @@ export function secretboxOpen(sealed: Sealed, keyB64: string): string | null {
 export function boxSeal(messageB64: string, recipientCurvePublicKeyB64: string, senderCurveSecretKeyB64: string): Sealed {
   const recipient = b64decode(recipientCurvePublicKeyB64);
   // Length-checked here rather than left to `nacl.box`, so that the two implementations reject
-  // the same inputs *in the same order*. `cadre-crypto` decodes the recipient key first (its
+  // the same inputs *in the same order*. `kax-crypto` decodes the recipient key first (its
   // guard has to, before it can test the point), so if this threw later than that — as it did
   // while the length check was `nacl.box`'s job — then a call with a short recipient key *and* a
   // malformed message would report the message in one language and the key in the other. Same
@@ -456,7 +456,7 @@ export async function sealWithRecoveryCode(secretB64: string, code: string): Pro
  * The `catch` is deliberately broad, and the cost is worth stating: an *operational* failure of
  * Argon2 (a wasm module that will not instantiate) becomes `null` too, so the user is told
  * "wrong recovery code" when the truth is "this browser could not hash". Narrowing it to a salt
- * check would diverge from `cadre-crypto`'s `open_with_recovery_code`, which folds every
+ * check would diverge from `kax-crypto`'s `open_with_recovery_code`, which folds every
  * `derive_recovery_key` error into `None` — and the two implementations must answer identically
  * for a wrap either of them may have written. The write path is the compensating control:
  * `sealWithRecoveryCode` does *not* swallow, so a machine that cannot run Argon2 fails loudly
@@ -485,7 +485,7 @@ export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string)
  * separator is *inside* the argon2 password input, not the salt — the salt has to stay the random
  * per-wrap value that makes two accounts with the same password derive different keys.
  */
-const ROOT_PASSWORD_DOMAIN = "cadre-root-password\u0000";
+const ROOT_PASSWORD_DOMAIN = "kax-root-password\u0000";
 
 /**
  * Derive the key that wraps a user's root under their account password.
@@ -505,13 +505,13 @@ const ROOT_PASSWORD_DOMAIN = "cadre-root-password\u0000";
  *
  * # There is no Rust twin, on purpose
  *
- * `cadre-crypto` mirrors this package for everything the *daemon* needs, and the daemon never
- * derives a root from a password: it holds the root in `~/.cadre/accounts/<id>.json`, written by
+ * `kax-crypto` mirrors this package for everything the *daemon* needs, and the daemon never
+ * derives a root from a password: it holds the root in `~/.kax/accounts/<id>.json`, written by
  * the desktop app's enrolment. Only the client derives, so a Rust twin here would be speculative
  * code with no caller — and a golden vector pinning two implementations that agree because only
  * one of them is ever exercised.
  *
- * If a headless `cadre login` ever needs to unlock a root from a password, that is the point to
+ * If a headless `kax login` ever needs to unlock a root from a password, that is the point to
  * add the twin **and** a golden-vector section, in the same change, so the agreement is fenced
  * from the first commit rather than asserted.
  */

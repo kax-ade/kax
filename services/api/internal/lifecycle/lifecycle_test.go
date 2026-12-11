@@ -191,7 +191,7 @@ func TestPositionOrdering(t *testing.T) {
 
 func TestDecideReap(t *testing.T) {
 	live := TombstoneState{Exists: true, Announced: Position{CommitID: 100, Seq: 42}}
-	relay := []string{"cadre-relay"}
+	relay := []string{"kax-relay"}
 
 	// deleted is what a caller reports after a correct DELETE. Named rather than repeated in
 	// every case, since only the two cases about the deletion count vary it.
@@ -210,7 +210,7 @@ func TestDecideReap(t *testing.T) {
 			name:          "confirmed by the only required consumer",
 			state:         live,
 			required:      relay,
-			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
+			confirmations: []Confirmation{{Confirmer: "kax-relay", AnnouncedSeq: 42}},
 			want:          ReapAllowed,
 		},
 		{
@@ -230,7 +230,7 @@ func TestDecideReap(t *testing.T) {
 			state:       live,
 			required:    relay,
 			want:        ReapUnconfirmed,
-			wantMissing: []string{"cadre-relay"},
+			wantMissing: []string{"kax-relay"},
 		},
 		{
 			// The reason confirmations carry an announcement: work done for a superseded
@@ -238,9 +238,9 @@ func TestDecideReap(t *testing.T) {
 			name:          "confirmed against a different announcement does not count",
 			state:         live,
 			required:      relay,
-			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 41}},
+			confirmations: []Confirmation{{Confirmer: "kax-relay", AnnouncedSeq: 41}},
 			want:          ReapUnconfirmed,
-			wantMissing:   []string{"cadre-relay"},
+			wantMissing:   []string{"kax-relay"},
 		},
 		{
 			name:          "an unrelated consumer's confirmation does not substitute",
@@ -248,23 +248,23 @@ func TestDecideReap(t *testing.T) {
 			required:      relay,
 			confirmations: []Confirmation{{Confirmer: "some-other-service", AnnouncedSeq: 42}},
 			want:          ReapUnconfirmed,
-			wantMissing:   []string{"cadre-relay"},
+			wantMissing:   []string{"kax-relay"},
 		},
 		{
 			name:          "several required, some missing, reported sorted",
 			state:         live,
-			required:      []string{"cadre-relay", "archive-gc", "billing"},
+			required:      []string{"kax-relay", "archive-gc", "billing"},
 			confirmations: []Confirmation{{Confirmer: "billing", AnnouncedSeq: 42}},
 			want:          ReapUnconfirmed,
-			wantMissing:   []string{"archive-gc", "cadre-relay"},
+			wantMissing:   []string{"archive-gc", "kax-relay"},
 		},
 		{
 			name:          "a duplicated requirement is reported once",
 			state:         live,
-			required:      []string{"cadre-relay", "cadre-relay"},
+			required:      []string{"kax-relay", "kax-relay"},
 			confirmations: nil,
 			want:          ReapUnconfirmed,
-			wantMissing:   []string{"cadre-relay"},
+			wantMissing:   []string{"kax-relay"},
 		},
 		{
 			// Fail closed. "Nobody has to confirm" reads as "this is safe" and means "we did
@@ -282,7 +282,7 @@ func TestDecideReap(t *testing.T) {
 			name:          "a delete that affected no rows is refused even when everyone confirmed",
 			state:         live,
 			required:      relay,
-			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
+			confirmations: []Confirmation{{Confirmer: "kax-relay", AnnouncedSeq: 42}},
 			deleted:       Deletion{rows: -1}, // -1 stands for "reported zero"; see the loop below
 			want:          ReapDeletionUnproven,
 		},
@@ -290,7 +290,7 @@ func TestDecideReap(t *testing.T) {
 			name:          "a delete that affected several rows took something unannounced",
 			state:         live,
 			required:      relay,
-			confirmations: []Confirmation{{Confirmer: "cadre-relay", AnnouncedSeq: 42}},
+			confirmations: []Confirmation{{Confirmer: "kax-relay", AnnouncedSeq: 42}},
 			deleted:       Deletion{rows: 2},
 			want:          ReapDeletionUnproven,
 		},
@@ -362,9 +362,9 @@ func TestReapRefusalRetryability(t *testing.T) {
 
 	withMissing := &ReapRefusal{
 		Subject: Subject{Kind: KindUser, ID: "u_1"}, Verdict: ReapUnconfirmed,
-		Missing: []string{"cadre-relay"},
+		Missing: []string{"kax-relay"},
 	}
-	if !strings.Contains(withMissing.Error(), "waiting on cadre-relay") {
+	if !strings.Contains(withMissing.Error(), "waiting on kax-relay") {
 		t.Errorf("an unconfirmed refusal must name who it waits on; got %q", withMissing.Error())
 	}
 }

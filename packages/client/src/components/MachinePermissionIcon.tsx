@@ -1,5 +1,5 @@
 import { Ban, Eye, Keyboard } from "lucide-react";
-import type { MachinePermission } from "@cadre/protocol";
+import type { MachinePermission } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import type { MachineAccessStatus } from "../store/context.js";
 import { useT, type MessageKey } from "../i18n/index.js";

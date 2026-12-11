@@ -37,6 +37,6 @@ test("a model's 1M form is a switch on its row, and the spawn sends the 1M id", 
 
   await page.getByRole("button", { name: "start chat", exact: true }).click();
   await expect.poll(() => page.evaluate(() =>
-    window.__cadreScenario?.sent.find((command) => command.type === "session.spawn")
+    window.__kaxScenario?.sent.find((command) => command.type === "session.spawn")
   )).toMatchObject({ type: "session.spawn", args: { model: "sonnet[1m]" } });
 });

@@ -1,4 +1,4 @@
-// Package orgsink joins `cadre-api`'s org routes to `cadre-relay`'s live layer.
+// Package orgsink joins `kax-api`'s org routes to `kax-relay`'s live layer.
 //
 // # Why this is a package and not four lines in main
 //
@@ -26,16 +26,16 @@ package orgsink
 import (
 	"context"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/server"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/server"
 )
 
 // Sink is `server.OrgEventSink` over `relay.OrgPublisher`.
 //
 // Every method is nil-safe and none of them blocks: the publisher queues and a separate goroutine
 // drains, which is what keeps the 2026-08-14 architecture §5's rule -- no synchronous call from
-// `cadre-api` to `cadre-relay` on a hot path -- true even of the Redis hop that replaced it. A
+// `kax-api` to `kax-relay` on a hot path -- true even of the Redis hop that replaced it. A
 // handler that has just committed a membership change hands the decision over and returns.
 type Sink struct {
 	publisher *relay.OrgPublisher

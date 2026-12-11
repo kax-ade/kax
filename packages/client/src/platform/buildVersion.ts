@@ -1,5 +1,5 @@
 /** Injected by `vite.config.ts`'s `define`, straight out of `src-tauri/tauri.conf.json`. */
-declare const CADRE_APP_VERSION: string | undefined;
+declare const KAX_APP_VERSION: string | undefined;
 
 /**
  * The product version this bundle was built from.
@@ -13,11 +13,11 @@ declare const CADRE_APP_VERSION: string | undefined;
  * `"dev"` only where nothing defined it, which means a build that bypassed Vite.
  */
 export const BUILD_VERSION: string =
-  typeof CADRE_APP_VERSION === "undefined" ? "dev" : CADRE_APP_VERSION;
+  typeof KAX_APP_VERSION === "undefined" ? "dev" : KAX_APP_VERSION;
 
 /** Injected by `vite.config.ts`'s `define`, from `git log -1` in the checkout it built from. */
-declare const CADRE_BUILD_COMMIT: string | undefined;
-declare const CADRE_BUILD_COMMITTED_AT: string | undefined;
+declare const KAX_BUILD_COMMIT: string | undefined;
+declare const KAX_BUILD_COMMITTED_AT: string | undefined;
 
 /** The two halves of {@link APP_BUILD}, named because the comparison takes this shape too. */
 export interface BuildStamp {
@@ -33,7 +33,7 @@ export interface BuildStamp {
  * `BUILD_VERSION` above cannot serve: it is `tauri.conf.json`'s `version`, which is the same
  * `0.1.0` in every build ever made — exactly the reason the engine needed a second identity too.
  *
- * A commit rather than a build timestamp, matching `crates/cadred/build.rs`, and for the same two
+ * A commit rather than a build timestamp, matching `crates/kaxd/build.rs`, and for the same two
  * reasons. A build timestamp would move on every `vite` restart, so a diagnostic keyed on it would
  * fire whenever the dev server was bounced with nothing else changed — noise, on the surface whose
  * entire value is that it is quiet until something is genuinely wrong. And it would make an
@@ -44,9 +44,9 @@ export interface BuildStamp {
  * read as "old".
  */
 export const APP_BUILD: BuildStamp | null =
-  typeof CADRE_BUILD_COMMIT === "string"
-  && CADRE_BUILD_COMMIT.length > 0
-  && typeof CADRE_BUILD_COMMITTED_AT === "string"
-  && CADRE_BUILD_COMMITTED_AT.length > 0
-    ? { commit: CADRE_BUILD_COMMIT, committedAt: CADRE_BUILD_COMMITTED_AT }
+  typeof KAX_BUILD_COMMIT === "string"
+  && KAX_BUILD_COMMIT.length > 0
+  && typeof KAX_BUILD_COMMITTED_AT === "string"
+  && KAX_BUILD_COMMITTED_AT.length > 0
+    ? { commit: KAX_BUILD_COMMIT, committedAt: KAX_BUILD_COMMITTED_AT }
     : null;

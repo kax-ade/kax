@@ -3,7 +3,7 @@ package relay
 import (
 	"encoding/json"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
 )
 
 // Reading a JSON object the way JavaScript reads one, in this package's vocabulary.
@@ -18,7 +18,7 @@ import (
 //
 // # Why the rules live in internal/jsonx and the wrappers live here
 //
-// They were written in this file. `internal/server` then needed the same reading for `cadre-api`'s
+// They were written in this file. `internal/server` then needed the same reading for `kax-api`'s
 // request bodies (issue #105), and a copy would have left two implementations of JavaScript's
 // object semantics free to drift -- which is precisely what this file's own header argued against
 // one level down. So the rules moved and these wrappers stayed: 89 call sites keep reading in the

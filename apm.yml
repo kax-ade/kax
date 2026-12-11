@@ -1,6 +1,6 @@
-name: cadre-agent-context
+name: kax-agent-context
 version: 1.0.0
-description: Single source of truth for CADRE's agent instructions, compiled for Claude, Codex, and Antigravity
+description: Single source of truth for KAX's agent instructions, compiled for Claude, Codex, and Antigravity
 
 # Compilation writes CLAUDE.md for Claude and AGENTS.md for Codex and Antigravity.
 # Installation deploys skills to .claude/skills/ and .agents/skills/.

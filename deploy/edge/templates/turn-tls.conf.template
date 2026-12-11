@@ -1,4 +1,4 @@
-# Rendered by the nginx image's envsubst step. CADRE_TURN_DOMAIN and CADRE_TURN_TLS_UPSTREAM
+# Rendered by the nginx image's envsubst step. KAX_TURN_DOMAIN and KAX_TURN_TLS_UPSTREAM
 # come from docker-compose.turn-tls.yml.
 
 log_format edge '$remote_addr [$time_local] sni=$ssl_preread_server_name -> $upstream_addr '
@@ -14,7 +14,7 @@ resolver 127.0.0.11 valid=10s ipv6=off;
 # only caddy can answer it, so it goes to caddy whatever the server name. Without this the
 # challenge would land on coturn and fail, spending Let's Encrypt's failed-validation allowance
 # before caddy fell back to HTTP-01.
-map $ssl_preread_alpn_protocols $cadre_acme {
+map $ssl_preread_alpn_protocols $kax_acme {
     ~acme-tls/1  1;
     default      0;
 }
@@ -22,15 +22,15 @@ map $ssl_preread_alpn_protocols $cadre_acme {
 # The split. Exact match on the server name; anything else - including a ClientHello with no
 # SNI, which no browser sends for HTTPS - goes to caddy. A TURN client must send SNI, and
 # browsers' libwebrtc does, from the host in the `turns:` URL.
-map "$cadre_acme:$ssl_preread_server_name" $cadre_backend {
-    "0:${CADRE_TURN_DOMAIN}"  127.0.0.1:15349;
+map "$kax_acme:$ssl_preread_server_name" $kax_backend {
+    "0:${KAX_TURN_DOMAIN}"  127.0.0.1:15349;
     default                   caddy:443;
 }
 
 server {
     listen 443;
     ssl_preread on;
-    proxy_pass $cadre_backend;
+    proxy_pass $kax_backend;
     # The real client address, to both backends. caddy reads it (caddy/turn-tls/global.caddy
     # allows it from this network only); coturn cannot, so the TURN leg unwraps it below.
     proxy_protocol on;
@@ -45,7 +45,7 @@ server {
 # hold (they key on the credential's username), per-address ones do not.
 server {
     listen 127.0.0.1:15349 proxy_protocol;
-    proxy_pass ${CADRE_TURN_TLS_UPSTREAM};
+    proxy_pass ${KAX_TURN_TLS_UPSTREAM};
     proxy_connect_timeout 5s;
     proxy_timeout 1h;
 }

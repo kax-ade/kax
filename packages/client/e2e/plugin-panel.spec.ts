@@ -6,7 +6,7 @@ import { openPluginStore } from "./_plugin-menu.js";
  * The fixture is a package the client owns (`src/scenarios/pluginPanelFixture.ts`) because
  * `plugins/` is a submodule whose PRs live in another repo, and what these cases are about is the
  * *host* half. Its document speaks the bridge protocol directly rather than importing the runtime:
- * a fixture that imported `@cadre/plugin-frame-runtime` would be asserting that repo's behaviour,
+ * a fixture that imported `@kax/plugin-frame-runtime` would be asserting that repo's behaviour,
  * and what is under test here is what the host must send.
  *
  * The frame writes what it received onto its own DOM, so these read the contract off the document
@@ -19,14 +19,14 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario, reloadWorkbenchForRestore } from "./_ready.js";
 
 /** The Summary-card section the fixture contributes, as the host labels it. */
-const SECTION = "[data-cadre-plugin-section='cadre.panel-fixture:cadre.panel-fixture.commits']";
+const SECTION = "[data-kax-plugin-section='kax.panel-fixture:kax.panel-fixture.commits']";
 
 /** Every sandboxed plugin frame on the page, whichever surface it is in. */
 const frames = (page: import("@playwright/test").Page) => page.locator("iframe[title='Fixture commits'], iframe[title='Fixture commit']");
 
 /** The fixture's own root element, inside whichever frame. */
 function fixture(page: import("@playwright/test").Page) {
-  return page.locator("iframe[title='Fixture commits']").contentFrame().locator("[data-cadre-fixture]");
+  return page.locator("iframe[title='Fixture commits']").contentFrame().locator("[data-kax-fixture]");
 }
 
 /**
@@ -58,7 +58,7 @@ test.describe("plugin panel section", () => {
     await expect(section.locator("h3")).toContainText("Fixture commits");
     // Drawn after every built-in section, which is the host-fixed rule.
     const ids = await page.locator("[data-summary-section]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-summary-section")));
-    expect(ids.at(-1)).toBe("plugin:cadre.panel-fixture:cadre.panel-fixture.commits");
+    expect(ids.at(-1)).toBe("plugin:kax.panel-fixture:kax.panel-fixture.commits");
 
     // A sandboxed frame, in the section, with the sandbox unchanged by any of this.
     const frame = section.locator("iframe");
@@ -67,7 +67,7 @@ test.describe("plugin panel section", () => {
     await expect(fixture(page)).toBeVisible();
 
     // `sizeHint: "compact"` is what makes the host draw a collapse control at all.
-    const collapse = page.getByTestId("summary-section-toggle-cadre.panel-fixture-cadre.panel-fixture.commits");
+    const collapse = page.getByTestId("summary-section-toggle-kax.panel-fixture-kax.panel-fixture.commits");
     await expect(collapse).toHaveAttribute("aria-expanded", "true");
     await collapse.click();
 
@@ -87,16 +87,16 @@ test.describe("plugin panel section", () => {
 test.describe("plugin panel view", () => {
   test("opens as a right-panel tab and comes back from a reload", async ({ page }) => {
     await gotoScenario(page, "panel-sections");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     // Opened through the same resolver an editor uses, via the Plugin Store's own action -- whose
     // label names the *plugin*, not the contribution (`workspace.pluginStore.openAria`).
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(layout.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(layout.flatMap((group) => group.typeIds).filter((id) => id === "kax.pluginEditor")).toHaveLength(1);
     await expect(frames(page)).toHaveCount(1);
     await page.screenshot({ path: "screenshots/plugin-panel-view.png" });
 
@@ -104,10 +104,10 @@ test.describe("plugin panel view", () => {
     // `reloadWorkbenchForRestore` rather than a bare `reload()`: the scenario has to be re-entered
     // with `restore=1`, and the handle is not published until the page is ready.
     await reloadWorkbenchForRestore(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(after.filter((group) => group.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const after = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(after.filter((group) => group.typeIds.includes("kax.pluginEditor"))).toHaveLength(1);
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
     expect(await page.locator("iframe[title='Fixture commit']").count()).toBe(1);
   });
 
@@ -120,32 +120,32 @@ test.describe("plugin panel view", () => {
       the DOM when the reader switches away -- the same rule a collapsed section follows above.
     */
     await gotoScenario(page, "panel-view-native");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const view = page.locator("iframe[title='Fixture commit']");
 
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
     await expect(view).toBeVisible();
 
     // Another plugin tab takes the group's active slot. A retained frame would still be in the DOM.
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
     await expect(view).toHaveCount(0);
     await page.screenshot({ path: "screenshots/plugin-panel-view-native-switched.png" });
 
     // Back to the view: a fresh frame, built through the ordinary gate.
     await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toHaveCount(0);
 
     // And closing it leaves nothing behind.
     await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).getByRole("button", { name: /^Close/ }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(0);
   });
 
@@ -157,31 +157,31 @@ test.describe("plugin panel view", () => {
       not when the reader eventually closes a tab they are not looking at.
     */
     await gotoScenario(page, "panel-view-native");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const view = page.locator("iframe[title='Fixture commit']");
-    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
+    await page.evaluate(() => window.__kaxWorkbench!.patchMachinePluginContribution("kax.panel-fixture", "kax.panel-fixture.commit", { kind: "editor" }));
 
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
 
     // A native editor is retained across the switch: that is the editor's allowance, working.
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
     await expect(view).toHaveCount(1);
     await expect(view).toBeHidden();
 
     // The package now says it is a panel view: the retained frame is torn down at once.
-    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "panelView" }));
+    await page.evaluate(() => window.__kaxWorkbench!.patchMachinePluginContribution("kax.panel-fixture", "kax.panel-fixture.commit", { kind: "panelView" }));
     await expect(view).toHaveCount(0);
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
 
     // And coming back builds an ordinary frame.
     await page.locator(".tabs-container .tab", { hasText: "Fixture commit" }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
     await expect(view).toBeVisible();
   });
@@ -191,18 +191,18 @@ test.describe("plugin panel view", () => {
     // its place at once, so the reader is not left looking at an empty tab -- and the new frame is
     // torn down on the next switch like any panel view's.
     await gotoScenario(page, "panel-view-native");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const view = page.locator("iframe[title='Fixture commit']");
-    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
+    await page.evaluate(() => window.__kaxWorkbench!.patchMachinePluginContribution("kax.panel-fixture", "kax.panel-fixture.commit", { kind: "editor" }));
 
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
     await expect(view).toBeVisible();
     const retained = await view.elementHandle();
 
-    await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "panelView" }));
+    await page.evaluate(() => window.__kaxWorkbench!.patchMachinePluginContribution("kax.panel-fixture", "kax.panel-fixture.commit", { kind: "panelView" }));
     await expect(view).toHaveCount(1);
     await expect(view).toBeVisible();
     // A different element: the retained one was torn down, not kept.
@@ -210,8 +210,8 @@ test.describe("plugin panel view", () => {
 
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
     await expect(view).toHaveCount(0);
   });
 
@@ -219,11 +219,11 @@ test.describe("plugin panel view", () => {
     // The regression this guards: generalising the resolver for `panelView` must not disturb the
     // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
     await gotoScenario(page, "buddy-plugin-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await expect(page.locator("[data-kax-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
   });
 });
 
@@ -240,9 +240,9 @@ test.describe("the declared-permission gate on the data family", () => {
     await openSummary(page);
 
     const frame = fixture(page);
-    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+    await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
     // The frame's own render of the host's answer, which is where a plugin author would meet this.
-    const note = frame.locator("[data-cadre-fixture-data]");
+    const note = frame.locator("[data-kax-fixture-data]");
     await expect(note).toBeVisible();
     // It names the missing declaration, which is the one refusal here a plugin author can act on:
     // every other reason is about the host's state or the caller's framing, and this one is about
@@ -255,8 +255,8 @@ test.describe("the declared-permission gate on the data family", () => {
 
     // The same refusal under the dark tokens: the note is the *frame's* own text, drawn with tokens
     // the host pushed, so a missing or wrong token would show up here as unreadable copy.
-    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("dark"));
-    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("dark");
+    await page.evaluate(() => window.__kaxWorkbench!.setThemeMode("dark"));
+    await expect.poll(() => frame.getAttribute("data-kax-fixture-mode")).toBe("dark");
     await expect(note).toBeVisible();
     await page.screenshot({ path: "screenshots/plugin-data-refusal-dark.png" });
   });
@@ -276,9 +276,9 @@ test.describe("the declared-permission gate on the data family", () => {
       await openSummary(page);
 
       const frame = fixture(page);
-      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
-      await expect(frame).toHaveAttribute("data-cadre-fixture-locale", "zh-CN");
-      const note = frame.locator("[data-cadre-fixture-data]");
+      await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
+      await expect(frame).toHaveAttribute("data-kax-fixture-locale", "zh-CN");
+      const note = frame.locator("[data-kax-fixture-data]");
       await expect(note).toBeVisible();
       await expect(note).toContainText("data:sessions");
       await page.screenshot({ path: "screenshots/plugin-data-refusal-zh-CN.png" });
@@ -293,9 +293,9 @@ test.describe("the declared-permission gate on the data family", () => {
     await openSummary(page);
 
     const frame = fixture(page);
-    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
-    expect(await frame.getAttribute("data-cadre-fixture-plugin")).toBe("cadre.panel-fixture");
-    expect(await frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
+    await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
+    expect(await frame.getAttribute("data-kax-fixture-plugin")).toBe("kax.panel-fixture");
+    expect(await frame.getAttribute("data-kax-fixture-mode")).toBe("light");
     await expect(frame).toContainText("panel fixture");
   });
 });
@@ -306,24 +306,24 @@ test.describe("the frame theme and locale contract", () => {
     await openSummary(page);
 
     const frame = fixture(page);
-    await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
-    const light = await frame.getAttribute("data-cadre-fixture-background");
+    await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
+    const light = await frame.getAttribute("data-kax-fixture-background");
     expect(light).toMatch(/^#/);
     // The token set is the design system's, not the host's whole computed style.
-    expect(await frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
-    expect(await frame.getAttribute("data-cadre-fixture-radius")).not.toBe("");
-    expect(await frame.getAttribute("data-cadre-fixture-font")).not.toBe("");
-    expect(await frame.getAttribute("data-cadre-fixture-body-size")).toBe("0.875rem");
+    expect(await frame.getAttribute("data-kax-fixture-mode")).toBe("light");
+    expect(await frame.getAttribute("data-kax-fixture-radius")).not.toBe("");
+    expect(await frame.getAttribute("data-kax-fixture-font")).not.toBe("");
+    expect(await frame.getAttribute("data-kax-fixture-body-size")).toBe("0.875rem");
 
     // Switch the theme the way the app does, then wait for the push. `applyTheme` rewrites the
     // document; the frame is an opaque origin and can only learn about it from the host.
-    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("dark"));
-    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("dark");
-    expect(await frame.getAttribute("data-cadre-fixture-background")).not.toBe(light);
+    await page.evaluate(() => window.__kaxWorkbench!.setThemeMode("dark"));
+    await expect.poll(() => frame.getAttribute("data-kax-fixture-mode")).toBe("dark");
+    expect(await frame.getAttribute("data-kax-fixture-background")).not.toBe(light);
     await page.screenshot({ path: "screenshots/plugin-section-dark.png" });
 
-    await page.evaluate(() => window.__cadreWorkbench!.setThemeMode("light"));
-    await expect.poll(() => frame.getAttribute("data-cadre-fixture-mode")).toBe("light");
+    await page.evaluate(() => window.__kaxWorkbench!.setThemeMode("light"));
+    await expect.poll(() => frame.getAttribute("data-kax-fixture-mode")).toBe("light");
   });
 
   /**
@@ -342,19 +342,19 @@ test.describe("the frame theme and locale contract", () => {
       await openSummary(page);
 
       const frame = fixture(page);
-      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+      await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
       // The locale the host document had when this frame was granted.
-      expect(await frame.getAttribute("data-cadre-fixture-locale")).toBe("zh-CN");
+      expect(await frame.getAttribute("data-kax-fixture-locale")).toBe("zh-CN");
       // Shot *before* the switch: a screenshot taken after it could not show the Chinese UI the
       // case is about, and the harness requires both locales to be looked at.
       await page.screenshot({ path: "screenshots/plugin-section-zh-CN.png" });
 
-      await page.evaluate(() => window.__cadreWorkbench!.setLocale("en"));
-      await expect.poll(() => frame.getAttribute("data-cadre-fixture-locale")).toBe("en");
-      expect(await frame.getAttribute("data-cadre-fixture-locale-pushes")).toBe("1");
+      await page.evaluate(() => window.__kaxWorkbench!.setLocale("en"));
+      await expect.poll(() => frame.getAttribute("data-kax-fixture-locale")).toBe("en");
+      expect(await frame.getAttribute("data-kax-fixture-locale-pushes")).toBe("1");
       // Still the same frame: the push rides the port the frame already holds, rather than the
       // frame being rebuilt with a new grant.
-      await expect(frame).toHaveAttribute("data-cadre-fixture-ready", "true");
+      await expect(frame).toHaveAttribute("data-kax-fixture-ready", "true");
     });
   });
 });

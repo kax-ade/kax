@@ -21,7 +21,7 @@ function browserPermission(kind: Platform["kind"]): NotificationPermission | "un
 }
 
 /**
- * When CADRE notifies the desktop (`notifications/notifier.ts`): never, only from the background, or
+ * When KAX notifies the desktop (`notifications/notifier.ts`): never, only from the background, or
  * always. Radio buttons rather than a switch, because the choice that matters most — "even while I
  * am looking at it?" — is neither on nor off.
  */

@@ -6,7 +6,7 @@ import { gotoScenario } from './_ready.js';
 test.beforeAll(() => mkdirSync('screenshots', { recursive: true }));
 async function controls(page: Page, mode = '') {
   await gotoScenario(page, 'buddy-model-actions', mode ? { query: { blenderInstall: mode } } : undefined);
-  const frame = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
+  const frame = page.locator('[data-kax-plugin-pane] iframe').contentFrame();
   await expect(frame.getByTestId('3d-previewer')).toHaveAttribute('data-pbr-ready', '1');
   const panel = frame.locator('details:has(> summary:text-is("Blender program"))');
   await panel.locator('summary').click();
@@ -26,7 +26,7 @@ for (const width of [390, 1280]) test(`official private Blender install fills pa
   await expect(panel.getByRole('button', { name: 'Cancel Blender installation', exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Check and remember Blender', exact: true })).toBeDisabled();
   const input = panel.getByRole('textbox', { name: 'Remembered Blender executable path', exact: true });
-  await expect(input).toHaveValue(/private\/cadre\/blender-toolchains/);
+  await expect(input).toHaveValue(/private\/kax\/blender-toolchains/);
   await expect(panel.getByRole('status')).toContainText('Check and remember separately');
   await expect(panel.getByRole('button', { name: 'Forget remembered Blender', exact: true })).toBeDisabled();
   await expect(page.getByRole('dialog')).toHaveCount(0);

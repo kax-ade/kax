@@ -1,15 +1,15 @@
 /**
  * The app's view of the daemon it can start and adopt.
  *
- * Every method is a round trip through the three Tauri commands (`cadre_paths`, `cadre_exec`,
- * `reveal_path`), which shell out to the packed engine's `cadre daemon …` verbs. Nothing here
+ * Every method is a round trip through the three Tauri commands (`kax_paths`, `kax_exec`,
+ * `reveal_path`), which shell out to the packed engine's `kax daemon …` verbs. Nothing here
  * reimplements the control library — the engine owns lock classification, Node discovery, detached
  * spawning and the adopt-or-start decision, and this file only translates its `--json` output.
  *
  * `null` on the web platform: there is no local process to manage, and callers must handle that
  * rather than assume a desktop host.
  */
-import type { LoopbackCredentials } from "@cadre/transport/client";
+import type { LoopbackCredentials } from "@kax/transport/client";
 
 /** Mirrors the engine's `DaemonErrorKind`. Kept as a string union so an unknown kind still renders. */
 export type DaemonStatusState = "running" | "stopped" | "starting" | "failed";
@@ -43,16 +43,16 @@ export interface DaemonStatus {
   uncleanExit?: boolean;
   /**
    * False for a daemon this app session did not start — notably one a contributor launched with
-   * `cadre up`. The UI must not offer Stop for those; it shows where to stop it instead.
+   * `kax up`. The UI must not offer Stop for those; it shows where to stop it instead.
    */
   canStop?: boolean;
   /**
-   * The relay bindings in `~/.cadre/bindings/` — **what this box is enrolled as**, whatever the
+   * The relay bindings in `~/.kax/bindings/` — **what this box is enrolled as**, whatever the
    * daemon happens to be doing.
    *
    * Beside `info.bindings` rather than instead of it, because the two answer different questions and
    * only disagreeing made that clear. `info.bindings` is recomputed from the uplinks the *process is
-   * carrying* (`crates/cadred/src/bindings.rs`), so it is liveness; this is the directory, so it is
+   * carrying* (`crates/kaxd/src/bindings.rs`), so it is liveness; this is the directory, so it is
    * identity. Read from the config dir by the CLI itself, which is why it survives a daemon that is
    * stopped, starting, or wedged on a port conflict.
    *
@@ -77,19 +77,19 @@ export interface DaemonStatus {
      * one-shot engine process that earned them (see `adoptStopRights`).
      */
     nonce?: string;
-    /** The running daemon's own version — rendered as `cadred <version>`. */
-    cadreVersion: string;
+    /** The running daemon's own version — rendered as `kaxd <version>`. */
+    kaxVersion: string;
     protocolVersion: string;
     /**
      * The **source revision** this engine was built from (#451), which is the only field here that
-     * differs between two builds — `cadreVersion` and `protocolVersion` are both a static `0.1.0`
+     * differs between two builds — `kaxVersion` and `protocolVersion` are both a static `0.1.0`
      * that has never been bumped.
      *
      * Optional, and absent means "this engine does not say": one older than the field omits it, and
      * so does a release built from a source tarball with no git to ask. Never read as "old" — see
      * `daemon/status.ts`'s `engineBuildSkew`.
      *
-     * **A local fact by construction.** This whole status is `cadre daemon status --json`, a
+     * **A local fact by construction.** This whole status is `kax daemon status --json`, a
      * loopback probe of a process on this machine; `daemon.info` is not answered for a relayed
      * client at all. So a remote machine on a different build — normal, and not a fault — can never
      * reach this field, which is what keeps the diagnostic off multi-machine setups.
@@ -97,7 +97,7 @@ export interface DaemonStatus {
     build?: { commit: string; committedAt: string };
     /**
      * The Node the daemon spawns **Node-based adapters** with, or `DAEMON_NODE_VERSION_NONE` when
-     * it spawns none — never the daemon's own runtime, which is `cadreVersion`. `cadred` is a Rust
+     * it spawns none — never the daemon's own runtime, which is `kaxVersion`. `kaxd` is a Rust
      * binary that launches `claude`/`codex` directly, so in practice this is the sentinel.
      */
     nodeVersion: string;
@@ -105,7 +105,7 @@ export interface DaemonStatus {
     /**
      * The relay uplinks this daemon **booted with**, ids and URLs only — never key material (§7.3).
      *
-     * Optional because `cadre daemon status --json` predates the field and an adopted daemon may be
+     * Optional because `kax daemon status --json` predates the field and an adopted daemon may be
      * older than this app; absent means "not reported", which is not the same as "none" — see
      * `daemon/enrolment.ts`, which returns `"unknown"` for exactly that case.
      *
@@ -139,7 +139,7 @@ export interface DaemonStatus {
 }
 
 /**
- * `cadre daemon mirror`'s answer — whether this machine's daemon adopts Claude and Codex
+ * `kax daemon mirror`'s answer — whether this machine's daemon adopts Claude and Codex
  * conversations a human started in their own terminal.
  *
  * The setting lives in `config.json` and is read **once, when a daemon boots**, so nothing here
@@ -166,7 +166,7 @@ export interface SandboxStatus {
 }
 
 /**
- * What `cadre machine add --json` answers: this machine's new relay identity.
+ * What `kax machine add --json` answers: this machine's new relay identity.
  *
  * `bindingWritten` is deliberately **not** `restartRequired`. Whether the *running* daemon has picked
  * the binding up is a question about a process the CLI cannot see, so it reports what it did to disk
@@ -201,7 +201,7 @@ export interface MachineAddInput {
 }
 
 export interface LocalDaemon {
-  /** Where the `cadre` binary was found, and the state dir both app and CLI agree on. */
+  /** Where the `kax` binary was found, and the state dir both app and CLI agree on. */
   paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean; osUser?: string | null }>;
   status(port?: number): Promise<DaemonStatus>;
   start(port?: number): Promise<DaemonStatus>;
@@ -237,9 +237,9 @@ export interface LocalDaemon {
   /**
    * Enrol this machine on a relay so the user's own hardware appears in the workspace roster (#51).
    *
-   * Not a `cadre_exec` call, and it cannot be one: enrolment mints a workspace auth key and redeems
+   * Not a `kax_exec` call, and it cannot be one: enrolment mints a workspace auth key and redeems
    * it, and a key on a command line is readable by every other process on the machine. The host
-   * command runs both halves inside one `cadre` process instead. `argv.rs` is untouched by this — it
+   * command runs both halves inside one `kax` process instead. `argv.rs` is untouched by this — it
    * still refuses `login` for anything the page asks for directly.
    *
    * **Rejects** rather than resolving with an error shape, unlike the status calls: there is no
@@ -289,7 +289,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
   };
 
   const exec = async (args: string[], timeoutMs?: number): Promise<ExecResult> =>
-    invoke<ExecResult>("cadre_exec", { args, timeoutMs });
+    invoke<ExecResult>("kax_exec", { args, timeoutMs });
 
   const successful = async (args: string[], what: string, timeoutMs?: number): Promise<ExecResult> => {
     const result = await exec(args, timeoutMs);
@@ -319,7 +319,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
 
   return {
     async paths() {
-      return invoke("cadre_paths", {});
+      return invoke("kax_paths", {});
     },
     status(port) {
       return statusLike("status", port);
@@ -342,7 +342,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
     async loopbackToken(url) {
       // Deliberately not routed through `parseJson`: a missing lock is `Ok(None)` on the Rust side,
       // and that is a normal answer here, not a failure to render.
-      return invoke<LoopbackCredentials | null>("cadre_loopback_token", { url });
+      return invoke<LoopbackCredentials | null>("kax_loopback_token", { url });
     },
     mirror() {
       return readMirror([]);
@@ -354,7 +354,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
       return parseJson<SandboxStatus>(await exec(["sandbox", "status", "--json"]), "sandbox status");
     },
     async sandboxLogs() {
-      return invoke<string>("cadre_sandbox_logs", {});
+      return invoke<string>("kax_sandbox_logs", {});
     },
     async setupSandbox() {
       const result = await successful(["sandbox", "setup"], "sandbox setup", 180_000);
@@ -367,7 +367,7 @@ export function createTauriLocalDaemon(): LocalDaemon {
     async machineAdd(input) {
       // `invoke` rejects with the command's `Err` string, which is the CLI's own stderr sentence -- so
       // a refusal ("you must be an owner or admin ...") surfaces as written rather than as an exit code.
-      const body = await invoke<string>("cadre_machine_add", {
+      const body = await invoke<string>("kax_machine_add", {
         relayUrl: input.relayUrl,
         workspaceId: input.workspaceId ?? null,
         name: input.name ?? null,

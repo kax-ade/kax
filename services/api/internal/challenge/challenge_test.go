@@ -14,7 +14,7 @@ import (
 )
 
 // keyPair mints an Ed25519 pair encoded the way a client presents it: standard, padded base64,
-// which is what `@cadre/crypto`'s `b64` produces.
+// which is what `@kax/crypto`'s `b64` produces.
 func keyPair(t *testing.T) (publicKey string, sign func(nonce string) string) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)

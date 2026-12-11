@@ -1,7 +1,7 @@
 import {
   GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_METHODS, GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_WRITE_METHODS,
   type GodotPlayEnvelope, type GodotPlayRun, type GodotPlayViewport,
-} from "@cadre/godot-play-plugin/contract";
+} from "@kax/godot-play-plugin/contract";
 import { registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { pluginHostRuntime, requirePluginHostRuntime } from "./hostRuntime.js";
 import { godotPlayFrame, tauriGodotNative, type GodotNativeApi } from "./godotPlayNative.js";
@@ -80,7 +80,7 @@ export function registerGodotPlayBridge(options: { isLocal(identity: PluginMachi
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.capabilities", {
     handler: (_params, identity, context) => ({ native: supported(identity), canWrite: context.canWrite,
       workspacePath: options.workspaceFor(identity),
-      ...(!supported(identity) ? { reason: "请在本机 Mac 的 Cadre 桌面端，通过本地连接打开 Godot Play。" } : !context.canWrite ? { reason: "运行游戏需要本机工作区的写入权限。" } : {}) }),
+      ...(!supported(identity) ? { reason: "请在本机 Mac 的 Kax 桌面端，通过本地连接打开 Godot Play。" } : !context.canWrite ? { reason: "运行游戏需要本机工作区的写入权限。" } : {}) }),
   }));
   disposers.push(registerMachinePluginBridgeMethod(GODOT_PLAY_PLUGIN_ID, GODOT_PLAY_EDITOR_CONTRIBUTION, "host.viewport", {
     handler: (params, identity) => {

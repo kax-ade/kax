@@ -9,7 +9,7 @@ import { crc32, storeZip } from "../lib/zip.js";
  * file in the bundle at that path, the blobs leave the document, and the zip is one an unzip reads.
  */
 
-const FIXTURE = new URL("../../../../crates/cadre-adapter/tests/fixtures/atif/", import.meta.url);
+const FIXTURE = new URL("../../../../crates/kax-adapter/tests/fixtures/atif/", import.meta.url);
 const golden = readFileSync(new URL("media-trajectory.json", FIXTURE), "utf8");
 
 /** Every `source.path` an image part names, anywhere in the document. */
@@ -36,8 +36,8 @@ describe("the ATIF bundle export", () => {
   });
 
   it("takes the blobs out of the document and says where each went", () => {
-    expect(trajectory.extra.cadre.assets).toBeUndefined();
-    const assetFiles = trajectory.extra.cadre.assetFiles as Record<string, string>;
+    expect(trajectory.extra.kax.assets).toBeUndefined();
+    const assetFiles = trajectory.extra.kax.assetFiles as Record<string, string>;
     for (const [sha, path] of Object.entries(assetFiles)) {
       expect(path).toMatch(new RegExp(`^images/${sha}\\.png$`));
       expect(files.has(path)).toBe(true);
@@ -46,7 +46,7 @@ describe("the ATIF bundle export", () => {
 
   it("stores an unrecognized media type as an opaque file", () => {
     const sha = "b".repeat(64);
-    const doc = { extra: { cadre: { assets: { [sha]: { mediaType: "toString", data: "AA==" } } } } };
+    const doc = { extra: { kax: { assets: { [sha]: { mediaType: "toString", data: "AA==" } } } } };
     expect(atifBundleEntries(JSON.stringify(doc)).map(({ path }) => path))
       .toEqual(["trajectory.json", `files/${sha}.bin`]);
   });
@@ -57,15 +57,15 @@ describe("the ATIF bundle export", () => {
     const sha = "a".repeat(64);
     const asset = (mediaType: string) => ({ [sha]: { mediaType, data: "iVBORw0KGgo=", size: 8 } });
     const doc = {
-      extra: { cadre: { assets: asset("application/octet-stream") } },
-      subagent_trajectories: [{ extra: { cadre: { assets: asset("image/png") } } }],
+      extra: { kax: { assets: asset("application/octet-stream") } },
+      subagent_trajectories: [{ extra: { kax: { assets: asset("image/png") } } }],
     };
     const out = atifBundleEntries(JSON.stringify(doc));
     const paths = out.map((entry) => entry.path).sort();
     expect(paths).toEqual([`files/${sha}.bin`, `images/${sha}.png`, "trajectory.json"]);
     const written = JSON.parse(new TextDecoder().decode(out[0]!.bytes));
-    expect(written.extra.cadre.assetFiles).toEqual({ [sha]: `files/${sha}.bin` });
-    expect(written.subagent_trajectories[0].extra.cadre.assetFiles).toEqual({ [sha]: `images/${sha}.png` });
+    expect(written.extra.kax.assetFiles).toEqual({ [sha]: `files/${sha}.bin` });
+    expect(written.subagent_trajectories[0].extra.kax.assetFiles).toEqual({ [sha]: `images/${sha}.png` });
   });
 
   it("is a zip whose stored entries carry the right checksums", () => {

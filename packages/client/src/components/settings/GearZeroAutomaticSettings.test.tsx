@@ -5,7 +5,7 @@ import { setPluginHostRuntime,resetPluginHostRuntime,type PluginHostRuntime } fr
 import { AUTOMATIC_STATUS,AUTOMATIC_QUOTE,AUTOMATIC_CONFIRM,AUTOMATIC_DISABLE } from "../../plugins/gearZeroAutomatic.js";
 import { confirmPluginAction } from "../../plugins/pluginConfirm.js";
 vi.mock("../../plugins/pluginConfirm.js",()=>({AUTOMATIC_SPENDING_EFFECT:"plugin.confirm.effectAutomaticSpending",confirmPluginAction:vi.fn()}));
-const identity={machineId:"local",pluginId:"cadre.gear-zero-assets",contributionId:"cadre.gear-zero-assets.editor"};
+const identity={machineId:"local",pluginId:"kax.gear-zero-assets",contributionId:"kax.gear-zero-assets.editor"};
 let enabled=false;const calls:string[]=[];
 beforeEach(()=>{enabled=false;calls.length=0;vi.mocked(confirmPluginAction).mockReset().mockResolvedValue(true);setPluginHostRuntime({canWrite:()=>true,call:async(_identity:unknown,method:string)=>{
  calls.push(method);

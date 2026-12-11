@@ -12,7 +12,7 @@
 //
 // # What it measures, and what it deliberately does not
 //
-//   - **The connection plane only.** A relay started by cmd/cadre-loadgen runs against a generated
+//   - **The connection plane only.** A relay started by cmd/kax-loadgen runs against a generated
 //     authorization fixture (relay.FixtureStore), not Postgres. Steady-state fan-out never reads
 //     the store -- a frame is routed by room membership held in memory (relay.Hub) -- so the
 //     fan-out numbers are the production numbers for the same process. What differs is the

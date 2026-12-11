@@ -1,5 +1,5 @@
 /**
- * The `cadre-plugin-bridge.open` family: what a plugin may ask the host to open, and — most of this
+ * The `kax-plugin-bridge.open` family: what a plugin may ask the host to open, and — most of this
  * file — what it may not.
  *
  * The shape assertions are thin on purpose; the *boundaries* are not. Three classes run throughout,
@@ -31,8 +31,8 @@ const SESSION = "s-1";
 
 function identity(over: Partial<PluginBridgeIdentity> = {}): PluginBridgeIdentity {
   return {
-    pluginId: "cadre.example",
-    contributionId: "cadre.example.section",
+    pluginId: "kax.example",
+    contributionId: "kax.example.section",
     instanceId: "instance-1",
     machineId: "m-1",
     sessionId: SESSION,
@@ -42,11 +42,11 @@ function identity(over: Partial<PluginBridgeIdentity> = {}): PluginBridgeIdentit
 
 function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call",
+    type: "kax-plugin-bridge.call",
     nonce: "n-1",
     ts: Date.now(),
-    pluginId: "cadre.example",
-    contributionId: "cadre.example.section",
+    pluginId: "kax.example",
+    contributionId: "kax.example.section",
     instanceId: "instance-1",
     machineId: "m-1",
     sessionId: SESSION,
@@ -73,8 +73,8 @@ describe("the open family", () => {
     // The neighbours it must not swallow: a data method, a plugin's own, and a near-miss.
     expect(isPluginBridgeOpenMethod("plugin.data.vcs.summary")).toBe(false);
     expect(isPluginBridgeOpenMethod("generate")).toBe(false);
-    expect(isPluginBridgeOpenMethod("cadre-plugin-bridge.open.extra")).toBe(false);
-    expect(isPluginBridgeOpenMethod("cadre-plugin-bridge.end")).toBe(false);
+    expect(isPluginBridgeOpenMethod("kax-plugin-bridge.open.extra")).toBe(false);
+    expect(isPluginBridgeOpenMethod("kax-plugin-bridge.end")).toBe(false);
     // A call this family does not answer gets no registration, so dispatch falls to the forward —
     // which is correct for a plugin's own method and is exactly what must NOT happen for ours.
     expect(pluginBridgeOpenRegistration(request({ method: "generate" }), deps())).toBeUndefined();

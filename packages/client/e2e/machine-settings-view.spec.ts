@@ -4,7 +4,7 @@ import { gotoScenario } from "./_ready.js";
 test("General leads grouped machine settings and excludes local folders and View", async ({ page }) => {
   await gotoScenario(page, "machine-settings-from-row");
   await page.getByRole("navigation", {name:"workspace", exact:true}).getByRole("button", {name:"Machine settings",exact:true}).click();
-  const settings=page.locator("[data-cadre-machine-settings]");
+  const settings=page.locator("[data-kax-machine-settings]");
   const nav=settings.getByRole("navigation",{name:"machine settings sections"});
   await expect(nav.getByRole("button").first()).toHaveText("General");
   await expect(nav.getByRole("button",{name:"General",exact:true})).toHaveAttribute("aria-current","page");
@@ -51,7 +51,7 @@ for(const width of [390,1100]) {
     for(const vendor of vendors){
       await nav.getByRole("button",{name:vendor,exact:true}).click();
       await expect(nav.getByRole("button",{name:vendor,exact:true})).toHaveAttribute("aria-current","page");
-      await expect(page.getByRole("radiogroup", { name: `how CADRE finds the ${vendor} executable` })).toBeVisible();
+      await expect(page.getByRole("radiogroup", { name: `how KAX finds the ${vendor} executable` })).toBeVisible();
     }
     const box=await nav.boundingBox();
     const detail=await page.getByTestId("provider-settings-detail").boundingBox();

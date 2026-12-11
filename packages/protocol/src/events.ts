@@ -84,7 +84,7 @@ export const SessionEvent = z.object({
    * event, and it must never reach the archive or a replay as though it were part of the log.
    *
    * This is the only thing that makes a pre-session refusal attributable. `sessionId` cannot be:
-   * `cadred` mints one for the refusal and never registers it, so the id names nothing the caller
+   * `kaxd` mints one for the refusal and never registers it, so the id names nothing the caller
    * has ever heard of, and on a broadcast channel it is indistinguishable from another client's
    * failed spawn.
    */
@@ -135,7 +135,7 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
  * What is executing a conversation **now** — the axis that replaced `SessionClass`.
  *
  * `SessionClass` recorded who *started* a session, which is a historical fact that never changes,
- * while every consumer of it was really asking who controls it. So a corpse of a CADRE-spawned
+ * while every consumer of it was really asking who controls it. So a corpse of a KAX-spawned
  * session read `app-managed` and looked writable, and a session started in a terminal read
  * `human-started` forever and was read-only forever.
  *
@@ -148,14 +148,14 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
  *   rebind it. Somebody else may be holding the keyboard — that is the *lease* (see {@link Turn}),
  *   deliberately not a state: it is a property of *(viewer, session)* and changes per viewer, where
  *   a state is a property of the session and is authored once by the daemon that owns it.
- * - **occupied** — a process CADRE does not manage is executing it: somebody's own `claude` in a
+ * - **occupied** — a process KAX does not manage is executing it: somebody's own `claude` in a
  *   terminal. Read it; take over to change that, which **stops that process** first.
  *
  * **`dead` is a default, not a conclusion**, and that is the whole safety argument. No probe is
  * complete: a process in another config root, another user, WSL, a container or a machine sharing
  * the directory is invisible to every signal either vendor publishes. A conversation nothing can be
  * *seen* running reads `dead` and is awakenable, and the thing that protects the transcript is not
- * the probe but divergence detection (§6) — CADRE owns the PTY, so a record it did not cause means
+ * the probe but divergence detection (§6) — KAX owns the PTY, so a record it did not cause means
  * a second writer exists, whatever the state said.
  *
  * Derived, never stored: a daemon recomputes it from its own bindings plus the vendor's live-session
@@ -266,7 +266,7 @@ function withDerivedState(value: unknown): unknown {
  *
  * | value | Claude Code (`entrypoint`) | Codex (`session_meta`) | Antigravity (`antigravity-cli` / `antigravity`) |
  * |---|---|---|---|
- * | `cadre` | `sdk-rs` — CADRE's own SDK host | `originator: "cadre"` | CADRE-spawned ACP session |
+ * | `kax` | `sdk-rs` — KAX's own SDK host | `originator: "kax"` | KAX-spawned ACP session |
  * | `claude-cli` | `cli` — the interactive terminal UI | — | — |
  * | `claude-desktop` | `claude-desktop`, `claude-vscode`, … — an app or IDE host | — | — |
  * | `claude-sdk` | `sdk-cli` (`claude -p`, stream-json hosts), `sdk-ts`, `sdk-py` | — | — |
@@ -282,11 +282,11 @@ function withDerivedState(value: unknown): unknown {
  * not recognise" and carries the word in `spawnSourceDetail`. (Not spelled `unknown`, because the
  * generated Rust reserves that name for the open enum's own catch-all arm.)
  *
- * A session CADRE itself started is `cadre` from the moment it is spawned. Open, because vendors add
+ * A session KAX itself started is `kax` from the moment it is spawned. Open, because vendors add
  * entry points faster than this list grows, and a newer daemon's answer is still worth rendering.
  */
 export const SessionSpawnSource = openEnum([
-  "cadre",
+  "kax",
   "claude-cli",
   "claude-desktop",
   "claude-sdk",
@@ -332,7 +332,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * writes nothing of the kind, so its tier is empty by construction), else the first thing the human
    * said in it. Whitespace-collapsed and capped in code points, so it is one line and bounded.
    *
-   * `undefined` means "nothing derived": a daemon older than this field, a conversation CADRE spawned
+   * `undefined` means "nothing derived": a daemon older than this field, a conversation KAX spawned
    * that nobody has spoken in yet, or a transcript with neither a vendor title nor a human turn inside
    * the read budget. It is deliberately *not* the empty string — a blank title would beat the folder
    * fallback beneath it.
@@ -359,7 +359,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * mode this field is shaped to prevent: every conversation that starts `true` is guaranteed to stop
    * being `true`, whether or not a title was found.
    *
-   * Only ever set on a conversation *discovery* found. A conversation CADRE spawned is named by the
+   * Only ever set on a conversation *discovery* found. A conversation KAX spawned is named by the
    * person who spawned it, so there is no derivation to wait for and no flash to avoid.
    *
    * `undefined` rather than `false` when settled, so the field costs nothing on the wire for the
@@ -419,8 +419,8 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    *
    * **A separate axis from {@link SessionState}, on purpose.** A session can be dead-and-tracked or
    * dead-and-untracked and they are different things: *untracked + dead* is a transcript found on
-   * disk that CADRE has never managed, so awakening it must *enrol* it — a create, not just a
-   * spawn; *tracked + dead* is one CADRE ran before whose process is gone, which already has
+   * disk that KAX has never managed, so awakening it must *enrol* it — a create, not just a
+   * spawn; *tracked + dead* is one KAX ran before whose process is gone, which already has
    * lineage, binding history and an archive to resume against. Collapsing the two axes into one
    * enum would repeat exactly the error `SessionClass` made: one field answering two questions.
    *
@@ -448,7 +448,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * defaulting would assert `sdk` for a mirror, which is the one value it is certainly not.
    */
   mode: SessionMode.optional(),
-  /** The selected CADRE provider instance, when the daemon knows one. */
+  /** The selected KAX provider instance, when the daemon knows one. */
   profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
@@ -475,14 +475,14 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    */
   modelSwitchDefers: z.boolean().optional(),
   /**
-   * How much of CADRE's approval gate is off — flattened onto the summary for a reason stronger
+   * How much of KAX's approval gate is off — flattened onto the summary for a reason stronger
    * than the round trip the fields above save.
    *
    * **A session where nobody is being asked has to look different in every window**, including the
    * one that did not switch it off and the one that opened afterwards. A mode kept only in the
    * client that set it would draw a gated session for everybody else, which is the failure this
    * whole surface exists to avoid — the daemon already refuses to let a *vendor*-disabled gate pass
-   * silently (`Event::PermissionGateDisabled`), and CADRE's own must not be quieter than that.
+   * silently (`Event::PermissionGateDisabled`), and KAX's own must not be quieter than that.
    *
    * Absent means `ask`, and that is a safe default rather than merely a compatible one: a daemon
    * that predates the field asks about everything.
@@ -558,7 +558,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   spawnSourceDetail: z.string().min(1).max(128).optional(),
   /**
    * **Started by a script or an agent rather than a person at a prompt** — `claude -p`, an Agent SDK
-   * job, `codex exec`. The daemon decides it from {@link spawnSource}, and never for a session CADRE
+   * job, `codex exec`. The daemon decides it from {@link spawnSource}, and never for a session KAX
    * started or one somebody took over — the take-over is remembered, so that holds after a restart.
    *
    * A client hides these by default (behind a setting) so a machine running agent reviews all day
@@ -625,7 +625,7 @@ export const Viewer = z.object({
    * absent on every locally-declared viewer by construction. See `Avatar.tsx` for the fallback.
    *
    * **The roster is the only carrier, so a change is not live.** The picture is uploaded to
-   * `cadre-api` (which owns `public."User"`), and that binary holds no client socket, so there is no
+   * `kax-api` (which owns `public."User"`), and that binary holds no client socket, so there is no
    * event announcing the new token; a watcher sees it on the next roster, which presence rebuilds on
    * any join, leave or role change. The uploader's own client updates itself without waiting. A
    * push would mean either publishing onto the relay's Redis bus - optional, so it cannot be the
@@ -648,10 +648,10 @@ export type PresenceViewer = z.infer<typeof PresenceViewer>;
  * can say *how much* was injected.
  *
  * **There are two producers, and they inject in opposite directions.**
- * `crates/cadre-adapter/src/mirror/human_input.rs`'s `InjectionKind::as_str` mints every member
+ * `crates/kax-adapter/src/mirror/human_input.rs`'s `InjectionKind::as_str` mints every member
  * below except the last: those describe material a vendor CLI *added* to a turn behind the human's
  * back, which the mirror then subtracts to recover what was actually typed. The last one is minted
- * by `cadre-daemon` instead, and describes material CADRE itself added on purpose. Both end up
+ * by `kax-daemon` instead, and describes material KAX itself added on purpose. Both end up
  * meaning the same thing to a reader — "`fullText` has this in it and `text` does not" — which is
  * why they share an enum rather than getting one each.
  */
@@ -671,7 +671,7 @@ export const InjectedSpanKind = openEnum([
   /**
    * Messages the humans exchanged among themselves, carried into this turn as context.
    *
-   * The one member CADRE produces rather than removes. A message that @-mentions a person is held
+   * The one member KAX produces rather than removes. A message that @-mentions a person is held
    * back from the agent (`mentions.ts`); when somebody finally addresses the agent, the held
    * exchange is prefixed to that turn inside a labelled wrapper so the model learns what was decided
    * without having been interrupted while it was decided. `text` is what this sender typed;
@@ -681,7 +681,7 @@ export const InjectedSpanKind = openEnum([
   /**
    * A `From <name>: ` label on one message of a **multi-author queue flush**.
    *
-   * The second member CADRE produces rather than removes. Messages queued while the agent was busy
+   * The second member KAX produces rather than removes. Messages queued while the agent was busy
    * are released as one turn, joined; when they came from more than one person, joining them
    * unlabelled would hand the model several people's instructions with no way to tell them apart.
    * A queue with a single author — the ordinary case — carries no label and therefore no span, so
@@ -691,14 +691,14 @@ export const InjectedSpanKind = openEnum([
   /**
    * The conversation a **branched** session was started from (#1027), carried into its first turn
    * as a delimited transcript because the target could not fork it natively — another vendor,
-   * another machine, or a cut the vendor cannot make. The third member CADRE produces: `text` is
+   * another machine, or a cut the vendor cannot make. The third member KAX produces: `text` is
    * the follow-up the person typed (possibly empty), `fullText` is the carried conversation and
    * then that.
    */
   "branch_context",
   /**
-   * The reply-language reminder CADRE appends to a turn when the sender pinned a reply language
-   * (#1383, `SessionInput.replyLanguage`). The fourth member CADRE produces: `text` is what the
+   * The reply-language reminder KAX appends to a turn when the sender pinned a reply language
+   * (#1383, `SessionInput.replyLanguage`). The fourth member KAX produces: `text` is what the
    * person typed, `fullText` is that followed by a `<reply-language>` line.
    */
   "reply_language",
@@ -718,7 +718,7 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
 /**
  * Which piece of standing automation composed a turn — see {@link UserMessageData.origin}.
  *
- * A turn CADRE's automation composed is entirely machine-made, so the rule below — a wholly injected
+ * A turn KAX's automation composed is entirely machine-made, so the rule below — a wholly injected
  * turn is reclassified to a `status` aside — would seem to catch it. It does not, deliberately.
  * These are not notifications *about* the session; they are the prompt the model actually received
  * and answered, and the round it opened is real work. Demoting them to asides would leave every
@@ -751,7 +751,7 @@ export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
  * It rides the event into every viewer's transcript and survives a restart, because it is a field on
  * the event rather than a client-side decoration — that is the whole reason the protocol change was
  * worth paying for. It does **not** reach an archive: an archive is the vendor's own transcript
- * bytes, which record nothing about who called CADRE's plugin API. See `docs/known-limitations.md`.
+ * bytes, which record nothing about who called KAX's plugin API. See `docs/known-limitations.md`.
  */
 export const PluginTurnOrigin = z.object({
   pluginId: PluginId,
@@ -786,7 +786,7 @@ export type PluginTurnOrigin = z.infer<typeof PluginTurnOrigin>;
  * *entirely* injected is not a `user_message` at all: the adapter reclassifies it to a `status`
  * aside, since a notification drawn as somebody's speech is the bug this exists to fix.
  *
- * A turn CADRE's own automation composed is an exception to that last rule, and {@link
+ * A turn KAX's own automation composed is an exception to that last rule, and {@link
  * AutomationOrigin} says why.
  */
 export const UserMessageData = z.object({
@@ -827,7 +827,7 @@ export const UserMessageData = z.object({
    * The plugin that composed this turn, when one did — see {@link PluginTurnOrigin}.
    *
    * Present exactly when `origin` is `"plugin"`, and carried so the attribution survives reaching
-   * another viewer and a replay. Absent for every human turn and for CADRE's own automation, which
+   * another viewer and a replay. Absent for every human turn and for KAX's own automation, which
    * have no plugin to name.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
@@ -873,7 +873,7 @@ export const ApprovalResolvedData = z.object({
   /** See {@link AttributionOrigin}. */
   origin: AttributionOrigin.optional(),
   /**
-   * `true` when nobody was asked: the session is in no-approval mode and CADRE's gate allowed the
+   * `true` when nobody was asked: the session is in no-approval mode and KAX's gate allowed the
    * request on the name of whoever switched approvals off (#1417). A renderer files the pair — this
    * and its `permission_request` — below the default log level, because one tool call in that mode
    * otherwise puts two rows in the chat. The record itself is unchanged and still names the person.
@@ -906,7 +906,7 @@ export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
  * than a decision — and `cancelled` is the proof the list grows. What a closed enum costs is *this
  * event's own defect*: a peer that rejects an unknown `cause` rejects the whole
  * `permission_withdrawn` and goes on rendering an actionable Allow / Deny for a question nothing can
- * answer. Every reader is already written for the tolerance — `crates/cadre-protocol/src/lifecycle`
+ * answer. Every reader is already written for the tolerance — `crates/kax-protocol/src/lifecycle`
  * takes the conservative branch on a cause it cannot read, on the grounds that retiring a question
  * is recoverable and declaring a session over is not — so opening it makes the parser agree with
  * what the consumers already do.
@@ -935,7 +935,7 @@ export type PermissionWithdrawalCause = z.infer<typeof PermissionWithdrawalCause
  *
  * **The defect this closes.** Nothing used to retire a request except a decision. When a gate's
  * deadline denied a call, when a CLI died with a question open, or when a rebind replaced the
- * process holding one, `cadred` kept the id in its pending ledger, an escalation could still be in
+ * process holding one, `kaxd` kept the id in its pending ledger, an escalation could still be in
  * flight, and every attached client kept rendering an *actionable* Allow / Deny for a decision that
  * could no longer land. Clicking it was caught rather than believed — the adapter threw, the audit
  * entry was retracted — so nothing false survived; what a user got was a button that answered a
@@ -961,7 +961,7 @@ export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
  *
  * Design: `docs/superpowers/specs/2026-09-04-agent-questions-design.md`. Every vendor detail
  * below was **measured** against a live `claude` rather than read off a schema —
- * `crates/cadre-claude-sdk/tests/live_questions.rs`, which kept it measured, was deleted in #1182
+ * `crates/kax-claude-sdk/tests/live_questions.rs`, which kept it measured, was deleted in #1182
  * and **has not been replaced**: `packages/claude-host/test/live.test.mjs` drives a real `claude`
  * but never reaches an `AskUserQuestion` turn, and the round-trip cases below run against a
  * recorded fixture. So a vendor change to the question schema would not be caught by anything
@@ -988,8 +988,8 @@ export type AgentQuestionKind = z.infer<typeof AgentQuestionKind>;
 /** One thing a person may pick. */
 export const AgentQuestionOption = z.object({
   /**
-   * **CADRE's own id, not the vendor's.** Claude's options carry no id at all (measured), so this
-   * is synthesized at the adapter and never leaves CADRE: an answer names ids, and the adapter
+   * **KAX's own id, not the vendor's.** Claude's options carry no id at all (measured), so this
+   * is synthesized at the adapter and never leaves KAX: an answer names ids, and the adapter
    * resolves them back to labels on the way out. Ids rather than labels on the wire because a
    * label is display text that a re-ask can change.
    */
@@ -1086,12 +1086,12 @@ export type QuestionAnsweredData = z.infer<typeof QuestionAnsweredData>;
  * artifact, and reimplementing avoids the notice/licence obligations §4 of the design sets
  * out for a port.
  *
- * **These shape the adapter boundary; `@cadre/protocol` stays authoritative on the wire**
+ * **These shape the adapter boundary; `@kax/protocol` stays authoritative on the wire**
  * (D6). Nothing here replaces identity, leases, presence, share roles or fan-out, and none
  * of those has an ACP equivalent. What the alignment buys is that the agent-activity subset
  * — the part an external ACP peer could ever consume — projects onto v1 `SessionUpdate`
  * without a translation table full of judgement calls. The projection itself, with its
- * closed domain and loss rules, is `crates/cadre-protocol/src/acp.rs`.
+ * closed domain and loss rules, is `crates/kax-protocol/src/acp.rs`.
  *
  * Every taxonomy is an {@link openEnum}: ACP marks `ToolKind` and `ToolCallStatus` fields
  * `x-deserialize-default-on-error`, i.e. tolerance is the protocol's own policy, and a
@@ -1112,9 +1112,9 @@ export type ToolKind = z.infer<typeof ToolKind>;
  * Where a tool call is in its lifecycle. ACP v1 `ToolCallStatus`.
  *
  * `pending` covers both "input is still streaming" and "waiting for approval", which is ACP's
- * conflation and is kept rather than fixed: CADRE tells those apart by whether a
+ * conflation and is kept rather than fixed: KAX tells those apart by whether a
  * `permission_request` is outstanding, and inventing a fifth value here would put a
- * CADRE-only member into a taxonomy whose whole purpose is to be the shared one.
+ * KAX-only member into a taxonomy whose whole purpose is to be the shared one.
  */
 export const ToolCallStatus = openEnum(["pending", "in_progress", "completed", "failed"]);
 export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
@@ -1140,7 +1140,7 @@ export type PlanEntry = z.infer<typeof PlanEntry>;
  * The `data` of a `plan` event — the agent's whole execution plan.
  *
  * **Complete every time.** ACP requires an agent to send every entry with its current status
- * and a client to replace what it held, and CADRE keeps that rule: an empty `entries` means
+ * and a client to replace what it held, and KAX keeps that rule: an empty `entries` means
  * *the plan is now empty*, not *nothing changed*.
  */
 export const PlanData = z.object({
@@ -1151,15 +1151,15 @@ export type PlanData = z.infer<typeof PlanData>;
 /**
  * Who is running a piece of standing automation, and therefore who may stop it.
  *
- * `cadre` is the engine in `cadred`; `vendor` is a goal belonging to a vendor CLI that CADRE is
- * only *watching* — a mirrored session, where CADRE cannot drive anything. The distinction is not
+ * `kax` is the engine in `kaxd`; `vendor` is a goal belonging to a vendor CLI that KAX is
+ * only *watching* — a mirrored session, where KAX cannot drive anything. The distinction is not
  * cosmetic: a `vendor` row renders with no controls at all, because offering a stop button for a
- * loop CADRE does not own would be offering a button that cannot work.
+ * loop KAX does not own would be offering a button that cannot work.
  *
  * An open enum so a third source (a relay-side scheduler, say) degrades to unknown — and an unknown
  * source must be treated as `vendor` is, i.e. read-only, which is the safe direction.
  */
-export const AutomationSource = openEnum(["cadre", "vendor"]);
+export const AutomationSource = openEnum(["kax", "vendor"]);
 export type AutomationSource = z.infer<typeof AutomationSource>;
 
 /**
@@ -1199,7 +1199,7 @@ export type GoalCheck = z.infer<typeof GoalCheck>;
 /**
  * The `data` of a `goal` event — the whole standing objective, every time.
  *
- * `turns`, `tokensUsed` and `elapsedMs` are counted by CADRE from events it already normalizes,
+ * `turns`, `tokensUsed` and `elapsedMs` are counted by KAX from events it already normalizes,
  * rather than read from a vendor: only one of the three providers reports anything comparable, so
  * counting is the only way all three can populate the same field.
  *
@@ -1218,14 +1218,14 @@ export const GoalData = z.object({
   maxTurns: z.number().int().positive().optional(),
   lastCheck: GoalCheck.optional(),
   /**
-   * A vendor state with no CADRE equivalent, carried verbatim for display — Codex's `blocked`,
-   * `usageLimited`, `budgetLimited`. A free string rather than an enum because CADRE neither
+   * A vendor state with no KAX equivalent, carried verbatim for display — Codex's `blocked`,
+   * `usageLimited`, `budgetLimited`. A free string rather than an enum because KAX neither
    * produces nor interprets these; it only shows them beside a `status` of `active`.
    */
   statusDetail: z.string().optional(),
   /** Set when this goal was adopted from a vendor's at take-over — see the design's §11.1. */
   adoptedFrom: AutomationSource.optional(),
-  /** Who set it. Absent on a `vendor` goal, whose owner CADRE cannot know. */
+  /** Who set it. Absent on a `vendor` goal, whose owner KAX cannot know. */
   setBy: UserId.optional(),
 });
 export type GoalData = z.infer<typeof GoalData>;
@@ -1341,7 +1341,7 @@ export type LoopData = z.infer<typeof LoopData>;
  * Where one MCP server stands, in claude's vocabulary — which is adopted rather than invented
  * because it is the one both vendors can be mapped onto without loss:
  *
- * | CADRE        | claude `system/init`  | codex `mcpServer/startupStatus/updated` |
+ * | KAX        | claude `system/init`  | codex `mcpServer/startupStatus/updated` |
  * |--------------|-----------------------|-----------------------------------------|
  * | `pending`    | `pending`             | `starting`                              |
  * | `connected`  | `connected`           | `ready`                                 |
@@ -1357,8 +1357,8 @@ export const McpServerStatus = openEnum(["pending", "connected", "failed", "need
 export type McpServerStatus = z.infer<typeof McpServerStatus>;
 
 /**
- * Who declared an MCP server: `session` is CADRE's own `SpawnArgs.mcpServers`, `vendor` is the
- * CLI's ambient configuration (`~/.codex/config.toml`, a `.mcp.json`), which CADRE reads back but
+ * Who declared an MCP server: `session` is KAX's own `SpawnArgs.mcpServers`, `vendor` is the
+ * CLI's ambient configuration (`~/.codex/config.toml`, a `.mcp.json`), which KAX reads back but
  * did not write. The split is what lets a client say *your* server failed versus *the machine's*
  * did — the fix for each is in a different place.
  */
@@ -1404,7 +1404,7 @@ export const SUBAGENT_PROMPT_LIMIT = 2000;
  *
  * **A complete snapshot every time**, as {@link McpStatusData} is: a reader replaces what it held
  * for `subagentId` and never merges. The key is the one every event a subagent produced carries
- * (`subagentId`, see `SUBAGENT_ID_KEY` in `cadre_protocol::lifecycle`), which is what keeps this
+ * (`subagentId`, see `SUBAGENT_ID_KEY` in `kax_protocol::lifecycle`), which is what keeps this
  * event out of the parent's transcript and out of its lifecycle: it is *about* the agent.
  *
  * The prompt is truncated to {@link SUBAGENT_PROMPT_LIMIT} characters; the full brief is the
@@ -1478,7 +1478,7 @@ export const PR_NUMBER_MAX = Number.MAX_SAFE_INTEGER;
  * ## Why this event exists at all
  *
  * Claude's transcript carries a `pr-link` record when a PR the session opened is recognised:
- * `{sessionId, prNumber, prUrl, prRepository}`. CADRE's normalizer listed it under "dropped:
+ * `{sessionId, prNumber, prUrl, prRepository}`. KAX's normalizer listed it under "dropped:
  * metadata about a PR the session opened" — on both the TypeScript and the Rust side — so it was
  * **read and thrown away**, and a session that had opened three PRs read exactly like a session
  * that had opened none.
@@ -1533,13 +1533,13 @@ export const PrData = z.object({
   /** `owner/repo`, as the vendor wrote it. */
   repository: z.string().min(1).max(256).optional(),
   /**
-   * The **vendor's** own session id, not CADRE's.
+   * The **vendor's** own session id, not KAX's.
    *
    * Named to say whose it is, because the record's field is just `sessionId` and both this protocol
-   * and the daemon already have a `sessionId` meaning CADRE's handle. `SessionId` is an unbranded
+   * and the daemon already have a `sessionId` meaning KAX's handle. `SessionId` is an unbranded
    * `z.string().min(1)`, so the two are structurally identical and a consumer reading
-   * `pr.sessionId` as CADRE's would typecheck while being wrong. The daemon spells the same idea
-   * `vendor_session_id` (`crates/cadred/src/transcripts.rs`); this follows it.
+   * `pr.sessionId` as KAX's would typecheck while being wrong. The daemon spells the same idea
+   * `vendor_session_id` (`crates/kaxd/src/transcripts.rs`); this follows it.
    */
   vendorSessionId: z.string().min(1).optional(),
 });
@@ -1550,7 +1550,7 @@ export type PrData = z.infer<typeof PrData>;
  *
  * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded
  * resource), and narrowing to text is a deliberate loss recorded in the projection's loss
- * rules: no vendor CADRE drives emits non-text reasoning, and modelling four content shapes
+ * rules: no vendor KAX drives emits non-text reasoning, and modelling four content shapes
  * to represent one would be schema nobody produces.
  */
 export const AgentThoughtChunkData = z.object({
@@ -1591,12 +1591,12 @@ export type UsageUpdateData = z.infer<typeof UsageUpdateData>;
  * `input` and `output` deliberately do not appear: they are arbitrary JSON including explicit
  * `null`, and a schema that claimed to describe them would be describing nothing.
  *
- * `name` is CADRE's and has no ACP counterpart — ACP has only `title`, a human-readable
+ * `name` is KAX's and has no ACP counterpart — ACP has only `title`, a human-readable
  * sentence. Keeping both is what lets the projection fill `title` without inventing prose:
  * `title` when the adapter set one, else `name`.
  */
 /* ------------------------------------------------------------------ *
- * The lifecycle vocabulary taken from ACP v2, implemented as CADRE-native (§3b)
+ * The lifecycle vocabulary taken from ACP v2, implemented as KAX-native (§3b)
  *
  * Read from `schema/v2/schema.json` at repo HEAD `7b160aeda86d123f37f7a9d201e642cd7ee12ef5`
  * (blob `de043e9ff03396e691df9e78a0da32746d3352ef`, 2026-08-17) — the same repo the v1
@@ -1605,13 +1605,13 @@ export type UsageUpdateData = z.infer<typeof UsageUpdateData>;
  *
  * There is no v1 equivalent, which is the whole point: v1 has the gap as an open issue
  * (#554 — no protocol-level signal that a turn's updates have all been delivered). So this
- * is authoritative on the CADRE wire (D6) and rides in `_meta` at an ACP v1 boundary, with
- * the standing rule that a conforming v1 peer may ignore `_meta` entirely — no CADRE
+ * is authoritative on the KAX wire (D6) and rides in `_meta` at an ACP v1 boundary, with
+ * the standing rule that a conforming v1 peer may ignore `_meta` entirely — no KAX
  * behaviour may depend on one honouring it.
  *
  * The **state machine** — which input causes which transition, what a pending approval does,
  * and how interrupt, exit, rebind, late output and concurrent sends resolve — is
- * `crates/cadre-protocol/src/lifecycle.rs`. It is deliberately not restated here: these two
+ * `crates/kax-protocol/src/lifecycle.rs`. It is deliberately not restated here: these two
  * schemas are the vocabulary, and three labels plus a `stopReason` are not a state machine.
  * ------------------------------------------------------------------ */
 
@@ -1620,7 +1620,7 @@ export type UsageUpdateData = z.infer<typeof UsageUpdateData>;
  *
  * - `running` — foreground work is in progress.
  * - `requires_action` — foreground work is blocked on a person: an outstanding
- *   {@link PermissionWithdrawnData permission request} is the only cause CADRE models today.
+ *   {@link PermissionWithdrawnData permission request} is the only cause KAX models today.
  * - `idle` — the agent is ready to process a new prompt.
  *
  * Open, because v2's own is: its fourth arm is titled `other` and documents "custom or future
@@ -1631,14 +1631,14 @@ export const SessionActivityState = openEnum(["running", "requires_action", "idl
 export type SessionActivityState = z.infer<typeof SessionActivityState>;
 
 /**
- * Why foreground work stopped. ACP v2 `StopReason`, plus four CADRE causes v2 has no word for.
+ * Why foreground work stopped. ACP v2 `StopReason`, plus four KAX causes v2 has no word for.
  *
  * The first five are v2's, verbatim. The last four are `_`-prefixed because v2 reserves that
  * prefix for exactly this — implementation-specific extensions — which is the same convention
  * §3c arrived at independently, so our values cannot collide with one ACP standardises later.
  *
  * - `_error` — the agent reported a failure. **Not necessarily terminal**: at codex-cli 0.147 a
- *   turn failure arrives as an `error` notification carrying `willRetry`, and CADRE's normalizer
+ *   turn failure arrives as an `error` notification carrying `willRetry`, and KAX's normalizer
  *   drops that flag (a divergence the Codex contract gate already records against
  *   `params.error.message`). So this reason can be emitted for a turn that then continues, and
  *   the state machine deliberately recovers by moving back to `running` on the next output.
@@ -1670,7 +1670,7 @@ export type StopReason = z.infer<typeof StopReason>;
  * thing from the other end: a refinement added here has to be registered as unportable.)
  *
  * The obligation is enforced at the emitter instead, which is one implementation rather than
- * three: `crates/cadre-protocol/src/lifecycle.rs` never produces either shape, and
+ * three: `crates/kax-protocol/src/lifecycle.rs` never produces either shape, and
  * `every_idle_edge_carries_a_reason_and_no_other_edge_does` is the fence. The tolerance itself is
  * asserted in `events.test.ts` so it stays a decision rather than an oversight.
  */
@@ -1812,20 +1812,20 @@ export type QueueStateMsg = z.infer<typeof QueueState>;
  * Who implements a slash command.
  *
  * **Not a rebind tier**, and not the Tier 1/2/3 vocabulary the design argues in — those are ways
- * of deciding what *ought* to be unified. This is the only distinction a client acts on: a `cadre`
+ * of deciding what *ought* to be unified. This is the only distinction a client acts on: a `kax`
  * command it dispatches itself, a `vendor` command it types into the message and sends.
  *
  * Closed rather than open, deliberately, and it is the one enum here that should be. An unknown
- * *source* has no safe reading: guessing `vendor` forwards a CADRE command to the agent as text,
- * and guessing `cadre` refuses one the agent would have run. A closed enum makes the daemon's
+ * *source* has no safe reading: guessing `vendor` forwards a KAX command to the agent as text,
+ * and guessing `kax` refuses one the agent would have run. A closed enum makes the daemon's
  * introduction of a third kind a parse failure at the boundary instead of a wrong action in the
  * composer — see {@link SlashCommandRefusal} for the case that goes the other way.
  */
-export const SlashCommandSource = z.enum(["cadre", "vendor"]);
+export const SlashCommandSource = z.enum(["kax", "vendor"]);
 export type SlashCommandSource = z.infer<typeof SlashCommandSource>;
 
 /**
- * Why a command CADRE implements is unavailable on this session.
+ * Why a command KAX implements is unavailable on this session.
  *
  * **An enum the client localises, not a sentence.** The daemon has no locale — this app ships `en`
  * and `zh-CN` — so a refusal written there would arrive in one language and stay in it. Same
@@ -1854,10 +1854,10 @@ export type SlashCommandPlugin = z.infer<typeof SlashCommandPlugin>;
  *
  * # The wire carries capability, not prose
  *
- * `description` and `argumentHint` are **vendor-only**, and their absence on a `cadre` command is
+ * `description` and `argumentHint` are **vendor-only**, and their absence on a `kax` command is
  * a decision rather than an omission. A vendor's strings arrive already localised by the vendor —
  * the recorded claude fixture holds Chinese descriptions beside English ones — so they are
- * rendered as they came and never passed through i18n. CADRE's own labels have to come from the
+ * rendered as they came and never passed through i18n. KAX's own labels have to come from the
  * client's catalogue instead, because there is no locale in the daemon to write them in.
  *
  * Both are **untrusted**: a vendor description is rendered as text, never as markup.
@@ -1886,7 +1886,7 @@ export const SlashCommand = z.object({
 export type SlashCommand = z.infer<typeof SlashCommand>;
 
 /**
- * Every command this session offers, CADRE's and the vendor's together.
+ * Every command this session offers, KAX's and the vendor's together.
  *
  * **Per session, not per machine**, which is where this parts company with the model
  * advertisement: models are memoised on the vendor executable, while project (`.claude/commands`),
@@ -2020,7 +2020,7 @@ export type FolderRefusal = OpenEnum<(typeof FOLDER_REFUSALS)[number]>;
  *
  * - `missing`: the folder no longer exists (or is not a folder).
  * - `temp`: inside the machine's temporary directory.
- * - `install`: inside the folder CADRE itself is installed in.
+ * - `install`: inside the folder KAX itself is installed in.
  * - `system`: inside a system directory (`C:\Windows\System32`, `/usr/lib`, `/Library`, ...).
  * - `scratch`: a folder an agent app made for a chat with no project — Codex's
  *   `Documents/Codex/<date>/...`.
@@ -2119,18 +2119,18 @@ export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
  * one a client most needs when the two halves are mismatched. Readers hide the segment instead;
  * an older reader shows `node none`, which is legible rather than broken.
  *
- * Readers should match it as a **prefix**: `cadred` answered `none (rust cadred <version>)` before
+ * Readers should match it as a **prefix**: `kaxd` answered `none (rust kaxd <version>)` before
  * this became a sentinel, and a client adopts whatever daemon is already running. No Node version
  * begins with `none`, so nothing real is suppressed.
  *
- * Mirrored by `DAEMON_NODE_VERSION_NONE` in `crates/cadre-protocol/src/lib.rs`.
+ * Mirrored by `DAEMON_NODE_VERSION_NONE` in `crates/kax-protocol/src/lib.rs`.
  */
 export const DAEMON_NODE_VERSION_NONE = "none";
 
 /**
- * Which **source revision** a `cadred` was built from — the identity `cadreVersion` cannot be.
+ * Which **source revision** a `kaxd` was built from — the identity `kaxVersion` cannot be.
  *
- * `cadreVersion` and `protocolVersion` are both the static `0.1.0` and have never been bumped, so
+ * `kaxVersion` and `protocolVersion` are both the static `0.1.0` and have never been bumped, so
  * a daemon built three weeks ago reports the same two strings as one built a minute ago. That is
  * the whole of #451: nothing on the wire changed when the code did, so nothing could tell a client
  * it was talking to an engine that predates its own build.
@@ -2168,19 +2168,19 @@ export const DaemonInfoResult = z.object({
    * the OS has since recycled, so the crash-recovery rule has a tie-breaker (§7.6).
    */
   nonce: z.string().min(1),
-  /** The **running daemon's** own version — what a client renders as `cadred <version>`. */
-  cadreVersion: z.string().min(1),
+  /** The **running daemon's** own version — what a client renders as `kaxd <version>`. */
+  kaxVersion: z.string().min(1),
   protocolVersion: z.string().min(1),
   /**
    * The Node interpreter this daemon spawns **Node-based adapters** with, or
    * {@link DAEMON_NODE_VERSION_NONE} when it spawns none. Never the daemon's own runtime:
-   * `cadreVersion` is that, and a daemon that answers this with anything about itself is lying
+   * `kaxVersion` is that, and a daemon that answers this with anything about itself is lying
    * about a field a reader prints as `node …`.
    *
-   * `cadred` is a static Rust binary that launches the `claude` and `codex` executables directly,
+   * `kaxd` is a static Rust binary that launches the `claude` and `codex` executables directly,
    * so it resolves no interpreter and sends the sentinel. It used to send
-   * `"none (rust cadred 0.0.0)"` — its own version, in the Node field — which is what made the
-   * desktop app read `node none (rust cadred 0.0.0)`.
+   * `"none (rust kaxd 0.0.0)"` — its own version, in the Node field — which is what made the
+   * desktop app read `node none (rust kaxd 0.0.0)`.
    */
   nodeVersion: z.string().min(1),
   /** Gates exactly one thing: whether a client offers Stop. Otherwise display copy (§7.5). */
@@ -2188,13 +2188,13 @@ export const DaemonInfoResult = z.object({
    * How this daemon came to exist. `login` means an OS mechanism started it — a Scheduled Task,
    * LaunchAgent or systemd user unit — which is distinct from `foreground` in a way that matters:
    * something is supervising it, so stopping it from a client achieves nothing because it comes
-   * straight back. The correct action there is `cadre daemon disable`.
+   * straight back. The correct action there is `kax daemon disable`.
    */
   startedBy: z.enum(["app", "cli", "foreground", "login"]),
   startedAt: Timestamp,
   /**
    * The vendors this daemon can **actually launch** — a registered adapter *and* an executable it can
-   * resolve on this machine. It used to be the registered adapters alone, which reported what CADRE
+   * resolve on this machine. It used to be the registered adapters alone, which reported what KAX
    * supports and called it what the machine can run: `vendors claude, codex` on a machine with
    * neither installed, told to someone reading that line to find out why their spawn failed.
    */
@@ -2215,7 +2215,7 @@ export const DaemonInfoResult = z.object({
   adapters: MachineCapabilitiesField,
   /**
    * The models this machine can start each of its vendors with — the vendor's own list plus any id
-   * the user added to `~/.cadre/config.json`.
+   * the user added to `~/.kax/config.json`.
    *
    * Optional, and absent means "not advertised" rather than "none": a daemon that has not yet
    * launched a claude session has harvested nothing, because the list comes from the `initialize`
@@ -2226,7 +2226,7 @@ export const DaemonInfoResult = z.object({
    * This machine's path rules — drive letters and case folding, or neither.
    *
    * Local as well as remote, and not because a GUI on the same box could not sniff its own OS: it
-   * addresses every machine through one `cadre://` provider, so "the machine this session is on"
+   * addresses every machine through one `kax://` provider, so "the machine this session is on"
    * has to be answerable the same way for the local daemon as for a relayed one. A single code path
    * that reads the field for remote machines and `navigator.platform` for the local one is the bug
    * with an extra branch, not a fix for it (#33).
@@ -2256,7 +2256,7 @@ export const DaemonInfoResult = z.object({
   /**
    * The id this daemon stamps its own work with — **stated, because it cannot be derived.**
    *
-   * cadred calls itself `"local"` until it is bound to a relay, and from its first binding on it
+   * kaxd calls itself `"local"` until it is bound to a relay, and from its first binding on it
    * renames itself after that binding. A client needs the answer because it files the machine row
    * that every `SessionSummary` has to group under, and getting it wrong synthesizes a second,
    * off-roster machine holding all of this daemon's conversations.
@@ -2283,7 +2283,7 @@ export const DaemonInfoResult = z.object({
    * be able to say what that will destroy. The one situation where such a prompt is *mandatory* is
    * also the one where `session.list` is unreachable: when the daemon's protocol minor differs, the
    * handshake is refused with 4426 before a client can ask it anything. `daemon.info` is answered
-   * by the **probe**, which never refuses (`crates/cadre-cli/src/probe.rs`), so this is the only
+   * by the **probe**, which never refuses (`crates/kax-cli/src/probe.rs`), so this is the only
    * field that can carry the number into the case that needs it most. See
    * `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §5.
    *
@@ -2366,7 +2366,7 @@ export const MachineNameResult = z.object({
    */
   name: z.string().nullable(),
   /**
-   * What this box would be called if nothing were configured — the value `cadre login --name`
+   * What this box would be called if nothing were configured — the value `kax login --name`
    * defaults to.
    *
    * Carried so the editor can render the fallback as a placeholder without a second round trip, and
@@ -2469,7 +2469,7 @@ export const MachineProviderModelsDiscovered = z.object({
   /** The ids the endpoint named, in the order it named them, deduplicated. */
   modelIds: z.array(z.string().min(1)),
   /**
-   * How many ids the endpoint named **before** CADRE's cap and safety filter.
+   * How many ids the endpoint named **before** KAX's cap and safety filter.
    *
    * Present so a truncated answer says so instead of quietly looking complete: a profile may hold
    * `MAX_MODELS_PER_PROFILE` ids, and an aggregator with hundreds is not hypothetical. Equal to
@@ -2481,7 +2481,7 @@ export type MachineProviderModelsDiscoveredMsg = z.infer<typeof MachineProviderM
 
 /**
  * The daemon's answer to `daemon.challenge` (#995 §1): `proof` is base64
- * `HMAC-SHA256(key = UTF-8 loopback token, message = "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * `HMAC-SHA256(key = UTF-8 loopback token, message = "kax-daemon-identity:v1:<port>:<nonce>")`.
  * Only a process holding the token from `daemon.lock` can produce it, so a client checks it before
  * it hands the token over. `nonce` echoes the client's.
  */
@@ -2497,7 +2497,7 @@ export type DaemonChallengeResultMsg = z.infer<typeof DaemonChallengeResult>;
  * answered **before** authentication (#995 §1). The fields stay required so an older client's strict
  * decode still accepts the message; an authenticated `daemon.info` carries the real values.
  *
- * Mirrored by `DAEMON_INFO_REDACTED` in `crates/cadre-protocol/src/lib.rs`.
+ * Mirrored by `DAEMON_INFO_REDACTED` in `crates/kax-protocol/src/lib.rs`.
  */
 export const DAEMON_INFO_REDACTED = "(redacted before authentication)";
 

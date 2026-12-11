@@ -19,7 +19,7 @@ const FILES = [
   { depotFile: "//Game/main/Tools/build_guard.py", path: "Tools/build_guard.py", action: "delete", rev: "3", type: "text" },
 ];
 const CHANGES: Record<string, { description: string; files: typeof FILES }> = {
-  "4792": { description: "[cadre] GAME-379 animation intake pipeline\n\nWire the walk loop through the new intake.", files: FILES },
+  "4792": { description: "[kax] GAME-379 animation intake pipeline\n\nWire the walk loop through the new intake.", files: FILES },
   "4791": { description: "fix(build): skip redundant test runs", files: FILES.slice(4) },
   "4787": { description: "[wip] GAME-99 hero locomotion authoring", files: [] },
 };
@@ -34,7 +34,7 @@ export function installPerforceFixture(): () => void {
     async download(identity, token) { if (previous) return previous.download(identity, token); throw new Error("No fixture downloads"); },
     sendInput: (identity, text) => previous?.sendInput(identity, text) ?? false,
     async call(identity, method, params) {
-      if (identity.pluginId !== "cadre.perforce") {
+      if (identity.pluginId !== "kax.perforce") {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No runtime answers this scenario plugin");
       }

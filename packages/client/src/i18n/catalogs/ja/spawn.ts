@@ -76,7 +76,7 @@ export const spawn = {
     reasonProvider: "プロバイダーを選んでください。",
     reasonModel: "モデルを選んでください。",
     reasonText: "メッセージを入力してチャットを始めてください。",
-    overflowNote: "{{limit}}文字を超えています。送信時は全文を送りますが、送信前にCADREを閉じた場合は先頭{{limit}}文字のみ復元します。",
+    overflowNote: "{{limit}}文字を超えています。送信時は全文を送りますが、送信前にKAXを閉じた場合は先頭{{limit}}文字のみ復元します。",
   },
   spawnModeChoice: {
     interfaceAria: "インターフェース",
@@ -92,7 +92,7 @@ export const spawn = {
     costBothViews: "最初からチャットとターミナルの両方を使え、切り替えによる追加コストはありません。1つのエージェントプロセスが両方に出力します。",
     costChatLag: "チャットはメッセージやツール呼び出しのブロック全体が完了した時点で更新します。途中の出力は表示しないため、その分だけターミナルより遅れることがあります。ターミナルは逐次表示します。",
     costApprovalDeadline: "書き込み、コマンド実行、ネットワーク接続を行うツール呼び出しは、ここで最大10分間「許可／拒否」を待ちます。応答がないと拒否するため、無人のセッションはそのまま進まず停止します。",
-    costApprovalSettings: "承認設定はCADREではなく、CLI自体の設定に従います。",
+    costApprovalSettings: "承認設定はKAXではなく、CLI自体の設定に従います。",
     chatOnly: "トークンごとに更新するチャットと「許可／拒否」の確認を使います。ターミナルはありません。"
   },
   vendorCli: {

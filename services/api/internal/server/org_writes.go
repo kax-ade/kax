@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/org"
 )
 
 /*
@@ -2074,7 +2074,7 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 		}
 		// Attribution follows the **redeemer**, not the key's minter, when there is one:
 		// `EffectiveRole` grants a machine's owner `owner` over it, which is what makes the
-		// teammate's `cadre ps` show the laptop they just enrolled.
+		// teammate's `kax ps` show the laptop they just enrolled.
 		ownerUserID := key.CreatedByUserID
 		if redeemerID != "" {
 			ownerUserID = redeemerID

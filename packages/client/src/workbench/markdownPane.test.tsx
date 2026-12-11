@@ -19,7 +19,7 @@ import { resetEditorLayoutPolicy, setEditorLayoutEnforced } from "./layoutPolicy
 
 describe("markdown preview routing", () => {
   it("claims .md on the schemes the workbench actually serves files from", () => {
-    expect(canPreviewMarkdown({ scheme: "cadre", path: "/c/work/NOTES.md" })).toBe(true);
+    expect(canPreviewMarkdown({ scheme: "kax", path: "/c/work/NOTES.md" })).toBe(true);
     expect(canPreviewMarkdown({ scheme: "file", path: "/tmp/readme.md" })).toBe(true);
   });
 
@@ -30,9 +30,9 @@ describe("markdown preview routing", () => {
    */
   it("claims nothing else", () => {
     expect(canPreviewMarkdown({ scheme: "untitled", path: "/Untitled-1.md" })).toBe(false);
-    expect(canPreviewMarkdown({ scheme: "cadre-session", path: "/chat/s-1" })).toBe(false);
-    expect(canPreviewMarkdown({ scheme: "cadre", path: "/c/work/main.ts" })).toBe(false);
-    expect(canPreviewMarkdown({ scheme: "cadre", path: "/c/work/mdfile" })).toBe(false);
+    expect(canPreviewMarkdown({ scheme: "kax-session", path: "/chat/s-1" })).toBe(false);
+    expect(canPreviewMarkdown({ scheme: "kax", path: "/c/work/main.ts" })).toBe(false);
+    expect(canPreviewMarkdown({ scheme: "kax", path: "/c/work/mdfile" })).toBe(false);
   });
 
   it("labels the tab with the basename, as a text editor would", () => {

@@ -22,7 +22,7 @@ import { machine } from "../src/scenarios/seed.js";
 test.use({ viewport: { width: 1920, height: 800 } });
 
 function pluginFrames(page: Page): Locator {
-  return page.locator("[data-cadre-plugin-pane] iframe");
+  return page.locator("[data-kax-plugin-pane] iframe");
 }
 
 async function mockRelayRegistry(page: Page): Promise<() => boolean> {
@@ -65,22 +65,22 @@ test("opens Asset Studio for a remote session in the right group, addressing eve
     expect.objectContaining({ machineId: "machine-studio", online: true, pathStyle: "windows" }),
   ]);
   await expect.poll(relayConnected).toBe(true);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
   // A relay context with no local machine: what a person driving a shared machine sees.
-  const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+  const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
   expect(before).toHaveLength(2);
-  expect(before[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
-  expect(before[1]!.typeIds).not.toContain("cadre.pluginEditor");
+  expect(before[0]!.typeIds).toEqual(["kax.sessionEditor"]);
+  expect(before[1]!.typeIds).not.toContain("kax.pluginEditor");
 
   await openAssetStudio(page);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
   // The right group, not a third column -- the same placement a local session gets.
-  const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+  const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
   expect(layout).toHaveLength(2);
-  expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
-  expect(layout[1]!.typeIds).toContain("cadre.pluginEditor");
+  expect(layout[0]!.typeIds).toEqual(["kax.sessionEditor"]);
+  expect(layout[1]!.typeIds).toContain("kax.pluginEditor");
   expect(layout[1]!.typeIds).toHaveLength(2);
   await expect(pluginFrames(page)).toHaveCount(1);
   await expect(pluginFrames(page)).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
@@ -88,7 +88,7 @@ test("opens Asset Studio for a remote session in the right group, addressing eve
 
   // The studio asked its daemon for the project -- and asked the *remote* machine's, by name: every
   // call the pane's bridge identity carried named that machine and no other.
-  await expect.poll(async () => page.evaluate(() => window.__cadreAssetStudioFixture!.calls.length)).toBeGreaterThan(0);
-  const machines = await page.evaluate(() => [...new Set(window.__cadreAssetStudioFixture!.machines)]);
+  await expect.poll(async () => page.evaluate(() => window.__kaxAssetStudioFixture!.calls.length)).toBeGreaterThan(0);
+  const machines = await page.evaluate(() => [...new Set(window.__kaxAssetStudioFixture!.machines)]);
   expect(machines).toEqual(["machine-studio"]);
 });

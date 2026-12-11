@@ -8,11 +8,11 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(page.locator('[data-turn="assistant"]').first()).toBeVisible();
     await expect(page.locator("[data-response-reveal]")).toHaveCount(0);
 
-    await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "state_update", data: { state: "running" } }));
-    await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "status", data: { phase: "thinking_tokens" } }));
+    await page.evaluate(() => window.__kaxStreamEvent?.({ kind: "state_update", data: { state: "running" } }));
+    await page.evaluate(() => window.__kaxStreamEvent?.({ kind: "status", data: { phase: "thinking_tokens" } }));
     await expect(page.getByTestId("agent-activity")).toContainText("Thinking");
     await expect(page.locator("[data-round]").getByText("Thinking", { exact: false })).toHaveCount(0);
-    await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "status", data: { phase: "responding" } }));
+    await page.evaluate(() => window.__kaxStreamEvent?.({ kind: "status", data: { phase: "responding" } }));
     await expect(page.getByTestId("agent-activity")).not.toContainText("Thinking");
 
     // Retain the start event even if the reveal ends before Playwright polls the reply.
@@ -25,7 +25,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
           names.push(animationName);
         }
       });
-      window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text: "A **fresh** reply." } });
+      window.__kaxStreamEvent?.({ kind: "assistant_text", data: { text: "A **fresh** reply." } });
       return names;
     });
     const reply = page.locator('[data-turn="assistant"]').filter({ hasText: "A fresh reply." });

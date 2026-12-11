@@ -59,7 +59,7 @@ import {
 export type DaemonBusy = "start" | "stop" | "restart" | "enrol" | null;
 
 export interface DaemonPaths {
-  /** The `cadre` binary the host runs. `null` means it found none, and every call will fail. */
+  /** The `kax` binary the host runs. `null` means it found none, and every call will fail. */
   nativeCli: string | null;
   stateDir: string;
   isDev: boolean;
@@ -399,7 +399,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   }, [autoStart, start, status]);
 
   /*
-   * No gate, and that is the change. `cadre daemon stop` has always stopped any daemon whose token it
+   * No gate, and that is the change. `kax daemon stop` has always stopped any daemon whose token it
    * can read, and the app runs as the same user reading the same token - so the app refusing what the
    * CLI would do was a distinction the OS does not make. D3's adopt-never-kill rule is withdrawn along
    * with the `canStop` check, the nonce that opted into it, and the refusal that used to sit here.
@@ -447,7 +447,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
       stoppedByUs.current = false;
       return;
     }
-    // Only a death: a clean stop from anywhere (a terminal's `cadre daemon stop`, another app
+    // Only a death: a clean stop from anywhere (a terminal's `kax daemon stop`, another app
     // session) removes the lock, and must stay stopped.
     if (!autoRestart || busyRef.current !== null || !canOfferStart(status) || status.uncleanExit !== true) return;
     const now = Date.now();
@@ -508,7 +508,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
    * borrows the busy latch and the error slot — a click must not race a second click, and a refusal
    * belongs where every other refusal is shown — and returns its own result.
    *
-   * Deliberately **no** probe afterwards. `cadre daemon status` reports the process, and the process
+   * Deliberately **no** probe afterwards. `kax daemon status` reports the process, and the process
    * has not changed; the caller decides whether to restart and the restart is what refreshes.
    */
   const addThisMachine = useCallback(async (input: MachineAddInput): Promise<MachineAdded | null> => {

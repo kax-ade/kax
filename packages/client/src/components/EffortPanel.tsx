@@ -270,7 +270,7 @@ function EffortSparks({ glow, reach }: SparkSource): JSX.Element {
   return <canvas ref={canvas} className="effort-sparks" aria-hidden />;
 }
 
-/** The Gear Zero effort dial, using the machine's levels and Cadre's default semantics. */
+/** The Gear Zero effort dial, using the machine's levels and Kax's default semantics. */
 export function EffortPanel({ levels, current, atDefault, defaultDetail, defaultLevel, modelName, modelPrefix, onModels, onChange, disabled = false }: {
   disabled?: boolean;
   modelPrefix?: ReactNode;

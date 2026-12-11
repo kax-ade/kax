@@ -69,7 +69,7 @@ func TestThePathGrammarsMatchTheProtocols(t *testing.T) {
 		value string
 		want  bool
 	}{
-		{"cadre.asset-studio", true},
+		{"kax.asset-studio", true},
 		{"hello-frame", true},
 		{"a", true},
 		{"acme.widgets", true},

@@ -1,9 +1,9 @@
 /**
  * Machine settings › **Computer use**: whether the agents this machine runs may see its screen and
- * use its mouse and keyboard, through trycua's open-source `cua-driver` (`crates/cadred/src/
+ * use its mouse and keyboard, through trycua's open-source `cua-driver` (`crates/kaxd/src/
  * computer_use.rs`).
  *
- * The shape of the Node runtime page, for its reason: CADRE ships no driver, so the page says what
+ * The shape of the Node runtime page, for its reason: KAX ships no driver, so the page says what
  * is installed, offers a download -- nothing is fetched until it is clicked -- and on macOS asks the
  * operating system for the driver's two permissions. **On by default**: the switch is there to turn
  * it off, and a machine whose owner never opens this page gives its chats computer use as soon as a
@@ -13,7 +13,7 @@
  * the controls are disabled with the sentence that says so.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { ComputerUsePermissionState } from "@cadre/protocol";
+import type { ComputerUsePermissionState } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";

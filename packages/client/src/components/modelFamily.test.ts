@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { MachineModel } from "@cadre/protocol";
+import type { MachineModel } from "@kax/protocol";
 import { createSessionStore, settingsFromDocument } from "../store/store.js";
 import { groupModelOptions, modelFamily } from "./modelFamily.js";
 import { loadHiddenModels, MAX_HIDDEN_PER_VENDOR, withHiddenModels } from "./modelSources.js";
 import { modelOptionsFor, withoutHiddenModels } from "./useAvailableModels.js";
 
 /**
- * The table `model_family` in `crates/cadred/src/models.rs` is tested against too, so the daemon's
+ * The table `model_family` in `crates/kaxd/src/models.rs` is tested against too, so the daemon's
  * order and these groups cannot drift apart.
  */
 const TABLE = JSON.parse(
@@ -77,7 +77,7 @@ describe("hiddenModels", () => {
     const store = createSessionStore();
     store.getState().setHiddenModels("m-1", "claude", ["gpt-5"]);
     store.getState().setHiddenModels("m-2", "codex", ["claude-opus-5"]);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     const reopened = createSessionStore({ settings: saved });
     expect(reopened.getState().hiddenModels).toEqual({ "m-1": { claude: ["gpt-5"] }, "m-2": { codex: ["claude-opus-5"] } });
     reopened.getState().setHiddenModels("m-1", "claude", []);

@@ -37,13 +37,13 @@ async function callService(root:string,method:string,params:unknown):Promise<unk
 }
 
 async function fixture(page:Page,source:string) {
-  const root = mkdtempSync(join(tmpdir(),"cadre-fbx-browser-"));
+  const root = mkdtempSync(join(tmpdir(),"kax-fbx-browser-"));
   mkdirSync(join(root,"assets"));mkdirSync(join(root,"data"));
   const original = readFileSync(new URL(source,fixtures));
   writeFileSync(join(root,"assets/person.fbx"),original);
   writeFileSync(join(root,"assets/checker.png"),readFileSync(new URL("checker.png",fixtures)));
   writeFileSync(join(root,"assets/00-existing.glb"),readFileSync(new URL("humanoid-converted.glb",fixtures)));
-  writeFileSync(join(root,".cadre-game.json"),JSON.stringify({version:1,id:"fbx-browser",title:"FBX test",engine:"web",notes:"NOTES.md",references:[]}));
+  writeFileSync(join(root,".kax-game.json"),JSON.stringify({version:1,id:"fbx-browser",title:"FBX test",engine:"web",notes:"NOTES.md",references:[]}));
   const catalogue = '{"things":[]}\n';writeFileSync(join(root,"data/things.json"),catalogue);
   const calls:{method:string;params:Record<string,unknown>}[] = [],errors:string[] = [];
   await page.route("**/__fbx-fixture-rpc",async route => {
@@ -73,7 +73,7 @@ for (const [source,mode,width] of [["humanoid-embedded.fbx","dark",1920],["human
     const f = await fixture(page,source);
     try {
       await gotoScenario(page,"buddy-fbx-intake",{query:{mode}});
-      const frame = page.locator("[data-cadre-plugin-pane] iframe").contentFrame(),viewer = frame.getByTestId("3d-previewer"),panel = frame.getByRole("region",{name:"Game model actions"});
+      const frame = page.locator("[data-kax-plugin-pane] iframe").contentFrame(),viewer = frame.getByTestId("3d-previewer"),panel = frame.getByRole("region",{name:"Game model actions"});
       await expect(viewer).toHaveAttribute("data-pbr-ready","1");
       if(mode === "light") await expect(viewer).not.toHaveClass(/dark/);
       else await expect(viewer).toHaveClass(/dark/);

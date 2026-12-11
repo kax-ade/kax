@@ -2,15 +2,15 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
 #
-# Prometheus scrapes cadre-api:9464 and cadre-relay:9464 -- the internal metrics listeners,
+# Prometheus scrapes kax-api:9464 and kax-relay:9464 -- the internal metrics listeners,
 # which only a container on this network can reach. All three UIs are bound to 127.0.0.1 on the
 # host, never to a public interface: reach them over `ssh -L 3000:127.0.0.1:3000 host`.
 # Configuration is in deploy/monitoring/; see deploy/monitoring/README.md.
 x-logging: &logging
   driver: json-file
   options:
-    max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
-    max-file: "${CADRE_LOG_MAX_FILE:-5}"
+    max-size: "${KAX_LOG_MAX_SIZE:-10m}"
+    max-file: "${KAX_LOG_MAX_FILE:-5}"
 
 services:
   prometheus:
@@ -19,7 +19,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_PROMETHEUS_CPUS:-1}", memory: "${CADRE_PROMETHEUS_MEMORY:-512m}", pids: 256 }
+        limits: { cpus: "${KAX_PROMETHEUS_CPUS:-1}", memory: "${KAX_PROMETHEUS_MEMORY:-512m}", pids: 256 }
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -36,7 +36,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_ALERTMANAGER_CPUS:-0.5}", memory: "${CADRE_ALERTMANAGER_MEMORY:-128m}", pids: 128 }
+        limits: { cpus: "${KAX_ALERTMANAGER_CPUS:-0.5}", memory: "${KAX_ALERTMANAGER_MEMORY:-128m}", pids: 128 }
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
     volumes:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
@@ -49,7 +49,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_GRAFANA_CPUS:-1}", memory: "${CADRE_GRAFANA_MEMORY:-512m}", pids: 256 }
+        limits: { cpus: "${KAX_GRAFANA_CPUS:-1}", memory: "${KAX_GRAFANA_MEMORY:-512m}", pids: 256 }
     environment:
       # Local-only by the port binding below; still, no anonymous access and no sign-up.
       GF_AUTH_ANONYMOUS_ENABLED: "false"

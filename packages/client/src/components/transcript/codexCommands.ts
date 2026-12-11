@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { codexExecCalls, codexExecOutput, codexExecResults, type ContainedToolCall } from "./codexExec.js";
 
 export type CodexCommand = {
@@ -189,7 +189,7 @@ export function shellScript(argv: readonly string[]): string | undefined {
 }
 
 export function codexCommands(providerMetadata: unknown): CodexCommand[] {
-  const items = (providerMetadata as { cadre?: { codexCommands?: unknown } } | undefined)?.cadre?.codexCommands;
+  const items = (providerMetadata as { kax?: { codexCommands?: unknown } } | undefined)?.kax?.codexCommands;
   return Array.isArray(items) ? items.flatMap((item) => readCodexCommand(item) ?? []) : [];
 }
 
@@ -198,7 +198,7 @@ export function commandInput(command: CodexCommand) {
 }
 
 export function commandMetadata(command: CodexCommand) {
-  return { cadre: { nativeOutput: true, ...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
+  return { kax: { nativeOutput: true, ...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }),
     ...(command.durationMs === undefined ? {} : { durationMs: command.durationMs }) } };
 }
 
@@ -207,7 +207,7 @@ const COMMAND_TOOLS = new Set(["exec_command", "shell", "shell_command", "local_
 
 /** Actual executions replace inferred commands, including commands a branch never executed. */
 export function codexExecOperations(input: unknown, providerMetadata: unknown): CodexOperation[] {
-  const covered = (providerMetadata as { cadre?: { coveredCodexCalls?: number[] } } | undefined)?.cadre?.coveredCodexCalls;
+  const covered = (providerMetadata as { kax?: { coveredCodexCalls?: number[] } } | undefined)?.kax?.coveredCodexCalls;
   const calls = codexExecCalls(input).map((call, resultIndex) => ({ ...call, resultIndex }))
     .filter((call) => !covered?.includes(call.resultIndex));
   const native = codexCommands(providerMetadata).map((execution) => {

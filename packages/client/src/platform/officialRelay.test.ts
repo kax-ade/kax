@@ -6,7 +6,7 @@ import { resolveConfig } from "vite";
 import { describe, expect, it } from "vitest";
 
 /**
- * What each kind of build bakes into `CADRE_OFFICIAL_RELAY_URL`.
+ * What each kind of build bakes into `KAX_OFFICIAL_RELAY_URL`.
  *
  * Node rather than jsdom for buildVersion.test.ts's reason: this reads the config off disk.
  *
@@ -24,13 +24,13 @@ import { describe, expect, it } from "vitest";
 const CLIENT_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..", "..");
 
 async function defineFor(mode: string, command: "serve" | "build"): Promise<unknown> {
-  const previous = process.env.CADRE_OFFICIAL_RELAY_URL;
-  delete process.env.CADRE_OFFICIAL_RELAY_URL;
+  const previous = process.env.KAX_OFFICIAL_RELAY_URL;
+  delete process.env.KAX_OFFICIAL_RELAY_URL;
   try {
     const config = await resolveConfig({ root: CLIENT_ROOT, logLevel: "silent" }, command, mode);
-    return JSON.parse(config.define?.CADRE_OFFICIAL_RELAY_URL as string);
+    return JSON.parse(config.define?.KAX_OFFICIAL_RELAY_URL as string);
   } finally {
-    if (previous !== undefined) process.env.CADRE_OFFICIAL_RELAY_URL = previous;
+    if (previous !== undefined) process.env.KAX_OFFICIAL_RELAY_URL = previous;
   }
 }
 
@@ -38,7 +38,7 @@ describe("the relay offered as official", () => {
   it("is the dev server's own origin when vite is serving in development", async () => {
     // `pnpm dev`, and therefore `tauri dev` (its beforeDevCommand is that script). The dev
     // server's own origin rather than a service port, because `server.proxy` path-splits there
-    // to cadre-api and cadre-relay the way caddy does -- devGateway.test.ts holds that table to
+    // to kax-api and kax-relay the way caddy does -- devGateway.test.ts holds that table to
     // the Caddyfile's. Naming either service directly cannot work: 8790 serves no `/version` and
     // neither service emits CORS headers, so the fetch is refused before it reaches Go.
     await expect(defineFor("development", "serve")).resolves.toBe("http://localhost:3000");
@@ -82,8 +82,8 @@ describe("the relay offered as official", () => {
      * where `tauri build` reads it from.
      */
     const distribution = readFileSync(resolve(CLIENT_ROOT, "distribution.env"), "utf8");
-    const value = /^CADRE_OFFICIAL_RELAY_URL=(\S*)$/m.exec(distribution);
-    expect(value, "distribution.env sets no CADRE_OFFICIAL_RELAY_URL").not.toBeNull();
+    const value = /^KAX_OFFICIAL_RELAY_URL=(\S*)$/m.exec(distribution);
+    expect(value, "distribution.env sets no KAX_OFFICIAL_RELAY_URL").not.toBeNull();
     // https, because probeRelay refuses cleartext to anything that is not loopback -- an http
     // value here would ship an option that cannot be used.
     expect(value![1]).toMatch(/^https:\/\/[^/?#]+$/);
@@ -109,18 +109,18 @@ describe("the relay offered as official", () => {
   });
 
   it("is whatever the build environment names, in every mode", async () => {
-    const previous = process.env.CADRE_OFFICIAL_RELAY_URL;
-    process.env.CADRE_OFFICIAL_RELAY_URL = "https://relay.example.org";
+    const previous = process.env.KAX_OFFICIAL_RELAY_URL;
+    process.env.KAX_OFFICIAL_RELAY_URL = "https://relay.example.org";
     try {
       for (const [mode, command] of [["development", "serve"], ["production", "build"]] as const) {
         const config = await resolveConfig({ root: CLIENT_ROOT, logLevel: "silent" }, command, mode);
-        expect(JSON.parse(config.define?.CADRE_OFFICIAL_RELAY_URL as string)).toBe(
+        expect(JSON.parse(config.define?.KAX_OFFICIAL_RELAY_URL as string)).toBe(
           "https://relay.example.org",
         );
       }
     } finally {
-      if (previous === undefined) delete process.env.CADRE_OFFICIAL_RELAY_URL;
-      else process.env.CADRE_OFFICIAL_RELAY_URL = previous;
+      if (previous === undefined) delete process.env.KAX_OFFICIAL_RELAY_URL;
+      else process.env.KAX_OFFICIAL_RELAY_URL = previous;
     }
   });
 });

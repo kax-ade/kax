@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CompleteAttachment, PendingAttachment } from "@cadre/assistant-ui-base";
+import type { CompleteAttachment, PendingAttachment } from "@kax/assistant-ui-base";
 import { createStagingAttachmentAdapter } from "./attachmentAdapter.js";
 
 /**
@@ -116,9 +116,9 @@ describe("staging an attachment on the session's machine", () => {
     const { adapter, writes, dirs } = harness();
     const complete = await adapter.send(await adapter.add({ file: fake("shot.png", "image/png") }));
 
-    expect(dirs).toEqual(["/home/ada/project/.cadre/attachments"]);
+    expect(dirs).toEqual(["/home/ada/project/.kax/attachments"]);
     const upload = writes[1];
-    expect(upload?.path).toBe("/home/ada/project/.cadre/attachments/20260819-140506-2q7x2m-shot.png");
+    expect(upload?.path).toBe("/home/ada/project/.kax/attachments/20260819-140506-2q7x2m-shot.png");
     expect(new TextDecoder().decode(upload?.bytes)).toBe("hello");
     // The message carries the same path the bytes went to, and nothing else.
     expect(staged(complete)).toBe(upload?.path);
@@ -147,7 +147,7 @@ describe("the name the file is staged under", () => {
     await adapter.send(await adapter.add({ file: fake("../../etc/passwd", "text/plain") }));
 
     const path = writes[1]?.path ?? "";
-    expect(path.startsWith("/home/ada/project/.cadre/attachments/")).toBe(true);
+    expect(path.startsWith("/home/ada/project/.kax/attachments/")).toBe(true);
     expect(path).not.toContain("..");
     expect(path).not.toContain("/etc/");
   });
@@ -211,10 +211,10 @@ describe("the machine's own spelling, and its failures", () => {
     // The wire and the daemon take forward slashes; the CLI reading this prompt on Windows is
     // shown the path the way its own shell writes it.
     expect(writes[1]?.path).toBe(
-      "C:/Users/ada/project/.cadre/attachments/20260819-140506-2q7x2m-a.png",
+      "C:/Users/ada/project/.kax/attachments/20260819-140506-2q7x2m-a.png",
     );
     expect(staged(complete)).toBe(
-      String.raw`C:\Users\ada\project\.cadre\attachments\20260819-140506-2q7x2m-a.png`,
+      String.raw`C:\Users\ada\project\.kax\attachments\20260819-140506-2q7x2m-a.png`,
     );
   });
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Copy, RefreshCw, ShieldCheck, Smartphone, TriangleAlert } from "lucide-react";
-import type { DeviceKind } from "@cadre/protocol";
+import type { DeviceKind } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { encodeQr, qrSvgPath } from "../../lib/qrcode.js";
 import {

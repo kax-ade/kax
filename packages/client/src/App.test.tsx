@@ -44,7 +44,7 @@ import { LocalDaemonProvider } from "./daemon/context.js";
 import { createSessionStore } from "./store/store.js";
 import type { Controller } from "./store/controller.js";
 import type { DaemonStatus, LocalDaemon } from "./platform/localDaemon.js";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 
 /** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
 const NO_NODE: NodeRuntimeResolutionMsg = {
@@ -200,7 +200,7 @@ const DAEMON_URL = "ws://127.0.0.1:7878";
 function stoppedDaemon(): LocalDaemon {
   const stopped: DaemonStatus = { state: "stopped", url: DAEMON_URL, canStart: true };
   return {
-    paths: async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false }),
+    paths: async () => ({ nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false }),
     status: async () => stopped,
     start: async () => stopped,
     stop: async () => stopped,
@@ -208,11 +208,11 @@ function stoppedDaemon(): LocalDaemon {
     reveal: async () => {},
     // No host and no lock file in this fixture - see `loopbackToken` (#746).
     loopbackToken: async () => null,
-    mirror: async () => ({ enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" }),
+    mirror: async () => ({ enabled: true, explicit: false, file: "C:/Users/dev/.kax/config.json" }),
     setMirror: async (enabled: boolean) => ({
       enabled,
       explicit: true,
-      file: "C:/Users/dev/.cadre/config.json",
+      file: "C:/Users/dev/.kax/config.json",
       changed: true,
     }),
     // Nothing in these cases enrols, and a fake that quietly succeeded would let one start doing so
@@ -341,10 +341,10 @@ describe("App mount", () => {
       info: {
         pid: 4242,
         port: 7878,
-        stateDir: "C:/Users/dev/.cadre",
-        logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+        stateDir: "C:/Users/dev/.kax",
+        logFile: "C:/Users/dev/.kax/logs/daemon.log",
         startedBy: "app",
-        cadreVersion: "0.1.0",
+        kaxVersion: "0.1.0",
         protocolVersion: "0.1.0",
         nodeVersion: "none",
         capabilities: [],
@@ -364,7 +364,7 @@ describe("App mount", () => {
 
   /**
    * A launch with nothing listening **that the app cannot start** lands in Settings, where the
-   * daemon URL is - not on a `cadre up` a user has to leave the app to run.
+   * daemon URL is - not on a `kax up` a user has to leave the app to run.
    *
    * The second half is the once-per-session guard, and the flip is what tests it: the effect's
    * dependency is a boolean, so re-probing the same stopped daemon re-renders without re-running
@@ -443,7 +443,7 @@ describe("App mount", () => {
       ...stoppedDaemon(),
       status: async () => {
         throw new Error(JSON.stringify({
-          error: { kind: "port-in-use", message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon." },
+          error: { kind: "port-in-use", message: "Port 7878 is in use by pid 4216 (node.exe), which is not a KAX daemon." },
         }));
       },
     };

@@ -5,7 +5,7 @@ import { pluginHostRuntime, setPluginHostRuntime, resetPluginHostRuntime, type P
 import { MESSAGE_CONFIRM, MESSAGE_QUOTE, MESSAGE_REVOKE, MESSAGE_STATUS } from "../plugins/gearZeroMessageCoins.js";
 import { confirmPluginAction } from "../plugins/pluginConfirm.js";
 vi.mock("../plugins/pluginConfirm.js", () => ({ confirmPluginAction: vi.fn(), MESSAGE_COINS_EFFECT: "plugin.confirm.effectMessageCoins" }));
-const identity = { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", machineId: "local", sessionId: "native-chat", workspacePath: "/native/project" };
+const identity = { pluginId: "kax.gear-zero-assets", contributionId: "kax.gear-zero-assets.editor", machineId: "local", sessionId: "native-chat", workspacePath: "/native/project" };
 const text = "Please draw a forest. You may use fifty coins.";
 const ordinary = vi.fn();
 let uncertain = false;

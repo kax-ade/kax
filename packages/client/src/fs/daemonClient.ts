@@ -47,12 +47,12 @@ import type {
   FsListDirResultMsg,
   FsRootsResultMsg,
   FsStatMsg,
-} from "@cadre/protocol";
-import { FS_READ_CHUNK, FS_WRITE_CHUNK } from "@cadre/protocol";
+} from "@kax/protocol";
+import { FS_READ_CHUNK, FS_WRITE_CHUNK } from "@kax/protocol";
 import { normalize } from "./sandbox.js";
 import { DaemonUnavailableError, FsRequestError } from "./types.js";
 
-/** A binary frame as every transport in `@cadre/transport` reports it. */
+/** A binary frame as every transport in `@kax/transport` reports it. */
 export interface BinaryFrameIn {
   header: BinaryFrameHeaderMsg;
   payload: Uint8Array;

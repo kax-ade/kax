@@ -16,7 +16,7 @@ export function registerBlenderProgramPicker(options: {
   let pending = false;
   let disposed = false;
   const disposers = ['host.blenderProgramPicker', 'host.chooseBlenderProgram'].map(method =>
-    registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
+    registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', method, {
       requiresWrite: true,
       effect: 'read',
       async handler(params, identity, context) {

@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/rolelattice"
 )
 
 // The archive control plane's nine HTTP routes, ported from `packages/relay/src/archive/routes.ts`.
@@ -35,10 +35,10 @@ import (
 //
 // # Two things deliberately not ported, stated here rather than left to be discovered
 //
-//  1. **`PUT /workspaces/{id}/archive-settings`.** §6 moves archive *settings* to `cadre-api`.
+//  1. **`PUT /workspaces/{id}/archive-settings`.** §6 moves archive *settings* to `kax-api`.
 //     This service reads them (`Workspace.archiveEnabled` gates four routes below) and does not
 //     write them, which is the same read-only posture it takes toward every other identity table.
-//     A caller that PUTs it here gets 404 and must go to `cadre-api`.
+//     A caller that PUTs it here gets 404 and must go to `kax-api`.
 //  2. **The GC sweep (`packages/relay/src/archive/gc.ts`) is not a route, and is now here.** It
 //     lives in archive_gc.go, off the HTTP surface entirely: two background sweeps, neither
 //     reachable from any path above, deleting unconfirmed chunk slots and archives past their
@@ -48,7 +48,7 @@ import (
 //     table group may have two writers, the writer-generation fence had exactly one group
 //     (`identity`), and `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` were in none -- so
 //     nothing would refuse a second sweeper while the TypeScript relay still ran its own. That
-//     argument is answered by a deployment switch (`CADRE_RELAY_ARCHIVE_GC`, off by default)
+//     argument is answered by a deployment switch (`KAX_RELAY_ARCHIVE_GC`, off by default)
 //     rather than by a generation, and the difference is stated rather than glossed: the fence
 //     would *refuse* a second writer, while the flag only records that an operator promised
 //     there is not one. What

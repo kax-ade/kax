@@ -1,4 +1,4 @@
-import type { WorkspaceRole } from "@cadre/protocol";
+import type { WorkspaceRole } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { selectActiveWorkspace, type ActiveWorkspace } from "../store/context.js";
 

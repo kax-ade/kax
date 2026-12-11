@@ -26,7 +26,7 @@
  * backwards must not be able to switch the update check off permanently.
  */
 
-import type { PluginCatalogEntryMsg } from "@cadre/protocol";
+import type { PluginCatalogEntryMsg } from "@kax/protocol";
 import type { RegistryError } from "./registryClient.js";
 
 /**

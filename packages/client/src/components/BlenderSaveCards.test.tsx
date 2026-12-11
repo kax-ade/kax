@@ -12,7 +12,7 @@ const ok=(value:unknown)=>({ok:true,value});
 let dispose:()=>void;
 afterEach(()=>{cleanup();dispose?.();resetPluginRegistry();vi.clearAllMocks();});
 function setup(){
- setMachinePlugins('m',[{enabled:true,manifest:{id:'cadre.3d-previewer',name:'3D Asset Studio',version:'0.8.0',engines:{cadre:'*'},permissions:[],contributions:[]}}]);
+ setMachinePlugins('m',[{enabled:true,manifest:{id:'kax.3d-previewer',name:'3D Asset Studio',version:'0.8.0',engines:{kax:'*'},permissions:[],contributions:[]}}]);
  const call=vi.fn(async(_identity,method):Promise<unknown>=>{
   if(method==='blender.editor.saves')return ok({generation:digest,offset:0,rows:[row],next:null,total:1,older:3});
   if(method==='blender.history')return ok({receipts:[]});

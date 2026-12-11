@@ -1,9 +1,11 @@
 # `docs/superpowers/` — dated design history
 
 **Everything in this directory is a record, not a description of the product today.** Each file
-is named `YYYY-MM-DD-<topic>.md` and says what was known, decided or planned on that date. Many
-of them describe code that has since been rewritten or deleted: the TypeScript daemon, CLI and
-relay they talk about are gone, and a plan's checklist was true only on the day it was written.
+is named `YYYY-MM-DD-<topic>.md` and says what was known, decided or planned on that date. Kax was
+formerly developed under the name **CADRE**, so historical documents in this directory preserve
+that name and describe code that has since been rewritten, renamed, or deleted: the TypeScript
+daemon, CLI and relay they talk about are gone, and a plan's checklist was true only on the day it
+was written.
 
 Read these to learn **why** something is the way it is. To learn **what** it is now, read:
 

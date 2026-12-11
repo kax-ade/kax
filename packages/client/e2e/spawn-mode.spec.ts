@@ -27,13 +27,13 @@
  * is the *only* spawn surface in the client.
  *
  * So this drives the **shipping entry** (`src/main.tsx`, from the built bundle) against a **real
- * `cadred`**: the daemon's own `session.spawn`, its adapter resolution by mode, and the binding it
+ * `kaxd`**: the daemon's own `session.spawn`, its adapter resolution by mode, and the binding it
  * applies all run, and the assertion is on the summary the daemon *broadcast* rather than on anything
  * this client decided.
  *
  * ## The two things that are not the machine this happens to run on
  *
- * - **The agent** is scripted through `CADRE_FAKE_ADAPTER`, which registers under the id of the
+ * - **The agent** is scripted through `KAX_FAKE_ADAPTER`, which registers under the id of the
  *   driver it replaces — `claude` for a chat spawn, `codex` for a codex one — so the spawn
  *   path is untouched and no vendor CLI has to be installed. One fake serves one mode, so each test
  *   starts the daemon it needs.
@@ -50,7 +50,7 @@ import type { Page } from "@playwright/test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DaemonInfoResultMsg, MachineCapability } from "@cadre/protocol";
+import type { DaemonInfoResultMsg, MachineCapability } from "@kax/protocol";
 import {
   control,
   interceptingProxy,
@@ -138,7 +138,7 @@ interface BootOptions {
    * Start the daemon on a machine that **cannot resolve `claude`** — the runner CI uses, where no
    * vendor CLI is installed and the daemon reports the vendor in `unavailable`.
    *
-   * `CADRE_CLAUDE_PATH` pointed at a path inside this boot's own scratch directory, which was
+   * `KAX_CLAUDE_PATH` pointed at a path inside this boot's own scratch directory, which was
    * created empty moments earlier: an explicit override is fatal rather than skipped, and a
    * freshly-made unique directory is the only way to be *certain* nothing answers. A fixed name
    * under `tmpdir()` would be a shared path, and one stray executable at it would turn this guard
@@ -152,17 +152,17 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   // A daemon process, a project registration and the built bundle all sit in front of the first
   // assertion. See the same note in `terminal-entry.spec.ts`.
   test.setTimeout(180_000);
-  // Named `cadre` because a project registered from a directory takes that directory's name, and
+  // Named `kax` because a project registered from a directory takes that directory's name, and
   // the folder dropup shows the path.
-  const root = mkdtempSync(join(tmpdir(), "cadre-spawn-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-spawn-"));
   scratch.push(root);
-  mkdirSync(join(root, "cadre"), { recursive: true });
-  const workspace = join(root, "cadre");
+  mkdirSync(join(root, "kax"), { recursive: true });
+  const workspace = join(root, "kax");
 
   daemon = await startDaemon({
     /*
       **The scripted greeting is followed by a settle**, and the second event is load-bearing rather
-      than tidiness. `assistant_text` classifies as `Start` (`cadre_protocol::lifecycle`), so a fake
+      than tidiness. `assistant_text` classifies as `Start` (`kax_protocol::lifecycle`), so a fake
       that says something and then stops leaves the session `running` for the rest of its life —
       which no real agent does, and which a client now behaves differently towards: a message typed
       into a session the lifecycle calls busy waits for the turn boundary (design 2026-09-01). Without
@@ -175,7 +175,7 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
       ],
       keepOpen: true,
     },
-    ...(options.claudeUnresolvable === true ? { env: { CADRE_CLAUDE_PATH: join(root, "no-such-claude") } } : {}),
+    ...(options.claudeUnresolvable === true ? { env: { KAX_CLAUDE_PATH: join(root, "no-such-claude") } } : {}),
   });
   // The project the switcher offers, registered the way a user registers one. `vcs.kind` comes back
   // `none` for a plain directory, which is the no-isolation project this spec wants: `SpawnFlow`
@@ -209,7 +209,7 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${dist.origin}/index.html`);
   // The workbench has to be up before the spawn button can be clicked.

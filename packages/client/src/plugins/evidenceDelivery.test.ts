@@ -13,7 +13,7 @@ vi.mock("./hostInstall.js", () => ({
   pluginWorkspace: () => "/work/game",
   pluginAgentSessions: () => authority.eligible ? [{ sessionId: "chat-a", cwd: "/work/game", name: "Exact chat" }] : [],
 }));
-const identity = { pluginId: "cadre.game-preview", contributionId: "cadre.game-preview.editor", instanceId: "tab-a", machineId: "machine-a", workspacePath: "/work/game", contextId: "local" };
+const identity = { pluginId: "kax.game-preview", contributionId: "kax.game-preview.editor", instanceId: "tab-a", machineId: "machine-a", workspacePath: "/work/game", contextId: "local" };
 async function setup() {
   const image = await seal(), draft = { document: document(image, { mark: undefined }), evidence: [image], revision: 1, saved: true };
   const state = { active: { contextId: "local" }, machines: new Map() } as unknown as PluginWriteState;
@@ -30,7 +30,7 @@ describe("reviewed unsent evidence delivery", () => {
   it("chooses exact destination, reviews final staged paths, journals then inserts with a live source predicate", async () => {
     const s = await setup(); expect(await prepareEvidenceDelivery(s.deps, identity, s.draft)).toMatchObject({ status: "inserted", sessionId: "chat-a" });
     expect(choosePluginTarget).toHaveBeenCalledTimes(1); expect(reviewEvidence).toHaveBeenCalledTimes(2);
-    const final = vi.mocked(reviewEvidence).mock.calls[1][0]; expect(final.text).toContain(".cadre/attachments/"); expect(final.destination).toContain("chat-a");
+    const final = vi.mocked(reviewEvidence).mock.calls[1][0]; expect(final.text).toContain(".kax/attachments/"); expect(final.destination).toContain("chat-a");
     expect(vi.mocked(evidenceComposers.outbox.intent).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(evidenceComposers.insert).mock.invocationCallOrder[0]);
     const insertion = vi.mocked(evidenceComposers.insert).mock.calls[0]; expect(insertion[4]).toBe(4); expect(insertion[5]!()).toBe(true); s.revoke(); expect(insertion[5]!()).toBe(false);
   });

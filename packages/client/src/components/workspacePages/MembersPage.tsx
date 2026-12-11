@@ -43,7 +43,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MachinePermission, WorkspaceMemberInfo, WorkspaceRole } from "@cadre/protocol";
+import type { MachinePermission, WorkspaceMemberInfo, WorkspaceRole } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { selectActiveServer } from "../../store/context.js";

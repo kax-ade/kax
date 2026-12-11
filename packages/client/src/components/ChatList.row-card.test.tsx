@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -21,7 +21,7 @@ const session: SessionSummary = {
   sessionId: "s-1",
   machineId: "m-1",
   vendor: "claude",
-  cwd: "C:/work/cadre",
+  cwd: "C:/work/kax",
   name: "Fix the transport race",
   status: "running",
   startedAt: "2026-06-15T09:00:00.000Z",

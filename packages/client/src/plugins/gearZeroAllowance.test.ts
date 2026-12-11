@@ -3,7 +3,7 @@ import {ALLOWANCE_QUOTE,ALLOWANCE_CONFIRM,grantGearZeroAllowance} from "./gearZe
 import {confirmPluginAction} from "./pluginConfirm.js";
 import type {PluginHostRuntime} from "./hostRuntime.js";
 vi.mock("./pluginConfirm.js",()=>({confirmPluginAction:vi.fn()}));
-const identity={pluginId:"cadre.gear-zero-assets",contributionId:"cadre.gear-zero-assets.editor",machineId:"local",instanceId:"frame",sessionId:"chat-native"};
+const identity={pluginId:"kax.gear-zero-assets",contributionId:"kax.gear-zero-assets.editor",machineId:"local",instanceId:"frame",sessionId:"chat-native"};
 const quote={token:"a".repeat(32),limit:50,spent:10,held:5,remaining:35,coins:100,server:"https://gearzero.ai",accountId:"account-one",sessionId:"chat-native"};
 function fixture(){const call=vi.fn(async(_identity:unknown,method:string,_params?:unknown)=>method===ALLOWANCE_QUOTE?{ok:true,value:{...quote}}:{ok:true});const canWrite=vi.fn(()=>true);return{call,canWrite,runtime:{call,canWrite} as unknown as PluginHostRuntime,params:{limit:50,environment:quote.server,viewGeneration:4,sessionId:"forged-chat",token:"forged-token"},controller:new AbortController()};}
 beforeEach(()=>{vi.mocked(confirmPluginAction).mockReset();vi.mocked(confirmPluginAction).mockResolvedValue(true);});

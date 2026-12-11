@@ -13,7 +13,7 @@ for (const width of [1280, 390]) {
     const card = page.locator("[data-plan-review]");
     await expect(card.getByText(/Assistance: Claude/)).toBeVisible();
     await expect(card.getByText("Approve and start")).toBeInViewport();
-    expect(await page.evaluate(() => window.__cadreScenario?.sent.some((command) => command.type === "session.spawn"))).toBe(false);
+    expect(await page.evaluate(() => window.__kaxScenario?.sent.some((command) => command.type === "session.spawn"))).toBe(false);
     expect(await page.locator("[data-plan-body]").evaluate((body) => body.scrollHeight > body.clientHeight)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `screenshots/plan-review-${width}.png` });
@@ -22,7 +22,7 @@ for (const width of [1280, 390]) {
     await card.getByLabel("What should change?").fill("add rollback");
     await card.getByText("Generate revised plan").click();
     await expect(page.getByRole("heading", { name: "Revised plan" })).toBeVisible();
-    expect(await page.evaluate(() => window.__cadreScenario?.sent.some((command) => command.type === "session.spawn"))).toBe(false);
+    expect(await page.evaluate(() => window.__kaxScenario?.sent.some((command) => command.type === "session.spawn"))).toBe(false);
     await page.getByText("Cancel plan").click();
     await expect(page.getByLabel("message", { exact: true })).toHaveValue(original);
     await expect(page.locator("[data-plan-review]")).toHaveCount(0);
@@ -40,9 +40,9 @@ test("a Codex working chat sends only the approved plan; cancelling generation p
   await page.getByRole("button", { name: "Review next plan" }).click();
   await field.press("Control+Enter");
   await expect(page.getByRole("heading", { name: "Proposed plan" })).toBeVisible();
-  expect(await page.evaluate(() => window.__cadreScenario?.sent.filter((command) => command.type === "session.input").length)).toBe(0);
+  expect(await page.evaluate(() => window.__kaxScenario?.sent.filter((command) => command.type === "session.input").length)).toBe(0);
   await page.getByText("Approve and start").click();
-  await expect.poll(() => page.evaluate(() => window.__cadreScenario?.sent.filter((command) => command.type === "session.input").length)).toBe(1);
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent.find((command) => command.type === "session.input"));
+  await expect.poll(() => page.evaluate(() => window.__kaxScenario?.sent.filter((command) => command.type === "session.input").length)).toBe(1);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent.find((command) => command.type === "session.input"));
   expect(sent).toMatchObject({ type: "session.input", sessionId: "session-plan-review", text: expect.stringContaining("Approved plan (revision 1):") });
 });

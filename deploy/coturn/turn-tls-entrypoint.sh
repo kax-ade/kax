@@ -7,7 +7,7 @@
 #
 # * **Renewal.** coturn reads cert and pkey at startup and again only on SIGUSR2. So this
 #   script stays as the parent: it installs the certificate, starts turnserver, and every
-#   CADRE_TURN_CERT_POLL seconds (default an hour) compares caddy's current certificate for
+#   KAX_TURN_CERT_POLL seconds (default an hour) compares caddy's current certificate for
 #   the TURN name with the one installed. On a change it installs the new pair and sends
 #   SIGUSR2. Caddy renews 30 days before expiry, so an hour of lag is irrelevant.
 # * **Permissions.** caddy writes its keys 0600, as root. coturn should not run as root, so
@@ -25,16 +25,16 @@ set -euo pipefail
 # certificate wait below would sit out Docker's whole timeout and end in SIGKILL.
 trap 'exit 143' TERM INT
 
-domain="${CADRE_TURN_DOMAIN:?CADRE_TURN_DOMAIN is required}"
+domain="${KAX_TURN_DOMAIN:?KAX_TURN_DOMAIN is required}"
 # caddy stores certificates under the lowercased name.
 domain="$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')"
 : "${TURN_SECRET:?TURN_SECRET is required}"
-store="${CADRE_TURN_CERT_STORE:-/caddy/caddy/certificates}"
-out="${CADRE_TURN_TLS_DIR:-/run/coturn-tls}"
-poll="${CADRE_TURN_CERT_POLL:-3600}"
-wait_limit="${CADRE_TURN_CERT_WAIT:-600}"
+store="${KAX_TURN_CERT_STORE:-/caddy/caddy/certificates}"
+out="${KAX_TURN_TLS_DIR:-/run/coturn-tls}"
+poll="${KAX_TURN_CERT_POLL:-3600}"
+wait_limit="${KAX_TURN_CERT_WAIT:-600}"
 step=$(( poll < 10 ? poll : 10 ))
-case "$domain" in *[!a-zA-Z0-9.-]*) echo "CADRE_TURN_DOMAIN is not a DNS name" >&2; exit 1;; esac
+case "$domain" in *[!a-zA-Z0-9.-]*) echo "KAX_TURN_DOMAIN is not a DNS name" >&2; exit 1;; esac
 
 log() { echo "turn-tls: $*" >&2; }
 
@@ -65,7 +65,7 @@ mkdir -p "$out"
 waited=0
 crt="$(newest_cert)"
 # On a first boot caddy has not issued the certificate yet; it does so within a minute or two
-# once :80 answers. CADRE_TURN_CERT_WAIT (ten minutes), then fail, so compose's restart policy retries and the log
+# once :80 answers. KAX_TURN_CERT_WAIT (ten minutes), then fail, so compose's restart policy retries and the log
 # says why rather than coturn running without the listener this override exists for.
 until [ -n "$crt" ]; do
   if [ "$waited" -ge "$wait_limit" ]; then
@@ -84,7 +84,7 @@ log "installed the certificate for $domain from ${crt#"$store"/}"
 # line, where any user on the host could read it with `ps` - the same reason, and the same
 # shape, as the default entrypoint in docker-compose.yml.
 conf="$out/turnserver.conf"
-( umask 077; cp "${CADRE_TURN_CONF:-/etc/coturn/turnserver.conf}" "$conf"
+( umask 077; cp "${KAX_TURN_CONF:-/etc/coturn/turnserver.conf}" "$conf"
   printf '\nstatic-auth-secret=%s\n' "$TURN_SECRET" >> "$conf" )
 
 # No protocol-version or DTLS flags, on purpose: coturn 4.6+ accepts nothing below TLS 1.2

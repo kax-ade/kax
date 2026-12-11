@@ -1,4 +1,4 @@
-// Package config resolves `cadre-api`'s configuration from the environment once, at
+// Package config resolves `kax-api`'s configuration from the environment once, at
 // startup, and refuses to start on an invalid one.
 //
 // The posture is copied from packages/relay/src/config.ts, and so is the reason. The relay
@@ -34,11 +34,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
+	"github.com/kax-ade/kax/services/api/internal/altcha"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/secrets"
 )
 
 // Defaults. The audience names and their env var names are the relay's
@@ -47,12 +47,12 @@ import (
 // issuer and the verifier consistently. A separate spelling here would be a pair of
 // services that disagree about the audience while both looking correctly configured.
 const (
-	DefaultUserAudience    = "cadre-relay"
-	DefaultMachineAudience = "cadre-relay-uplink"
+	DefaultUserAudience    = "kax-relay"
+	DefaultMachineAudience = "kax-relay-uplink"
 
 	// Loopback, not 0.0.0.0. A service holding a signing key should not become reachable
 	// from the network because someone forgot to set a variable; a container publishes it
-	// by setting CADRE_API_ADDR explicitly.
+	// by setting KAX_API_ADDR explicitly.
 	DefaultAddr = "127.0.0.1:8788"
 
 	// §4.3 drops the access-token TTL from the relay's 3600s to ~300s as defence in depth,
@@ -80,36 +80,36 @@ const (
 
 // Env var names, in one place so the error messages and the docs cannot drift from the reads.
 const (
-	EnvAddr            = "CADRE_API_ADDR"
-	EnvIssuer          = "CADRE_API_ISSUER"
+	EnvAddr            = "KAX_API_ADDR"
+	EnvIssuer          = "KAX_API_ISSUER"
 	EnvUserAudience    = "RELAY_TOKEN_AUDIENCE"
 	EnvMachineAudience = "RELAY_UPLINK_AUDIENCE"
-	EnvAccessTokenTTL  = "CADRE_API_ACCESS_TOKEN_TTL"
-	EnvSigningKey      = "CADRE_API_SIGNING_KEY"
-	EnvSigningKeyFile  = "CADRE_API_SIGNING_KEY_FILE"
+	EnvAccessTokenTTL  = "KAX_API_ACCESS_TOKEN_TTL"
+	EnvSigningKey      = "KAX_API_SIGNING_KEY"
+	EnvSigningKeyFile  = "KAX_API_SIGNING_KEY_FILE"
 	EnvDatabaseURL     = "DATABASE_URL"
-	EnvDatabaseSchema  = "CADRE_API_DB_SCHEMA"
+	EnvDatabaseSchema  = "KAX_API_DB_SCHEMA"
 
 	// EnvRetiringSigningKeys holds the keys being rotated out: published in the JWKS beside
 	// the active key, never used to sign. Optional. See RetiringSigningKeySeeds.
-	EnvRetiringSigningKeys     = "CADRE_API_RETIRING_SIGNING_KEYS"
-	EnvRetiringSigningKeysFile = "CADRE_API_RETIRING_SIGNING_KEYS_FILE"
+	EnvRetiringSigningKeys     = "KAX_API_RETIRING_SIGNING_KEYS"
+	EnvRetiringSigningKeysFile = "KAX_API_RETIRING_SIGNING_KEYS_FILE"
 
 	// EnvRefreshTokenTTL is the refresh-token lifetime in seconds. Prefixed, unlike the relay's
 	// bare `REFRESH_TOKEN_TTL`, so the two services can hold different values while both are
 	// serving during a cutover.
-	EnvRefreshTokenTTL = "CADRE_API_REFRESH_TOKEN_TTL"
+	EnvRefreshTokenTTL = "KAX_API_REFRESH_TOKEN_TTL"
 	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
-	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
+	EnvRequireEmailVerification = "KAX_API_REQUIRE_EMAIL_VERIFICATION"
 	// EnvRequireKeyProof turns on #871's mandatory proof of possession for device keys. See the
 	// field.
-	EnvRequireKeyProof = "CADRE_API_REQUIRE_KEY_PROOF"
+	EnvRequireKeyProof = "KAX_API_REQUIRE_KEY_PROOF"
 	// EnvRequireEnrollProof turns on #995 §2's mandatory proof of possession for machine keys at
 	// enrolment. A sibling of EnvRequireKeyProof, not the same switch. See the field.
-	EnvRequireEnrollProof = "CADRE_API_REQUIRE_ENROLL_PROOF"
+	EnvRequireEnrollProof = "KAX_API_REQUIRE_ENROLL_PROOF"
 	// EnvAllowPublicWorkspaces opts this deployment into public workspaces and join requests
 	// (#999 §1). Off by default so deployments do not expose a workspace directory unexpectedly.
-	EnvAllowPublicWorkspaces = "CADRE_API_ALLOW_PUBLIC_WORKSPACES"
+	EnvAllowPublicWorkspaces = "KAX_API_ALLOW_PUBLIC_WORKSPACES"
 
 	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
 	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
@@ -118,7 +118,7 @@ const (
 
 	// EnvBootstrapAdminPublicKey is the relay's own variable name, **unprefixed on purpose**
 	// where everything else here is prefixed. See the field for why.
-	EnvBootstrapAdminPublicKey = "CADRE_BOOTSTRAP_ADMIN_PUBKEY"
+	EnvBootstrapAdminPublicKey = "KAX_BOOTSTRAP_ADMIN_PUBKEY"
 
 	// The mail settings, also the relay's names and also unprefixed, for the same reason: both
 	// services send verification mail through one server, from one address, and a deployment
@@ -132,23 +132,23 @@ const (
 
 	// EnvDeployment says who can reach this deployment's registration route: "private" (the
 	// default -- a team or a LAN) or "public" (strangers). See DeploymentPublic.
-	EnvDeployment = "CADRE_API_DEPLOYMENT"
+	EnvDeployment = "KAX_API_DEPLOYMENT"
 
 	// The rate limiter (internal/ratelimit). Prefixed, unlike TRUST_PROXY below, because the
 	// *policy* is per service: during a cutover the two are serving different route sets, and a
 	// limit that fits one need not fit the other. The relay has no equivalent variables at all --
 	// its 100/minute is hard-coded at the plugin registration -- so there is no shared spelling to
 	// match, only a shared default.
-	EnvRateLimitMax    = "CADRE_API_RATE_LIMIT_MAX"
-	EnvRateLimitWindow = "CADRE_API_RATE_LIMIT_WINDOW"
+	EnvRateLimitMax    = "KAX_API_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "KAX_API_RATE_LIMIT_WINDOW"
 	// The tighter bucket in front of the credential routes. See ratelimit.DefaultCredentialMax
 	// for why it exists and how the number was chosen.
-	EnvCredentialRateLimitMax    = "CADRE_API_AUTH_RATE_LIMIT_MAX"
-	EnvCredentialRateLimitWindow = "CADRE_API_AUTH_RATE_LIMIT_WINDOW"
+	EnvCredentialRateLimitMax    = "KAX_API_AUTH_RATE_LIMIT_MAX"
+	EnvCredentialRateLimitWindow = "KAX_API_AUTH_RATE_LIMIT_WINDOW"
 
 	// EnvMaxMachinesPerAccount is the soft quota on machines one account may own (#747). A
 	// positive integer; unset takes server.DefaultMaxMachinesPerAccount's value.
-	EnvMaxMachinesPerAccount = "CADRE_API_MAX_MACHINES_PER_ACCOUNT"
+	EnvMaxMachinesPerAccount = "KAX_API_MAX_MACHINES_PER_ACCOUNT"
 
 	// EnvTrustProxy is the relay's own `TRUST_PROXY`, **unprefixed on purpose** where the two
 	// policy knobs above are prefixed.
@@ -164,7 +164,7 @@ const (
 
 	// The object store, **unprefixed and shared with the relay** for EnvTrustProxy's reason: there
 	// is one bucket, and two names for it is how the two binaries come to disagree about whether
-	// one exists. `cadre-api` neither connects to it nor reads a byte from it -- it reads these to
+	// one exists. `kax-api` neither connects to it nor reads a byte from it -- it reads these to
 	// answer one question, "is there storage behind this deployment", which
 	// `PUT /workspaces/{id}/archive-settings` needs before it may let a workspace turn archiving on.
 	//
@@ -182,8 +182,8 @@ const (
 	//
 	// Unset is the supported development deployment: no Redis, no carrier, and `/health` reporting
 	// `checks.orgbus: "disabled"` so the degradation is stated rather than silent.
-	EnvRedisURL    = "CADRE_RELAY_REDIS_URL"
-	EnvRedisPrefix = "CADRE_RELAY_REDIS_PREFIX"
+	EnvRedisURL    = "KAX_RELAY_REDIS_URL"
+	EnvRedisPrefix = "KAX_RELAY_REDIS_PREFIX"
 )
 
 // MaxTrustProxyHops is the ceiling on TRUST_PROXY as a hop count. An alias of
@@ -202,17 +202,17 @@ const (
 // console transport has something to print, and the validation below requires a real address the
 // moment the transport is `smtp`. A plausible-looking default would be a deployment mailing from
 // an address nobody owns.
-const DefaultEmailFrom = "cadre-relay@localhost"
+const DefaultEmailFrom = "kax-relay@localhost"
 
-// ReservedSchema is the schema Prisma manages, and the one value CADRE_API_DB_SCHEMA may not
+// ReservedSchema is the schema Prisma manages, and the one value KAX_API_DB_SCHEMA may not
 // take.
 //
-// The whole reason `cadre-api` owns a *separate* schema is that Prisma's drift detection
+// The whole reason `kax-api` owns a *separate* schema is that Prisma's drift detection
 // inspects only the schema named in its datasource, which is this one. Measured on
 // PostgreSQL 17.10 with Prisma 6.19.3: with a sibling `api` schema present -- tables, index,
 // CHECK constraint, sequence, even a cross-schema foreign key into `public."User"` --
 // `prisma migrate dev` still answers "Already in sync" and `prisma migrate diff` "No
-// difference detected". Point `cadre-api` at `public` instead and every goose-created table
+// difference detected". Point `kax-api` at `public` instead and every goose-created table
 // becomes drift, which is what makes the `prisma migrate dev` documented at
 // deploy/README.md:640 offer to reset the database. See
 // docs/superpowers/notes/2026-08-15-relay-cross-boundary-constraints.md §9.
@@ -231,7 +231,7 @@ type Config struct {
 	// Addr is the host:port to listen on.
 	Addr string
 	// Issuer is the `iss` stamped into every token. The relay pins the same string through
-	// its own CADRE_API_ISSUER, hence the shared variable name.
+	// its own KAX_API_ISSUER, hence the shared variable name.
 	Issuer string
 	// UserAudience and MachineAudience are the kind-keyed audiences of §4.1, and differ.
 	UserAudience    string
@@ -253,7 +253,7 @@ type Config struct {
 	// the one rule the rest of this file breaks on purpose for ports and audiences. A
 	// rejected DSN is still a live credential, and config problems go to a log.
 	DatabaseURL string
-	// DatabaseSchema is the Postgres schema `cadre-api` owns. Required, never defaulted,
+	// DatabaseSchema is the Postgres schema `kax-api` owns. Required, never defaulted,
 	// and never `public`: see ReservedSchema.
 	DatabaseSchema string
 	// RefreshTokenTTL is how long a refresh token issued by `POST /auth/login` or rotated by
@@ -310,7 +310,7 @@ type Config struct {
 	//
 	// # Why this one variable is *not* prefixed
 	//
-	// Every other name here is `CADRE_API_*` so the two services can hold different values
+	// Every other name here is `KAX_API_*` so the two services can hold different values
 	// during a cutover. This one deliberately is not: there is one first admin, one keypair an
 	// operator generated, and one slot in the database to put it in. Two variables would let a
 	// deployment name two different keys and get whichever service happened to boot while it
@@ -376,7 +376,7 @@ func (e *Error) Error() string {
 		count = "1 problem"
 	}
 	lines := make([]string, 0, len(e.Problems)+1)
-	lines = append(lines, fmt.Sprintf("cadre-api configuration is invalid (%s):", count))
+	lines = append(lines, fmt.Sprintf("kax-api configuration is invalid (%s):", count))
 	for _, problem := range e.Problems {
 		lines = append(lines, "  - "+problem)
 	}
@@ -388,7 +388,7 @@ func (e *Error) Error() string {
 // Treating "" as unset matters for the same reason it does in the relay: Compose expands an
 // unset `${VAR}` to an empty string, so `FOO: ${FOO}` in a compose file always *defines*
 // FOO. Reading that as "configured" would make an untouched knob look set - here, an empty
-// CADRE_API_SIGNING_KEY_FILE would be a path to read rather than an absent option.
+// KAX_API_SIGNING_KEY_FILE would be a path to read rather than an absent option.
 type Env func(name string) string
 
 // OSEnv reads the process environment. The indirection is a test seam: config tests must
@@ -412,12 +412,12 @@ func Load(env Env) (*Config, error) {
 	}
 
 	// --- issuer -----------------------------------------------------------------------
-	// No default. The relay pins this exact string, and a default of "cadre-api" here
+	// No default. The relay pins this exact string, and a default of "kax-api" here
 	// would let a staging deployment mint tokens a production relay accepts.
 	issuer := read(EnvIssuer)
 	if issuer == "" {
 		fail(`%s is required: it is the "iss" every token carries and the relay pins `+
-			`(the relay reads the same variable name), e.g. "cadre-api" or "cadre-api-staging"`, EnvIssuer)
+			`(the relay reads the same variable name), e.g. "kax-api" or "kax-api-staging"`, EnvIssuer)
 	}
 
 	// --- audiences (§4.1) -------------------------------------------------------------
@@ -464,7 +464,7 @@ func Load(env Env) (*Config, error) {
 	// --- database (§5, §10.1) ---------------------------------------------------------
 	databaseURL := read(EnvDatabaseURL)
 	if databaseURL == "" {
-		fail("%s is required: cadre-api cannot serve /health, apply its own migrations or read "+
+		fail("%s is required: kax-api cannot serve /health, apply its own migrations or read "+
 			"the identity tables without Postgres", EnvDatabaseURL)
 	} else if err := validateDatabaseURL(databaseURL); err != nil {
 		// The value is *not* quoted into this message. It holds the database password.
@@ -478,7 +478,7 @@ func Load(env Env) (*Config, error) {
 	databaseSchema := read(EnvDatabaseSchema)
 	if databaseSchema == "" {
 		fail(`%s is required and has deliberately no default: it names the schema `+
-			`cadre-api owns, which must not be the one Prisma manages (%q). Set it to "api".`,
+			`kax-api owns, which must not be the one Prisma manages (%q). Set it to "api".`,
 			EnvDatabaseSchema, ReservedSchema)
 	} else if err := schema.Validate(databaseSchema); err != nil {
 		fail("%s=%q is unusable: it %v", EnvDatabaseSchema, databaseSchema, err)
@@ -595,7 +595,7 @@ func Load(env Env) (*Config, error) {
 	case "":
 		if requireEmailVerification {
 			fail(`%s=true requires %s to be set: "smtp" to deliver verification mail, or `+
-				`"console" to accept that it is only printed to the cadre-api log`,
+				`"console" to accept that it is only printed to the kax-api log`,
 				EnvRequireEmailVerification, EnvEmailTransport)
 		}
 	default:
@@ -667,7 +667,7 @@ func Load(env Env) (*Config, error) {
 	// existed. Configurable because the two services serve different route sets during a cutover
 	// and one policy need not fit both.
 	//
-	// The grammar itself lives in internal/ratelimit rather than here, because `cadre-relay`
+	// The grammar itself lives in internal/ratelimit rather than here, because `kax-relay`
 	// reads the same two shapes: one parser is what keeps a value an operator wrote from being
 	// accepted by one service and refused by the other.
 	rateLimit, rateProblems := ratelimit.ParsePolicy(
@@ -714,7 +714,7 @@ func Load(env Env) (*Config, error) {
 			// No object store. A supported deployment; archiving simply cannot be enabled.
 		case len(missing) > 0:
 			fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none "+
-				"of them (cadre-relay refuses the same environment, so a cadre-api that started "+
+				"of them (kax-relay refuses the same environment, so a kax-api that started "+
 				"anyway would let a workspace enable archiving in a deployment whose relay is down)",
 				strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
 		default:
@@ -734,7 +734,7 @@ func Load(env Env) (*Config, error) {
 			// go-redis quotes the URL it was given into its own error, so the message is replaced
 			// rather than wrapped.
 			fail("%s is not a usable Redis URL (the value is not shown); it must be a redis:// or "+
-				"rediss:// DSN, and it must name the same Redis as cadre-relay's %s",
+				"rediss:// DSN, and it must name the same Redis as kax-relay's %s",
 				EnvRedisURL, EnvRedisURL)
 		}
 	}
@@ -743,7 +743,7 @@ func Load(env Env) (*Config, error) {
 	// --- placeholder and weak secrets (#748) ---------------------------------------------
 	//
 	// `deploy/.env.example` ships a value for each of these, and a stack brought up from an
-	// unedited copy used to run on them without a word. cadre-relay applies the same rules to
+	// unedited copy used to run on them without a word. kax-relay applies the same rules to
 	// the same variables, so the two binaries cannot disagree about whether a value is usable.
 	// internal/secrets says what counts as weak, why loopback DSNs are exempt, and why no
 	// message quotes a value. The ALTCHA key keeps its own length check above and gets the
@@ -981,7 +981,7 @@ func loadSigningKey(inline, path string) ([]byte, []string) {
 	switch {
 	case inline == "" && path == "":
 		return nil, []string{fmt.Sprintf(
-			"a signing key is required: %s holds the Ed25519 private key `cadre-api` signs every "+
+			"a signing key is required: %s holds the Ed25519 private key `kax-api` signs every "+
 				"token with, and there is deliberately no ephemeral fallback (replicas signing with "+
 				"different keys would each publish only their own JWKS, so tokens would verify or not "+
 				"depending on which pod answered). %s", EnvSigningKey, generate)}
@@ -1021,8 +1021,8 @@ func loadSigningKey(inline, path string) ([]byte, []string) {
 }
 
 // loadRetiringSigningKeys resolves the optional retiring keys from at most one of two sources:
-// CADRE_API_RETIRING_SIGNING_KEYS inline, or CADRE_API_RETIRING_SIGNING_KEYS_FILE naming a file.
-// Either holds base64 seeds in the spellings CADRE_API_SIGNING_KEY accepts, separated by commas
+// KAX_API_RETIRING_SIGNING_KEYS inline, or KAX_API_RETIRING_SIGNING_KEYS_FILE naming a file.
+// Either holds base64 seeds in the spellings KAX_API_SIGNING_KEY accepts, separated by commas
 // or whitespace (newlines included) - none of which any base64 alphabet contains, so the split
 // is unambiguous and a file can hold one key per line.
 //
@@ -1176,9 +1176,9 @@ type publicGuards struct {
 // mailbox check conditional on there being a mail server:
 //
 //   - EMAIL_TRANSPORT=smtp (with SMTP_URL and EMAIL_FROM, validated above): verification is
-//     required, exactly as before -- CADRE_API_REQUIRE_EMAIL_VERIFICATION must be true.
+//     required, exactly as before -- KAX_API_REQUIRE_EMAIL_VERIFICATION must be true.
 //   - no mail configured at all (EMAIL_TRANSPORT, SMTP_URL and EMAIL_FROM all unset, and the flag
-//     unset or false): verification is off. The deployment starts, and cmd/cadre-api logs a WARN
+//     unset or false): verification is off. The deployment starts, and cmd/kax-api logs a WARN
 //     saying so on every boot.
 //   - anything in between is refused. A half-configured mail server (SMTP_URL without
 //     EMAIL_TRANSPORT=smtp, or the flag true with no transport) is almost always a typo, and

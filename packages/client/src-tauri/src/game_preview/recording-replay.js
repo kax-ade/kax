@@ -2,7 +2,7 @@
 // synthetic events in order; they remain untrusted and are never scored.
 (() => {
   try {
-    const recording = globalThis.__CADRE_RECORDING__;
+    const recording = globalThis.__KAX_RECORDING__;
     const target = () => document.activeElement || document.body || document;
     let delivered = 0;
     for (const item of recording.events) {

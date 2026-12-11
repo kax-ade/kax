@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*
@@ -733,7 +733,7 @@ func TestTheUserDirectoryIsScopedToSharedWorkspaces(t *testing.T) {
 // possible at all.
 //
 // The relay answers "who is online" from its own socket map, which is cheap to enumerate.
-// `cadre-api` holds no sockets and reads the relay's shared `online:<userId>` keys instead, where
+// `kax-api` holds no sockets and reads the relay's shared `online:<userId>` keys instead, where
 // the only cheap question is "does this key exist" -- one pipelined EXISTS per user. A route that
 // asked for the *whole* online set would force a SCAN over a shared key space, which
 // internal/relay/redisbus.go's header forbids outright. So the ids are an argument, and this pins

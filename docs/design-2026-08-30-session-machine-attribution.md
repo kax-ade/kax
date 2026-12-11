@@ -11,7 +11,7 @@
 A session **spawned over a relay** is stored with the requesting client's `machineId`, verbatim:
 
 ```rust
-// crates/cadre-daemon/src/ops.rs:311, inside SessionManager::spawn
+// crates/kax-daemon/src/ops.rs:311, inside SessionManager::spawn
 machine_id: command.machine_id.clone(),
 ```
 
@@ -20,18 +20,18 @@ Nothing validates it. `command.machineId` is required on the wire
 
 | caller | what it sends |
 |---|---|
-| `crates/cadre-cli/src/verbs/session_client.rs:596`, `run_wrapper.rs:468` | the literal `"cli"` |
+| `crates/kax-cli/src/verbs/session_client.rs:596`, `run_wrapper.rs:468` | the literal `"cli"` |
 | `packages/client/src/store/controller.ts:2887` (`spawnTo`) | `machineId ?? "local"` |
 | the GUI draft panel (`DraftPanel.tsx:66` → `draftSpawn.ts:299`) | the roster row id — over a relay, that relay's per-binding id |
 
 Discovered (mirrored) sessions are stamped differently: the daemon's own `stamped_machine_id`
-(`crates/cadred/src/daemon.rs:239,652`).
+(`crates/kaxd/src/daemon.rs:239,652`).
 
 **The field means two incompatible things.** Discovered row: "the daemon that owns this session".
 Spawned row: "a string the client sent". The local GUI adopts the daemon's stamped id for its single
 roster row (`controller.ts:2517-2528`), so a spawned row whose stamp differs lands in
 `unknownSessions` and is drawn as a phantom off-roster machine
-(`machine-overview.ts:213-216,230-245`) with `known: false` — "CADRE does not know what you may do on
+(`machine-overview.ts:213-216,230-245`) with `known: false` — "KAX does not know what you may do on
 this machine", about the box you are sitting at.
 
 This is the mirror image of #530. That one is closed: the forwarder re-stamps the two summary
@@ -117,15 +117,15 @@ Rev 1 and the first draft of rev 2 claimed a CLI spawn stores `machine_id: "cli"
 workspace resolution fails and **archiving is silently abandoned for every CLI-spawned session**.
 That was tested, and it is wrong.
 
-`cadred` never wires archiving: `deps.archive` stays `None`
-(`crates/cadred/src/daemon.rs:316-321`, deliberate — it needs a relay-authenticated `ArchiveClient`
+`kaxd` never wires archiving: `deps.archive` stays `None`
+(`crates/kaxd/src/daemon.rs:316-321`, deliberate — it needs a relay-authenticated `ArchiveClient`
 and this crate has no credential flow), and `archive.rs:338` returns before any tenancy resolution
 when there is no environment. So nothing is abandoned *because of* the machine id. Nothing is
 archived at all in the shipped daemon, whatever the spawn called itself.
 
 What is true, and is now pinned by
 `the_archive_tenancy_is_resolved_from_the_name_the_client_sent`
-(`crates/cadre-daemon/tests/archive.rs`): **with archiving wired**, the tenancy lookup is asked about
+(`crates/kax-daemon/tests/archive.rs`): **with archiving wired**, the tenancy lookup is asked about
 the client's literal. The test observes `workspace_id_for` receiving `"cli"`, and
 `ArchiveCreateRequest.machine_id` carrying `"cli"` to the relay — where §4 shows it becomes the
 writer-lease and key-grant identity. Only `workspace_id_for` is consulted for a spawn, because the
@@ -164,14 +164,14 @@ roster rows (`machine-overview.test.ts:276-283`) — is untouched.
 
 Must change (they pin the client's claim onto a spawned summary):
 
-- `crates/cadre-daemon/tests/lifecycle.rs:336` — asserts `machine_id == "m"` after a spawn sending `"m"`; the harness has no bindings, so the daemon's stamp is `"local"`. **The falsifying test** — red before the fix, updated with it.
-- `crates/cadre-daemon/tests/archive.rs:121,220` — archive-create payload `Some("m-1")`; becomes the binding's id under §4.
-- `crates/cadred/tests/live_bindings.rs:95,118` — sends and asserts `"m-live"`; if that harness binds as `m-live` the value is unchanged. Verify rather than assume.
+- `crates/kax-daemon/tests/lifecycle.rs:336` — asserts `machine_id == "m"` after a spawn sending `"m"`; the harness has no bindings, so the daemon's stamp is `"local"`. **The falsifying test** — red before the fix, updated with it.
+- `crates/kax-daemon/tests/archive.rs:121,220` — archive-create payload `Some("m-1")`; becomes the binding's id under §4.
+- `crates/kaxd/tests/live_bindings.rs:95,118` — sends and asserts `"m-live"`; if that harness binds as `m-live` the value is unchanged. Verify rather than assume.
 
 Must **not** change — they pin attribution-by-arrival for other event types, which §2 extends rather than contradicts:
 
-- `crates/cadre-forwarder/tests/pool.rs:334-370` — `an_attributed_event_names_the_machine_it_arrived_from_not_the_one_it_claims`
-- `crates/cadre-forwarder/tests/live_relay.rs:2375`
+- `crates/kax-forwarder/tests/pool.rs:334-370` — `an_attributed_event_names_the_machine_it_arrived_from_not_the_one_it_claims`
+- `crates/kax-forwarder/tests/live_relay.rs:2375`
 
 New coverage, including the cases the review named:
 
@@ -184,7 +184,7 @@ New coverage, including the cases the review named:
 
 ## §7 Out of scope
 
-- **Changing `stamped_machine_id` itself.** Registered projects are filed by `(machineId, path)` (`crates/cadred/src/host.rs:393`) and would relocate. §2.1 argues its arbitrariness is tolerable *because* it is now local-only; a genuinely stable host id, translated per relay boundary, is the better long-term shape and a separate change (§8, finding 7).
+- **Changing `stamped_machine_id` itself.** Registered projects are filed by `(machineId, path)` (`crates/kaxd/src/host.rs:393`) and would relocate. §2.1 argues its arbitrariness is tolerable *because* it is now local-only; a genuinely stable host id, translated per relay boundary, is the better long-term shape and a separate change (§8, finding 7).
 - Restamping `project.*` payloads — that id is the daemon's by definition, which is why #530 excluded them.
 - Making `command.machineId` optional on the wire. Deprecating it is a protocol change with no urgency once it is untrusted.
 - **Validating `command.machineId`.** Deferred, and rev 1's proposed accept-set was too loose: it would let a command arriving over binding A claim B (§8, finding 12). If added, the check should be against *the connection's own* identity, with `"local"`/`"cli"` accepted only on loopback, and should log before it refuses.

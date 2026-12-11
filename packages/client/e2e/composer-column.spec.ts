@@ -51,7 +51,7 @@ test.describe("the composer is as wide as the chat", () => {
     const col = await column(panel);
     expectAligned("queue strip", await edgesOf(panel.getByRole("status", { name: /queued/i }).first(), "the queue strip"), col);
     // Send ends inside the card, at its right, rather than out at the pane's edge.
-    const send = await edgesOf(panel.locator("[data-cadre-composer-root]").getByRole("button", { name: "Send message" }), "Send");
+    const send = await edgesOf(panel.locator("[data-kax-composer-root]").getByRole("button", { name: "Send message" }), "Send");
     expect(send.right).toBeLessThanOrEqual(col.right);
     expect(col.right - send.right, "Send sits at the card's right end").toBeLessThan(16);
   });

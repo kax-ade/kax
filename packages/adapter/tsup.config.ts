@@ -14,7 +14,7 @@ export default defineConfig({
   // Explicit rather than inferred: a workspace package that drifts into `devDependencies` would
   // otherwise be *inlined*, dragging its CommonJS transitive deps into the bundle and breaking it
   // with `Dynamic require of "events" is not supported`. See the bundled-daemon design §3.3.
-  external: [/^@cadre\//],
+  external: [/^@kax\//],
   dts: true,
   clean: true,
   sourcemap: true,

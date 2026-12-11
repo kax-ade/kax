@@ -135,7 +135,7 @@ test("does not format inside code spans", () => {
 const CLI = fileURLToPath(new URL("./changelog-cli.mjs", import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
 const sampleFile = () => {
-  const file = join(mkdtempSync(join(tmpdir(), "cadre-changelog-")), "CHANGELOG.md");
+  const file = join(mkdtempSync(join(tmpdir(), "kax-changelog-")), "CHANGELOG.md");
   writeFileSync(file, SAMPLE);
   return file;
 };
@@ -180,7 +180,7 @@ test("cli accepts --file=path, and reports a missing value or file in one line",
   assert.equal(noValue.status, 1);
   assert.match(noValue.stderr, /usage/);
 
-  const missing = cli("check", "0.2.9", "--file", join(tmpdir(), "cadre-changelog-does-not-exist.md"));
+  const missing = cli("check", "0.2.9", "--file", join(tmpdir(), "kax-changelog-does-not-exist.md"));
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /^cannot read .*does-not-exist\.md/);
   assert.equal(missing.stderr.trim().split("\n").length, 1, missing.stderr);
@@ -315,7 +315,7 @@ test("versions with leading zeros or a fourth part are not versions", () => {
 // ---------------------------------------------------------------------------------------------
 
 const REAL = readFileSync(fileURLToPath(new URL("../../../CHANGELOG.md", import.meta.url)), "utf8");
-/** Every version ever published to gear-cadre-releases, from `gh release list`. 0.2.6 and 0.2.14 never were. */
+/** Every version ever published to kax-releases, from `gh release list`. 0.2.6 and 0.2.14 never were. */
 const PUBLISHED = [
   ...Array.from({ length: 7 }, (_, i) => `0.1.${14 + i}`),
   ...Array.from({ length: 22 }, (_, i) => `0.2.${i + 1}`).filter((v) => v !== "0.2.6" && v !== "0.2.14"),

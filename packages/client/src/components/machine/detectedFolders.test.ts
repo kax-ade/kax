@@ -14,15 +14,15 @@ describe("locationOf", () => {
    */
   it.each([
     ["C:/Users/admin", "C:"],
-    ["c:\\work\\cadre", "C:"],
+    ["c:\\work\\kax", "C:"],
     ["D:\\", "D:"],
   ])("names the drive of %s", (path, expected) => {
     expect(locationOf(path)).toBe(expected);
   });
 
   it("keeps a UNC share whole, since the share is the disk", () => {
-    expect(locationOf("\\\\nas\\projects\\cadre")).toBe("\\\\nas\\projects");
-    expect(locationOf("//nas/projects/cadre")).toBe("\\\\nas\\projects");
+    expect(locationOf("\\\\nas\\projects\\kax")).toBe("\\\\nas\\projects");
+    expect(locationOf("//nas/projects/kax")).toBe("\\\\nas\\projects");
   });
 
   /**
@@ -30,7 +30,7 @@ describe("locationOf", () => {
    * where it is -- except under the three mount-point conventions, where the disk is one level down.
    */
   it.each([
-    ["/home/u/work/cadre", "/home"],
+    ["/home/u/work/kax", "/home"],
     ["/tmp/probe", "/tmp"],
     ["/Volumes/Data/work", "/Volumes/Data"],
     ["/mnt/d/work", "/mnt/d"],
@@ -54,7 +54,7 @@ describe("parentOf", () => {
     // A root is its own parent rather than an empty string or a bare `\\server`.
     ["/", "/"],
     ["\\\\nas\\projects", "\\\\nas\\projects"],
-    ["\\\\nas\\projects\\cadre", "\\\\nas\\projects"],
+    ["\\\\nas\\projects\\kax", "\\\\nas\\projects"],
   ])("gives the parent of %s", (path, expected) => {
     expect(parentOf(path)).toBe(expected);
   });

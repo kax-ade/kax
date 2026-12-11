@@ -10,7 +10,7 @@ test.describe("fixed session gutters with classic scrollbars", () => {
         await page.waitForSelector('[data-transcript-first-paint="visible"]');
         const read = () => page.evaluate(() => {
           const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
-          const card = document.querySelector<HTMLElement>(".cadre-composer-card")!;
+          const card = document.querySelector<HTMLElement>(".kax-composer-card")!;
           const rail = document.querySelector<HTMLElement>("[data-round-nav-inline]")!;
           const rect = viewport.getBoundingClientRect();
           const style = getComputedStyle(viewport);
@@ -29,7 +29,7 @@ test.describe("fixed session gutters with classic scrollbars", () => {
           const samples: { left: number; right: number }[] = [];
           Object.assign(window, { __gutterSamples: samples });
           const sample = () => {
-            const box = document.querySelector(".cadre-composer-card")?.getBoundingClientRect();
+            const box = document.querySelector(".kax-composer-card")?.getBoundingClientRect();
             if (box) samples.push({ left: box.left, right: box.right });
             if (samples.length < 240) requestAnimationFrame(sample);
           };

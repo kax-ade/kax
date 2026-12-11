@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { BulkDoneDialog } from "./BulkDoneDialog.js";
 
 const NOW = Date.parse("2026-12-01T00:00:00.000Z");

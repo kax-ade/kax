@@ -63,7 +63,7 @@ describe("video references", () => {
     expect(result.current.attachments[0]?.file).toBe(file);
     const prompt = (await result.current.stage()).join("\n");
     expect(prompt).toContain('Video reference: "draft.webm" (5 bytes; source: user-supplied file).');
-    expect(prompt).toContain("/project/.cadre/attachments/");
+    expect(prompt).toContain("/project/.kax/attachments/");
     expect(prompt).toContain("no native video input or extracted frames were sent");
     const id = result.current.attachments[0]?.id;
     if (!id) throw new Error("missing attachment");

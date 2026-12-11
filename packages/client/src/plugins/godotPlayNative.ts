@@ -1,4 +1,4 @@
-import { GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_PLUGIN_ID, type GodotPlayViewport } from "@cadre/godot-play-plugin/contract";
+import { GODOT_PLAY_EDITOR_CONTRIBUTION, GODOT_PLAY_PLUGIN_ID, type GodotPlayViewport } from "@kax/godot-play-plugin/contract";
 import { samePluginScope } from "../workbench/pluginContext.js";
 import type { PluginBridgeIdentity } from "../workbench/pluginBridge.js";
 

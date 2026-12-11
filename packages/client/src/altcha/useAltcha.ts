@@ -26,7 +26,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.js";
 import { fetchAltchaChallenge } from "../relay/accounts.js";
-import { expiryOf, solveChallenge, type AltchaChallenge, type SolveResult } from "@cadre/crypto/altcha";
+import { expiryOf, solveChallenge, type AltchaChallenge, type SolveResult } from "@kax/crypto/altcha";
 
 export type AltchaState =
   | { status: "disabled" }
@@ -84,7 +84,7 @@ const defaultDeps: AltchaDeps = {
 };
 
 /**
- * Re-exported from `@cadre/crypto/altcha` rather than defined here: the web sign-in page needs
+ * Re-exported from `@kax/crypto/altcha` rather than defined here: the web sign-in page needs
  * the same reading (#745), and two copies of a salt format is one copy too many.
  */
 export { expiryOf };

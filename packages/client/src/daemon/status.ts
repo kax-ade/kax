@@ -7,7 +7,7 @@
  * `hint` are pass-through text the engine owns (10.1) and this app never parses or rewrites.
  */
 
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION } from "@kax/protocol";
 import { APP_BUILD, BUILD_VERSION, type BuildStamp } from "../platform/buildVersion.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 
@@ -33,7 +33,7 @@ export function daemonPortFromUrl(url: string): number | undefined {
 /**
  * Turn a rejected `localDaemon` call into the `failed` status the panel renders.
  *
- * Every `cadre daemon <verb> --json` failure is printed to **stderr** as
+ * Every `kax daemon <verb> --json` failure is printed to **stderr** as
  * `{ "error": { kind, message, hint, conflict?, logTail? } }` with a non-zero exit code, and
  * `platform.localDaemon` surfaces that as a rejection carrying the JSON text - so this is the only
  * path by which `state: "failed"` reaches the UI at all. Anything that is not that contract (a
@@ -80,13 +80,13 @@ export function canOfferStart(status: DaemonStatus | null): boolean {
  *
  * This used to require `canStop`, i.e. "the engine says this app session started it" - D3's
  * adopt-never-kill rule, enforced at the protocol surface. That rule is withdrawn: the app is now as
- * unrestricted as `cadre daemon stop`, which has always stopped any daemon whose token it can read,
+ * unrestricted as `kax daemon stop`, which has always stopped any daemon whose token it can read,
  * on the grounds that a user issuing an explicit order is entitled to be obeyed. The app runs as that
  * same user and reads that same token, so the distinction it was drawing was between two things the
  * OS considers identical.
  *
  * What the old rule bought, and what withdrawing it costs, stated because it is a real cost: Stop can
- * now end a `cadre up` somebody is watching in a terminal, and can stop a login-supervised daemon
+ * now end a `kax up` somebody is watching in a terminal, and can stop a login-supervised daemon
  * that a supervisor will put straight back. Neither is hidden - {@link daemonOriginNote} still says
  * where a daemon came from, and says outright when stopping one will not make it stay stopped.
  */
@@ -95,10 +95,10 @@ export function canOfferStop(status: DaemonStatus | null): boolean {
 }
 
 /**
- * A CADRE daemon that holds its port and has stopped answering (#1368).
+ * A KAX daemon that holds its port and has stopped answering (#1368).
  *
  * The engine classifies this (`unresponsive`); before it did, the same daemon was reported as a
- * stranger on the port - "which is not a CADRE daemon" - and nothing in the app could get past it.
+ * stranger on the port - "which is not a KAX daemon" - and nothing in the app could get past it.
  */
 export function isUnresponsive(status: DaemonStatus | null): boolean {
   return status?.state === "failed" && status.error?.kind === "unresponsive";
@@ -134,13 +134,13 @@ export function daemonOriginNote(status: DaemonStatus | null): string | null {
    */
   switch (status.info?.startedBy as string | undefined) {
     case "foreground":
-      return `This daemon was started from a terminal (cadre up${where}), which is watching it.`;
+      return `This daemon was started from a terminal (kax up${where}), which is watching it.`;
     case "cli":
-      return `This daemon was started from a terminal (cadre daemon start${where}).`;
+      return `This daemon was started from a terminal (kax daemon start${where}).`;
     case "app":
-      return `This daemon was started by an earlier CADRE session${where}.`;
+      return `This daemon was started by an earlier KAX session${where}.`;
     case "login":
-      return `This daemon starts at login and is supervised${where}, so stopping it will not keep it stopped - run cadre daemon disable for that.`;
+      return `This daemon starts at login and is supervised${where}, so stopping it will not keep it stopped - run kax daemon disable for that.`;
     default:
       return `This app did not start this daemon${where}.`;
   }
@@ -160,7 +160,7 @@ export function protocolSkew(status: DaemonStatus | null): { expected: string; a
 
 /** What {@link daemonVersionSkew} reports, and everything the prompt's copy needs. */
 export interface DaemonVersionSkew {
-  /** The `cadre` version **this app ships**, i.e. the one now sitting on disk. */
+  /** The `kax` version **this app ships**, i.e. the one now sitting on disk. */
   expected: string;
   /** The version of the daemon actually running. */
   actual: string;
@@ -175,9 +175,9 @@ export interface DaemonVersionSkew {
 }
 
 /**
- * The daemon on this machine is **older than the `cadre` binary this app just installed**.
+ * The daemon on this machine is **older than the `kax` binary this app just installed**.
  *
- * This is the state an app update deliberately leaves behind. The installer replaces `cadre.exe` on
+ * This is the state an app update deliberately leaves behind. The installer replaces `kax.exe` on
  * disk and never restarts the daemon, because stopping it kills every running agent session and
  * nothing adopts them back — so the app lands in skew on purpose and asks the user to clear it when
  * it suits them. See `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §4.
@@ -189,12 +189,12 @@ export interface DaemonVersionSkew {
  * - {@link protocolSkew} compares `protocolVersion`: *can these two talk at all*. A 4426 refusal.
  * - {@link engineBuildSkew} compares git commits: *is the engine missing code the app has*. It is
  *   the development-time signal, and it exists precisely because neither version string moves.
- * - This compares `cadreVersion`: *is there a released version the user should be running*.
+ * - This compares `kaxVersion`: *is there a released version the user should be running*.
  *
- * That last one detects nothing today, and saying so is the honest description: `cadreVersion` has
+ * That last one detects nothing today, and saying so is the honest description: `kaxVersion` has
  * been a static `0.1.0` in every build ever made. It becomes meaningful the moment releases start
  * bumping it, which is what the updater this was written for does — the app updates to 0.2.0,
- * carries a 0.2.0 `cadre.exe` to disk, and the 0.1.0 daemon still running is what this reports.
+ * carries a 0.2.0 `kax.exe` to disk, and the 0.1.0 daemon still running is what this reports.
  * Until then it is correctly silent, and `engineBuildSkew` remains the signal that fires in a
  * checkout.
  *
@@ -218,7 +218,7 @@ export function daemonVersionSkew(
 ): DaemonVersionSkew | undefined {
   if (status?.state !== "running") return undefined;
   if (appVersion === "" || appVersion === "dev") return undefined;
-  const actual = status.info?.cadreVersion;
+  const actual = status.info?.kaxVersion;
   if (actual === undefined || actual === appVersion) return undefined;
   return { expected: appVersion, actual, activeSessions: status.info?.activeSessions };
 }
@@ -267,7 +267,7 @@ export interface EngineBuildSkew {
  *
  * # Why this cannot be `protocolSkew` with different fields
  *
- * `protocolVersion` is `0.1.0` and has never been bumped; neither has `cadreVersion`. So the skew
+ * `protocolVersion` is `0.1.0` and has never been bumped; neither has `kaxVersion`. So the skew
  * check above detects a wire-format change that has not happened yet, while the failure people
  * actually hit — an engine built before the feature they are looking for merged — moves neither
  * string. A feature was reported "missing" five times in one session for precisely this reason.
@@ -278,7 +278,7 @@ export interface EngineBuildSkew {
  * On another machine over the relay, a different build is *normal*, and a warning that fires all
  * day in multi-machine use is worse than silence — it trains people to ignore the surface. The
  * defence is structural rather than a condition to get wrong: `DaemonStatus` is
- * `cadre daemon status --json`, a loopback probe of a process on this machine, and `daemon.info` is
+ * `kax daemon status --json`, a loopback probe of a process on this machine, and `daemon.info` is
  * not answered for a relayed client at all (see the field's own note in `packages/protocol`).
  * Nothing carrying a build stamp crosses the relay, so there is no remote value here to compare.
  *

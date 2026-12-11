@@ -1,9 +1,9 @@
 /**
  * The Asset Studio plugin's contract with this client — the part the daemon's router
- * (`crates/cadred/src/asset_studio/router.rs`) and the frame adapter
+ * (`crates/kaxd/src/asset_studio/router.rs`) and the frame adapter
  * (`plugins/asset-studio/browser.tsx`) both agree on.
  *
- * Not in `@cadre/protocol` on purpose: `plugin.call`'s `params` and `result` are opaque there, and a
+ * Not in `@kax/protocol` on purpose: `plugin.call`'s `params` and `result` are opaque there, and a
  * plugin's own vocabulary is the plugin's, not the wire's. What is pinned here is only what the
  * *host* has to check — the method allowlist and which verbs mutate, the download token a frame hands
  * back, the `{ ok, value } | { ok, error }` envelope every result rides in, and the byte ceilings.
@@ -11,9 +11,9 @@
 
 import { z } from "../zod.js";
 
-export const ASSET_STUDIO_PLUGIN_ID = "cadre.asset-studio";
-export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "cadre.asset-studio.editor";
-export const ASSET_STUDIO_SERVICE_CONTRIBUTION = "cadre.asset-studio.service";
+export const ASSET_STUDIO_PLUGIN_ID = "kax.asset-studio";
+export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "kax.asset-studio.editor";
+export const ASSET_STUDIO_SERVICE_CONTRIBUTION = "kax.asset-studio.service";
 /** `BinaryFrameHeader.type` of a download chunk. */
 export const ASSET_STUDIO_DOWNLOAD_CHUNK = "plugin.asset-studio.download.chunk";
 /** The largest single image the studio accepts. */

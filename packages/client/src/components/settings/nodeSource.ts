@@ -5,7 +5,7 @@
  *
  * There is **no mode field on the wire**, and this adds none. `machine.node.write` carries one
  * value: an explicit path, or `null`. The daemon then resolves `configured → system → managed`
- * (`crates/cadred/src/node_runtime.rs`), so the stored path is the whole of the machine's intent and
+ * (`crates/kaxd/src/node_runtime.rs`), so the stored path is the whole of the machine's intent and
  * everything a picker needs is recoverable from it.
  *
  * That makes "Bundled" the interesting case. Clearing the path cannot select it: with a system Node
@@ -15,8 +15,8 @@
  * selections on screen, no protocol change (design 2026-09-06 §D6).
  */
 
-import { usesWindowsPaths, type PathStyle } from "@cadre/protocol";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import { usesWindowsPaths, type PathStyle } from "@kax/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 
 /** The three rows, in the order they are offered. */
 export const NODE_SOURCES = ["system", "custom", "bundled"] as const;
@@ -88,7 +88,7 @@ export interface NodeSourceState {
  * What the Bundled row's button offers, or `null` when it has nothing to offer.
  *
  * - `download` — nothing installed. The row cannot be selected until this runs.
- * - `update` — one is installed, but CADRE now ships a different version.
+ * - `update` — one is installed, but KAX now ships a different version.
  *
  * The second arm is a regression this exists to close, found by an independent review. The old page
  * offered Download whenever the managed runtime was not the one *running*, which incidentally kept a

@@ -27,8 +27,8 @@ import { Button } from "../ui/button.js";
  *
  * # Where the key goes
  *
- * Nowhere near this page. The command opens a native save dialog in the host process and the `cadre`
- * sidecar reads the key out of `~/.cadre` and writes it to the path the user picked — so the webview
+ * Nowhere near this page. The command opens a native save dialog in the host process and the `kax`
+ * sidecar reads the key out of `~/.kax` and writes it to the path the user picked — so the webview
  * names an account and learns only whether the user finished. Under a browser there is no host
  * process and therefore no such command, which is why this control is Tauri-only rather than
  * degraded into a download: a download route would mean the key entering the page to leave it.
@@ -46,7 +46,7 @@ export interface ExportRecoveryKeyProps {
   available?: boolean;
 }
 
-/** The Tauri command `cadre_export_recovery_key`. `false` means the user dismissed the dialog. */
+/** The Tauri command `kax_export_recovery_key`. `false` means the user dismissed the dialog. */
 async function invokeExport(input: {
   relayUrl: string;
   userId: string;
@@ -54,7 +54,7 @@ async function invokeExport(input: {
 }): Promise<boolean> {
   // Imported on use, as `saveRecoveryKit` does, so a browser build never loads the bridge module.
   const { invoke } = await import("@tauri-apps/api/core");
-  return await invoke<boolean>("cadre_export_recovery_key", input);
+  return await invoke<boolean>("kax_export_recovery_key", input);
 }
 
 export function ExportRecoveryKey({
@@ -84,7 +84,7 @@ export function ExportRecoveryKey({
       const saved = await exportImpl({
         relayUrl: server.relayUrl,
         userId: server.userId,
-        suggestedName: `cadre-recovery-key-${hostOf(server.relayUrl)}-${(now ?? new Date())
+        suggestedName: `kax-recovery-key-${hostOf(server.relayUrl)}-${(now ?? new Date())
           .toISOString()
           .slice(0, 10)}.txt`,
       });
@@ -107,7 +107,7 @@ export function ExportRecoveryKey({
     return (
       <p className="text-xs text-muted-foreground">
         Exporting the recovery key needs the desktop app. In the terminal, run{" "}
-        <code>cadre account export-recovery-key --out &lt;file&gt;</code>.
+        <code>kax account export-recovery-key --out &lt;file&gt;</code>.
       </p>
     );
   }

@@ -35,9 +35,9 @@ goose migrations (`internal/dbtest/migrate.go`), so every database-backed suite 
 ## Provenance
 
 ```sh
-docker exec cadre-dev-postgres-1 psql -U cadre -d postgres -c 'CREATE DATABASE cadre_baseline_test'
-DATABASE_URL=postgresql://…/cadre_baseline_test pnpm --filter cadre-relay exec prisma migrate deploy
-docker exec cadre-dev-postgres-1 pg_dump -U cadre -d cadre_baseline_test \
+docker exec kax-dev-postgres-1 psql -U kax -d postgres -c 'CREATE DATABASE kax_baseline_test'
+DATABASE_URL=postgresql://…/kax_baseline_test pnpm --filter kax-relay exec prisma migrate deploy
+docker exec kax-dev-postgres-1 pg_dump -U kax -d kax_baseline_test \
   --schema-only --no-owner --no-privileges --no-comments -T _prisma_migrations \
   | python services/api/migrations/testdata/normalize.py > prisma-reference.sql
 ```

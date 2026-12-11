@@ -1,4 +1,4 @@
-import type { BuildStatus, Capture, Run } from "@cadre/game-preview-plugin/contract";
+import type { BuildStatus, Capture, Run } from "@kax/game-preview-plugin/contract";
 import { registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { pluginHostRuntime, requirePluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, type GamePreviewFrame } from "./gamePreviewNative.js";
@@ -47,7 +47,7 @@ export function buildQuoteText(quote: Quote): string {
     `Executable: ${JSON.stringify(quote.plan.executable)}`, `Build script (untrusted project text): ${JSON.stringify(quote.plan.script)}`,
     `Output folder: ${JSON.stringify(quote.plan.directory)}`, `HTML entry: ${JSON.stringify(quote.plan.entry)}`,
     `Request fingerprint: ${quote.plan.fingerprint}`, "Approval applies once to this exact request and expires after 60 seconds."];
-  if (quote.exactSource) lines.push(`Exact source commit: ${quote.exactSource}`,"Build runs in a private detached checkout of this commit. Cadre does not copy/link node_modules or install dependencies. Use a self-contained build or already installed global tools. Tracked source changes during the build invalidate its provenance.");
+  if (quote.exactSource) lines.push(`Exact source commit: ${quote.exactSource}`,"Build runs in a private detached checkout of this commit. Kax does not copy/link node_modules or install dependencies. Use a self-contained build or already installed global tools. Tracked source changes during the build invalidate its provenance.");
   const answer = lines.join("\n");
   if (answer.length > BUILD_QUOTE_LIMIT) throw new Error("This build quote is too long to review safely.");
   return answer;

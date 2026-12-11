@@ -3,7 +3,7 @@ import type { GalleryImage, LoadedImage } from "../components/chatImages/source.
 import type { PluginWriteState } from "./hostInstall.js";
 
 const observed = vi.hoisted(() => ({ mounted: 0, disposed: 0, cleared: 0, writable: true, viewer: "viewer", availability: [] as [boolean, boolean, string | undefined][] }));
-vi.mock("@cadre/game-preview-plugin/evidence", () => ({ SpotEvidenceView: class {
+vi.mock("@kax/game-preview-plugin/evidence", () => ({ SpotEvidenceView: class {
   root: HTMLElement;
   constructor(host: HTMLElement) { observed.mounted++; this.root = document.createElement("section"); host.append(this.root); }
   setAvailable(evidence: boolean, running: boolean, reason?: string) { observed.availability.push([evidence, running, reason]); }
@@ -19,9 +19,9 @@ let cleanup: (() => void) | undefined;
 beforeEach(() => {
   vi.resetModules(); observed.mounted = 0; observed.disposed = 0; observed.cleared = 0; observed.writable = true; observed.viewer = "viewer"; observed.availability = [];
   const style = new Promise<void>((resolve, reject) => { resolveStyle = resolve; rejectStyle = reject; });
-  vi.doMock("@cadre/game-preview-plugin/evidence.css?inline", async () => { await style; return { default: ".spot-evidence{color:red}" }; });
+  vi.doMock("@kax/game-preview-plugin/evidence.css?inline", async () => { await style; return { default: ".spot-evidence{color:red}" }; });
 });
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.replaceChildren(); vi.doUnmock("@cadre/game-preview-plugin/evidence.css?inline"); });
+afterEach(() => { cleanup?.(); cleanup = undefined; document.body.replaceChildren(); vi.doUnmock("@kax/game-preview-plugin/evidence.css?inline"); });
 async function mount() {
   const { registerImageEvidenceHost } = await import("./imageEvidenceHost.js");
   const { mountImageEvidence } = await import("../workbench/imageEvidence.js");

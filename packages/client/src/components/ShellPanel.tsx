@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "lucide-react";
-import { providerLabel, type SessionEventMsg } from "@cadre/protocol";
+import { providerLabel, type SessionEventMsg } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { useController, useSessionState } from "../react/context.js";
 import { relativeTime, sessionTitle } from "./session-list.js";

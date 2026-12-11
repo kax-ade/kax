@@ -41,11 +41,11 @@
  * ## Why the label carries the project name
  *
  * VS Code's roots are flat - a workspace folder cannot contain another - and
- * CADRE's worktrees live under `~/.cadre/worktrees`, *outside* the project
+ * KAX's worktrees live under `~/.kax/worktrees`, *outside* the project
  * directory, so "the project folder with its worktrees inside it" is not a shape
  * a workspace can express. What it does offer is a folder **name** independent
  * of the path (`IWorkspaceFolderCreationData.name`), so the relationship is
- * carried in the label instead: `cadre (main)`, `cadre (feat/sidebar)`. Flat
+ * carried in the label instead: `kax (main)`, `kax (feat/sidebar)`. Flat
  * siblings, but legible ones - and the label is still what quick open and the
  * editor's own path breadcrumbs say a file belongs to.
  *
@@ -72,7 +72,7 @@
  * reconciles what this returns.
  */
 
-import { usesWindowsPaths, type ProjectInfo, type WorktreeInfo } from "@cadre/protocol";
+import { usesWindowsPaths, type ProjectInfo, type WorktreeInfo } from "@kax/protocol";
 import type { ChatListModel } from "../components/session-list.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import type { MachinePathStyles } from "./hostPlatform.js";
@@ -101,7 +101,7 @@ export interface ExplorerRootsInput {
    * What to call each machine, for the one thing a label cannot leave out.
    *
    * A project checked out on two machines produces two roots with the *same*
-   * name - `cadre (main)` twice - and multi-machine is CADRE's normal case, not
+   * name - `kax (main)` twice - and multi-machine is KAX's normal case, not
    * an edge one. So a label that would otherwise be ambiguous is qualified with
    * the machine, and only then: a single-machine user never sees machine names
    * they did not ask for. Missing from the map means the id stands in, which is

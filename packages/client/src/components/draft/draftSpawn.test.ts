@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, WorktreeInfo } from "@kax/protocol";
 import { pathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import {
@@ -18,8 +18,8 @@ import {
 const gitProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -52,13 +52,13 @@ const checkout = {
   checkoutId: "co-1",
   projectId: "org-1",
   machineId: "m-1",
-  path: "C:/work/cadre",
+  path: "C:/work/kax",
   daemonProjectId: null,
   createdAt: "2026-08-10T00:00:00.000Z",
 };
 
 const orgProject = {
-  projectId: "org-1", workspaceId: "ws-1", name: "cadre",
+  projectId: "org-1", workspaceId: "ws-1", name: "kax",
   createdAt: "2026-08-10T00:00:00.000Z", checkouts: [checkout],
 };
 
@@ -157,7 +157,7 @@ describe("folderOptions", () => {
    */
   it("keeps the host entry when both sources name one folder, differing only in case", () => {
     const options = folderOptions(
-      [{ path: "c:\\work\\cadre\\", checkout }],
+      [{ path: "c:\\work\\kax\\", checkout }],
       [gitProject],
     );
     expect(options).toHaveLength(1);
@@ -168,7 +168,7 @@ describe("folderOptions", () => {
 describe("selectedFolder", () => {
   it("matches through normalization, so a stored path spelt either way still resolves", () => {
     const options = folderOptions([], [gitProject]);
-    expect(selectedFolder(options, "c:/work/cadre/")?.project).toBe(gitProject);
+    expect(selectedFolder(options, "c:/work/kax/")?.project).toBe(gitProject);
     expect(selectedFolder(options, undefined)).toBeUndefined();
     expect(selectedFolder(options, "C:/work/elsewhere")).toBeUndefined();
   });
@@ -217,7 +217,7 @@ describe("draftTarget", () => {
  */
 describe("resolveRunIn", () => {
   const worktree: WorktreeInfo = {
-    worktreeId: "w-1", projectId: "p-1", ref: "main", path: "C:/work/cadre", isPrimary: true,
+    worktreeId: "w-1", projectId: "p-1", ref: "main", path: "C:/work/kax", isPrimary: true,
     status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-08-10T00:00:00.000Z",
   };
 

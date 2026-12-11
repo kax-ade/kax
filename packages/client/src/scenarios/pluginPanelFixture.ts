@@ -10,7 +10,7 @@
  * daemon would serve a real package's files.
  *
  * The document speaks the bridge protocol directly rather than importing
- * `@cadre/plugin-frame-runtime`. That is deliberate, and it is the stronger test: the runtime is a
+ * `@kax/plugin-frame-runtime`. That is deliberate, and it is the stronger test: the runtime is a
  * separate repo, so a fixture that imported it would be asserting that repo's behaviour and would
  * break when it changed. What this asserts is what the *host* must send -- the `init` that carries
  * the port and the tokens, and the two push messages -- which is exactly the half under test here.
@@ -23,58 +23,58 @@
  * question would be testing the host's reply path, which is not what changed.
  */
 
-import type { MachinePluginStateMsg, PluginManifestMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginManifestMsg } from "@kax/protocol";
 
-export const PANEL_FIXTURE_PLUGIN_ID = "cadre.panel-fixture";
-export const PANEL_FIXTURE_SECTION_ID = "cadre.panel-fixture.commits";
-export const PANEL_FIXTURE_VIEW_ID = "cadre.panel-fixture.commit";
+export const PANEL_FIXTURE_PLUGIN_ID = "kax.panel-fixture";
+export const PANEL_FIXTURE_SECTION_ID = "kax.panel-fixture.commits";
+export const PANEL_FIXTURE_VIEW_ID = "kax.panel-fixture.commit";
 
 /**
  * The frame document, verbatim.
  *
- * Two attributes carry the whole contract into the DOM: `data-cadre-fixture-mode` is the `mode` the
- * init's tokens reported, and `data-cadre-fixture-locale` is the locale last seen -- from `init`,
- * or from a `locale.changed` push. A theme push rewrites `data-cadre-fixture-background` with the
+ * Two attributes carry the whole contract into the DOM: `data-kax-fixture-mode` is the `mode` the
+ * init's tokens reported, and `data-kax-fixture-locale` is the locale last seen -- from `init`,
+ * or from a `locale.changed` push. A theme push rewrites `data-kax-fixture-background` with the
  * `--background` value it carried. All three are read by the e2e spec.
  *
  * `type="module"` with a non-empty body is what `frameLoader.ts`'s `planDocument` requires, and
  * nothing here fetches anything, which is its other rule.
  */
 const FRAME_DOCUMENT = `<!doctype html>
-<title>CADRE panel fixture</title>
+<title>KAX panel fixture</title>
 <style>
   /* Nothing here is a copy of the host's palette: every value comes off the bridge, which is the
      whole point of the token contract. A frame that hard-coded these is the defect it fixes. */
   html, body { margin: 0; background: var(--background); color: var(--foreground); }
-  [data-cadre-fixture] { padding: 8px; background: var(--background); color: var(--foreground);
+  [data-kax-fixture] { padding: 8px; background: var(--background); color: var(--foreground);
     font-family: var(--font-body); font-size: var(--text-sm); border-radius: var(--radius);
     border: 1px solid var(--border); }
-  [data-cadre-fixture] small { color: var(--muted-foreground); font-size: var(--text-2xs); }
+  [data-kax-fixture] small { color: var(--muted-foreground); font-size: var(--text-2xs); }
   /* The host's refusal on its own line: it is a sentence, not a label, and inline it reads as part
      of the fixture's own status line rather than as something the host said. */
-  [data-cadre-fixture-data] { display: block; margin-top: 4px; }
+  [data-kax-fixture-data] { display: block; margin-top: 4px; }
 </style>
-<div data-cadre-fixture id="fixture">panel fixture</div>
+<div data-kax-fixture id="fixture">panel fixture</div>
 <!--
   The open family (#1103), driven by a click inside the frame -- which is all a frame's click can do:
-  ask. The host answers on the port; the answer is written to [data-cadre-fixture-open-status] so a
-  test reads what the host said, and the view's input to [data-cadre-fixture-input].
+  ask. The host answers on the port; the answer is written to [data-kax-fixture-open-status] so a
+  test reads what the host said, and the view's input to [data-kax-fixture-input].
 -->
-<div data-cadre-fixture-controls>
-  <button type="button" data-cadre-fixture-open="link">Open link</button>
-  <button type="button" data-cadre-fixture-open="bad-link">Open bad link</button>
-  <button type="button" data-cadre-fixture-open="view">Open commit view</button>
-  <small data-cadre-fixture-open-status></small>
-  <small data-cadre-fixture-input></small>
+<div data-kax-fixture-controls>
+  <button type="button" data-kax-fixture-open="link">Open link</button>
+  <button type="button" data-kax-fixture-open="bad-link">Open bad link</button>
+  <button type="button" data-kax-fixture-open="view">Open commit view</button>
+  <small data-kax-fixture-open-status></small>
+  <small data-kax-fixture-input></small>
 </div>
 <script type="module">
-  const root = document.querySelector("[data-cadre-fixture]");
-  const openStatus = document.querySelector("[data-cadre-fixture-open-status]");
+  const root = document.querySelector("[data-kax-fixture]");
+  const openStatus = document.querySelector("[data-kax-fixture-open-status]");
   /* What each control asks the host, verbatim -- the request is the frame's, the answer the host's. */
   const OPEN_REQUESTS = {
-    link: { method: "cadre-plugin-bridge.openExternal", params: { url: "https://example.com/pulls/7?tab=files" } },
-    "bad-link": { method: "cadre-plugin-bridge.openExternal", params: { url: "javascript:alert(1)" } },
-    view: { method: "cadre-plugin-bridge.open", params: { contributionId: "cadre.panel-fixture.commit", input: "commit:abc1234" } },
+    link: { method: "kax-plugin-bridge.openExternal", params: { url: "https://example.com/pulls/7?tab=files" } },
+    "bad-link": { method: "kax-plugin-bridge.openExternal", params: { url: "javascript:alert(1)" } },
+    view: { method: "kax-plugin-bridge.open", params: { contributionId: "kax.panel-fixture.commit", input: "commit:abc1234" } },
   };
   let openCount = 0;
   /*
@@ -101,27 +101,27 @@ const FRAME_DOCUMENT = `<!doctype html>
     }
     if (tokens.ringStyle) root.style.setProperty("--ring-style", tokens.ringStyle);
     // The observable facts the e2e spec reads, kept alongside the styling rather than instead of it.
-    root.dataset.cadreFixtureMode = tokens.mode;
-    root.dataset.cadreFixtureBackground = tokens.colors.background ?? "";
-    root.dataset.cadreFixtureRadius = tokens.shape.radius ?? "";
-    root.dataset.cadreFixtureFont = tokens.fonts["font-body"] ?? "";
-    root.dataset.cadreFixtureBodySize = tokens.type.sm?.size ?? "";
-    root.dataset.cadreFixtureRingStyle = tokens.ringStyle ?? "";
+    root.dataset.kaxFixtureMode = tokens.mode;
+    root.dataset.kaxFixtureBackground = tokens.colors.background ?? "";
+    root.dataset.kaxFixtureRadius = tokens.shape.radius ?? "";
+    root.dataset.kaxFixtureFont = tokens.fonts["font-body"] ?? "";
+    root.dataset.kaxFixtureBodySize = tokens.type.sm?.size ?? "";
+    root.dataset.kaxFixtureRingStyle = tokens.ringStyle ?? "";
     root.innerHTML = "panel fixture \u00b7 " + tokens.mode
       + " <small>(" + (tokens.colors.background ?? "no background token") + ")</small>"
-      + (dataNote ? " <small data-cadre-fixture-data>" + dataNote + "</small>" : "");
+      + (dataNote ? " <small data-kax-fixture-data>" + dataNote + "</small>" : "");
   };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
     const value = event.data;
-    if (!value || value.type !== "cadre-plugin-bridge.init" || event.ports.length !== 1) return;
+    if (!value || value.type !== "kax-plugin-bridge.init" || event.ports.length !== 1) return;
     // The handshake, as the real runtime's connect() does it: the parent's init is the grant.
-    root.dataset.cadreFixturePlugin = value.pluginId;
-    root.dataset.cadreFixtureContribution = value.contributionId;
-    root.dataset.cadreFixtureInstance = value.instanceId;
-    root.dataset.cadreFixtureLocale = value.locale ?? "";
+    root.dataset.kaxFixturePlugin = value.pluginId;
+    root.dataset.kaxFixtureContribution = value.contributionId;
+    root.dataset.kaxFixtureInstance = value.instanceId;
+    root.dataset.kaxFixtureLocale = value.locale ?? "";
     // The view input the host round-tripped, beside the identity; absent for a tab with none.
-    const inputNode = document.querySelector("[data-cadre-fixture-input]");
+    const inputNode = document.querySelector("[data-kax-fixture-input]");
     inputNode.dataset.value = typeof value.input === "string" ? value.input : "";
     inputNode.textContent = typeof value.input === "string" ? "input: " + value.input : "";
     apply(value.tokens);
@@ -130,18 +130,18 @@ const FRAME_DOCUMENT = `<!doctype html>
       const message = reply.data;
       if (!message || typeof message.type !== "string") return;
       if (typeof message.nonce === "string" && message.nonce.startsWith("fixture-open-")) {
-        openStatus.textContent = message.type === "cadre-plugin-bridge.error" ? "refused: " + message.message : "ok";
-        openStatus.dataset.outcome = message.type === "cadre-plugin-bridge.error" ? "refused" : "ok";
+        openStatus.textContent = message.type === "kax-plugin-bridge.error" ? "refused: " + message.message : "ok";
+        openStatus.dataset.outcome = message.type === "kax-plugin-bridge.error" ? "refused" : "ok";
         return;
       }
-      if (message.type === "cadre-plugin-bridge.tokens") apply(message.tokens);
-      else if (message.type === "cadre-plugin-bridge.error") {
+      if (message.type === "kax-plugin-bridge.tokens") apply(message.tokens);
+      else if (message.type === "kax-plugin-bridge.error") {
         dataNote = message.message;
         apply(seenTokens);
       }
-      else if (message.type === "cadre-plugin-bridge.locale.changed") {
-        root.dataset.cadreFixtureLocale = message.locale;
-        root.dataset.cadreFixtureLocalePushes = String(Number(root.dataset.cadreFixtureLocalePushes ?? 0) + 1);
+      else if (message.type === "kax-plugin-bridge.locale.changed") {
+        root.dataset.kaxFixtureLocale = message.locale;
+        root.dataset.kaxFixtureLocalePushes = String(Number(root.dataset.kaxFixtureLocalePushes ?? 0) + 1);
       }
     };
     port.start();
@@ -152,24 +152,24 @@ const FRAME_DOCUMENT = `<!doctype html>
     port.postMessage({
       pluginId: value.pluginId, contributionId: value.contributionId, instanceId: value.instanceId,
       machineId: value.machineId, sessionId: value.sessionId, workspacePath: value.workspacePath, contextId: value.contextId,
-      type: "cadre-plugin-bridge.call", nonce: "fixture-data-read", ts: Date.now(),
+      type: "kax-plugin-bridge.call", nonce: "fixture-data-read", ts: Date.now(),
       method: "plugin.data.sessions.list", params: {},
     });
-    for (const button of document.querySelectorAll("[data-cadre-fixture-open]")) {
+    for (const button of document.querySelectorAll("[data-kax-fixture-open]")) {
       button.addEventListener("click", () => {
-        const ask = OPEN_REQUESTS[button.dataset.cadreFixtureOpen];
+        const ask = OPEN_REQUESTS[button.dataset.kaxFixtureOpen];
         openStatus.textContent = "asking";
         openStatus.dataset.outcome = "pending";
         openCount += 1;
         port.postMessage({
           pluginId: value.pluginId, contributionId: value.contributionId, instanceId: value.instanceId,
           machineId: value.machineId, sessionId: value.sessionId, workspacePath: value.workspacePath, contextId: value.contextId,
-          type: "cadre-plugin-bridge.call", nonce: "fixture-open-" + openCount, ts: Date.now(),
+          type: "kax-plugin-bridge.call", nonce: "fixture-open-" + openCount, ts: Date.now(),
           method: ask.method, params: ask.params,
         });
       });
     }
-    root.dataset.cadreFixtureReady = "true";
+    root.dataset.kaxFixtureReady = "true";
   });
 </script>
 `;
@@ -190,7 +190,7 @@ export const PANEL_FIXTURE_MANIFEST: PluginManifestMsg = {
   id: PANEL_FIXTURE_PLUGIN_ID,
   name: "Panel Fixture",
   version: "1.0.0",
-  engines: { cadre: "*" },
+  engines: { kax: "*" },
   description: "A package the client owns: one Summary-card section and one right-panel view.",
   permissions: [],
   contributions: [

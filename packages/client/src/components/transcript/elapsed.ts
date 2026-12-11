@@ -41,9 +41,9 @@ const HOUR = 60 * MINUTE;
  * duration can claim more work than happened.
  *
  * **Clamped at zero**, and that is not defensive dressing. The two stamps can come from two clocks —
- * a mirrored transcript carries the *vendor's* instant (issue #455) while a CADRE-spawned session
+ * a mirrored transcript carries the *vendor's* instant (issue #455) while a KAX-spawned session
  * carries the daemon's — so a negative span is reachable without anything being broken.
- * `CadreThinkingData` records the same hazard and answers it by omitting a duration it cannot make
+ * `KaxThinkingData` records the same hazard and answers it by omitting a duration it cannot make
  * sense of; here there is a sensible floor, so the floor is the better answer.
  *
  * **No day unit above 24 hours.** A session left attached over a weekend reads `51h 3m`, which is

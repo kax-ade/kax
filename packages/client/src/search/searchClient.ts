@@ -33,7 +33,7 @@ import type {
   SessionSearchCmdMsg,
   SessionSearchHitMsg,
   SessionSearchResultMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 
 /**
  * A search minus its addressing.

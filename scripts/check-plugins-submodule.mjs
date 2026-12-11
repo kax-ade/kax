@@ -1,7 +1,7 @@
 // (No shebang: `vite.config.ts` imports this through `build-plugin-packages.mjs`, and Vite's config
 // bundler puts its own shims above an imported module, where esbuild refuses a `#!` line.)
 /**
- * `plugins/` is a git submodule (DASHUIBOJI/gear-cadre-plugins), and it is **private**. This module
+ * `plugins/` is a git submodule (kax-ade/kax-plugins), and it is **private**. This module
  * is the one place that decides what a checkout without it does (#740).
  *
  * # Optional, unless the build says otherwise
@@ -14,14 +14,14 @@
  * its submodule fetch would quietly build an app with none and report green. Two things make the
  * plugins required, and then their absence is the refusal this module used to print everywhere:
  *
- *   - `CADRE_REQUIRE_PLUGINS=1` — set by every workflow that fetches the submodule
+ *   - `KAX_REQUIRE_PLUGINS=1` — set by every workflow that fetches the submodule
  *     (`.github/workflows/*.yml`, at the workflow level), and by a maintainer who wants the old
  *     refusal back locally;
- *   - `CADRE_UPDATE_FEED_URL` set to anything — the marker of an official build since #1401
+ *   - `KAX_UPDATE_FEED_URL` set to anything — the marker of an official build since #1401
  *     (`packages/client/src-tauri/build.rs`, `bundle-claude-host.mjs`), and an official build ships
  *     the bundled plugins.
  *
- * `crates/cadred/build.rs` applies the same rule to the daemon build, by the same two variables.
+ * `crates/kaxd/build.rs` applies the same rule to the daemon build, by the same two variables.
  *
  * # Why "populated" and not "the directory exists"
  *
@@ -35,9 +35,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const FETCH_COMMAND = "git submodule update --init plugins";
-export const REQUIRE_VARIABLE = "CADRE_REQUIRE_PLUGINS";
+export const REQUIRE_VARIABLE = "KAX_REQUIRE_PLUGINS";
 /** #1401's marker of an official build, which ships the bundled plugins. */
-export const OFFICIAL_BUILD_VARIABLE = "CADRE_UPDATE_FEED_URL";
+export const OFFICIAL_BUILD_VARIABLE = "KAX_UPDATE_FEED_URL";
 
 /** Whether `root/plugins` holds at least one plugin package (a manifest or a package.json). */
 export function pluginsPopulated(root) {
@@ -63,7 +63,7 @@ export function pluginsSubmoduleProblem(root) {
   if (!/^\s*path\s*=\s*plugins\s*$/m.test(readFileSync(gitmodules, "utf8"))) return undefined;
   if (pluginsPopulated(root)) return undefined;
   return (
-    "plugins/ is empty. It is a git submodule (DASHUIBOJI/gear-cadre-plugins), and this checkout has not fetched it.\n" +
+    "plugins/ is empty. It is a git submodule (kax-ade/kax-plugins), and this checkout has not fetched it.\n" +
     `Run: ${FETCH_COMMAND}\n` +
     "(A fresh clone needs it once; so does every new git worktree.)"
   );
@@ -72,7 +72,7 @@ export function pluginsSubmoduleProblem(root) {
 /**
  * Why this environment requires the plugins, or `undefined` when it does not.
  *
- * **Throws on a value it does not recognise.** `CADRE_REQUIRE_PLUGINS=true` or `=yes` read as
+ * **Throws on a value it does not recognise.** `KAX_REQUIRE_PLUGINS=true` or `=yes` read as
  * "not required" would be the silent pass this variable exists to prevent, so only `1` (required)
  * and `0` or empty (not) are accepted.
  */
@@ -86,7 +86,7 @@ export function pluginsRequiredBy(env = process.env) {
     plugins/ - and a CI job that requires them for every other build must not fail this one for their
     absence. Set only by `packages/client/scripts/build-mobile.mjs`.
   */
-  if (env.CADRE_BUILD_TARGET === "capacitor") return undefined;
+  if (env.KAX_BUILD_TARGET === "capacitor") return undefined;
   if (required === "1") return `${REQUIRE_VARIABLE}=1`;
   if ((env[OFFICIAL_BUILD_VARIABLE] ?? "") !== "") return `${OFFICIAL_BUILD_VARIABLE} is set (an official build)`;
   return undefined;
@@ -113,7 +113,7 @@ export function bundledPluginsMode(root, env = process.env) {
   if (requiredBy !== undefined) {
     throw new Error(
       "plugins/ is empty, and this build requires it because " + requiredBy + ".\n" +
-        "It is a git submodule (DASHUIBOJI/gear-cadre-plugins), and this checkout has not fetched it.\n" +
+        "It is a git submodule (kax-ade/kax-plugins), and this checkout has not fetched it.\n" +
         `Run: ${FETCH_COMMAND}`,
     );
   }
@@ -123,8 +123,8 @@ export function bundledPluginsMode(root, env = process.env) {
 /** The one-line notice every skipped plugin-dependent step prints, naming what it left out. */
 export function absentPluginsNotice(what) {
   return (
-    `[cadre] plugins/ is not checked out, so ${what}. ` +
-    `It is the private submodule DASHUIBOJI/gear-cadre-plugins; with access, run: ${FETCH_COMMAND}`
+    `[kax] plugins/ is not checked out, so ${what}. ` +
+    `It is the private submodule kax-ade/kax-plugins; with access, run: ${FETCH_COMMAND}`
   );
 }
 

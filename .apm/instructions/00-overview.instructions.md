@@ -1,12 +1,12 @@
 ---
-description: What CADRE is, and which phases of the build are done
+description: What KAX is, and which phases of the build are done
 ---
-# CADRE
+# KAX
 
 A multi-agent, multi-machine, multi-human control plane for Claude Code, Codex, and Antigravity. See [DESIGN.md](./DESIGN.md) for the architecture and phase history. The Rust engine and CLI, React desktop client, read-only Claude and Codex mirrors with take-over, and remote machine sharing are built. The Go relay handles presence, signaling and encrypted frame forwarding. Clients prefer WebRTC data channels and can fall back to the raw WebSocket relay at `/relay/v1`. One client can drive multiple machines through the relay.
 
 **Where the human-facing docs live.** [CONTRIBUTING.md](./CONTRIBUTING.md) carries the
-contributor-facing parts of this file (repository layout, test suites, `CADRE_TEST_BINARY`,
+contributor-facing parts of this file (repository layout, test suites, `KAX_TEST_BINARY`,
 e2e rules, commits, review, releases) for people who do not read agent instructions; when you
 change one of those rules here, change it there too. It is in two parts: the path an outside
 contributor needs (build, test, open a PR, and the rules a PR is held to) comes first, and core-team

@@ -53,7 +53,7 @@ export function rank(level: LogLevel): number {
 /**
  * Whether a stored value is a level this build knows.
  *
- * Exported because the setting is a document on disk a person can edit (`~/.cadre/gui/settings`),
+ * Exported because the setting is a document on disk a person can edit (`~/.kax/gui/settings`),
  * and a bare string reaching {@link rank} would return `-1` — which compares as *more severe than
  * error* and would hide the entire transcript.
  */
@@ -234,7 +234,7 @@ function unlistedLevel(d: Record<string, unknown>): LogLevel {
  * `saysOnlyItsName` tested `detail` *and* `reason`, so `{ phase: "future_phase", reason: "disk
  * full" }` was drawn; with `detail` alone it falls to `debug` and disappears at the shipped default,
  * which is the precise failure mode the fallback exists to prevent. `message` joins them because
- * `cadre-acp` uses that name for the same thing and was already invisible for exactly this reason.
+ * `kax-acp` uses that name for the same thing and was already invisible for exactly this reason.
  *
  * Raised by an independent review, which is also where the third name came from.
  */

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 /*

@@ -28,9 +28,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -72,7 +72,7 @@ type routesFixture struct {
 
 var routesFixtureSeq int
 
-// openRoutes brings up the whole surface: the registry's migrations, `cadre-api`'s identity tables
+// openRoutes brings up the whole surface: the registry's migrations, `kax-api`'s identity tables
 // (IsAdmin reads `public."User"`), the fake object store and the mux.
 //
 // The write bucket is deliberately generous here, so that a case which publishes four times is
@@ -298,8 +298,8 @@ func TestRoutesSearchListsTheLatestInstallableVersionOfEachPlugin(t *testing.T) 
 	if widgets.IconURL != RoutePrefix+"/plugins/acme.widgets/icon" {
 		t.Errorf("iconUrl is %q", widgets.IconURL)
 	}
-	if widgets.Latest.Engines.Cadre == "" {
-		t.Errorf("latest.engines.cadre is empty")
+	if widgets.Latest.Engines.Kax == "" {
+		t.Errorf("latest.engines.kax is empty")
 	}
 	// A package with no icon file carries no iconUrl at all, rather than a URL that 404s.
 	if gadgets := ids["acme.gadgets"]; gadgets.IconURL != "" {

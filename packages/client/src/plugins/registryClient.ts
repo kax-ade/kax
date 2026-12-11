@@ -43,7 +43,7 @@ import {
   type PluginCatalogVersionMsg,
   PluginRegistryPath,
   PluginRegistryRefusal,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import type { z } from "zod";
 
 /**

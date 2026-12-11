@@ -9,7 +9,7 @@
  */
 import { createServer, type Server as HttpServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@kax/protocol";
 import {
   createRelayWsSocket, relayWsUrl, HEARTBEAT_SESSION_ID, MAX_QUEUED_MESSAGES,
   type RelaySocket, type RelayWebSocketLike,
@@ -24,7 +24,7 @@ describe("relayWsUrl", () => {
   });
 
   it("keeps a path prefix and never doubles the slash", () => {
-    expect(relayWsUrl("https://example.test/cadre/")).toBe("wss://example.test/cadre/relay/v1");
+    expect(relayWsUrl("https://example.test/kax/")).toBe("wss://example.test/kax/relay/v1");
   });
 
   it("drops a query string, because the credential never rides the URL", () => {

@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // capRelay starts the real relay over the socket-cap fixture with the given caps, trust posture
-// and handshake deadline -- what cmd/cadre-loadgen's `sockets` command gives a spawned cadre-relay,
+// and handshake deadline -- what cmd/kax-loadgen's `sockets` command gives a spawned kax-relay,
 // minus the process boundary.
 func capRelay(t *testing.T, identity *Identity, scenario SocketCapScenario, trust ratelimit.Trust) Target {
 	t.Helper()

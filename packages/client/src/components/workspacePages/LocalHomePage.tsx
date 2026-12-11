@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, Settings2 } from "lucide-react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";

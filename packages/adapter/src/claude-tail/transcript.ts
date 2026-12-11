@@ -9,7 +9,7 @@ import type { NormalizedEvent } from "../types.js";
  * `~/.claude/projects/<slug>/<session>.jsonl`, copied verbatim, and
  * `packages/client/src/crypto/archive-reader.ts` decrypts the whole of it in the page before it
  * renders anything. Nothing here reads a transcript incrementally any more — the live mirror is
- * `crates/cadre-adapter`.
+ * `crates/kax-adapter`.
  *
  * It exists because neither half it composes is usable alone, and picking either one on its own is a
  * bug that looks like it works (#197):

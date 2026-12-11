@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { bundledAction, nodeSourceStates, samePath, selectedNodeSource } from "./nodeSource.js";
 
 function located(path: string, version = "22.14.0") {
@@ -19,7 +19,7 @@ function resolution(over: Partial<NodeRuntimeResolutionMsg> = {}): NodeRuntimeRe
   };
 }
 
-const MANAGED = "C:\\Users\\dev\\.cadre\\node\\v22.14.0\\node.exe";
+const MANAGED = "C:\\Users\\dev\\.kax\\node\\v22.14.0\\node.exe";
 
 describe("selectedNodeSource", () => {
   it("reads no configured path as System", () => {
@@ -38,7 +38,7 @@ describe("selectedNodeSource", () => {
   /**
    * The case the whole no-protocol-change design turns on (§D6).
    *
-   * `cadred` resolves configured → system → managed, so clearing the path can never *reach* the
+   * `kaxd` resolves configured → system → managed, so clearing the path can never *reach* the
    * bundled runtime while a system Node exists. Choosing Bundled therefore writes the managed
    * binary's own path, and this is the read that makes that round-trip.
    */
@@ -53,7 +53,7 @@ describe("selectedNodeSource", () => {
   it("compares by the machine's path rules, not the reader's", () => {
     // A Windows daemon reports `C:\...`; a person may have typed `c:/...`. One file, one selection.
     const res = resolution({
-      configured: { path: "c:/users/dev/.cadre/node/v22.14.0/node.exe", version: "22.14.0", error: null },
+      configured: { path: "c:/users/dev/.kax/node/v22.14.0/node.exe", version: "22.14.0", error: null },
       managed: { ...located(MANAGED), source: "managed" },
     });
     expect(selectedNodeSource(res, "windows")).toBe("bundled");
@@ -170,7 +170,7 @@ describe("bundledAction", () => {
     expect(bundledAction(resolution())).toBe("download");
   });
 
-  it("offers nothing when the installed one is the version CADRE ships", () => {
+  it("offers nothing when the installed one is the version KAX ships", () => {
     expect(
       bundledAction(resolution({ managed: { ...located(MANAGED, "22.14.0"), source: "managed" }, managedVersion: "22.14.0" })),
     ).toBeNull();

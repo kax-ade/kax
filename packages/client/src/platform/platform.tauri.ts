@@ -12,12 +12,12 @@ export const tauriPlatform: Platform = {
   kind: "tauri",
   hasLocalDaemon: true,
   localDaemon: createTauriLocalDaemon(),
-  // `~/.cadre`, the store the CLI and the daemon already use, so this app and they agree about who is
+  // `~/.kax`, the store the CLI and the daemon already use, so this app and they agree about who is
   // signed in. Falls back to `localStorage` where there is no IPC to call - `pnpm dev`, the scenario
   // harness and jsdom all run this same bundle - for the reason `getAppVersion` below splits on the
   // same check.
   credentials: createTauriCredentialStore(createLocalCredentialStore(readPersistedServers)),
-  // `~/.cadre/gui/`, beside the accounts - so settings, selection memory and themes are on the
+  // `~/.kax/gui/`, beside the accounts - so settings, selection memory and themes are on the
   // machine rather than in a webview profile, and there is one config root instead of three. Falls
   // back to `localStorage` where there is no IPC (`pnpm dev`, scenarios, jsdom).
   config: createTauriConfigStore(createLocalConfigStore()),
@@ -35,7 +35,7 @@ export const tauriPlatform: Platform = {
     return getVersion();
   },
   // Both go through the same config store as the settings document, so a theme is a document under
-  // `~/.cadre/gui/themes/` rather than a file the page opens with a path it built itself.
+  // `~/.kax/gui/themes/` rather than a file the page opens with a path it built itself.
   themeReader() {
     return themeReaderFor(this.config);
   },

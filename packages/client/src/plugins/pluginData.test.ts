@@ -13,7 +13,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@cadre/protocol";
+import type { PresenceViewer, SessionEventMsg, SessionSummary, WorktreeInfo, WorktreeStatus } from "@kax/protocol";
 import {
   checkPluginDataParams,
   pluginDataScope,

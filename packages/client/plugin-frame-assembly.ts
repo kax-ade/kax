@@ -75,9 +75,9 @@ export function frameAssembly({ frame, spec, outDir, outFile = spec.entry, packa
    * `ENOENT: ... dist-plugin/<frame>.html`, a complaint about a file that was never going to exist,
    * with the actual cause discarded.
    *
-   * Measured rather than theorised: a stale `@cadre/protocol/dist` missing its `plugin-anchors`
+   * Measured rather than theorised: a stale `@kax/protocol/dist` missing its `plugin-anchors`
    * subpath made `pnpm dev:gui` fail with that ENOENT and nothing else. The real message —
-   * `Rollup failed to resolve import "@cadre/protocol/plugin-anchors"` — only appeared once a
+   * `Rollup failed to resolve import "@kax/protocol/plugin-anchors"` — only appeared once a
    * placeholder document was put in place so the read could succeed.
    *
    * # Why a positive signal rather than a list of failures
@@ -96,7 +96,7 @@ export function frameAssembly({ frame, spec, outDir, outFile = spec.entry, packa
   let wroteOutput = false;
 
   return {
-    name: "cadre-plugin-frame-single-file",
+    name: "kax-plugin-frame-single-file",
     apply: "build",
     enforce: "post",
     /*
@@ -184,21 +184,21 @@ export function frameAssembly({ frame, spec, outDir, outFile = spec.entry, packa
       if (spec.upstream !== undefined || spec.bootstrap !== undefined) {
         if (spec.package === undefined) throw new Error(`plugin frame ${frame} names an upstream script but no package to resolve it from`);
         const packageRequire = createRequire(resolve(packageRoot, `node_modules/${spec.package}/package.json`));
-        const bootstrapOverride = process.env.CADRE_PLUGIN_BOOTSTRAP_PATH;
+        const bootstrapOverride = process.env.KAX_PLUGIN_BOOTSTRAP_PATH;
         if (bootstrapOverride !== undefined && (spec.bootstrap?.length ?? 0) !== 1) {
-          throw new Error("CADRE_PLUGIN_BOOTSTRAP_PATH requires a frame with exactly one bootstrap script");
+          throw new Error("KAX_PLUGIN_BOOTSTRAP_PATH requires a frame with exactly one bootstrap script");
         }
         const scripts = await Promise.all((spec.bootstrap ?? []).map(async (entry) => {
           const path = bootstrapOverride === undefined ? packageRequire.resolve(entry) : resolve(bootstrapOverride);
-          if (bootstrapOverride !== undefined) console.log(`[cadre] ${frame} frame uses local bootstrap ${path}`);
+          if (bootstrapOverride !== undefined) console.log(`[kax] ${frame} frame uses local bootstrap ${path}`);
           return (await readFile(path, "utf8")).replace(/<\/script/gi, "<\\/script");
         }));
         if (spec.upstream !== undefined) {
           // Counted source patches adapt APIs that cannot work in an opaque frame; a changed upstream
           // release fails the build instead of silently leaving a dead dialog or network path.
-          const override = process.env.CADRE_PLUGIN_UPSTREAM_PATH;
+          const override = process.env.KAX_PLUGIN_UPSTREAM_PATH;
           const upstreamPath = override === undefined ? packageRequire.resolve(spec.upstream) : resolve(override);
-          if (override !== undefined) console.log(`[cadre] ${frame} frame uses local upstream ${upstreamPath}`);
+          if (override !== undefined) console.log(`[kax] ${frame} frame uses local upstream ${upstreamPath}`);
           const upstream = patchUpstream(spec.plugin ?? frame, await readFile(upstreamPath, "utf8"));
           scripts.push(upstream.replace(/<\/script/gi, "<\\/script"));
         }

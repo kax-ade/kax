@@ -3,7 +3,7 @@
  *
  * ## One view, in VS Code's container
  *
- * `cadre.chats` is registered into `workbench.view.explorer` - the built-in
+ * `kax.chats` is registered into `workbench.view.explorer` - the built-in
  * container id from `contrib/files/common/files.js`; `"explorer"` is not a valid
  * id - rather than into a container of its own. A sidebar part shows one
  * container at a time, so a second container would mean a switcher nobody asked
@@ -19,7 +19,7 @@
  * Browsing to a file was the one thing the tree did that nothing else does, and
  * it is gone deliberately - the sidebar is a list of conversations. Everything
  * the tree *sat on top of* is untouched and still load-bearing: the workspace
- * roots (`roots.ts`), the `cadre://` filesystem provider (`fsProvider.ts`), the
+ * roots (`roots.ts`), the `kax://` filesystem provider (`fsProvider.ts`), the
  * dirty-file decorations that now show on editor tabs (`fileDecorations.ts`),
  * and every route that opens a file - a session's diff, a tool result, buddy
  * mode's restore. The worktree actions that lived on a root's context menu are
@@ -28,7 +28,7 @@
  *
  * ## Where the Projects pane went
  *
- * There was a third view, `cadre.projects`, holding a project / worktree /
+ * There was a third view, `kax.projects`, holding a project / worktree /
  * session tree. It is gone: every kind of browsing it offered was duplicated -
  * its sessions by the chat list, its projects by the switcher above it - and its
  * actions (spawn, share, reconnect, "new workspace") moved to the project
@@ -99,7 +99,7 @@ const USER_TARGET = 0;
  * has takes the change through `onDidStorageChange`, which only visits ids the
  * stored array still mentions.
  *
- * Absent key, malformed JSON, no entry for `cadre.chats`, or an entry that is
+ * Absent key, malformed JSON, no entry for `kax.chats`, or an entry that is
  * already visible: nothing to do, and nothing written. That is the overwhelmingly
  * common case - this runs once per start for a fault most users never had.
  */
@@ -175,7 +175,7 @@ function ChatsView({ body }: { body: HTMLElement }) {
   const locale = useLocale();
   useEffect(() => {
     void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
-      console.warn("[cadre] could not retitle the projects pane", error);
+      console.warn("[kax] could not retitle the projects pane", error);
     });
   }, [locale]);
   /*
@@ -220,13 +220,13 @@ function useHideChatsTitle(body: HTMLElement): void {
         if (++tries < 60) frame = requestAnimationFrame(find);
         return;
       }
-      strip.classList.add("cadre-chat-list-title");
+      strip.classList.add("kax-chat-list-title");
       owned = strip;
     };
     find();
     return () => {
       cancelAnimationFrame(frame);
-      owned?.classList.remove("cadre-chat-list-title");
+      owned?.classList.remove("kax-chat-list-title");
     };
   }, [body]);
 }
@@ -257,7 +257,7 @@ async function retitleChatsPane(title: string): Promise<void> {
 let registered: { dispose(): void } | undefined;
 
 /**
- * Register the CADRE sidebar views. Called after `initialize()` resolves.
+ * Register the KAX sidebar views. Called after `initialize()` resolves.
  *
  * The container is registered at *module load* of `explorer-service-override`, so
  * it already exists by then. If it does not, that is a real failure - the
@@ -289,7 +289,7 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   try {
     await unhideChats();
   } catch (error) {
-    console.warn("[cadre] could not check whether the chat view was left hidden", error);
+    console.warn("[kax] could not check whether the chat view was left hidden", error);
   }
 
   /*
@@ -375,7 +375,7 @@ export async function registerSidebarViews(): Promise<{ dispose(): void }> {
   */
   const onLanguageChanged = () => {
     void retitleChatsPane(t("session.chatList.heading")).catch((error: unknown) => {
-      console.warn("[cadre] could not retitle the projects pane", error);
+      console.warn("[kax] could not retitle the projects pane", error);
     });
   };
   i18next.on("languageChanged", onLanguageChanged);

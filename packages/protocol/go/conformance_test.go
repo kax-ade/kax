@@ -733,7 +733,7 @@ func TestConformanceVectors(t *testing.T) {
 // wantRan is every vector this validator is expected to execute. Twenty of them are the four
 // cross-field constraints, which are the whole point of the artifact: they exist in
 // TypeScript only inside `.refine()` closures, and are enforced here from the emitted JSON
-// alone, by a validator that has never seen CADRE.
+// alone, by a validator that has never seen KAX.
 //
 // The other three come from path-style.json and are here to keep the skip honest: a known
 // `pathStyle` and an unrecognised `startedBy` are decided by the artifact on its own, so they

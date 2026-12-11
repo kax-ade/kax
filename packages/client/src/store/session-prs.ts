@@ -26,7 +26,7 @@
  * check — anything less would be a claim about a guarantee nobody made.
  */
 
-import { PrData, type PrData as Pr, type SessionEventMsg } from "@cadre/protocol";
+import { PrData, type PrData as Pr, type SessionEventMsg } from "@kax/protocol";
 
 /** One pull request a session opened, with the event it came from. */
 export interface SessionPr {

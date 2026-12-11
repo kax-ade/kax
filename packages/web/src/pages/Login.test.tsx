@@ -76,7 +76,7 @@ describe("logging in", () => {
     await signIn();
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
   });
 
   // The button is disabled while the request is in flight, so its "Logging in..." label has no
@@ -153,7 +153,7 @@ describe("next=", () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
     // The three assertions that are the defect: signed in, told nothing is wrong, and not sent away.
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(navigate).not.toHaveBeenCalledWith("https://evil.example/steal");
   });

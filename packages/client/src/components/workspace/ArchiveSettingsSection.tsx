@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Eye, GitFork, Lock, ShieldAlert, Trash2 } from "lucide-react";
-import { relayAuthenticate } from "@cadre/transport/client";
-import type { ArchiveMode, WorkspaceArchiveSummary } from "@cadre/protocol";
+import { relayAuthenticate } from "@kax/transport/client";
+import type { ArchiveMode, WorkspaceArchiveSummary } from "@kax/protocol";
 import {
   getWorkspaceArchiveSettings,
   updateWorkspaceArchiveSettings,

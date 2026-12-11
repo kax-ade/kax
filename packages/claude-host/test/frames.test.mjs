@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { FrameReader, MAX_JSON_BYTES, encodeFrame, writeFrame } from "../src/frames.mjs";
 
-/** What `cadre_plugin_ipc::Frame::encode` produces for the same head: header, then json, then blob. */
+/** What `kax_plugin_ipc::Frame::encode` produces for the same head: header, then json, then blob. */
 function rustBytes(head, blob = Buffer.alloc(0)) {
   const json = Buffer.from(JSON.stringify(head), "utf8");
   const header = Buffer.allocUnsafe(8);

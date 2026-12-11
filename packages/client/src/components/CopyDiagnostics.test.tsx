@@ -18,13 +18,13 @@ describe("CopyDiagnostics", () => {
     const writeText = vi.fn(async () => {});
     stubClipboard(writeText);
     const onOpen = vi.fn();
-    render(<CopyDiagnostics build={() => "CADRE diagnostics\napp: 0.2.0"} onOpen={onOpen} />);
+    render(<CopyDiagnostics build={() => "KAX diagnostics\napp: 0.2.0"} onOpen={onOpen} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
     expect(writeText).not.toHaveBeenCalled();
     expect(onOpen).toHaveBeenCalledTimes(1);
     const preview = screen.getByLabelText<HTMLTextAreaElement>("diagnostics bundle");
-    expect(preview.value).toBe("CADRE diagnostics\napp: 0.2.0");
+    expect(preview.value).toBe("KAX diagnostics\napp: 0.2.0");
 
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(preview.value));

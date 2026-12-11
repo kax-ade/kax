@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { useChatListModel } from "../use-chat-list.js";

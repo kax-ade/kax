@@ -13,7 +13,7 @@ import { Register } from "./Register.js";
  * A `fetch` stub answers `GET /auth/altcha/challenge` with a real challenge and accepts any
  * registration, which makes this a test of *this page* -- which challenge it fetched, what it sent,
  * what it shows. Whether the server would accept that proof is not a question a stub can answer, and
- * `e2e/signin.spec.ts` is where it is asked, against a real `cadre-api`.
+ * `e2e/signin.spec.ts` is where it is asked, against a real `kax-api`.
  *
  * The challenge is minted here rather than taken from the Go vector, because the vector's salt
  * expired in 2023 and the page -- correctly -- refuses to submit a stale proof. Agreement with the
@@ -409,7 +409,7 @@ describe("what a successful registration does", () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/device?user_code=ABCD-1234"));
     expect(calls.some((call) => call.path === "/auth/login")).toBe(true);
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
   });
 
   it("falls back to the welcome page for an off-origin next, and still signs the user in", async () => {
@@ -429,7 +429,7 @@ describe("what a successful registration does", () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
   });
 
   it("says to check email when the relay requires verification, instead of navigating", async () => {

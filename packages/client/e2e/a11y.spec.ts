@@ -34,7 +34,7 @@ interface FocusReport {
   background: string;
   contrast: number;
   /**
-   * `box-shadow` of the enclosing `.cadre-composer-card`, or `null` when the control is not in one.
+   * `box-shadow` of the enclosing `.kax-composer-card`, or `null` when the control is not in one.
    * The composer's field is indicated by the card and not by an outline - see the loop below.
    */
   cardShadow: string | null;
@@ -105,8 +105,8 @@ async function tabAndMeasure(page: import("@playwright/test").Page): Promise<Foc
       outlineColor: style.outlineColor,
       background,
       contrast: contrast(style.outlineColor, background),
-      cardShadow: (focused.closest(".cadre-composer-card") as HTMLElement | null)
-        ? getComputedStyle(focused.closest(".cadre-composer-card") as HTMLElement).boxShadow
+      cardShadow: (focused.closest(".kax-composer-card") as HTMLElement | null)
+        ? getComputedStyle(focused.closest(".kax-composer-card") as HTMLElement).boxShadow
         : null,
     };
   }, [CONTRAST]);

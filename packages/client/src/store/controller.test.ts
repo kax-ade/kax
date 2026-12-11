@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { b64, generateSigningKeyPair } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, OrgTree, ProjectInfo } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import { b64, generateSigningKeyPair } from "@kax/crypto";
+import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, OrgTree, ProjectInfo } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createSessionStore } from "./store.js";
 import {
   LOCAL_MACHINE, ORG_TREE_UNAVAILABLE,
@@ -84,7 +84,7 @@ describe("controller", () => {
     await controller.connect();
     const machineId = selectLocalMachineId(store.getState())!;
     const project: ProjectInfo = {
-      projectId: "p-folder", machineId, name: "cadre", path: "D:/work/cadre", health: "ok",
+      projectId: "p-folder", machineId, name: "kax", path: "D:/work/kax", health: "ok",
       vcs: {
         kind: "none", refKind: "none",
         capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
@@ -408,7 +408,7 @@ describe("controller", () => {
     store.getState().setUserId("tester");
     const engine = fakeEngine();
     const controller = createController(store, engine);
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
     controller.sendInput("s-1", "draw a knight", undefined, origin);
     controller.sendInput("s-1", "hello");
     const inputs = engine.sent.filter((c) => c.type === "session.input");
@@ -1245,7 +1245,7 @@ describe("connectLocal + the synthesized local machine", () => {
       stateDir: "/state",
       logFile: "/state/daemon.log",
       nonce: "n-1",
-      cadreVersion: "0.0.0",
+      kaxVersion: "0.0.0",
       protocolVersion: "1.0.0",
       nodeVersion: "v22.0.0",
       startedBy: "app",
@@ -1407,7 +1407,7 @@ describe("connectLocal + the synthesized local machine", () => {
    * sends somebody whose real problem is an uninstalled CLI to debug a native module.
    */
   it("keeps the daemon's reason for a vendor it cannot launch", async () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH.";
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
@@ -1427,7 +1427,7 @@ describe("connectLocal + the synthesized local machine", () => {
   /**
    * The local machine's path rules, filed on the row the workbench reads (#33).
    *
-   * The GUI addresses every machine through one `cadre://` provider, so "how does this machine
+   * The GUI addresses every machine through one `kax://` provider, so "how does this machine
    * spell its paths" has to be answerable for the local daemon exactly the way it is for a relayed
    * one. Until this result lands the row says nothing - which is a real state, not a bug, and the
    * one the path-shape fallback exists for.
@@ -1458,12 +1458,12 @@ describe("connectLocal + the synthesized local machine", () => {
   /**
    * The bug this whole seam exists to close.
    *
-   * `LOCAL_MACHINE` says `"local"`, which is cadred's id only until it is bound to a relay. From the
+   * `LOCAL_MACHINE` says `"local"`, which is kaxd's id only until it is bound to a relay. From the
    * first binding on the daemon renames itself after that binding and stamps every session and every
    * project with the cuid - so a client that keeps saying `"local"` holds a roster of one machine
    * while every session names a different one. `groupSessionsByMachine` then synthesizes an
    * off-roster group titled by the raw cuid, holding *all* the daemon's sessions, and marks it
-   * `known: false`, which renders as "CADRE does not know what you may do on this machine, so its
+   * `known: false`, which renders as "KAX does not know what you may do on this machine, so its
    * settings are read-only" about the box the user is sitting at, over a loopback socket.
    */
   it("adopts the machine id the daemon's binding names, so the roster and the sessions agree", async () => {
@@ -1516,7 +1516,7 @@ describe("connectLocal + the synthesized local machine", () => {
   /**
    * The one direction the id must not travel.
    *
-   * `cadred` fixes the id it stamps sessions with once, at startup, and does not restamp what it has
+   * `kaxd` fixes the id it stamps sessions with once, at startup, and does not restamp what it has
    * already reported - so a binding removed while the daemon runs leaves every existing session
    * naming the cuid. A later `daemon.info.result` with an empty `bindings` would then put the roster
    * back on `"local"`, out of step with them again, and with no binding left to recover the right
@@ -2540,7 +2540,7 @@ describe("superseded connection attempts", () => {
       const fetchImpl = fakeRelayFetch({
         "/org": () => ({ body: { workspaces: [{ ...workspace, projects: [] }] } }),
         "/machines/access": () => ({ body: [] }),
-        "/workspaces/ws-1/projects": () => ({ body: { projectId: "p-1", name: "cadre", workspaceId: "ws-1" } }),
+        "/workspaces/ws-1/projects": () => ({ body: { projectId: "p-1", name: "kax", workspaceId: "ws-1" } }),
       });
       const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
       const asked = vi.fn();
@@ -2551,7 +2551,7 @@ describe("superseded connection attempts", () => {
 
         // A project is not a membership, and a `GET /machines` per org event would be a cost with
         // nothing to show for it.
-        await controller.createOrgProject("ws-1", "cadre");
+        await controller.createOrgProject("ws-1", "kax");
 
         expect(asked).not.toHaveBeenCalled();
       } finally {
@@ -2749,7 +2749,7 @@ describe("store notifications per inbound event", () => {
 /**
  * A spawn that produces no session at all.
  *
- * `cadred` refuses one with `emitError(this.newId(), …)`: a session event stamped with an id it mints
+ * `kaxd` refuses one with `emitError(this.newId(), …)`: a session event stamped with an id it mints
  * for the refusal and never registers. So there is no roster row, no panel, no sidebar entry - the
  * error lands in `transcripts` under an id nothing reads, and the whole failure is silent. These are
  * the correlation rules that turn that into something on screen.
@@ -2943,7 +2943,7 @@ describe("a spawn the daemon refuses before a session exists", () => {
 });
 
 /**
- * The failures `cadred` reports on the pseudo-session `"vcs"`.
+ * The failures `kaxd` reports on the pseudo-session `"vcs"`.
  *
  * `ProjectManager.replyError` stamps every project and worktree refusal - a worktree git refused to
  * remove because the tree is dirty, a merge conflict, a `project.add` on a path that is not a
@@ -2978,11 +2978,11 @@ describe("a VCS failure the daemon reports on no session at all", () => {
   it("says the daemon's reason out loud", () => {
     const { engine, problems } = harness();
 
-    engine.fire(vcsError("git worktree remove: fatal: 'cadre-x' contains modified or untracked files"));
+    engine.fire(vcsError("git worktree remove: fatal: 'kax-x' contains modified or untracked files"));
 
     expect(problems).toEqual([{
       what: "A version-control action failed",
-      detail: "git worktree remove: fatal: 'cadre-x' contains modified or untracked files",
+      detail: "git worktree remove: fatal: 'kax-x' contains modified or untracked files",
     }]);
   });
 
@@ -3040,9 +3040,9 @@ describe("a VCS failure the daemon reports on no session at all", () => {
   /** The mis-attribution: the spawn is unrelated, still running, and must not be blamed. */
   it("is never reported as an in-flight spawn's failure", () => {
     const { store, engine, controller, problems } = harness();
-    controller.spawn("local", "claude", "/work/cadre");
+    controller.spawn("local", "claude", "/work/kax");
 
-    engine.fire(vcsError("git worktree remove: fatal: 'cadre-x' contains modified or untracked files"));
+    engine.fire(vcsError("git worktree remove: fatal: 'kax-x' contains modified or untracked files"));
 
     expect(store.getState().spawnFailure).toBeUndefined();
     expect(problems).toHaveLength(1);
@@ -3055,7 +3055,7 @@ describe("a VCS failure the daemon reports on no session at all", () => {
    */
   it("leaves the spawn still waiting for its own answer", () => {
     const { store, engine, controller } = harness();
-    controller.spawn("local", "claude", "/work/cadre");
+    controller.spawn("local", "claude", "/work/kax");
     engine.fire(vcsError("git worktree remove: fatal: contains modified or untracked files"));
 
     engine.fire({
@@ -3371,7 +3371,7 @@ describe("a draft chat's first message", () => {
   /*
     A draft's `/goal` or `/loop` has no session to run against until the spawn lands, so the intent
     rides the spawn the way the first message does — same request id, same `created`, same retirement.
-    What differs is what happens on landing: a command, never a `session.input`, because a CADRE
+    What differs is what happens on landing: a command, never a `session.input`, because a KAX
     command handed to the agent as text is the two-engines failure the goal/loop design §11 prevents.
   */
   const goals = (engine: { sent: ClientCommandMsg[] }) =>
@@ -3448,7 +3448,7 @@ describe("a draft chat's first message", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
 
     controller.spawnTo(
       { kind: "project", projectId: "p-1" }, "claude", {}, "m-1",
@@ -3519,7 +3519,7 @@ describe("a refused plugin turn", () => {
     store.getState().setUserId("tester");
     const engine = fakeEngine();
     const controller = createController(store, engine);
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
     controller.sendInput("s-1", "draw a knight", undefined, plugin ? origin : undefined);
     const clientMsgId = (engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string }).clientMsgId;
     return { store, engine, controller, clientMsgId };
@@ -3575,7 +3575,7 @@ describe("a refused plugin turn", () => {
     // The transport drops it: `send` returning false is "it never left this app".
     engine.send = () => false;
     const controller = createController(store, engine);
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
     controller.sendInput("s-1", "draw a knight", undefined, origin);
 
     const failure = store.getState().sendFailures.get("s-1");
@@ -3605,7 +3605,7 @@ describe("a refused plugin turn", () => {
       sessionId: "s-1", what: "Your message was not sent", draft: "words worth keeping",
     });
 
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
     controller.sendInput("s-1", "draw a knight", undefined, origin);
     const clientMsgId = (engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string }).clientMsgId;
     engine.fire({
@@ -3652,7 +3652,7 @@ describe("a refused plugin turn", () => {
     // What a plugin does instead: calls again, which goes through the same funnel with its own
     // attribution. The point is that nothing in this client can turn the *refused* text into a
     // human turn.
-    const origin = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", name: "Asset Studio" };
+    const origin = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", name: "Asset Studio" };
     const store2 = createSessionStore();
     store2.getState().setUserId("tester");
     createController(store2, engine).sendInput("s-1", "draw a knight", undefined, origin);
@@ -4340,7 +4340,7 @@ describe("individual packaged-skill controls", () => {
     await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
     const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
     engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
-      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true }] });
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [] }, enabled: true }] });
     await expect(pending).rejects.toThrow(/does not support/);
     expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
   });
@@ -4350,7 +4350,7 @@ describe("individual packaged-skill controls", () => {
     await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
     const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
     engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
-      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] }] });
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] }] });
     await expect(pending).rejects.toThrow(/connection changed/);
     expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
   });
@@ -4361,7 +4361,7 @@ it("sends an advertised individual skill toggle and receives the package still e
   const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false);
   await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
   const read = engine.sent.find(command => command.type === "machine.plugins.read")!;
-  const plugin = { manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] };
+  const plugin = { manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] };
   engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: read.requestId, plugins: [plugin] });
   await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(true));
   const toggle = engine.sent.find(command => command.type === "machine.plugins.setEnabled")!;

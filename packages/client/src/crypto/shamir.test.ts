@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { b64, b64decode, generateSigningKeyPair } from "@cadre/crypto";
+import { b64, b64decode, generateSigningKeyPair } from "@kax/crypto";
 import {
   buildGuardianShares,
   buildOrgShares,

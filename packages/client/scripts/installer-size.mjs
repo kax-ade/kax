@@ -54,10 +54,10 @@ function bundled(kind, extension) {
 
 /**
  * Where the NSIS installer puts the app by default (`currentUser`), so an installed footprint can be
- * reported without being told. `CADRE_PACKAGED_APP_DIR` overrides it.
+ * reported without being told. `KAX_PACKAGED_APP_DIR` overrides it.
  */
 function installedDir() {
-  if (process.env.CADRE_PACKAGED_APP_DIR) return process.env.CADRE_PACKAGED_APP_DIR;
+  if (process.env.KAX_PACKAGED_APP_DIR) return process.env.KAX_PACKAGED_APP_DIR;
   const local = process.env.LOCALAPPDATA;
   return local ? join(local, CONF.productName) : null;
 }
@@ -84,7 +84,7 @@ const isInstalled = installed !== null && existsSync(installed);
 const part = (installedRelative, builtAbsolute) =>
   isInstalled ? bytes(join(installed, installedRelative)) : bytes(builtAbsolute);
 
-const binaryName = `${CONF.mainBinaryName ?? "cadre-desktop"}.exe`;
+const binaryName = `${CONF.mainBinaryName ?? "kax-desktop"}.exe`;
 
 /**
  * The native CLI (`bundle.externalBin`), which installs beside the app binary with its target-triple
@@ -100,7 +100,7 @@ const binaryName = `${CONF.mainBinaryName ?? "cadre-desktop"}.exe`;
  */
 const sidecarName = `${(CONF.bundle?.externalBin ?? [])
   .map((entry) => basename(entry))
-  .find((name) => name === "cadre") ?? "cadre"}.exe`;
+  .find((name) => name === "kax") ?? "kax"}.exe`;
 
 const rows = [
   ...installers.map(([label, path]) => [label, path === null ? null : bytes(path)]),
@@ -117,7 +117,7 @@ const rows = [
 if (!installers.some(([, path]) => path !== null)) {
   console.error(
     "no installer found under src-tauri/target/release/bundle: run " +
-      "`pnpm --filter @cadre/client tauri build` first",
+      "`pnpm --filter @kax/client tauri build` first",
   );
   process.exit(1);
 }

@@ -61,7 +61,7 @@ function Group({
           <button
             key={facet.value}
             type="button"
-            data-cadre-search-facet
+            data-kax-search-facet
             aria-label={t("search.facets.applyAria", { label: facet.label })}
             onClick={() => onApply(tokenKey, facet.value)}
             className={`inline-flex max-w-[18ch] items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground hover:bg-accent ${FOCUS_RING}`}
@@ -83,7 +83,7 @@ export function SearchFacets({ facets, onApply }: SearchFacetsProps) {
     facets.machines.length === 0 && facets.sessions.length === 0 && facets.authors.length === 0;
   if (empty) return null;
   return (
-    <section data-cadre-search-facets className="flex flex-col gap-2">
+    <section data-kax-search-facets className="flex flex-col gap-2">
       <span className="text-xs font-medium">{t("search.facets.heading")}</span>
       <Group heading={t("search.facets.machines")} facets={facets.machines} tokenKey="machine" onApply={onApply} />
       <Group heading={t("search.facets.sessions")} facets={facets.sessions} tokenKey="in" onApply={onApply} />

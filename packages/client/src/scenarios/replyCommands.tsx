@@ -1,4 +1,4 @@
-import type { ReplyCommandInfo } from "@cadre/protocol";
+import type { ReplyCommandInfo } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { SessionState } from "../store/store.js";
 import type { StoreApi } from "zustand/vanilla";
@@ -12,7 +12,7 @@ import { TranscriptSessionProvider } from "../components/transcript/transcriptSe
 /** Scripted wire only: the real shell process is exercised by the daemon's PTY tests. */
 export function replyCommandScenario(store: StoreApi<SessionState>, baseController: Controller) {
   const windows = new URLSearchParams(location.search).get("windows") === "1";
-  const cwd = windows ? "C:\\Work\\Cadre" : "/workspace/cadre";
+  const cwd = windows ? "C:\\Work\\Kax" : "/workspace/kax";
   if (windows) store.getState().setMachines([{machineId:"local",name:"Windows command host",online:true,pathStyle:"windows",lastSeenAt:"2026-11-09T00:00:00Z",capabilities:["claude"]}]);
   store.getState().applyEvent({type:"session.lifecycle",sessionId:"s",change:"created",summary:{sessionId:"s",machineId:"local",vendor:"claude",cwd,name:"Reply commands",status:"running",startedAt:"2026-11-06T00:00:00Z",lastSeq:0,state:"alive",mode:"sdk"}});
   const wire = commandTestEngine();
@@ -27,7 +27,7 @@ export function replyCommandScenario(store: StoreApi<SessionState>, baseControll
     queueMicrotask(() => {
       if (command.type === "reply.command.run") {
         const interactive = command.command.startsWith("read");
-        const run = {info:{...command,cwd,terminalId:command.runId,status:interactive ? "running" as const : "exited" as const,...(interactive ? {} : {exitCode:0})},output:interactive ? "Name: " : "Hello from Cadre\r\n"};
+        const run = {info:{...command,cwd,terminalId:command.runId,status:interactive ? "running" as const : "exited" as const,...(interactive ? {} : {exitCode:0})},output:interactive ? "Name: " : "Hello from Kax\r\n"};
         runs.set(command.runId, run); publish(run);
       } else if (command.type === "reply.command.stop") {
         const run = runs.get(command.runId); if (run) { run.info = {...run.info,status:"stopped",exitCode:137}; publish(run); }
@@ -48,7 +48,7 @@ export function replyCommandScenario(store: StoreApi<SessionState>, baseControll
     <main className="mx-auto max-w-3xl p-6" data-reply-command-scenario>
       <h1 className="text-xl font-semibold">Run a command from a reply</h1>
       <ReplyCommandProvider messageId="reply" part={0} settled>
-        <MarkdownContent text={"Run this command in the session folder:\n\n```sh\nprintf 'Hello from Cadre\\n'\n```\n\nOr open the terminal to answer this command:\n\n```sh\nread name; printf 'Hello, %s\\n' \"$name\"\n```"} />
+        <MarkdownContent text={"Run this command in the session folder:\n\n```sh\nprintf 'Hello from Kax\\n'\n```\n\nOr open the terminal to answer this command:\n\n```sh\nread name; printf 'Hello, %s\\n' \"$name\"\n```"} />
       </ReplyCommandProvider>
       <ReplyCommandProvider messageId="streaming" part={0} settled={false}>
         <MarkdownContent text={"This reply is still streaming:\n\n```sh\nprintf 'wait for the reply to finish'\n```"} />

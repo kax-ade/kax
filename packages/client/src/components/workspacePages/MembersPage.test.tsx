@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
+import type { OrgWorkspaceNode, WorkspaceRole } from "@kax/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeLocale } from "../../i18n/index.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";

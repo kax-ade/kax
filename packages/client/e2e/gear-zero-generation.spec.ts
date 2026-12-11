@@ -6,7 +6,7 @@ async function setup(page:Page,theme="light"){
  await gotoScenario(page,`buddy-gear-zero-generation-${theme}`);
  const view=page.frameLocator('iframe[title="Asset Library"]');
  await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");
- await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
+ await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());
  await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();
  await view.locator(".generation-panel summary").click();
  return view;
@@ -21,7 +21,7 @@ for(const theme of ["light","dark"])test(`finite grant, generation, revoke and e
  await expect(dialog.getByRole("note")).toContainText("Future generations can use this allowance");
  await expect(dialog.getByRole("button",{name:"Allow for this chat",exact:true})).toHaveCount(0);
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts??0)).toBe(0);
- await page.screenshot({path:`/tmp/cadre-generation-allowance-confirm-${theme}.png`});
+ await page.screenshot({path:`/tmp/kax-generation-allowance-confirm-${theme}.png`});
  await dialog.getByRole("button",{name:"Set allowance",exact:true}).click();
  await expect(view.locator(".generation-panel")).toContainText("Limit 50 · Spent 0 · Held 0 · Remaining 50");
  await view.getByRole("button",{name:"Generate image · 10 coins",exact:true}).click();
@@ -44,17 +44,17 @@ test("decline leaves zero allowance and interrupted submission remains held",asy
  await expect(view.locator(".generation-panel")).toContainText("0 coins remaining");
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts??0)).toBe(0);
  // The host deliberately cools down denied gesture prompts; a new navigation is a new test document.
- await page.reload();await waitForScenarioReady(page);await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
+ await page.reload();await waitForScenarioReady(page);await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
  await view.getByRole("button",{name:"Review +50 coins",exact:true}).click();await page.getByRole("dialog").getByRole("button",{name:"Set allowance",exact:true}).click();
  await page.evaluate(()=>{window.__gearZeroAssetsFixture!.generationUncertain=true;});await view.getByLabel("Image generation prompt").fill("sprite");await view.getByRole("button",{name:"Generate image · 10 coins",exact:true}).click();
  await expect(view.getByRole("alert")).toContainText("Reservation retained");await expect(view.locator(".generation-panel")).toContainText("Spent 0 · Held 10 · Remaining 40");
  await view.getByRole("button",{name:"Read request",exact:true}).click();
  await expect(view.getByRole("button",{name:"Read request",exact:true})).toBeEnabled();
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts)).toBe(1);
- await page.screenshot({path:"/tmp/cadre-generation-allowance-narrow-request.png"});
+ await page.screenshot({path:"/tmp/kax-generation-allowance-narrow-request.png"});
  await view.locator(".generation-panel summary").scrollIntoViewIfNeeded();
  console.log("G28 narrow geometry",await view.locator(".generation-panel").evaluate(el=>({width:el.clientWidth,scrollWidth:el.scrollWidth,frameWidth:innerWidth,documentWidth:document.documentElement.scrollWidth})));
  expect(await view.locator(".generation-panel").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
  expect(await view.locator(".generation-panel").evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- await page.screenshot({path:"/tmp/cadre-generation-allowance-narrow.png"});
+ await page.screenshot({path:"/tmp/kax-generation-allowance-narrow.png"});
 });

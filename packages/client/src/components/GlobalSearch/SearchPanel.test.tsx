@@ -24,7 +24,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { MachineInfo, SessionSearchHitMsg } from "@cadre/protocol";
+import type { MachineInfo, SessionSearchHitMsg } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import type {
@@ -194,7 +194,7 @@ describe("SearchPanel", () => {
     const row = await screen.findByRole("button", { name: /^open relay rollout/ });
     expect(row.querySelector("mark")?.textContent).toBe("deploy");
     // The machine is named on the card, so a hit from the wrong host is visible as one.
-    expect(row.closest("[data-cadre-search-group]")?.textContent).toContain("Studio");
+    expect(row.closest("[data-kax-search-group]")?.textContent).toContain("Studio");
   });
 
   it("says the answer is partial when a machine failed", async () => {
@@ -568,7 +568,7 @@ describe("SearchPanel", () => {
     expect(searchSessions.mock.calls[1]![1].sessionIds).toEqual(["s-1"]);
     // The token carries the id; the chip reads the name. The string is the truth and the chip is a
     // rendering of it, so narrowing by id does not turn the query into a row of hex.
-    const chips = [...document.querySelectorAll("[data-cadre-search-chip]")].map((n) => n.textContent);
+    const chips = [...document.querySelectorAll("[data-kax-search-chip]")].map((n) => n.textContent);
     expect(chips.join(" ")).toContain("relay rollout");
   });
 
@@ -662,7 +662,7 @@ describe("SearchPanel", () => {
     // An empty box over a result count, a facet rail and a coverage banner reads as one screen, so
     // those numbers would look like the answer to a question that is no longer being asked.
     expect(screen.queryByRole("button", { name: /^open relay rollout/ })).toBeNull();
-    expect(document.querySelector("[data-cadre-search-facets]")).toBeNull();
+    expect(document.querySelector("[data-kax-search-facets]")).toBeNull();
     expect(document.body.textContent).not.toContain("1 result");
   });
 
@@ -742,7 +742,7 @@ describe("SearchPanel", () => {
     // Nothing was focused: the box takes the caret when an intent asks for it, and this is the
     // panel a user has merely opened the page onto.
     expect(document.activeElement).not.toBe(screen.getByLabelText("search query"));
-    await waitFor(() => expect(document.querySelector("[data-cadre-search-empty]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector("[data-kax-search-empty]")).not.toBeNull());
     expect(await screen.findByRole("button", { name: /deploy/ })).toBeDefined();
   });
 

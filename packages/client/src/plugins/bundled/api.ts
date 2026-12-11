@@ -10,7 +10,7 @@
  * Both halves are typed against this file, so the two cannot drift apart without one of the two
  * typechecks failing. This file itself imports nothing from `plugins/`.
  */
-import type { PluginManifestMsg, PromptEnhanceResultMsg, ProjectInspectionMsg } from "@cadre/protocol";
+import type { PluginManifestMsg, PromptEnhanceResultMsg, ProjectInspectionMsg } from "@kax/protocol";
 import type { JSX } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { Controller } from "../../store/controller.js";

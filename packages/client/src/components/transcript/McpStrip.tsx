@@ -1,6 +1,6 @@
 import { useId, useMemo } from "react";
 import { Plug } from "lucide-react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { COMPOSER_ICON_BUTTON } from "../composer-chrome.js";

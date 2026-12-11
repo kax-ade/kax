@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { createEngine, type Engine } from "../../engine/engine.js";
 import type { SessionState } from "../../store/store.js";
 import type { Controller, MachinePluginsSnapshot } from "../../store/controller.js";

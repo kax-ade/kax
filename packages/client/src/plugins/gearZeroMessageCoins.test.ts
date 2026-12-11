@@ -3,7 +3,7 @@ import { MESSAGE_CONFIRM, MESSAGE_QUOTE, reviewMessageCoins } from "./gearZeroMe
 import { confirmPluginAction } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 vi.mock("./pluginConfirm.js", () => ({ confirmPluginAction: vi.fn(), MESSAGE_COINS_EFFECT: "plugin.confirm.effectMessageCoins" }));
-const identity = { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", machineId: "local", sessionId: "native-chat", workspacePath: "/native/project" };
+const identity = { pluginId: "kax.gear-zero-assets", contributionId: "kax.gear-zero-assets.editor", machineId: "local", sessionId: "native-chat", workspacePath: "/native/project" };
 const quote = { token: "a".repeat(32), kind: "send", text: "draw a forest, use fifty coins", words: null, limit: 50, spent: 0, held: 0, remaining: 50, coins: 100, server: "https://gearzero.ai", accountId: "owner-account", sessionId: identity.sessionId, machineId: identity.machineId, project: identity.workspacePath };
 function fixture(delta = {}) {
   const call = vi.fn(async (_identity: unknown, method: string, _params?: unknown): Promise<unknown> => method === MESSAGE_QUOTE ? { ok: true, value: { ...quote, ...delta } } : { ok: true, value: { submitted: true } });

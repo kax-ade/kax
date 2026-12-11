@@ -86,7 +86,7 @@ test("picking a reasoning effort shows on the pill and is saved for the vendor",
   await expect(dial).toHaveAccessibleDescription(/Thinks at great length/);
   await page.screenshot({ path: test.info().outputPath("effort-menu.png") });
   await expect(named).toHaveText("Max");
-  const saved = await page.evaluate(() => localStorage.getItem("cadre.settings"));
+  const saved = await page.evaluate(() => localStorage.getItem("kax.settings"));
   expect(JSON.parse(saved ?? "{}").effortByVendor).toEqual({ claude: "max" });
   await page.getByRole("button", { name: "Reset to default" }).click();
   await expect(named).toHaveText("Default");
@@ -133,10 +133,10 @@ test("a saved unsupported effort is explained and resettable", async ({ page }) 
   await page.getByRole("slider").press("End");
   await page.keyboard.press("Escape");
   await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}");
+    const settings = JSON.parse(localStorage.getItem("kax.settings") ?? "{}");
     settings.effortByVendor = { claude: "ultra" };
     settings.sessionEfforts = {};
-    localStorage.setItem("cadre.settings", JSON.stringify(settings));
+    localStorage.setItem("kax.settings", JSON.stringify(settings));
   });
   await page.reload();
   await waitForScenarioReady(page);

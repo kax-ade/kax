@@ -23,7 +23,7 @@
     "paths": { "@/*": ["src/*"], "#bundled-plugins/*": ["src/plugins/bundled/*"] }
   },
   // `e2e` is in the program on purpose. Left out, `tsc --noEmit` never sees the Playwright specs,
-  // so a mistyped locator or a stale `window.__cadreWorkbench` handle fails at run time - inside a
+  // so a mistyped locator or a stale `window.__kaxWorkbench` handle fails at run time - inside a
   // browser, as a timeout - instead of at the gate. Nothing else here needs to change: no
   // @playwright/test types are global, so including the directory does not leak anything into src.
   //

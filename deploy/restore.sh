@@ -3,7 +3,7 @@
 # Restores a backup made by deploy/backup.sh into this compose project (issue #6).
 #
 #   deploy/restore.sh deploy/backups/20260814T101500Z
-#   deploy/restore.sh --yes /srv/cadre-backups/20260814T101500Z
+#   deploy/restore.sh --yes /srv/kax-backups/20260814T101500Z
 #
 # **This destroys the current contents of the Postgres database and Garage's two volumes.**
 # It is the recovery path, not a merge: the database is dropped and recreated, and the
@@ -17,13 +17,13 @@
 # database has converted a recoverable outage into an unrecoverable one, and that is
 # exactly the moment nobody is in a state to improvise.
 #
-# Then: stop the writers (`cadre-relay`, `cadre-api`, caddy), restore Postgres, restore
+# Then: stop the writers (`kax-relay`, `kax-api`, caddy), restore Postgres, restore
 # Garage, start everything. Nothing is writing while the two stores are replaced, so the
 # snapshot-skew argument in backup.sh does not apply in this direction.
 #
 # The writers are named below, but every name is **checked against `docker compose config
 # --services`** before the prompt, because an unchecked name is what broke this script: it
-# stopped a service called `relay` long after the Go port renamed it `cadre-relay`,
+# stopped a service called `relay` long after the Go port renamed it `kax-relay`,
 # swallowed the "no such service" error, asked `compose ps -q relay` whether anything was
 # still up (nothing matched the name, so nothing was), and restored Postgres underneath a
 # running relay (#744). See "Which services write to Postgres" below.
@@ -37,7 +37,7 @@
 #   script restores; a tarball it does not know (another object store's volume, a newer or
 #   older stack's layout) is refused before anything is touched, because restoring the rest
 #   would replace the database under objects that are not there.
-# - **A service image no older than the dump.** `cadre-api` owns the schema and applies
+# - **A service image no older than the dump.** `kax-api` owns the schema and applies
 #   its embedded goose migrations on boot, so restoring an older database under a newer
 #   image migrates forward on its own. The reverse does not work: a dump from a schema the
 #   image has never heard of leaves rows the code cannot read. Restore under the image you
@@ -61,11 +61,11 @@ src="$(cd "$src" && pwd)" || exit 2
 
 cd "$here"
 
-ENV_FILE="${CADRE_ENV_FILE:-$here/.env}"
-HELPER_IMAGE="${CADRE_BACKUP_HELPER_IMAGE:-postgres:17-alpine}"
+ENV_FILE="${KAX_ENV_FILE:-$here/.env}"
+HELPER_IMAGE="${KAX_BACKUP_HELPER_IMAGE:-postgres:17-alpine}"
 set -f  # see backup.sh: keeps a `*` in the value from globbing during the split below
 # shellcheck disable=SC2206  # deliberate word splitting: this is a list of compose flags
-COMPOSE_FILES=(${CADRE_COMPOSE_FILES:--f docker-compose.yml})
+COMPOSE_FILES=(${KAX_COMPOSE_FILES:--f docker-compose.yml})
 set +f
 
 compose() {
@@ -75,7 +75,7 @@ compose() {
 die() { echo "restore: $*" >&2; exit 1; }
 log() { echo "restore: $*"; }
 
-[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (set CADRE_ENV_FILE)"
+[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (set KAX_ENV_FILE)"
 manifest="$src/manifest.json"
 # The manifest is written last by backup.sh and the directory is renamed into place after
 # it, so its absence means the backup never finished - refusing here is the point of that
@@ -172,29 +172,29 @@ fi
 # Which services write to Postgres. Checked here, with the artifacts and before the prompt,
 # so a stack this script does not recognise is refused while nothing has been touched.
 #
-# Both Go services write: `cadre-relay` (archives, shares, the machine plane) and `cadre-api`
+# Both Go services write: `kax-relay` (archives, shares, the machine plane) and `kax-api`
 # (users, devices, workspaces, machines - and it owns the schema). The list is written out
 # rather than inferred from, say, which services carry a DATABASE_URL, because inferring it
 # means parsing compose's rendered YAML in shell, and a parser that is wrong is a silent
 # version of the defect this replaces. What makes the written-out list safe is the check
 # below: `docker compose config --services` renders exactly the project this invocation will
-# act on - every override in CADRE_COMPOSE_FILES applied, every inactive profile removed - and
+# act on - every override in KAX_COMPOSE_FILES applied, every inactive profile removed - and
 # a writer that is not in it aborts the restore. That covers a rename in docker-compose.yml,
-# a CADRE_COMPOSE_FILES that points at the wrong stack, and a writer moved behind a profile
+# a KAX_COMPOSE_FILES that points at the wrong stack, and a writer moved behind a profile
 # (which cannot be told apart from the other two, and is not a configuration this deployment
 # has, so it is refused with them). `deploy/restore.test.sh` reads the real compose file and
 # goes red if these two names ever leave it.
 services="$(compose config --services)" \
   || die "could not read the service list with 'docker compose config --services'; refusing to restore blind"
 
-postgres_writers="cadre-relay cadre-api"
-if printf '%s\n' "$services" | grep -qx cadre-registry; then
-  postgres_writers="$postgres_writers cadre-registry"
+postgres_writers="kax-relay kax-api"
+if printf '%s\n' "$services" | grep -qx kax-registry; then
+  postgres_writers="$postgres_writers kax-registry"
 fi
 
 for writer in $postgres_writers; do
   printf '%s\n' "$services" | grep -qx "$writer" \
-    || die "'$writer' is not a service in this compose project ('docker compose config --services' lists: $(printf '%s' "$services" | tr '\n' ' ')). It writes to Postgres, so restoring without stopping it is exactly what this check exists to prevent. If it was renamed, update postgres_writers in restore.sh; otherwise check CADRE_COMPOSE_FILES."
+    || die "'$writer' is not a service in this compose project ('docker compose config --services' lists: $(printf '%s' "$services" | tr '\n' ' ')). It writes to Postgres, so restoring without stopping it is exactly what this check exists to prevent. If it was renamed, update postgres_writers in restore.sh; otherwise check KAX_COMPOSE_FILES."
 done
 
 # A backup that holds objects needs a project that can take them back. Garage sits behind the
@@ -203,7 +203,7 @@ done
 # `up -d garage`. Checked here, with the writers, so it fails before the prompt and before
 # anything is dropped.
 if [ "$have_garage" -eq 1 ] && ! printf '%s\n' "$services" | grep -qx garage; then
-  die "the backup has objects (garage-meta.tar.gz, garage-data.tar.gz) but this compose project has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and CADRE_S3=true (with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN) in $ENV_FILE to restore them, or remove both garage tarballs from the backup (and their manifest entries) to restore the database alone."
+  die "the backup has objects (garage-meta.tar.gz, garage-data.tar.gz) but this compose project has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and KAX_S3=true (with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN) in $ENV_FILE to restore them, or remove both garage tarballs from the backup (and their manifest entries) to restore the database alone."
 fi
 
 if [ "$ASSUME_YES" -ne 1 ]; then
@@ -277,10 +277,10 @@ fi
 log "starting postgres"
 compose up -d postgres
 for _ in $(seq 1 60); do
-  if compose exec -T postgres pg_isready -h 127.0.0.1 -U cadre -d cadre >/dev/null 2>&1; then break; fi
+  if compose exec -T postgres pg_isready -h 127.0.0.1 -U kax -d kax >/dev/null 2>&1; then break; fi
   sleep 2
 done
-compose exec -T postgres pg_isready -h 127.0.0.1 -U cadre -d cadre >/dev/null \
+compose exec -T postgres pg_isready -h 127.0.0.1 -U kax -d kax >/dev/null \
   || die "postgres did not become ready"
 
 # The manifest has carried `postgresVersion` since the backup; this is where it earns its
@@ -318,12 +318,12 @@ fi
 # backed up. WITH (FORCE) terminates leftover sessions - PG13+, and the compose file pins
 # 17 - so a forgotten psql does not stall the recovery.
 log "recreating the database"
-compose exec -T postgres psql -U cadre -d postgres -v ON_ERROR_STOP=1 \
-  -c 'DROP DATABASE IF EXISTS cadre WITH (FORCE);' \
-  -c 'CREATE DATABASE cadre OWNER cadre;' >/dev/null
+compose exec -T postgres psql -U kax -d postgres -v ON_ERROR_STOP=1 \
+  -c 'DROP DATABASE IF EXISTS kax WITH (FORCE);' \
+  -c 'CREATE DATABASE kax OWNER kax;' >/dev/null
 
 log "restoring postgres dump"
-compose exec -T postgres pg_restore -U cadre -d cadre --no-owner --no-privileges --exit-on-error \
+compose exec -T postgres pg_restore -U kax -d kax --no-owner --no-privileges --exit-on-error \
   < "$src/postgres.dump" \
   || die "pg_restore failed"
 

@@ -74,7 +74,7 @@ test.describe("stale engine notice", () => {
     await gotoScenario(page, "daemon-build-skew");
 
     // The versions line is the one a person reads to find out what they are running, and before
-    // this it said `cadred 0.1.0 · protocol 0.1.0` for every build ever made.
+    // this it said `kaxd 0.1.0 · protocol 0.1.0` for every build ever made.
     await expect(page.getByLabel("daemon versions")).toContainText("build 9c1e004");
 
     const note = page.getByLabel("engine build skew");

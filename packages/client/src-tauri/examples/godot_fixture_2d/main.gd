@@ -11,7 +11,7 @@ var keys = 0
 var marker = Vector2(450, 270)
 func _process(delta):
     elapsed += delta
-    if not checked and OS.get_environment("CADRE_GODOT_PROBE_INPUT") == "1" and ((elapsed > 8 and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE) or elapsed > 20):
+    if not checked and OS.get_environment("KAX_GODOT_PROBE_INPUT") == "1" and ((elapsed > 8 and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE) or elapsed > 20):
         checked = true
         var passed = keys >= 3 and clicks >= 1 and position_x > 220 and not Input.is_physical_key_pressed(KEY_RIGHT) and captured and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE
         var input_edges_ok = shift_edges == [[1, true], [2, true], [1, false], [2, false]] and side_edges == [[8, true], [8, false], [9, true], [9, false]] and back_mask

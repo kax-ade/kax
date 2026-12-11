@@ -1,10 +1,10 @@
-/** cadre.3d-previewer through the product plugin frame, filesystem bridge, and upstream renderer. */
+/** kax.3d-previewer through the product plugin frame, filesystem bridge, and upstream renderer. */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { openPluginEditor } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready.js";
 
-const FRAME = "[data-cadre-plugin-pane] iframe";
+const FRAME = "[data-kax-plugin-pane] iframe";
 const CRATE = "assets/models/crate.glb";
 const ORBIT = "assets/examples/01-orbital-engine.glb";
 const ROBOT = "assets/models/robot/robot.gltf";
@@ -21,7 +21,7 @@ async function openViewer(page: Page): Promise<{ viewer: Locator; violations: st
     }
   });
   await gotoScenario(page, "buddy-3d-previewer");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await openPluginEditor(page, "3D Asset Studio");
   await expect(frame(page)).toHaveCount(1);
   const viewer = frame(page).contentFrame().getByTestId("3d-previewer");
@@ -29,7 +29,7 @@ async function openViewer(page: Page): Promise<{ viewer: Locator; violations: st
   return { viewer, violations };
 }
 
-test.describe("cadre.3d-previewer plugin", () => {
+test.describe("kax.3d-previewer plugin", () => {
   test("opens in a scripts-only frame and lists models without entering ignored directories", async ({ page }) => {
     const { viewer, violations } = await openViewer(page);
     await expect(frame(page)).toHaveAttribute("sandbox", "allow-scripts");
@@ -77,7 +77,7 @@ test.describe("cadre.3d-previewer plugin", () => {
       await expect(viewer).toHaveAttribute("data-pbr-resources", "2");
       await expect(viewer.locator("canvas")).toBeVisible();
       await expect(frame(page).contentFrame().getByRole("listbox").getByRole("option", { selected: true })).toContainText(ROBOT);
-      expect(await page.evaluate(() => window.__cadreThreeDPreviewerFixture?.rendered.map((report) => [report.model, report.ok]))).toEqual([
+      expect(await page.evaluate(() => window.__kaxThreeDPreviewerFixture?.rendered.map((report) => [report.model, report.ok]))).toEqual([
         [ORBIT, true],
         [ROBOT, true],
       ]);

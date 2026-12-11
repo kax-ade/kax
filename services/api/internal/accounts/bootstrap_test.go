@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*
-`CADRE_BOOTSTRAP_ADMIN_PUBKEY` on this side of the cutover.
+`KAX_BOOTSTRAP_ADMIN_PUBKEY` on this side of the cutover.
 
 The three states the boot path can be in, which are the same three `bootstrap-admin.test.ts`
 covers on the relay's side of the same fence:
@@ -79,7 +79,7 @@ func countUsers(t *testing.T, dsn string) int {
 	return users
 }
 
-// The case the capability exists for: after the bump, `cadre-api` is the service that may create
+// The case the capability exists for: after the bump, `kax-api` is the service that may create
 // the first admin, and it does -- with the relay's own row shape.
 func TestBootstrapSeedsTheFirstAdminWhenThisServiceHoldsTheGeneration(t *testing.T) {
 	writer, _, dsn, ctx := newWriter(t, "boot_seed")

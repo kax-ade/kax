@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
-import type { OrgWorkspaceNode } from "@cadre/protocol";
+import type { OrgWorkspaceNode } from "@kax/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { JoinedServer } from "../store/context.js";
@@ -64,10 +64,10 @@ function busyDaemon(): LocalDaemonControls {
     info: {
       pid: 4242,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy: "app",
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],
@@ -77,7 +77,7 @@ function busyDaemon(): LocalDaemonControls {
   return {
     available: true,
     status,
-    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    paths: { nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false },
     busy: null,
     actionError: null,
     logLines: null,
@@ -218,7 +218,7 @@ describe("WorkspaceDialog duplicate names", () => {
  * The Join box takes an auth key as well as an invite code, and what decides which call it makes is
  * whether *anything identified* the secret — not which of the two it resembles.
  *
- * A `cadre://join?key=` link says which kind it carries. A bare paste says nothing, but the two
+ * A `kax://join?key=` link says which kind it carries. A bare paste says nothing, but the two
  * formats do not overlap (10 base32 characters against 43 of base64url), so a shape the classifier
  * calls definite is as good as a claim: the fallback there could only ever fire when the first call
  * failed for an unrelated reason, and its whole effect was to post the secret to a second endpoint that
@@ -285,7 +285,7 @@ describe("WorkspaceDialog join secrets", () => {
   });
 
   it("never redeems a key the link named as one, even when enrolling fails", async () => {
-    const controller = await join(`cadre://join?key=${KEY}&relay=http://a.example`);
+    const controller = await join(`kax://join?key=${KEY}&relay=http://a.example`);
 
     // The enrolment failed - that is the point of mounting without a daemon - and the message says so.
     await waitFor(() => expect(screen.getByText(/cannot add a machine/)).toBeDefined());
@@ -363,7 +363,7 @@ describe("WorkspaceDialog join secrets", () => {
 
   /*
     A key redeemed on a daemon with work on it. This used to keep the dialog open to carry a banner -
-    "the machine is on the relay and offline until the daemon restarts" - because `cadred` read its
+    "the machine is on the relay and offline until the daemon restarts" - because `kaxd` read its
     bindings at boot. It reconciles them while it runs now, so a successful paste has nothing left to
     explain and the dialog closes like every other success.
   */
@@ -380,7 +380,7 @@ describe("WorkspaceDialog join secrets", () => {
           sessionId: "s-1",
           machineId: "local",
           vendor: "claude",
-          cwd: "C:/work/cadre",
+          cwd: "C:/work/kax",
           name: "",
           status: "running",
           startedAt: "2026-06-15T09:00:00.000Z",
@@ -406,7 +406,7 @@ describe("WorkspaceDialog join secrets", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite link or code"), `cadre://join?key=${KEY}`);
+    await user.type(screen.getByLabelText("invite link or code"), `kax://join?key=${KEY}`);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     await waitFor(() => expect(screen.getByText("closed")).toBeDefined());
@@ -480,7 +480,7 @@ describe("WorkspaceDialog trust mode", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Join" }));
-    await user.type(screen.getByLabelText("invite link or code"), `cadre://join?key=${key}`);
+    await user.type(screen.getByLabelText("invite link or code"), `kax://join?key=${key}`);
     await user.click(screen.getByRole("button", { name: "Join workspace" }));
 
     const consent = await screen.findByRole("checkbox");

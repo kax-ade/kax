@@ -17,7 +17,7 @@
  * it. The message then names nobody and goes to the agent, which is what the writer's edit said.
  */
 
-import type { MentionRef } from "@cadre/protocol";
+import type { MentionRef } from "@kax/protocol";
 
 /** Somebody chosen from the picker, before their span is known. */
 export interface PickedUser {

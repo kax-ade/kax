@@ -93,7 +93,7 @@ export const WorktreeInfo = z.object({
    * **The checkout's directory is gone**, while git still records the worktree — what
    * `git worktree list --porcelain` marks `prunable` (#1138).
    *
-   * A directory deleted outside CADRE leaves exactly this behind, and it is not a live checkout:
+   * A directory deleted outside KAX leaves exactly this behind, and it is not a live checkout:
    * nothing can run in it and its `status` is not a reading of anything (the daemon reports it
    * `clean` with zero files, because there are none). A client should draw it as missing and offer
    * only removal, which prunes git's record. Absent means present, so an older daemon's rows read
@@ -147,7 +147,7 @@ export type FileStatusEntry = z.infer<typeof FileStatusEntry>;
 
 /**
  * `vcs.status`: every changed file under one checkout root, from whichever VCS status provider
- * answers for its kind -- a plugin (`cadre.vcsStatusProvider@1`), or the daemon's built-in git.
+ * answers for its kind -- a plugin (`kax.vcsStatusProvider@1`), or the daemon's built-in git.
  *
  * Its own message rather than a field of `worktree.status` because a root need not be a registered
  * worktree: a project's main checkout, a folder a session runs in, a path on a remote machine.
@@ -201,7 +201,7 @@ export type VcsStatusResult = z.infer<typeof VcsStatusResult>;
  * There is no per-session read gate here and these commands do not add one. The rule is the one
  * every read on this surface already follows: **any machine role reads every session** — owner,
  * collaborator and observer alike — and a relay principal holding *no* role is refused. See
- * `crates/cadred/src/history.rs`'s header for why a second, per-session answer would only be a
+ * `crates/kaxd/src/history.rs`'s header for why a second, per-session answer would only be a
  * second thing to disagree with the first. "Someone who can read the session can read its git
  * info" is therefore literally what is implemented, and nobody else can.
  *

@@ -63,5 +63,5 @@ export function WorkbenchPart({
     };
   }, [name, started]);
 
-  return <div ref={wrapper} aria-label={ariaLabel} data-workbench-part={name} className={cn("cadre-part-host", className)} />;
+  return <div ref={wrapper} aria-label={ariaLabel} data-workbench-part={name} className={cn("kax-part-host", className)} />;
 }

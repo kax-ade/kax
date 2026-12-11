@@ -145,7 +145,7 @@ export const spawn = {
       "A new worktree does not exist until the chat starts, so there is nowhere to put a file yet. Pick an existing one under “run in” to attach.",
     /** The pathological case: a working directory this client cannot name in a message. */
     attachUnplaceable: "Files cannot be attached to this folder.",
-    /** A CADRE command spawns with no message, so attached files would have nowhere to be named. */
+    /** A KAX command spawns with no message, so attached files would have nowhere to be named. */
     attachWithCommand: "Attached files travel with a message, not a command. Remove them or write a message.",
     /** The list of chips under the field, so they are announced as one group. */
     attachmentsAria: "attachments",
@@ -179,7 +179,7 @@ export const spawn = {
      * a prefix would be the worse lie.
      */
     overflowNote:
-      "Longer than {{limit}} characters. The whole message will be sent — but if you close CADRE before sending, only the first {{limit}} come back.",
+      "Longer than {{limit}} characters. The whole message will be sent — but if you close KAX before sending, only the first {{limit}} come back.",
   },
 
   spawnModeChoice: {
@@ -227,7 +227,7 @@ export const spawn = {
     costApprovalDeadline:
       "Tool calls that write, run commands or reach the network wait for an Allow / Deny here, for up to ten minutes. Nobody answering means the call is refused, so a session left alone stops rather than carrying on.",
     /** The JSX writes the apostrophe as `&apos;`; a plain `'` here renders the same character. */
-    costApprovalSettings: "Approval settings come from the CLI's own configuration, not from CADRE.",
+    costApprovalSettings: "Approval settings come from the CLI's own configuration, not from KAX.",
     // No "adding one later restarts the agent" (#752): with terminals out of this release there is
     // no later to add one in, and the badge that shows this is on every chat session.
     chatOnly: "Token-by-token chat with Allow / Deny prompts here, and no terminal.",
@@ -245,7 +245,7 @@ export const spawn = {
      * single unit rather than three fragments either side of the mono spans.
      */
     fallback:
-      "CADRE found no usable <exe>{{exe}}</exe> executable on it: install {{vendor}} there, or point <env>{{env}}</env> at the executable.",
+      "KAX found no usable <exe>{{exe}}</exe> executable on it: install {{vendor}} there, or point <env>{{env}}</env> at the executable.",
     /** Stands in for the variable's name when the vendor is one this client has no entry for. */
     pathVariable: "the path variable",
   },

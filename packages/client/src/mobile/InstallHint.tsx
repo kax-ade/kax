@@ -5,10 +5,10 @@ import { usePlatform } from "../platform/context.js";
 import { Button } from "../components/ui/button.js";
 import { isIos, isStandalone, type BeforeInstallPromptEvent } from "./pwa.js";
 
-const DISMISSED_KEY = "cadre.mobile.installDismissed";
+const DISMISSED_KEY = "kax.mobile.installDismissed";
 
 /**
- * A one-line offer to put Cadre on the home screen, shown once per browser until dismissed.
+ * A one-line offer to put Kax on the home screen, shown once per browser until dismissed.
  *
  * In the shell's own column, under the conversation, so it pushes the composer up rather than
  * covering it.

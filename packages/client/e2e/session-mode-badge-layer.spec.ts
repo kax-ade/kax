@@ -22,8 +22,8 @@
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
-import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import { TransportServer, type ReplyContext, type SessionHost } from "@kax/transport";
+import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import { minutesAgo } from "../src/scenarios/seed.js";
 
@@ -55,7 +55,7 @@ const SESSION: SessionSummary = {
   sessionId: "badge-session",
   machineId: "local",
   vendor: "claude",
-  cwd: "C:/work/cadre",
+  cwd: "C:/work/kax",
   name: "Read the gate paragraph",
   projectId: "project-badge",
   status: "running",
@@ -68,8 +68,8 @@ const SESSION: SessionSummary = {
 const PROJECT: ProjectInfo = {
   projectId: "project-badge",
   machineId: "local",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -145,7 +145,7 @@ async function openTheSession(page: Page): Promise<void> {
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${origin}/index.html`);
 
@@ -155,7 +155,7 @@ async function openTheSession(page: Page): Promise<void> {
   });
   await chats.getByRole("button", { name: /^open session Read the gate paragraph/ }).click();
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-id='${SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-id='${SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
   // The transcript is really behind it, so a pass cannot come from an empty pane.
   await expect(page.getByText(`${TRANSCRIPT_LINES}. ${TRANSCRIPT_LINE}`)).toBeVisible({ timeout: 15_000 });

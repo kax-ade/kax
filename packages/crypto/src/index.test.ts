@@ -110,7 +110,7 @@ describe("signingKeyMatchesPublicKey", () => {
     const a = generateSigningKeyPair();
     expect(signingKeyMatchesPublicKey("!!!", a.publicKey)).toBe(false);
     expect(signingKeyMatchesPublicKey(a.secretKey, "!!!")).toBe(false);
-    // A 32-byte seed is refused rather than derived from, matching `cadre-crypto`.
+    // A 32-byte seed is refused rather than derived from, matching `kax-crypto`.
     expect(signingKeyMatchesPublicKey(b64(b64decode(a.secretKey).subarray(0, 32)), a.publicKey)).toBe(false);
     expect(signingKeyMatchesPublicKey(b64(new Uint8Array(65)), a.publicKey)).toBe(false);
     expect(signingKeyMatchesPublicKey(a.secretKey, b64(new Uint8Array(31)))).toBe(false);
@@ -135,7 +135,7 @@ describe("Shamir has no integrity check, and that is load-bearing", () => {
 });
 
 describe("malformed input reaches the documented return, not an exception", () => {
-  // Each case below is a divergence `cadre-crypto` (the Rust port) records against this package:
+  // Each case below is a divergence `kax-crypto` (the Rust port) records against this package:
   // input the TypeScript accepted and should not have. Converging on the stricter behaviour is
   // what lets the two implementations be compared as one contract.
   it("convertPublicKey returns null for undecodable base64 rather than throwing", () => {
@@ -231,7 +231,7 @@ describe("box (key grants)", () => {
   });
 
   it("rejects a wrong-length recipient key before it looks at the message", () => {
-    // Ordering, not just outcome: `cadre-crypto` must decode the recipient key first (its guard
+    // Ordering, not just outcome: `kax-crypto` must decode the recipient key first (its guard
     // cannot run otherwise), so this has to fail on the key even when the message is also junk,
     // or the two implementations would name different faults for the same call. Same message text
     // as CryptoError::BadLength.

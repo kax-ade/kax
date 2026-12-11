@@ -3,7 +3,7 @@
  *
  * The provider executable format: source choices, a custom path editor when selected,
  * and the resolved runtime above. Nothing downloads without the click -- see
- * `crates/cadred/src/node_runtime.rs`.
+ * `crates/kaxd/src/node_runtime.rs`.
  *
  * Renders nothing where there is no local daemon to ask, exactly as `DefaultMachineName` does and
  * for the same reason: the setting belongs to *this box's* daemon, and a web build or a relay-only
@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { NodeRuntimeSource } from "@cadre/protocol";
+import type { NodeRuntimeSource } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
@@ -130,7 +130,7 @@ export function NodeRuntimeSettings({
     /*
       The Custom box holds a **custom** path, so it is filled from `configured` only when that path
       is one (see `selectedNodeSource`). Under a Bundled selection the configured path is the
-      downloaded binary, and prefilling the box with it presented CADRE's own file as something the
+      downloaded binary, and prefilling the box with it presented KAX's own file as something the
       reader had typed. Otherwise the field starts with the detected system path when selected.
     */
     const configured = next.resolution.configured;

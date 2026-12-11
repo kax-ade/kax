@@ -15,22 +15,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 const (
-	rotationIssuer  = "cadre-api"
-	rotationUserAud = "cadre-relay"
-	rotationMachAud = "cadre-relay-uplink"
+	rotationIssuer  = "kax-api"
+	rotationUserAud = "kax-relay"
+	rotationMachAud = "kax-relay-uplink"
 	rotationTTL     = 300 * time.Second
 )
 
 var (
 	// Two generations of the signing key. Derived from sentences, like every other test key
 	// in this service, so no private key material is committed.
-	oldGeneration = sha256.Sum256([]byte("cadre-api rotation test: old generation"))
-	newGeneration = sha256.Sum256([]byte("cadre-api rotation test: new generation"))
+	oldGeneration = sha256.Sum256([]byte("kax-api rotation test: old generation"))
+	newGeneration = sha256.Sum256([]byte("kax-api rotation test: new generation"))
 )
 
 func rotationIssuerFor(t *testing.T, signer *tokens.Signer, now time.Time) *tokens.Issuer {
@@ -218,7 +218,7 @@ func TestRotationKeepsTheOldGenerationLiveAcrossATokenLifetime(t *testing.T) {
 }
 
 func TestNewRotatingSignerRefusesAKeyThatIsNotRetiring(t *testing.T) {
-	other := sha256.Sum256([]byte("cadre-api rotation test: a third generation"))
+	other := sha256.Sum256([]byte("kax-api rotation test: a third generation"))
 	for _, testCase := range []struct {
 		name     string
 		active   []byte

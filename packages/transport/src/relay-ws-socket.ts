@@ -1,7 +1,7 @@
 /**
  * The client half of the relay's raw-WebSocket protocol (`docs/relay-ws-protocol.md`).
  *
- * This is what replaces `socket.io-client` in every CADRE client. It is deliberately shaped as a
+ * This is what replaces `socket.io-client` in every KAX client. It is deliberately shaped as a
  * *socket.io-compatible facade* rather than a new API: `on(name, handler)` / `emit(name, payload,
  * ack?)` / `connect()` / `disconnect()`, with the same synthetic `connect`, `connect_error` and
  * `disconnect(reason)` events socket.io raised. Three call sites — the desktop registry, the
@@ -52,7 +52,7 @@
  * is the supported answer — pass the `ws` package's `WebSocket`, whose property-callback surface is
  * the one this file uses.
  */
-import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@kax/protocol";
 import { RelayCredentialRefusedError } from "./credential-refusal.js";
 
 /** The path the raw ingress is served on (§1). Versioned in the path, not negotiated. */
@@ -78,7 +78,7 @@ export const MAX_CORRELATION_ID_LENGTH = 64;
  * divergence), which is equally a round trip. One probe therefore works for both principal kinds on
  * both implementations, and neither of them mutates anything.
  */
-export const HEARTBEAT_SESSION_ID = "cadre.keepalive";
+export const HEARTBEAT_SESSION_ID = "kax.keepalive";
 
 /** socket.io's `pingInterval`. Kept so the liveness properties of the two wires match. */
 export const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -208,7 +208,7 @@ export interface RelayWsSocketOptions {
    *
    * The returned key must be base64 in the **standard, padded** alphabet — the spelling the machine
    * was enrolled with — and the signature must cover the transcript
-   * `"cadre-relay-pop:v1:" + machineId + ":" + nonce`, where `machineId` is the caller's own.
+   * `"kax-relay-pop:v1:" + machineId + ":" + nonce`, where `machineId` is the caller's own.
    */
   signPossessionChallenge?: (nonce: string) => Promise<{ publicKey: string; signature: string }>;
   /** Defaults to `globalThis.WebSocket`. */
@@ -395,7 +395,7 @@ class RelayWsSocket implements RelaySocket {
     try {
       text = encodeEnvelope(envelope);
     } catch (err) {
-      this.log(`[cadre:relay-ws] could not serialize a ${event} message: ${String(err)}`);
+      this.log(`[kax:relay-ws] could not serialize a ${event} message: ${String(err)}`);
       return undefined;
     }
     // Fast path: every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so strings shorter than
@@ -409,7 +409,7 @@ class RelayWsSocket implements RelaySocket {
       // problem paid for with a per-connection failure. Callers size their payloads against
       // MAX_RELAY_FRAME_BYTES already; this is the backstop for the ones that did not.
       this.log(
-        `[cadre:relay-ws] refused to send a ${bytes}-byte ${event} message: over the ` +
+        `[kax:relay-ws] refused to send a ${bytes}-byte ${event} message: over the ` +
         `${MAX_RELAY_SOCKET_MESSAGE_BYTES}-byte relay ceiling. Dropped rather than sent, because ` +
         `the relay answers an oversized message by closing the connection.`,
       );
@@ -530,7 +530,7 @@ class RelayWsSocket implements RelaySocket {
     this.connectDeadline = setTimeout(() => {
       this.connectDeadline = undefined;
       if (generation !== this.generation || this.ready) return;
-      this.log(`[cadre:relay-ws] no ready in ${timeoutMs}ms - abandoning this attempt.`);
+      this.log(`[kax:relay-ws] no ready in ${timeoutMs}ms - abandoning this attempt.`);
       const stalled = this.ws;
       if (stalled) this.closeSocket(stalled);
       this.onSocketClosed(generation, 1006, "connect timeout");
@@ -553,7 +553,7 @@ class RelayWsSocket implements RelaySocket {
         this.connecting = false;
         if (this.connectDeadline !== undefined) clearTimeout(this.connectDeadline);
         this.connectDeadline = undefined;
-        this.log(`[cadre:relay-ws] ${err.message}. Not retrying: the relay refused this key for good.`);
+        this.log(`[kax:relay-ws] ${err.message}. Not retrying: the relay refused this key for good.`);
         // A connection that was up before is now gone for good, which callers hear the way they
         // hear every other terminal stop - or a session transport would hold on to a "connected"
         // client whose socket will never come back. Before the typed error, so a subscriber that
@@ -755,21 +755,21 @@ class RelayWsSocket implements RelaySocket {
       // took every session on the connection with it. Loud, because `emit`'s pre-flight is supposed
       // to make this unreachable — reaching it means something wrote past the guard.
       this.log(
-        `[cadre:relay-ws] the relay closed this connection with 1009: a message exceeded the ` +
+        `[kax:relay-ws] the relay closed this connection with 1009: a message exceeded the ` +
         `${MAX_RELAY_SOCKET_MESSAGE_BYTES}-byte ceiling. Reconnecting; the offending message is lost.`,
       );
     } else if (code === RELAY_WS_CLOSE.PROTOCOL) {
-      this.log(`[cadre:relay-ws] the relay refused this connection as a protocol violation (4400${reason ? `: ${reason}` : ""}).`);
+      this.log(`[kax:relay-ws] the relay refused this connection as a protocol violation (4400${reason ? `: ${reason}` : ""}).`);
     } else if (code === RELAY_WS_CLOSE.UNAUTHORIZED) {
       if (token !== undefined) this.options.onUnauthorized?.(token);
-      this.log(`[cadre:relay-ws] the relay refused this connection's token (4401). Retrying with a freshly minted one.`);
+      this.log(`[kax:relay-ws] the relay refused this connection's token (4401). Retrying with a freshly minted one.`);
     } else if (code === RELAY_WS_CLOSE.PROOF_FAILED) {
       // Terminal by the *code*, which is the one place this client classifies a close that way.
       // §4.3's evictions are recognised by their event because their close is 1000; this one has a
       // code of its own precisely so it need not be, and a fresh token cannot help it.
       this.terminal = true;
       this.log(
-        `[cadre:relay-ws] the relay accepted this connection's token and refused its proof of ` +
+        `[kax:relay-ws] the relay accepted this connection's token and refused its proof of ` +
         `possession (4403${reason ? `: ${reason}` : ""}). Not retrying: this process is not signing ` +
         `with the key its own machine token is bound to.`,
       );
@@ -875,7 +875,7 @@ class RelayWsSocket implements RelaySocket {
       // re-sent on every subsequent reconnect, nor occupy a slot in a map that evicts at 256.
       if (id !== undefined) this.pendingAcks.delete(id);
       if (answered || !this.ready) return;
-      this.log(`[cadre:relay-ws] no answer to the liveness probe in ${timeoutMs}ms - treating this connection as dead.`);
+      this.log(`[kax:relay-ws] no answer to the liveness probe in ${timeoutMs}ms - treating this connection as dead.`);
       const socket = this.ws;
       // Severed rather than waited on. The point of the probe is a connection that will never
       // report its own death; closing locally is what turns it into a reconnect.
@@ -947,7 +947,7 @@ class RelayWsSocket implements RelaySocket {
       if (oldest.done === true) break;
       const evicted = this.pendingAcks.get(oldest.value);
       this.pendingAcks.delete(oldest.value);
-      this.log(`[cadre:relay-ws] gave up on correlation id ${oldest.value}: more than ${MAX_PENDING_ACKS} replies outstanding.`);
+      this.log(`[kax:relay-ws] gave up on correlation id ${oldest.value}: more than ${MAX_PENDING_ACKS} replies outstanding.`);
       try {
         evicted?.resolve({ ok: false });
       } catch { /* a caller's problem, not this connection's */ }
@@ -988,7 +988,7 @@ class RelayWsSocket implements RelaySocket {
     }
     if (dropped > 0) {
       this.log(
-        `[cadre:relay-ws] dropped ${dropped} queued message(s) while disconnected: the queue is ` +
+        `[kax:relay-ws] dropped ${dropped} queued message(s) while disconnected: the queue is ` +
         `capped at ${MAX_QUEUED_MESSAGES} messages / ${MAX_QUEUED_BYTES} bytes.`,
       );
     }
@@ -1057,7 +1057,7 @@ class RelayWsSocket implements RelaySocket {
       try {
         (handler as (...a: unknown[]) => void)(...args);
       } catch (err) {
-        this.log(`[cadre:relay-ws] a ${event} handler threw: ${err instanceof Error ? err.message : String(err)}`);
+        this.log(`[kax:relay-ws] a ${event} handler threw: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }

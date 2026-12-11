@@ -2,7 +2,7 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d
 #
-# Needs, in .env: CADRE_TURN_DOMAIN (a second DNS name for this host, e.g. turn.example.com),
+# Needs, in .env: KAX_TURN_DOMAIN (a second DNS name for this host, e.g. turn.example.com),
 # and TURN_TLS_URL=turns:<that name>:443?transport=tcp so the relay hands it to clients.
 #
 # ## Why an override, and what it changes
@@ -12,7 +12,7 @@
 # two processes, so this puts a TCP multiplexer in front of both:
 #
 #   :443/tcp -> edge (nginx stream, ssl_preread: routes on the TLS server name, decrypts nothing)
-#                 SNI = CADRE_TURN_DOMAIN -> coturn's TLS listener (5349 on the host)
+#                 SNI = KAX_TURN_DOMAIN -> coturn's TLS listener (5349 on the host)
 #                 anything else           -> caddy:443, with a PROXY protocol header
 #   :443/udp -> caddy (HTTP/3), unchanged
 #   :80      -> caddy (ACME HTTP-01, redirects), unchanged
@@ -20,7 +20,7 @@
 # Everything else in the base file is untouched, and without this override the stack is exactly
 # what it was: caddy's extra config is imported by glob and matches nothing unless mounted here.
 #
-# Certificates: caddy obtains and renews one for CADRE_TURN_DOMAIN (caddy/turn-tls/site.caddy),
+# Certificates: caddy obtains and renews one for KAX_TURN_DOMAIN (caddy/turn-tls/site.caddy),
 # and coturn reads it out of caddy's volume and reloads it on renewal
 # (coturn/turn-tls-entrypoint.sh). One ACME client, one renewal schedule.
 #
@@ -35,13 +35,13 @@ services:
     image: nginx:1.30.5-alpine
     ports: ["443:443"]
     environment:
-      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN to the TURN name (see docker-compose.turn-tls.yml)}
+      KAX_TURN_DOMAIN: ${KAX_TURN_DOMAIN:?set KAX_TURN_DOMAIN to the TURN name (see docker-compose.turn-tls.yml)}
       # coturn runs on the host's network, so the edge reaches it through the host gateway.
-      CADRE_TURN_TLS_UPSTREAM: ${CADRE_TURN_TLS_UPSTREAM:-host.docker.internal:5349}
+      KAX_TURN_TLS_UPSTREAM: ${KAX_TURN_TLS_UPSTREAM:-host.docker.internal:5349}
       # The image's entrypoint renders templates/ into this directory (a tmpfs, below). Only
-      # CADRE_* names are substituted, so nginx's own $variables pass through.
+      # KAX_* names are substituted, so nginx's own $variables pass through.
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/stream.d
-      NGINX_ENVSUBST_FILTER: "^CADRE_"
+      NGINX_ENVSUBST_FILTER: "^KAX_"
     volumes:
       - ./edge/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./edge/templates:/etc/nginx/templates:ro
@@ -50,18 +50,18 @@ services:
     # A fixed address, because caddy believes a PROXY header from this one address only.
     networks:
       edge:
-        ipv4_address: ${CADRE_EDGE_IP:-198.18.253.2}
+        ipv4_address: ${KAX_EDGE_IP:-198.18.253.2}
     depends_on: [caddy]
     restart: unless-stopped
     # docker-compose.yml's x-logging, repeated: a YAML anchor does not cross files.
     logging:
       driver: json-file
       options:
-        max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
-        max-file: "${CADRE_LOG_MAX_FILE:-5}"
+        max-size: "${KAX_LOG_MAX_SIZE:-10m}"
+        max-file: "${KAX_LOG_MAX_FILE:-5}"
     deploy:
       resources:
-        limits: { cpus: "${CADRE_EDGE_CPUS:-1}", memory: "${CADRE_EDGE_MEMORY:-128m}", pids: 64 }
+        limits: { cpus: "${KAX_EDGE_CPUS:-1}", memory: "${KAX_EDGE_MEMORY:-128m}", pids: 64 }
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
     # The master process is alive. Not a connection to :443: nginx would forward that empty
@@ -81,8 +81,8 @@ services:
       - "80:80"
       - "443:443/udp"
     environment:
-      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN}
-      CADRE_EDGE_IP: ${CADRE_EDGE_IP:-198.18.253.2}
+      KAX_TURN_DOMAIN: ${KAX_TURN_DOMAIN:?set KAX_TURN_DOMAIN}
+      KAX_EDGE_IP: ${KAX_EDGE_IP:-198.18.253.2}
     volumes:
       - ./caddy/turn-tls/global.caddy:/etc/caddy/global.d/turn-tls.caddy:ro
       - ./caddy/turn-tls/site.caddy:/etc/caddy/sites.d/turn-tls.caddy:ro
@@ -103,13 +103,13 @@ services:
     # 36067759388, as "turnserver: Operation not permitted".
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, KILL, NET_BIND_SERVICE]
-    entrypoint: ["/bin/bash", "/usr/local/bin/cadre-turn-tls"]
+    entrypoint: ["/bin/bash", "/usr/local/bin/kax-turn-tls"]
     volumes:
-      - ./coturn/turn-tls-entrypoint.sh:/usr/local/bin/cadre-turn-tls:ro
+      - ./coturn/turn-tls-entrypoint.sh:/usr/local/bin/kax-turn-tls:ro
       - caddydata:/caddy:ro
     tmpfs: ["/run/coturn-tls"]
     environment:
-      CADRE_TURN_DOMAIN: ${CADRE_TURN_DOMAIN:?set CADRE_TURN_DOMAIN}
+      KAX_TURN_DOMAIN: ${KAX_TURN_DOMAIN:?set KAX_TURN_DOMAIN}
     # The base check (STUN on 3478) plus the TLS listener this override adds: coturn keeps
     # running with its TLS listener off if the certificate cannot be loaded, and 3478 alone would
     # stay green through that.
@@ -128,5 +128,5 @@ networks:
     # the edge can be handed its fixed address (.2).
     ipam:
       config:
-        - subnet: ${CADRE_EDGE_SUBNET:-198.18.253.0/28}
-          ip_range: ${CADRE_EDGE_IP_RANGE:-198.18.253.8/29}
+        - subnet: ${KAX_EDGE_SUBNET:-198.18.253.0/28}
+          ip_range: ${KAX_EDGE_IP_RANGE:-198.18.253.8/29}

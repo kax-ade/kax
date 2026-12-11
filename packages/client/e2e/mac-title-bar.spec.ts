@@ -11,7 +11,7 @@ for (const scenario of ["workbench-shell", "workbench-shell-dark", "workbench-ra
     await expect(page.locator("[data-traffic-lights]")).toHaveCount(1);
     await expect(toggle).toBeVisible();
     await expect(title).toHaveText("session-editor");
-    await expect(bar.getByText("Gear Cadre", { exact: true })).toHaveCount(0);
+    await expect(bar.getByText("Kax", { exact: true })).toHaveCount(0);
     const bounds = (await bar.boundingBox())!;
     const lightBounds = (await lights.boundingBox())!;
     const toggleBounds = (await toggle.boundingBox())!;
@@ -63,7 +63,7 @@ test("the titlebar toggle stays in place, keeps focus and tracks the editor", as
 test("the title bar does not retain a chat title when a file is selected", async ({ page }) => {
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "mac" } });
   await expect(page.locator("[data-window-chat-title]")).toHaveText("session-editor");
-  await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/cadre/packages/client/src/sample.ts"));
+  await page.evaluate(() => window.__kaxWorkbench!.openFile("C:/work/kax/packages/client/src/sample.ts"));
   await expect(page.locator("[data-window-chat-title]")).toHaveCount(0);
   await page.locator(".tabs-container .tab", { hasText: "session-editor" }).click();
   await expect(page.locator("[data-window-chat-title]")).toHaveText("session-editor");

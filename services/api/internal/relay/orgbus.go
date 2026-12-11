@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The org plane's cross-process carrier: the three decisions `cadre-api` makes that a *daemon* and
+// The org plane's cross-process carrier: the three decisions `kax-api` makes that a *daemon* and
 // a *live socket* have to learn, and the channel that gets them there.
 //
 // # Why this file exists at all, and why an in-process emit is not it
@@ -18,7 +18,7 @@ import (
 // named users and re-derives theirs on the three changes that can move somebody in or out of a
 // workspace. Both emitters are *in one process with the routes*.
 //
-// After the split they are not. `cadre-api` serves the 31 org routes and `cadre-relay` holds the
+// After the split they are not. `kax-api` serves the 31 org routes and `kax-relay` holds the
 // sockets, so the emitter has no subscriber and the subscriber has no emitter. The first draft of
 // `docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md` claimed a direct emission would
 // do once Go served the routes; §7 records why that is wrong, and it is the same argument
@@ -59,7 +59,7 @@ import (
 // The api names **subjects** -- a user id, a machine id -- and never a room. Room names are derived
 // here, by registry_rooms.go, from the same functions the handshake uses. That is deliberately
 // narrower than FanoutMessage, which does let a peer address a room: a relay node may do that
-// because it could already do it to its own sockets, and `cadre-api` holds no sockets and should not
+// because it could already do it to its own sockets, and `kax-api` holds no sockets and should not
 // acquire the capability to address arbitrary rooms by being on the same Redis.
 //
 // # What still does not cross, stated rather than discovered
@@ -81,7 +81,7 @@ import (
 //     the three other things it does not cover.
 //  2. **`share.revoked` now has a consumer** (issue #148's S1). It was emitted here with nothing on
 //     the daemon side reading it, so a share withdrawn while a daemon stayed connected was enforced
-//     by nobody until its next reconnect. `crates/cadre-forwarder`'s `revoke_sharee` reads it now:
+//     by nobody until its next reconnect. `crates/kax-forwarder`'s `revoke_sharee` reads it now:
 //     the user is dropped from the key-grantee set and their machine-level role is retracted.
 //  3. **A user with no live socket is not swept.** The ticker only examines connected users, so a
 //     revocation for somebody who is offline is enforced at their next handshake instead -- which
@@ -179,7 +179,7 @@ type ShareRevoked struct {
 	UserID    string `json:"userId"`
 }
 
-// OrgMessage is one org-plane decision on its way from `cadre-api` to every relay node.
+// OrgMessage is one org-plane decision on its way from `kax-api` to every relay node.
 //
 // One envelope with three shapes rather than three channels, so the *order* the api emitted in is
 // preserved: Redis delivers one channel's messages to one subscriber in publish order, and
@@ -196,7 +196,7 @@ type ShareRevoked struct {
 // this class of event and what the ticker exists instead of.
 type OrgMessage struct {
 	// Node is the publisher, so a subscriber can drop its own echo -- the same reason
-	// FanoutMessage carries one. `cadre-api` and `cadre-relay` never share an id, but a second
+	// FanoutMessage carries one. `kax-api` and `kax-relay` never share an id, but a second
 	// api replica publishing onto the same channel would otherwise be indistinguishable from a
 	// relay's own echo if a relay ever published here.
 	Node string `json:"node"`
@@ -244,7 +244,7 @@ type OrgBus interface {
 // Bounded and dropped rather than blocked, for the reason DefaultPublishQueueDepth is: the
 // goroutine calling Publish is an **HTTP handler** finishing a member mutation, and blocking it on a
 // slow Redis would convert a dependency's latency into the api's. It is also what keeps the
-// 2026-08-14 architecture §5's rule -- no synchronous call from `cadre-api` to `cadre-relay` on a hot
+// 2026-08-14 architecture §5's rule -- no synchronous call from `kax-api` to `kax-relay` on a hot
 // path -- true of Redis as well: the handler hands the decision to a queue and returns.
 //
 // Deeper than the fan-out queue because these are rare (one per member mutation, not one per frame)
@@ -268,7 +268,7 @@ type OrgPublisherConfig struct {
 	QueueDepth int
 }
 
-// OrgPublisher is `cadre-api`'s half: a bounded queue and one goroutine draining it.
+// OrgPublisher is `kax-api`'s half: a bounded queue and one goroutine draining it.
 //
 // One goroutine rather than a publish per handler, and that is the ordering guarantee rather than
 // an optimisation. A FIFO drained by a single writer on a single Redis connection is what makes
@@ -319,7 +319,7 @@ func (p *OrgPublisher) Publish(message OrgMessage) {
 		if p.dropped.Add(1)%64 == 1 {
 			// Sampled, for the reason Cluster.publish samples: a Redis that has stopped answering
 			// would otherwise write one line per mutation.
-			p.log.Error("cadre-api: the org-event queue is full, so an authorization decision is not "+
+			p.log.Error("kax-api: the org-event queue is full, so an authorization decision is not "+
 				"reaching the relay; a daemon will keep the role it was last told and a live socket "+
 				"will keep its rooms until the relay's visibility sweep corrects it",
 				"node", p.nodeID, "dropped", p.dropped.Load())
@@ -390,7 +390,7 @@ func (p *OrgPublisher) publish(message OrgMessage, ctx context.Context) {
 	if err != nil {
 		p.failing.Store(true)
 		if p.failed.Add(1)%64 == 1 {
-			p.log.Error("cadre-api: could not publish an org decision to the relay; a daemon "+
+			p.log.Error("kax-api: could not publish an org decision to the relay; a daemon "+
 				"will keep the role it was last told until the relay's visibility sweep or its "+
 				"own reconnect corrects it",
 				"node", p.nodeID, "kind", message.Kind, "error", err)
@@ -499,7 +499,7 @@ func (s *Server) RunOrgBus(ctx context.Context) {
 		s.orgSubscribed.Store(false)
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("relay: the org-event subscriber stopped; membership and share decisions "+
-				"made by cadre-api are not reaching this node's sockets, and only the visibility "+
+				"made by kax-api are not reaching this node's sockets, and only the visibility "+
 				"sweep is enforcing them. Retrying",
 				"error", err)
 			select {
@@ -513,7 +513,7 @@ func (s *Server) RunOrgBus(ctx context.Context) {
 // DeliverOrg applies one decision to this node's sockets.
 //
 // Exported because it is the seam a test drives directly, and because it is the whole of what
-// another process can cause here: one function's worth of reading answers "what can cadre-api make
+// another process can cause here: one function's worth of reading answers "what can kax-api make
 // this relay do".
 //
 // The emit is synchronous and the re-derivation is queued, which is what preserves the api's

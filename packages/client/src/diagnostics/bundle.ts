@@ -4,7 +4,7 @@
  *
  * # Why a manual bundle, and no crash reporter
  *
- * CADRE is end-to-end encrypted and says so; a background uploader of crash data would contradict
+ * KAX is end-to-end encrypted and says so; a background uploader of crash data would contradict
  * the product's own promise, and #750 frames any crash reporting as "opt-in only, off by default".
  * The decision taken is to add none. This bundle is the mechanism instead: assembled on request,
  * **shown to the user in full before it is copied**, and never sent anywhere by the app.
@@ -29,7 +29,7 @@ export interface DiagnosticsInput {
   appVersion: string;
   appBuild?: { commit: string; committedAt: string } | null;
   engine?: {
-    cadreVersion: string;
+    kaxVersion: string;
     protocolVersion: string;
     build?: { commit: string; committedAt: string } | undefined;
   } | null;
@@ -194,13 +194,13 @@ export function buildDiagnostics(input: DiagnosticsInput): string {
   const redact = (text: string): string => redactDiagnostics(text, input.homeDir);
   const hosts = [...new Set(input.relayUrls.map(relayHost))];
   const lines: string[] = [
-    "CADRE diagnostics",
+    "KAX diagnostics",
     `generated: ${input.now.toISOString()}`,
     "",
     `app: ${input.appVersion}`,
     `app build: ${commitLine(input.appBuild)}`,
     input.engine
-      ? `engine: cadred ${input.engine.cadreVersion} (protocol ${input.engine.protocolVersion})`
+      ? `engine: kaxd ${input.engine.kaxVersion} (protocol ${input.engine.protocolVersion})`
       : `engine: ${input.engineNote ?? "unknown"}`,
     `engine build: ${commitLine(input.engine?.build)}`,
     `platform: ${input.platform}`,
@@ -230,14 +230,14 @@ export function buildDiagnostics(input: DiagnosticsInput): string {
 }
 
 /**
- * The home directory implied by a state directory, when it is the default `<home>/.cadre`.
+ * The home directory implied by a state directory, when it is the default `<home>/.kax`.
  *
  * The webview has no home-directory API; the daemon's state directory is the one path it is told,
  * and in the ordinary installation it sits directly under home.
  */
 export function homeFromStateDir(stateDir: string | undefined | null): string | undefined {
   if (!stateDir) return undefined;
-  const match = /^(.*)[\\/]\.cadre[\\/]?$/.exec(stateDir);
+  const match = /^(.*)[\\/]\.kax[\\/]?$/.exec(stateDir);
   return match?.[1] || undefined;
 }
 

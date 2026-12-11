@@ -1,4 +1,4 @@
-import { b64decode, sha512, utf8ToBytes } from "@cadre/crypto";
+import { b64decode, sha512, utf8ToBytes } from "@kax/crypto";
 
 /**
  * The short code two machines compare out loud before one is let into an account.
@@ -37,8 +37,8 @@ import { b64decode, sha512, utf8ToBytes } from "@cadre/crypto";
  * Grouped `XXX-XXX` for the same reason: a run of six digits is read wrong more often than two
  * groups of three, and a comparison people perform sloppily is not a comparison.
  */
-const SAS_DOMAIN = "cadre-device-sas";
-const AUTH_FP_DOMAIN = "cadre-device-auth-fp";
+const SAS_DOMAIN = "kax-device-sas";
+const AUTH_FP_DOMAIN = "kax-device-auth-fp";
 
 function sixDigitCode(digest: Uint8Array): string {
   /*

@@ -5,14 +5,14 @@ import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
 
 let dispose = () => {};
 afterEach(() => { dispose(); resetPluginBridgeMethods(); resetPluginHostRuntime(); vi.restoreAllMocks(); });
-const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.arcade", instanceId: "arcade-test", machineId: "local", workspacePath: "/game", contextId: "local" };
+const identity: PluginBridgeIdentity = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.arcade", instanceId: "arcade-test", machineId: "local", workspacePath: "/game", contextId: "local" };
 const prepared = { token: "native-review", snapshot: { server: "https://gearzero.ai", accountId: "owner", gameId: "game", title: "Garden", uploadedVersion: { id: "v2", number: 2 } }, action: "publish" };
 function setup(confirm?: ConstructorParameters<typeof PluginBridgeSession>[3]) {
   const call = vi.fn(async (_identity: unknown, method: string) => method === "arcade.prepare" ? { ok: true, value: prepared } : { ok: true, value: { committed: true } });
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroArcadeBridge({ isLocal: () => true });
   const session = new PluginBridgeSession(identity, () => true, () => Date.now(), confirm);
-  const request = (method: string, params: unknown = {}, nonce = method) => session.handle({ type: "cadre-plugin-bridge.call", ...identity, method, params, nonce, ts: Date.now() });
+  const request = (method: string, params: unknown = {}, nonce = method) => session.handle({ type: "kax-plugin-bridge.call", ...identity, method, params, nonce, ts: Date.now() });
   return { call, session, request };
 }
 it("prepares without effects, shows native game/version disclosure every time and forwards only the cached token/context", async () => {
@@ -42,7 +42,7 @@ it.each(["refuse", "missing-surface", "closed", "unprepared", "expired"])("never
 });
 it("does not admit commit from the private Sync editor", async () => {
   const { call, session } = setup(() => true);
-  const other = new PluginBridgeSession({ ...identity, contributionId: "cadre.gear-zero-sync.editor" }, () => true, undefined, () => true);
-  await other.handle({ type: "cadre-plugin-bridge.call", ...identity, contributionId: "cadre.gear-zero-sync.editor", method: "arcade.commit", params: { token: prepared.token }, nonce: "no", ts: Date.now() });
+  const other = new PluginBridgeSession({ ...identity, contributionId: "kax.gear-zero-sync.editor" }, () => true, undefined, () => true);
+  await other.handle({ type: "kax-plugin-bridge.call", ...identity, contributionId: "kax.gear-zero-sync.editor", method: "arcade.commit", params: { token: prepared.token }, nonce: "no", ts: Date.now() });
   expect(call).not.toHaveBeenCalled(); session.dispose(); other.dispose();
 });

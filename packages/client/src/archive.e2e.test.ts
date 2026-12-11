@@ -1,5 +1,5 @@
 /**
- * Archiving (`session.setDone`) and writing in an archived conversation, against a **real `cadred`**.
+ * Archiving (`session.setDone`) and writing in an archived conversation, against a **real `kaxd`**.
  *
  * The Archived page opens a filed conversation without unarchiving it, and the person who then
  * sends a message in it is continuing it -- so the daemon takes it out of the archive as it accepts

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { GearZeroSyncTasks, dismissSyncNotice, focusSyncProject, getSyncNotices, clearSyncFocus, syncFolderProject, focusSyncEnvironment, syncEnvironment, ackSyncFocus } from "./gearZeroSyncTasks.js";
-import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { State } from "@kax/gear-zero-sync-plugin/contract";
 
-const identity = { contextId: "local", machineId: "machine", workspacePath: "/games", pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "closed-frame" };
+const identity = { contextId: "local", machineId: "machine", workspacePath: "/games", pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor", instanceId: "closed-frame" };
 const state: State = { projectId: "one", operation: "op", action: "upload", accountId: "owner", server: "https://server", title: "Game",
   phase: "finalizing", serverJob: "job", serverStatus: "committing", log: [], conflicts: [], configured: true, build: { kind: "static", outputDir: "." } };
 const envelope = (s: State, active: boolean) => ({ ok: true, value: { state: s, active } });
@@ -66,8 +66,8 @@ it("reports no-op pulls and keeps identical operation names separate across envi
 
 it.each(["help.resume", "help.project"])("%s in the lobby keeps delivery notifications on the returned project", async method => {
   vi.useFakeTimers();
-  const delivery = { ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", workspacePath: "/games/help" };
-  const lobby = { ...delivery, contributionId: "cadre.gear-zero-help.editor", workspacePath: undefined };
+  const delivery = { ...identity, pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.delivery", workspacePath: "/games/help" };
+  const lobby = { ...delivery, contributionId: "kax.gear-zero-help.editor", workspacePath: undefined };
   const call = vi.fn(async () => envelope({ ...state, phase: "ready", serverStatus: "ready" }, false));
   monitor = new GearZeroSyncTasks(call, () => true);
   if (method === "help.project") monitor.observe(delivery, "task.start", { project: "." }, envelope(state, true));
@@ -284,7 +284,7 @@ it("reports a stopped completion request as needing resume instead of polling fo
 it("logout clears both packages only in that environment", () => {
   vi.useFakeTimers();
   monitor = new GearZeroSyncTasks(vi.fn(), () => true);
-  const help = { ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery" };
+  const help = { ...identity, pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.delivery" };
   const ready = { ...state, phase: "interrupted" };
   monitor.observe(identity, "task.start", { environment: state.server }, envelope(ready, false));
   monitor.observe(help, "task.start", { environment: state.server }, envelope(ready, false));

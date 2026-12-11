@@ -21,7 +21,7 @@ describe("lastSeenVersion", () => {
     expect(store.getState().lastSeenVersion).toBeNull();
     store.getState().setLastSeenVersion("0.2.23");
     expect(store.getState().lastSeenVersion).toBe("0.2.23");
-    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}");
+    const written = JSON.parse(localStorage.getItem("kax.settings") ?? "{}");
     expect(written.lastSeenVersion).toBe("0.2.23");
   });
 });

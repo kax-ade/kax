@@ -44,7 +44,7 @@ export const EventKind = z.enum([
    *
    * Measured, not inferred: Claude's `AskUserQuestion` arrives as an ordinary `can_use_tool` ask
    * with `requires_user_interaction` set, which is the vendor saying allow/deny is not the control
-   * this needs. Before this kind existed CADRE showed **Allow / Deny** for it, and allowing ran the
+   * this needs. Before this kind existed KAX showed **Allow / Deny** for it, and allowing ran the
    * tool with no answers in it — the model was told `"…?"=(no option selected)` and carried on.
    */
   "agent_question",
@@ -65,7 +65,7 @@ export const EventKind = z.enum([
   "binding_changed",
   /**
    * The agent's execution plan, in full — see {@link PlanData}. Adopted from ACP v1's `plan`
-   * session update, and the reason it is adopted rather than invented is that CADRE modelled plan
+   * session update, and the reason it is adopted rather than invented is that KAX modelled plan
    * mode **nowhere**: both vendors emit plan updates and both were discarded at the adapter.
    *
    * A **replacement**, never a delta: an emitter sends every entry with its current status and a
@@ -95,10 +95,10 @@ export const EventKind = z.enum([
    */
   "usage_update",
   /**
-   * Where the agent's foreground work is — see {@link StateUpdateData}. **CADRE-native** (§3b of
+   * Where the agent's foreground work is — see {@link StateUpdateData}. **KAX-native** (§3b of
    * the ACP-alignment design), taken from ACP v2's `state_update`, which has no v1 equivalent.
    *
-   * This is the kind that closes bug class 2. Before it, CADRE could not tell *this turn settled*
+   * This is the kind that closes bug class 2. Before it, KAX could not tell *this turn settled*
    * from *the session is idle*: the only settle signals in the vocabulary were a `status` phase
    * per vendor (`result`, `turn/completed`) that a reader had to know by name, and a 10-second
    * transcript-silence timer standing in for the ones that never arrive. A phase is an aside about
@@ -109,7 +109,7 @@ export const EventKind = z.enum([
    * `stopReason`, so an agent had to hold the prompt response open until everything settled, which
    * deadlocked whenever background work outlived the turn (the Claude ACP bridge's #851/#876/#976).
    * v2's `PromptResponse` now acknowledges *acceptance* only and says so in its own description.
-   * CADRE has a second reason v2 does not: a session has many senders, so "whose turn" is a lease
+   * KAX has a second reason v2 does not: a session has many senders, so "whose turn" is a lease
    * question ({@link Turn}) and putting a second meaning on the word is how `SessionClass` went
    * wrong — see {@link SessionState}.
    */
@@ -117,7 +117,7 @@ export const EventKind = z.enum([
   /**
    * A standing objective the session works toward on its own — see {@link GoalData}.
    *
-   * **CADRE-native, and deliberately not a projection of either vendor's.** Both ship a `/goal`
+   * **KAX-native, and deliberately not a projection of either vendor's.** Both ship a `/goal`
    * (`claude`'s is a Stop-hook loop, `codex`'s a `thread_goals` row) and neither is usable as the
    * source of truth here: Claude's emits nothing structured — its `goal_status` never leaves the
    * TUI, and an *achieved* goal produces no event at all — while ACP has no goal concept in the
@@ -131,9 +131,9 @@ export const EventKind = z.enum([
   /**
    * A prompt the session re-sends on a schedule — see {@link LoopData}.
    *
-   * Also CADRE-native, and here the vendors offer even less: `codex` has no scheduler and neither
+   * Also KAX-native, and here the vendors offer even less: `codex` has no scheduler and neither
    * does ACP, so only Claude has anything, and what it has is a *tool* the model calls rather than
-   * session state anyone can read. A CADRE-driven session disallows that tool
+   * session state anyone can read. A KAX-driven session disallows that tool
    * (`docs/superpowers/specs/2026-09-01-goal-loop-design.md` §16) precisely so that this kind is the
    * only answer to "is anything scheduled here" — two schedulers on one session is one too many.
    *

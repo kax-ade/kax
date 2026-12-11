@@ -21,8 +21,8 @@ import type {
   WorkspaceVisibility,
   WorktreeInfo,
   WorktreeStatus,
-} from "@cadre/protocol";
-import type { TransportInfo } from "@cadre/transport/client";
+} from "@kax/protocol";
+import type { TransportInfo } from "@kax/transport/client";
 // One rule for "are these the same relay", shared with the enrolment surfaces: a binding stores
 // whatever URL the enrolment used and a membership stores whatever it was saved with, so comparing
 // them raw is how one box gets treated as two machines.
@@ -388,7 +388,7 @@ export interface ActiveScope {
  * A relay the user has joined, and who they are on it.
  *
  * **"Server" is the user's word for a relay you have joined.** `relayUrl` keeps its name - that is
- * the wire address, and what `relay/*.ts`, `@cadre/transport` and the protocol call it. A
+ * the wire address, and what `relay/*.ts`, `@kax/transport` and the protocol call it. A
  * `JoinedServer` is a *membership*, not a host: two of them can share one `relayUrl` (you can hold
  * two identities on one server), so `serverId` keys a membership.
  *
@@ -1019,7 +1019,7 @@ export function selectViewerUserId(state: {
  * The machine this GUI runs on.
  *
  * There is no such field in the store, so it is derived: the "local" context is
- * the direct daemon connection, i.e. this machine by construction, and cadred
+ * the direct daemon connection, i.e. this machine by construction, and kaxd
  * names its machine "local" unless started with an explicit id
  * (`packages/cli/src/host.ts`). The id the daemon actually advertises is
  * preferred when it advertises exactly one - that is the id every `fs.*` command
@@ -1029,7 +1029,7 @@ export function selectViewerUserId(state: {
  * fan-out transport) cannot say which of them the user is sitting at, and
  * neither can a client with no local context at all. The answer is then "not
  * known" rather than the plausible-looking `"local"` a caller could go on to
- * *match a session against* - cadred names its own machine `"local"` by default
+ * *match a session against* - kaxd names its own machine `"local"` by default
  * (`packages/cli/src/host.ts`), so a matchable fallback is one id collision away
  * from attributing somebody else's typing to the reader. Callers that merely
  * need a default to address the filesystem seam with can supply one; callers

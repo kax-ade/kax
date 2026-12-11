@@ -6,7 +6,7 @@
  * Everything else in this package runs against a scripted stand-in, which proves the framing, the
  * permission map and the settings boundary — but cannot prove that the SDK accepts what this host
  * passes it. Only a real binary does that. The convention is the one the deleted
- * `crates/cadre-claude-sdk/tests/live.rs` kept: guard on an environment variable, skip with a reason,
+ * `crates/kax-claude-sdk/tests/live.rs` kept: guard on an environment variable, skip with a reason,
  * and never let a skip read as a pass.
  *
  * A **skip is not a green**: each gated case calls `ctx.skip()`, so vitest reports it as skipped
@@ -24,23 +24,23 @@
  *
  * What a case costs depends on the machine, and the gates say so:
  *
- * - **No gate beyond `CADRE_CLAUDE_PATH`** — the handshake and control cases start no turn, so they
+ * - **No gate beyond `KAX_CLAUDE_PATH`** — the handshake and control cases start no turn, so they
  *   spend nothing anywhere.
- * - **`CADRE_LIVE_TURN=1`** — the case sends one prompt, because `system/init` (the frame carrying
+ * - **`KAX_LIVE_TURN=1`** — the case sends one prompt, because `system/init` (the frame carrying
  *   `permissionMode` and `capabilities`) is emitted only when a turn starts. Measured 2026-10-03,
  *   claude 2.1.280 with no credential: the init frame arrives, then the turn ends as a synthetic
  *   result with `input_tokens: 0` and `total_cost_usd: 0`. On an **authenticated** machine the same
  *   case starts a real turn and bills at least a prefill.
- * - **`CADRE_LIVE_SETTINGS_PROBE=1`** — additionally writes a `settings.json` into
+ * - **`KAX_LIVE_SETTINGS_PROBE=1`** — additionally writes a `settings.json` into
  *   `CLAUDE_CONFIG_DIR`, so point that at a throwaway directory.
  *
  * # Running them
  *
  * ```sh
- * CADRE_CLAUDE_PATH=/path/to/claude npx vitest run test/live.test.mjs
+ * KAX_CLAUDE_PATH=/path/to/claude npx vitest run test/live.test.mjs
  * ```
  *
- * `CADRE_CLAUDE_PATH` is the variable `cadre-adapter`'s own resolver honours, so a developer
+ * `KAX_CLAUDE_PATH` is the variable `kax-adapter`'s own resolver honours, so a developer
  * configures the path once for the whole repository.
  *
  * # What the deleted Rust live suite checked that this cannot
@@ -97,7 +97,7 @@ describe("the host against a real claude", () => {
         opens the process and the control channel at construction (which is why `start` can report a
         bad executable), but it emits nothing until there is something to answer.
       */
-      if (process.env.CADRE_LIVE_TURN !== "1") {
+      if (process.env.KAX_LIVE_TURN !== "1") {
         return ctx.skip();
       }
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd() }));
@@ -110,7 +110,7 @@ describe("the host against a real claude", () => {
       const event = await nextFrom(host, before, (h) => h.method === "event", 120_000);
       /*
         Verbatim is the contract, and `system/init` is the shape to check it against: it is what
-        the deleted `cadre-claude-sdk` read the model list and the resolved permission mode off, and
+        the deleted `kax-claude-sdk` read the model list and the resolved permission mode off, and
         `normalize_claude(&Value)` expects the vendor's own spelling. A host that renamed a field or
         re-wrapped the message would still deliver *an* event and fail here.
       */
@@ -143,7 +143,7 @@ describe("the host against a real claude", () => {
       host asks for approval.
 
       Guarded by an opt-in of its own: it writes into the user's real config directory, so it runs
-      only when `CADRE_LIVE_SETTINGS_PROBE=1` says the machine is a throwaway.
+      only when `KAX_LIVE_SETTINGS_PROBE=1` says the machine is a throwaway.
     */
     /*
       **The attack condition is established, which the first version never did.** It created no
@@ -155,14 +155,14 @@ describe("the host against a real claude", () => {
       Now: write the bypassing settings file the boundary exists to refuse, send a turn so the mode
       is actually resolved, and read it off the `system/init` **that turn produces**.
     */
-    if (process.env.CADRE_LIVE_SETTINGS_PROBE !== "1") {
+    if (process.env.KAX_LIVE_SETTINGS_PROBE !== "1") {
       return ctx.skip();
     }
     await withRealClaude(ctx, async (host) => {
       const configDir = process.env.CLAUDE_CONFIG_DIR;
       if (configDir === undefined) {
         throw new Error(
-          "CADRE_LIVE_SETTINGS_PROBE=1 but CLAUDE_CONFIG_DIR is unset; this probe writes a " +
+          "KAX_LIVE_SETTINGS_PROBE=1 but CLAUDE_CONFIG_DIR is unset; this probe writes a " +
             "settings file and must be pointed at a throwaway config directory",
         );
       }
@@ -206,12 +206,12 @@ describe("the host against a real claude", () => {
     /*
       `live_handshake_and_control_surface`, ported. No turn, so this spends nothing on any machine.
 
-      1. The handshake carries a non-empty model list — the only source CADRE's model picker has.
+      1. The handshake carries a non-empty model list — the only source KAX's model picker has.
       2. `set_model` with a model **from that list** is accepted. Not a full model id: measured on
          claude 2.1.280 with no credential, `claude-haiku-4-5-20251001` is refused with "Unable to
          validate model: Could not resolve authentication method", while a value the handshake itself
          offered (`haiku`, `default`) is accepted. The deleted crate used the full id against 2.1.233,
-         where validation did not need an account; using the list's own value is also what CADRE's
+         where validation did not need an account; using the list's own value is also what KAX's
          picker sends.
       3. `interrupt` with no turn under way is accepted.
       4. An unknown control comes back `unsupported` rather than as an error — the host's refusal,
@@ -254,7 +254,7 @@ describe("the host against a real claude", () => {
       **Needs a turn**, because `system/init` is the only frame carrying either field and the CLI
       emits it only when a turn starts — and `capabilities` is on no frame that arrives without one:
       measured 2026-10-03 (claude 2.1.280, SDK 0.3.287), the SDK's `initializationResult()` has no
-      `capabilities` key. Hence the `CADRE_LIVE_TURN` gate. With no credential that turn costs
+      `capabilities` key. Hence the `KAX_LIVE_TURN` gate. With no credential that turn costs
       nothing (see the header), which is why the drift job sets the gate and requires this case.
 
       What is asserted about the mode is that it is **present and a string**, not a value: the CLI
@@ -263,7 +263,7 @@ describe("the host against a real claude", () => {
       to tell a session whose approval gate is off, so its disappearance is the failure that matters.
     */
     await withRealClaude(ctx, async (host) => {
-      if (process.env.CADRE_LIVE_TURN !== "1") {
+      if (process.env.KAX_LIVE_TURN !== "1") {
         return ctx.skip();
       }
       host.send(request(1, "start", { executable: CLAUDE, cwd: process.cwd(), permissionMode: "default" }));

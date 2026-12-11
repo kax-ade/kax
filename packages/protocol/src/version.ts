@@ -6,7 +6,7 @@ export const PROTOCOL_VERSION = "0.1.2";
  * 4000-4999 is the range reserved for application use (RFC 6455 §7.4.2), and 4426 is chosen to
  * echo HTTP 426 "Upgrade Required" so the number is readable in a packet capture or a browser
  * console. Its purpose is to make a refusal **distinguishable from a network failure**: a dropped
- * connection, a firewall, or a non-CADRE listener never produces 4426, so a client seeing it knows
+ * connection, a firewall, or a non-KAX listener never produces 4426, so a client seeing it knows
  * the daemon spoke and said no rather than never answering.
  */
 export const PROTOCOL_MISMATCH_CLOSE_CODE = 4426;
@@ -86,4 +86,4 @@ export function describeProtocolMismatch(daemonVersion: string, clientVersion: s
 
 /** The remediation half of a refusal. */
 export const PROTOCOL_MISMATCH_HINT =
-  "update both sides to the same CADRE release, then `cadre daemon restart`";
+  "update both sides to the same KAX release, then `kax daemon restart`";

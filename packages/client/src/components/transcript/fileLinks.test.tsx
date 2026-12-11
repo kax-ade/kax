@@ -31,8 +31,8 @@ function hostWith(overrides: Partial<FileLinkHost> = {}): FileLinkHost {
     machineId: "m-1",
     machineName: "workstation",
     scope: {
-      cwd: "/work/cadre",
-      roots: [{ kind: "project", path: "/work/cadre" }],
+      cwd: "/work/kax",
+      roots: [{ kind: "project", path: "/work/kax" }],
       pathStyle: "posix",
     },
     open: vi.fn(async () => {}),
@@ -55,13 +55,13 @@ function mount(text: string, host: FileLinkHost | undefined, unverified = false,
 
 /** The link, by the handle the component hangs on it. */
 function link(container: HTMLElement): HTMLElement {
-  const found = container.querySelector<HTMLElement>("[data-cadre-file-link]");
+  const found = container.querySelector<HTMLElement>("[data-kax-file-link]");
   if (!found) throw new Error("no file link rendered");
   return found;
 }
 
 function hasLink(container: HTMLElement): boolean {
-  return container.querySelector("[data-cadre-file-link]") !== null;
+  return container.querySelector("[data-kax-file-link]") !== null;
 }
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe("FileLink", () => {
     // An archived conversation: no session in the store, so no machine to read from. A link that
     // could never open anything is worse than the text it replaced.
     const { container } = mount("src/App.tsx", undefined);
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(container.textContent).toBe("src/App.tsx");
   });
 
@@ -94,7 +94,7 @@ describe("FileLink", () => {
     await waitFor(() => expect(host.stat).toHaveBeenCalled());
     // Waited for the answer, and the answer changed nothing: still prose.
     await act(async () => {});
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(container.querySelector("button")).toBeNull();
     expect(container.textContent).toBe("src/gone.ts");
   });
@@ -113,7 +113,7 @@ describe("FileLink", () => {
     await act(async () => {
       answer(true);
     });
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre/src/App.tsx");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax/src/App.tsx");
   });
 
   it("opens the resolved absolute path on the session's machine", async () => {
@@ -121,7 +121,7 @@ describe("FileLink", () => {
     const { container } = mount("src/App.tsx", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
     fireEvent.click(link(container));
-    expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre/src/App.tsx", undefined);
+    expect(host.open).toHaveBeenCalledWith("m-1", "/work/kax/src/App.tsx", undefined);
   });
 
   it("passes a line and column through to the editor", async () => {
@@ -129,7 +129,7 @@ describe("FileLink", () => {
     const { container } = mount("src/App.tsx:42:7", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
     fireEvent.click(link(container));
-    expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre/src/App.tsx", {
+    expect(host.open).toHaveBeenCalledWith("m-1", "/work/kax/src/App.tsx", {
       line: 42,
       column: 7,
     });
@@ -139,8 +139,8 @@ describe("FileLink", () => {
     const { container } = mount("/tmp/scratch/report.md", hostWith());
     await waitFor(() => expect(hasLink(container)).toBe(true));
     const anchor = link(container);
-    expect(anchor.getAttribute("data-cadre-file-scope")).toBe("outside");
-    expect(anchor.querySelector("[data-cadre-file-outside]")).not.toBeNull();
+    expect(anchor.getAttribute("data-kax-file-scope")).toBe("outside");
+    expect(anchor.querySelector("[data-kax-file-outside]")).not.toBeNull();
     // The mark is only honest if it names the full path, folder and machine - "outside this project"
     // on its own tells the reader less than the path already did.
     const tooltipAnchor = anchor.closest("[data-tooltip-anchor]");
@@ -154,8 +154,8 @@ describe("FileLink", () => {
     const { container } = mount("src/App.tsx", hostWith());
     await waitFor(() => expect(hasLink(container)).toBe(true));
     const anchor = link(container);
-    expect(anchor.getAttribute("data-cadre-file-scope")).toBe("cwd");
-    expect(anchor.querySelector("[data-cadre-file-outside]")).toBeNull();
+    expect(anchor.getAttribute("data-kax-file-scope")).toBe("cwd");
+    expect(anchor.querySelector("[data-kax-file-outside]")).toBeNull();
   });
 
   /**
@@ -166,20 +166,20 @@ describe("FileLink", () => {
   it("opens the candidate that exists, not the first one tried", async () => {
     const host = hostWith({
       scope: {
-        cwd: "/work/cadre",
-        roots: [{ kind: "worktree", path: "/work/cadre-feat" }],
+        cwd: "/work/kax",
+        roots: [{ kind: "worktree", path: "/work/kax-feat" }],
         pathStyle: "posix",
       },
-      stat: vi.fn(async (_machine: string, path: string) => path === "/work/cadre-feat/src/b.ts"),
+      stat: vi.fn(async (_machine: string, path: string) => path === "/work/kax-feat/src/b.ts"),
     });
     const { container } = mount("src/b.ts", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
     // Tried the cwd first, was told no, then found it in the worktree — and opens *that* path.
-    expect(host.stat).toHaveBeenCalledWith("m-1", "/work/cadre/src/b.ts");
-    expect(host.stat).toHaveBeenCalledWith("m-1", "/work/cadre-feat/src/b.ts");
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre-feat/src/b.ts");
+    expect(host.stat).toHaveBeenCalledWith("m-1", "/work/kax/src/b.ts");
+    expect(host.stat).toHaveBeenCalledWith("m-1", "/work/kax-feat/src/b.ts");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax-feat/src/b.ts");
     fireEvent.click(link(container));
-    expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre-feat/src/b.ts", undefined);
+    expect(host.open).toHaveBeenCalledWith("m-1", "/work/kax-feat/src/b.ts", undefined);
   });
 
   it("stats once for the same path across repeats", async () => {
@@ -191,7 +191,7 @@ describe("FileLink", () => {
         <FileLink target={{ path: "src/App.tsx" }}>src/App.tsx</FileLink>
       </FileLinkProvider>,
     );
-    await waitFor(() => expect(view.container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(3));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-kax-file-link]")).toHaveLength(3));
     // One question for three links, and it stays one however many times they re-render.
     expect(host.stat).toHaveBeenCalledTimes(1);
   });
@@ -206,7 +206,7 @@ describe("FileLink", () => {
     let peak = 0;
     const host = hostWith({
       scope: {
-        cwd: "/work/cadre",
+        cwd: "/work/kax",
         roots: [
           { kind: "worktree", path: "/work/a" },
           { kind: "worktree", path: "/work/b" },
@@ -227,7 +227,7 @@ describe("FileLink", () => {
     // Four candidates, one answer - and they overlapped instead of queueing.
     expect(host.stat).toHaveBeenCalledTimes(4);
     expect(peak).toBeGreaterThan(1);
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/c/src/b.ts");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/c/src/b.ts");
   });
 
   it("never has more than a page's worth of stats in the air", async () => {
@@ -252,7 +252,7 @@ describe("FileLink", () => {
         ))}
       </FileLinkProvider>,
     );
-    await waitFor(() => expect(view.container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(names.length));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-kax-file-link]")).toHaveLength(names.length));
     // Every link is answered, and the pool kept the burst bounded rather than firing all 40.
     expect(host.stat).toHaveBeenCalledTimes(names.length);
     expect(peak).toBeLessThanOrEqual(8);
@@ -266,7 +266,7 @@ describe("FileLink", () => {
   it("keeps the earlier candidate when a later one answers first", async () => {
     const host = hostWith({
       scope: {
-        cwd: "/work/cadre",
+        cwd: "/work/kax",
         roots: [
           { kind: "worktree", path: "/work/near" },
           { kind: "project", path: "/work/far" },
@@ -275,7 +275,7 @@ describe("FileLink", () => {
       },
       stat: vi.fn(async (_machine: string, path: string) => {
         // The *later* candidate is the quick one, so answering in completion order would pick it.
-        if (path === "/work/cadre/src/b.ts") return false;
+        if (path === "/work/kax/src/b.ts") return false;
         if (path === "/work/far/src/b.ts") return true;
         await new Promise((resolve) => setTimeout(resolve, 20));
         return true;
@@ -283,13 +283,13 @@ describe("FileLink", () => {
     });
     const { container } = mount("src/b.ts", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/near/src/b.ts");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/near/src/b.ts");
   });
 
   it("reports unknown for the whole probe when one candidate could not be asked", async () => {
     const host = hostWith({
       scope: {
-        cwd: "/work/cadre",
+        cwd: "/work/kax",
         roots: [{ kind: "worktree", path: "/work/a" }],
         pathStyle: "posix",
       },
@@ -344,7 +344,7 @@ describe("FileLink", () => {
       </FileLinkProvider>,
     );
     await act(async () => {});
-    expect(view.container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-kax-file-link]")).toHaveLength(0);
     expect(host.stat).toHaveBeenCalledTimes(1);
   });
 
@@ -410,7 +410,7 @@ describe("FileLink", () => {
     );
     await act(async () => {});
     expect(host.stat).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector("[data-cadre-file-link]")).not.toBeNull();
+    expect(view.container.querySelector("[data-kax-file-link]")).not.toBeNull();
   });
 
   /**
@@ -477,7 +477,7 @@ describe("FileLink", () => {
       </FileLinkProvider>,
     );
     await waitFor(() => expect(hasLink(container)).toBe(true));
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre/a.ts");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax/a.ts");
 
     rerender(
       <FileLinkProvider sessionId="s-1" host={host}>
@@ -485,10 +485,10 @@ describe("FileLink", () => {
       </FileLinkProvider>,
     );
     // `b.ts` is not there, so it is prose — and it never wore `a.ts`'s path on the way.
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(container.textContent).toBe("b.ts");
     await act(async () => {});
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
   });
 
   /**
@@ -509,7 +509,7 @@ describe("FileLink", () => {
       </FileLinkProvider>,
     );
     await waitFor(() => expect(hasLink(first.container)).toBe(true));
-    expect(link(first.container).getAttribute("data-cadre-file-link")).toBe("/work/one/src/App.tsx");
+    expect(link(first.container).getAttribute("data-kax-file-link")).toBe("/work/one/src/App.tsx");
 
     const second = render(
       <FileLinkProvider sessionId="s-2" host={hostWith({ scope: scopeOf("/work/two"), stat })}>
@@ -520,7 +520,7 @@ describe("FileLink", () => {
     // Asked about the second directory rather than answered out of the first's cache — and the
     // answer is its own, so the file only `one` has is prose here.
     expect(seen).toContain("/work/two/src/App.tsx");
-    expect(second.container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(second.container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(second.container.textContent).toBe("src/App.tsx");
   });
 
@@ -554,7 +554,7 @@ describe("FileLink", () => {
     await act(async () => {});
     expect(host.stat).toHaveBeenCalledTimes(2);
     expect(hasLink(container)).toBe(true);
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre/src/App.tsx");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax/src/App.tsx");
   });
 
   it("does unlink a confirmed file once the re-check says it is really gone", async () => {
@@ -664,11 +664,11 @@ describe("FileLink", () => {
     vi.useFakeTimers();
     let phase: "ok" | "mixed" = "ok";
     const host = hostWith({
-      scope: { cwd: "/work/cadre", roots: [{ kind: "worktree", path: "/work/feat" }], pathStyle: "posix" },
+      scope: { cwd: "/work/kax", roots: [{ kind: "worktree", path: "/work/feat" }], pathStyle: "posix" },
       stat: vi.fn(async (_m, path) => {
         if (phase === "ok") return true;
         // The shown candidate denies; the alternative cannot be asked about.
-        return path.startsWith("/work/cadre") ? false : undefined;
+        return path.startsWith("/work/kax") ? false : undefined;
       }),
     });
     const { container } = render(
@@ -677,7 +677,7 @@ describe("FileLink", () => {
       </FileLinkProvider>,
     );
     await act(async () => {});
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre/src/App.tsx");
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax/src/App.tsx");
 
     phase = "mixed";
     await act(async () => {
@@ -701,15 +701,15 @@ describe("FileLink", () => {
     const host = hostWith({ machineId: "m-remote", machineName: "builder" });
     const { container } = mount("src/App.tsx", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
-    expect(host.stat).toHaveBeenCalledWith("m-remote", "/work/cadre/src/App.tsx");
+    expect(host.stat).toHaveBeenCalledWith("m-remote", "/work/kax/src/App.tsx");
     fireEvent.click(link(container));
-    expect(host.open).toHaveBeenCalledWith("m-remote", "/work/cadre/src/App.tsx", undefined);
+    expect(host.open).toHaveBeenCalledWith("m-remote", "/work/kax/src/App.tsx", undefined);
   });
 
   it("says why an open failed rather than doing nothing visible", async () => {
     const host = hostWith({
       open: vi.fn(async () => {
-        throw new Error("Could not read /work/cadre/src on this machine.");
+        throw new Error("Could not read /work/kax/src on this machine.");
       }),
     });
     const { container } = mount("src/App.tsx", host);
@@ -728,11 +728,11 @@ describe("FileLink", () => {
     const anchor = link(container);
     expect(anchor.getAttribute("title")).toBeNull();
     const tooltipAnchor = anchor.closest("[data-tooltip-anchor]")!;
-    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/cadre/src/App.tsx:42");
+    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/kax/src/App.tsx:42");
 
     fireEvent.pointerEnter(tooltipAnchor);
     await waitFor(() =>
-      expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/cadre/src/App.tsx:42"),
+      expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/kax/src/App.tsx:42"),
     );
 
     fireEvent.pointerLeave(tooltipAnchor);
@@ -744,7 +744,7 @@ describe("FileLink", () => {
       sel === ":focus-visible" ? true : origMatches(sel),
     );
     fireEvent.focus(anchor);
-    expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/cadre/src/App.tsx:42");
+    expect(document.body.querySelector("[role=tooltip]")?.textContent).toBe("/work/kax/src/App.tsx:42");
   });
 
   it("keeps the resolved full-path tooltip when a file does not exist", async () => {
@@ -759,7 +759,7 @@ describe("FileLink", () => {
     await waitFor(() => expect(host.stat).toHaveBeenCalled());
     expect(hasLink(container)).toBe(false);
     const tooltipAnchor = container.querySelector("[data-tooltip-anchor]")!;
-    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/cadre/src/deleted.ts:9");
+    expect(tooltipAnchor.getAttribute("data-tooltip-label")).toBe("/work/kax/src/deleted.ts:9");
     expect(container.textContent).toBe("deleted.ts");
   });
 
@@ -768,21 +768,21 @@ describe("FileLink", () => {
     // that is not fully qualified. Guessing one is exactly what that refusal exists to prevent.
     const host = hostWith({ scope: { cwd: "", roots: [], pathStyle: "posix" } });
     const { container } = mount("src/App.tsx", host);
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(container.textContent).toBe("src/App.tsx");
   });
 
   it("resolves a home-relative path against the machine's home", async () => {
-    const host = hostWith({ scope: { cwd: "/work/cadre", roots: [], home: "/home/me" } });
-    const { container } = mount("~/.cadre/config.json", host);
+    const host = hostWith({ scope: { cwd: "/work/kax", roots: [], home: "/home/me" } });
+    const { container } = mount("~/.kax/config.json", host);
     await waitFor(() => expect(hasLink(container)).toBe(true));
-    expect(host.stat).toHaveBeenCalledWith("m-1", "/home/me/.cadre/config.json");
+    expect(host.stat).toHaveBeenCalledWith("m-1", "/home/me/.kax/config.json");
   });
 
   it("leaves a home-relative path alone when the home is not known", () => {
-    const host = hostWith({ scope: { cwd: "/work/cadre", roots: [] } });
-    const { container } = mount("~/.cadre/config.json", host);
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    const host = hostWith({ scope: { cwd: "/work/kax", roots: [] } });
+    const { container } = mount("~/.kax/config.json", host);
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
     expect(host.stat).not.toHaveBeenCalled();
   });
 
@@ -799,8 +799,8 @@ describe("FileLink", () => {
       }),
     });
     const { container } = mount("scripts/build", host, true);
-    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/cadre/scripts/build");
-    expect(link(container).hasAttribute("data-cadre-file-unverified")).toBe(true);
+    expect(link(container).getAttribute("data-kax-file-link")).toBe("/work/kax/scripts/build");
+    expect(link(container).hasAttribute("data-kax-file-unverified")).toBe(true);
     // And it is not asked about at all: the answer would not change the rendering.
     expect(host.stat).not.toHaveBeenCalled();
   });
@@ -810,12 +810,12 @@ describe("FileLink", () => {
     const { container } = mount("scripts/build", host, true);
     expect(hasLink(container)).toBe(true);
     fireEvent.click(link(container));
-    expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre/scripts/build", undefined);
+    expect(host.open).toHaveBeenCalledWith("m-1", "/work/kax/scripts/build", undefined);
   });
 
   it("still renders an authoritative path as prose with no machine behind it", () => {
     const { container } = mount("scripts/build", undefined, true);
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
   });
 });
 
@@ -833,7 +833,7 @@ describe("FileLinkProvider", () => {
 
   /**
    * **A share grant is not a home directory.** `fs.roots` answers with the daemon user's home for an
-   * owner, but with the caller's *first grant* for a scoped caller — and expanding `~/.cadre/x.json`
+   * owner, but with the caller's *first grant* for a scoped caller — and expanding `~/.kax/x.json`
    * to `/srv/project/x.json` would confirm and open an unrelated file that merely sits there, with
    * all the confidence of a right answer. The response says which it is, and this drives the real
    * provider over a store so the `scoped` flag is what decides.
@@ -853,7 +853,7 @@ describe("FileLinkProvider", () => {
         type: "session.list.result",
         sessions: [
           {
-            sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/work/cadre",
+            sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/work/kax",
             name: "s", status: "running", startedAt: "2026-09-28T10:00:00Z", lastSeq: -1, state: "dead",
           },
         ],
@@ -864,7 +864,7 @@ describe("FileLinkProvider", () => {
       return render(
         <AppProvider value={{ store, controller }}>
           <FileLinkProvider sessionId="s-1">
-            <FileLink target={{ path: "~/.cadre/config.json" }}>~/.cadre/config.json</FileLink>
+            <FileLink target={{ path: "~/.kax/config.json" }}>~/.kax/config.json</FileLink>
           </FileLinkProvider>
         </AppProvider>,
       );
@@ -875,17 +875,17 @@ describe("FileLinkProvider", () => {
     const scoped = view(true);
     await act(async () => {});
     await act(async () => {});
-    expect(scoped.container.querySelector("[data-cadre-file-link]")).toBeNull();
+    expect(scoped.container.querySelector("[data-kax-file-link]")).toBeNull();
     scoped.unmount();
 
     // Unscoped: the same field really is the home, and the same path links.
     resetMachineHomes();
     resetVerifiedFiles();
     const unscoped = view(false);
-    await waitFor(() => expect(unscoped.container.querySelector("[data-cadre-file-link]")).not.toBeNull());
+    await waitFor(() => expect(unscoped.container.querySelector("[data-kax-file-link]")).not.toBeNull());
     expect(
-      unscoped.container.querySelector("[data-cadre-file-link]")?.getAttribute("data-cadre-file-link"),
-    ).toBe("/home/you/.cadre/config.json");
+      unscoped.container.querySelector("[data-kax-file-link]")?.getAttribute("data-kax-file-link"),
+    ).toBe("/home/you/.kax/config.json");
     unscoped.unmount();
     resetWorkbenchFileSystems();
   });

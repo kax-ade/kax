@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 
 async function setup(page: Page, theme = "light") {
   await gotoScenario(page, `buddy-gear-zero-message-coins-${theme}`);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await page.getByText("Message coins", { exact: true }).click();
   await page.getByLabel("Review message coins on Send").check();
   return page.getByPlaceholder(/Type a message/);
@@ -22,7 +22,7 @@ for (const theme of ["light", "dark"]) test(`reviewed composer Send waits for ex
   await expect(dialog).toContainText("owner-account");
   await expect(dialog).toContainText("Balance read: 100 coins");
   expect(await page.evaluate(() => window.__messageCoinsFixture!.submissions)).toEqual([]);
-  await page.screenshot({ path: `/tmp/cadre-message-coins-review-${theme}.png` });
+  await page.screenshot({ path: `/tmp/kax-message-coins-review-${theme}.png` });
   await dialog.getByRole("button", { name: "Send with message allowance", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Funding paused; 1 unresolved deliveries" })).toBeVisible();
   expect(await page.evaluate(() => window.__messageCoinsFixture!.submissions)).toEqual([text]);
@@ -36,7 +36,7 @@ for (const theme of ["light", "dark"]) test(`reviewed composer Send waits for ex
   await expect(dialog).toContainText("fifty coins");
   await dialog.getByRole("button", { name: "Set message allowance", exact: true }).click();
   expect(await page.evaluate(() => window.__messageCoinsFixture!.confirms)).toBe(2);
-  await page.screenshot({ path: `/tmp/cadre-message-coins-accepted-${theme}.png` });
+  await page.screenshot({ path: `/tmp/kax-message-coins-accepted-${theme}.png` });
 });
 
 test("narrow cancelled review retains exact text and requires an explicit ordinary Send", async ({ page }) => {
@@ -52,7 +52,7 @@ test("narrow cancelled review retains exact text and requires an explicit ordina
   expect(await page.evaluate(() => window.__messageCoinsFixture!.submissions)).toEqual([]);
   await expect(page.getByRole("button", { name: "Send without a message grant" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: "/tmp/cadre-message-coins-narrow-cancel.png" });
+  await page.screenshot({ path: "/tmp/kax-message-coins-narrow-cancel.png" });
 });
 
 test("an uncertain zero-coin Send is submitted once and offers inspection", async ({ page }) => {

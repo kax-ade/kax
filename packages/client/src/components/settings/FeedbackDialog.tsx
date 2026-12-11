@@ -8,7 +8,7 @@ import { Input } from "../ui/input.js";
 import { Textarea } from "../ui/textarea.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
 
-const ISSUE_URL = "https://github.com/DASHUIBOJI/gear-cadre/issues/new";
+const ISSUE_URL = "https://github.com/kax-ade/kax/issues/new";
 
 export function FeedbackDialog({ buildDiagnostics, homeDir, onClose, onDiagnosticsSelected, save = saveStudioExport, readPicture = feedbackPicture }: {
   buildDiagnostics: () => string;
@@ -54,7 +54,7 @@ export function FeedbackDialog({ buildDiagnostics, homeDir, onClose, onDiagnosti
     if (preview === null || busy || loadingPicture) return;
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await save("cadre-feedback.json", "application/json", feedbackBytes(preview, picture));
+      const result = await save("kax-feedback.json", "application/json", feedbackBytes(preview, picture));
       if (mounted.current) setMessage(t(result.saved ? result.confirmed ? "settings.feedback.saved" : "settings.feedback.downloaded" : "settings.feedback.cancelled"));
     } catch {
       if (mounted.current) setError(t("settings.feedback.saveFailed"));

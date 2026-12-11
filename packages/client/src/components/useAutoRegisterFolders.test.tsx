@@ -95,7 +95,7 @@ describe("the switch's default", () => {
   });
   /** An install that already had settings chose its imports by hand; it is not switched on silently. */
   it("is off for an install whose settings predate it", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ daemonUrl: "ws://127.0.0.1:7878" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ daemonUrl: "ws://127.0.0.1:7878" }));
     expect(createSessionStore().getState().autoRegisterFolders).toBe(false);
   });
   it("keeps a choice once made", () => {

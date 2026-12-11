@@ -25,8 +25,8 @@ import { gotoScenario } from "./_ready";
  * than `Project settings…`, and it opens a dialog.
  */
 async function openProjectMenu(page: import("@playwright/test").Page): Promise<void> {
-  await page.getByRole("heading", { level: 3 }).filter({ hasText: "cadre" }).first()
-    .getByLabel("actions for cadre").click();
+  await page.getByRole("heading", { level: 3 }).filter({ hasText: "kax" }).first()
+    .getByLabel("actions for kax").click();
   await expect(page.getByRole("menuitem", { name: "Edit project" })).toBeVisible();
 }
 
@@ -44,11 +44,11 @@ test("Edit project opens a dialog for the chosen project", async ({ page }) => {
 
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  const dialog = page.getByRole("dialog", { name: "Edit kax" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel("project path")).toHaveCount(0);
   const nav = dialog.getByRole("navigation", { name: "project settings sections" });
-  await expect(nav.getByText("cadre")).toBeVisible();
+  await expect(nav.getByText("kax")).toBeVisible();
   await expect(nav.getByRole("button")).toHaveText(["General", "Folders", "Permissions"]);
   await expect(nav.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
 });
@@ -66,11 +66,11 @@ test("an owner can edit the name, and Rename waits for a real change", async ({ 
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  const dialog = page.getByRole("dialog", { name: "Edit kax" });
   const field = dialog.getByLabel("project name");
   const rename = dialog.getByRole("button", { name: "rename project" });
 
-  await expect(field).toHaveValue("cadre");
+  await expect(field).toHaveValue("kax");
   await expect(field).toBeEnabled();
   await expect(rename).toBeDisabled();
 
@@ -83,7 +83,7 @@ test("an owner can edit the name, and Rename waits for a real change", async ({ 
   await expect(rename).toBeDisabled();
 
   // And neither is the name it already has.
-  await field.fill("cadre");
+  await field.fill("kax");
   await expect(rename).toBeDisabled();
 });
 
@@ -95,15 +95,15 @@ test("the panel lists this machine's folders, then the other machine's", async (
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const panel = page.getByRole("dialog", { name: "Edit cadre" });
+  const panel = page.getByRole("dialog", { name: "Edit kax" });
 
   await panel.getByRole("button", { name: "Folders", exact: true }).click();
   const here = panel.getByRole("list", { name: "folders on this machine" });
-  await expect(here.getByText("C:/work/cadre")).toBeVisible();
-  await expect(here.getByRole("button", { name: "remove C:/work/cadre" })).toBeVisible();
+  await expect(here.getByText("C:/work/kax")).toBeVisible();
+  await expect(here.getByRole("button", { name: "remove C:/work/kax" })).toBeVisible();
 
   const laptop = panel.getByRole("group", { name: "folders on Travel Laptop" });
-  await expect(laptop.getByText("D:/work/cadre")).toBeVisible();
+  await expect(laptop.getByText("D:/work/kax")).toBeVisible();
   // Read-only: a folder is changed from the machine it is on.
   await expect(laptop.getByRole("button")).toHaveCount(0);
 });
@@ -113,7 +113,7 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const panel = page.getByRole("dialog", { name: "Edit cadre" });
+  const panel = page.getByRole("dialog", { name: "Edit kax" });
   await expect(panel).toBeVisible();
   // The caret went into the panel with the eye.
   await expect.poll(() => panel.evaluate((node) => node.contains(document.activeElement))).toBe(true);
@@ -121,7 +121,7 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
   await page.keyboard.press("Escape");
 
   await expect(panel).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "cadre", expanded: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "kax", expanded: true })).toBeFocused();
 });
 
 test("project settings leaves Projects open and its rail spans the settings body", async ({ page }) => {
@@ -129,8 +129,8 @@ test("project settings leaves Projects open and its rail spans the settings body
   await page.getByRole("button", { name: "Projects menu", exact: true }).click();
   await page.getByRole("menuitem", { name: "Open projects list" }).click();
   const projects = page.getByTestId("projects-page");
-  await projects.getByRole("button", { name: "cadre", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  await projects.getByRole("button", { name: "kax", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit kax" });
   await expect(dialog).toBeVisible();
   const box = (await dialog.boundingBox())!;
   expect(Math.round(box.width)).toBe(820);
@@ -141,14 +141,14 @@ test("project settings leaves Projects open and its rail spans the settings body
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(projects).toBeVisible();
-  await expect(projects.getByRole("button", { name: "cadre", exact: true })).toBeFocused();
+  await expect(projects.getByRole("button", { name: "kax", exact: true })).toBeFocused();
 });
 
 test("the owner can transfer from General and set a user's project role from Permissions", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  const dialog = page.getByRole("dialog", { name: "Edit kax" });
   await expect(dialog.getByText("Studio Owner")).toBeVisible();
   await dialog.getByRole("button", { name: "Permissions", exact: true }).click();
   const role = dialog.getByRole("combobox", { name: "role for Travel Teammate" });

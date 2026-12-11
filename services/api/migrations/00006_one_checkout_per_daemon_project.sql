@@ -3,7 +3,7 @@
 -- "A folder belongs to exactly one project" was enforced in three places, and only one of them
 -- could keep the promise. The daemon can: `ProjectRegistry::add` is idempotent per
 -- `(machine, path)` with the check and the insert in one critical section, and one daemon owns one
--- machine's registry (`crates/cadre-daemon-support/src/projects/registry.rs`). The client cannot:
+-- machine's registry (`crates/kax-daemon-support/src/projects/registry.rs`). The client cannot:
 -- `folderClaims.ts` compares against a store snapshot, so two clients racing both see `free`. And
 -- the relay could not either: org checkouts live here, any client may write them, and
 -- `CreateCheckout`'s predicate only asserts that the machine and the project share a workspace --

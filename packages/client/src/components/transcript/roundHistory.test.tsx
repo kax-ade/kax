@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@kax/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { AppProvider } from "../../react/context.js";

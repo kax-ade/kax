@@ -1,6 +1,6 @@
 # Security policy
 
-CADRE is a control plane for coding agents: the daemon can start agents, run shell commands and
+KAX is a control plane for coding agents: the daemon can start agents, run shell commands and
 read files on the machine it runs on, and the relay carries end-to-end encrypted traffic between
 people and machines. A flaw in any of that can hand someone else your machine, so we treat
 security reports as the highest-priority work in the project.
@@ -17,16 +17,16 @@ reporting (`/security/advisories/new`) is not available, and no public security 
   via internal organization channels, or open a details-free issue here asking `@tc-imba` to follow
   up through a direct channel. Do not post live credentials or exploit payloads in an issue.
 - **External reporters (release users):** open a details-free issue on
-  [DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/issues) asking
+  [kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/issues) asking
   `@tc-imba` to establish a direct contact channel, and wait for that channel before sharing
   technical details.
 
 A useful report says:
 
-- which component is affected: the `cadre` CLI / daemon (`crates/`), the desktop app
+- which component is affected: the `kax` CLI / daemon (`crates/`), the desktop app
   (`packages/client`), the relay or account API (`services/api`), the browser build
-  (`packages/web`), or the end-to-end crypto (`crates/cadre-crypto`, `packages/crypto`);
-- the version (`cadre --version`, or the desktop app's About box) and operating system;
+  (`packages/web`), or the end-to-end crypto (`crates/kax-crypto`, `packages/crypto`);
+- the version (`kax --version`, or the desktop app's About box) and operating system;
 - what an attacker needs to start with (a local account on the machine, a web page the victim
   visits, a relay account, a share on the machine, network position, ...) and what they end up
   with;
@@ -52,8 +52,8 @@ details of the vulnerability** in any public issue.
 
 ## Supported versions
 
-CADRE is in **alpha**. Releases are published at
-[DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/releases), and
+KAX is in **alpha**. Releases are published at
+[kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/releases), and
 only the **latest** of them receives security fixes: there are no backports, and a fix ships as
 a new release. Please reproduce on the latest release, or on `main`, before reporting.
 
@@ -64,7 +64,7 @@ a new release. Please reproduce on the latest release, or on `main`, before repo
 | any earlier release | no, please update |
 | any other branch | no |
 
-This will change once CADRE has a stable release line, and this file will say so.
+This will change once KAX has a stable release line, and this file will say so.
 
 ## Scope
 
@@ -72,10 +72,10 @@ In scope: everything in this repository, and the releases built from it.
 
 Out of scope, please do not report:
 
-- vulnerabilities in the agent CLIs CADRE drives (Claude Code, Codex, ...), which belong with
-  their own vendors, unless CADRE makes them exploitable in a way they are not on their own;
+- vulnerabilities in the agent CLIs KAX drives (Claude Code, Codex, ...), which belong with
+  their own vendors, unless KAX makes them exploitable in a way they are not on their own;
 - attacks that start from code already running as the **same OS user** as the daemon: such a
-  process can read that user's files and credentials directly, so CADRE does not try to defend
+  process can read that user's files and credentials directly, so KAX does not try to defend
   against it. Another *local user* on the same machine, or a web page, reaching the daemon
   **is** in scope;
 - volumetric denial of service, load testing or automated scanning against a hosted relay;

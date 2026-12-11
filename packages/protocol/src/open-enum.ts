@@ -21,7 +21,7 @@ import { z } from "./zod.js";
  *
  * (`FS_DENIAL_REASONS` in `fs.ts` was a fourth, with the same prose and the same
  * `z.string().min(1)`.) Three spellings of one rule is three chances to get it wrong, and
- * none of them told a *generator* anything: `crates/cadre-protocol/src/generated.rs` saw
+ * none of them told a *generator* anything: `crates/kax-protocol/src/generated.rs` saw
  * `{"type": "string"}` and emitted `String`, which happens to tolerate an unknown value but
  * loses the member list a reader needs, while every genuine `z.enum` emitted a closed Rust
  * enum that rejects one.
@@ -43,7 +43,7 @@ import { z } from "./zod.js";
  * schema and spliced into both emitted artifacts as `x-open-enum`, so tolerance is explicit
  * **per definition** rather than a global policy nobody can audit — the same shape as the
  * ACP v1 schema's `x-deserialize-default-on-error`, which is where the idea comes from.
- * `crates/cadre-protocol/src/codegen.rs` reads that marker and emits an enum with the known
+ * `crates/kax-protocol/src/codegen.rs` reads that marker and emits an enum with the known
  * variants plus an `Unknown(String)` that round-trips.
  *
  * Contrast zod's `catch` combinator, which the protocol also uses once

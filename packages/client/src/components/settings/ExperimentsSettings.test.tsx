@@ -40,7 +40,7 @@ describe("ExperimentsSettings", () => {
     await userEvent.setup().click(screen.getByRole("switch", { name: "turn lock experiment" }));
     expect(store.getState().turnLockExperiment).toBe(true);
 
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(saved.turnLockExperiment).toBe(true);
     expect(createSessionStore({ settings: saved }).getState().turnLockExperiment).toBe(true);
   });
@@ -79,7 +79,7 @@ describe("ExperimentsSettings", () => {
     render(<AppProvider value={{ store, controller: noop() }}><ExperimentsSettings /></AppProvider>);
     await userEvent.setup().click(screen.getByRole("switch", { name: "let plugins act without asking" }));
     expect(store.getState().pluginConfirmationsOff).toBe(true);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().pluginConfirmationsOff).toBe(true);
   });
 
@@ -110,7 +110,7 @@ describe("ExperimentsSettings", () => {
     );
     await userEvent.setup().click(screen.getByRole("switch", { name: "remote workspaces experiment" }));
     expect(store.getState().remoteFeaturesExperiment).toBe(true);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().remoteFeaturesExperiment).toBe(true);
   });
 

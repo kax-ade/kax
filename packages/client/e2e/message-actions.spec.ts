@@ -259,7 +259,7 @@ test("the tooltips are the catalog's strings in Chinese", async ({ page }) => {
     resolves `"system"` against `navigator.language`.
   */
   await page.addInitScript(() => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
     Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
     Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
   });

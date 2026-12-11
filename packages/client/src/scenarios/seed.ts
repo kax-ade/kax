@@ -6,7 +6,7 @@ import type {
   SessionSummary,
   Vendor,
   Viewer,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { DirEntry, FileSystem } from "../fs/types.js";
 import type { MachineRow } from "../store/context.js";
@@ -157,7 +157,7 @@ export function machine(
   capabilities: Vendor[],
   /**
    * How this machine spells its paths. Stated by the fixtures rather than defaulted, because the
-   * fixtures' `C:/work/cadre` is a claim about the *machine*, and leaving it to be inferred is what
+   * fixtures' `C:/work/kax` is a claim about the *machine*, and leaving it to be inferred is what
    * made the whole workbench suite a statement about the OS the browser happened to be on (#33).
    * Omit it to fixture the machine that has not said - a daemon older than the field.
    */
@@ -222,7 +222,7 @@ export function claudeSession(
  * typing into it is what wakes it.
  */
 export function deadSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
-  return claudeSession(id, "C:/work/cadre", {
+  return claudeSession(id, "C:/work/kax", {
     machineId: "machine-studio",
     state: "dead",
     tracked: false,
@@ -232,13 +232,13 @@ export function deadSession(id: string, overrides: Partial<SessionSummary> = {})
 }
 
 export function occupiedSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
-  return claudeSession(id, "C:/work/cadre", {
+  return claudeSession(id, "C:/work/kax", {
     machineId: "machine-studio",
     state: "occupied",
     tracked: false,
     occupant: { kind: "process", pid: 4821, cwd: "/home/dev/acme", processName: "claude.exe" },
     // **No `mode`**, which is what the daemon actually stamps (`discoveredSummary`, `manager.ts`):
-    // nothing of CADRE's executes this conversation, so it has no binding and therefore no mode.
+    // nothing of KAX's executes this conversation, so it has no binding and therefore no mode.
     lastSeq: 2,
     ...overrides,
   });
@@ -390,7 +390,7 @@ export function toolRowsTranscript(secondsIn = 40): SeedTranscriptEvent[] {
     { kind: "assistant_text", data: { text: "Installed. Checking the key and the output folder before retrying." }, ts: ago(secondsIn - 19) },
     { kind: "tool_call", data: { toolCallId: "tr-g1", name: "Bash", input: { command: "echo $OPENAI_API_KEY | cut -c1-7" } }, ts: ago(secondsIn - 20) },
     { kind: "tool_result", data: { toolCallId: "tr-g1", output: "sk-proj" }, ts: ago(secondsIn - 21) },
-    { kind: "tool_call", data: { toolCallId: "tr-g2", name: "Read", input: { file_path: "C:/work/cadre/scripts/imagegen/config.json" } }, ts: ago(secondsIn - 22) },
+    { kind: "tool_call", data: { toolCallId: "tr-g2", name: "Read", input: { file_path: "C:/work/kax/scripts/imagegen/config.json" } }, ts: ago(secondsIn - 22) },
     { kind: "tool_result", data: { toolCallId: "tr-g2", output: "{\n  \"model\": \"gpt-image-2.5\",\n  \"quality\": \"medium\"\n}" }, ts: ago(secondsIn - 22) },
     { kind: "tool_call", data: { toolCallId: "tr-running", name: "Bash", input: { command: "python scripts/imagegen/generate.py --size 1024x1024 --quality medium" } }, ts: ago(3) },
   ];
@@ -430,8 +430,8 @@ export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
     say("Splitting the review between two agents.", secondsIn - 13),
     ...agent("Audit the transport for the same defect", secondsIn - 14), ...agent("Sweep the i18n catalogs", secondsIn - 16),
     say("Applying the fix and re-running the suite.", secondsIn - 18),
-    ...bash("pnpm --filter @cadre/relay test", secondsIn - 19), ...edit("packages/relay/test/reconnect.test.ts", secondsIn - 21),
-    ...bash("pnpm --filter @cadre/relay test reconnect", secondsIn - 23), ...edit("packages/relay/src/forward.ts", secondsIn - 25),
+    ...bash("pnpm --filter @kax/relay test", secondsIn - 19), ...edit("packages/relay/test/reconnect.test.ts", secondsIn - 21),
+    ...bash("pnpm --filter @kax/relay test reconnect", secondsIn - 23), ...edit("packages/relay/src/forward.ts", secondsIn - 25),
     ...bash("git diff --stat", secondsIn - 27),
     say("Cross-checking the callers before committing.", secondsIn - 29),
     ...bash("rg -n replaceSocket", secondsIn - 30), ...bash("rg -n markDelivered", secondsIn - 32), ...bash("rg -n flushWindow", secondsIn - 34),
@@ -446,8 +446,8 @@ export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
     ...call("WebFetch", { url: "https://example.com/changelog", prompt: "find the reconnect entry" }, "…", secondsIn - 45),
     ...agent("Draft the migration note", secondsIn - 45),
     say("Last pass while the e2e shard runs.", secondsIn - 46),
-    ...bash("pnpm --filter @cadre/relay lint", secondsIn - 47), ...edit("packages/relay/CHANGELOG.md", secondsIn - 49),
-    ...bash("pnpm --filter @cadre/client test:e2e --shard 3/4", 2, null),
+    ...bash("pnpm --filter @kax/relay lint", secondsIn - 47), ...edit("packages/relay/CHANGELOG.md", secondsIn - 49),
+    ...bash("pnpm --filter @kax/client test:e2e --shard 3/4", 2, null),
   ];
 }
 
@@ -477,8 +477,8 @@ export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 3
     ...run("th-4", "wc -l packages/relay/test/reconnect.test.ts", "212 packages/relay/test/reconnect.test.ts", secondsIn - 11),
     { kind: "assistant_text", data: { text: "Neither test reconnects mid-window. Writing one that does." }, ts: ago(secondsIn - 13) },
     thought("**Reproducing the drop in a test**\n\nA reconnect with one frame in flight should fail today.", 6),
-    ...run("th-5", "pnpm --filter @cadre/relay test reconnect", "✓ 11 passed", 5),
-    { kind: "tool_call", data: { toolCallId: "th-6", name: vendor === "codex" ? "exec_command" : "Bash", input: vendor === "codex" ? { cmd: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } : { command: "pnpm --filter @cadre/relay test reconnect -- --grep mid-window" } }, ts: ago(2) },
+    ...run("th-5", "pnpm --filter @kax/relay test reconnect", "✓ 11 passed", 5),
+    { kind: "tool_call", data: { toolCallId: "th-6", name: vendor === "codex" ? "exec_command" : "Bash", input: vendor === "codex" ? { cmd: "pnpm --filter @kax/relay test reconnect -- --grep mid-window" } : { command: "pnpm --filter @kax/relay test reconnect -- --grep mid-window" } }, ts: ago(2) },
   ];
 }
 
@@ -557,13 +557,13 @@ export function summaryCardTranscript(secondsIn = 95): SeedTranscriptEvent[] {
     { kind: "tool_call", data: { toolCallId: "sum-c", name: "Agent", input: { description: "Profile the resize path" } }, ts: ago(secondsIn - 5) },
     { kind: "tool_result", data: { toolCallId: "sum-b", output: "both catalogs carry every key", agentId: "summary-docs" }, ts: ago(secondsIn - 40) },
     { kind: "tool_result", data: { toolCallId: "sum-c", output: "the profiler could not attach", isError: true }, ts: ago(secondsIn - 52) },
-    { kind: "tool_call", data: { toolCallId: "sum-sh", name: "Bash", input: { command: "pnpm --filter @cadre/client test:e2e", description: "Run the e2e suite", run_in_background: true } }, ts: ago(secondsIn - 55) },
+    { kind: "tool_call", data: { toolCallId: "sum-sh", name: "Bash", input: { command: "pnpm --filter @kax/client test:e2e", description: "Run the e2e suite", run_in_background: true } }, ts: ago(secondsIn - 55) },
     { kind: "tool_result", data: { toolCallId: "sum-sh", output: "Command running in background", backgroundTaskId: "bsum1" }, ts: ago(secondsIn - 56) },
-    { kind: "tool_call", data: { toolCallId: "sum-w1", name: "Write", input: { file_path: "C:/work/cadre/packages/client/src/components/summary/SummaryCard.tsx", content: "" } }, ts: ago(secondsIn - 60) },
+    { kind: "tool_call", data: { toolCallId: "sum-w1", name: "Write", input: { file_path: "C:/work/kax/packages/client/src/components/summary/SummaryCard.tsx", content: "" } }, ts: ago(secondsIn - 60) },
     { kind: "tool_result", data: { toolCallId: "sum-w1", output: "ok" }, ts: ago(secondsIn - 61) },
-    { kind: "tool_call", data: { toolCallId: "sum-w2", name: "Edit", input: { file_path: "C:/work/cadre/packages/client/src/components/SessionPanel.tsx", old_string: "a", new_string: "b" } }, ts: ago(secondsIn - 62) },
+    { kind: "tool_call", data: { toolCallId: "sum-w2", name: "Edit", input: { file_path: "C:/work/kax/packages/client/src/components/SessionPanel.tsx", old_string: "a", new_string: "b" } }, ts: ago(secondsIn - 62) },
     { kind: "tool_result", data: { toolCallId: "sum-w2", output: "ok" }, ts: ago(secondsIn - 63) },
-    { kind: "tool_call", data: { toolCallId: "sum-w3", name: "Write", input: { file_path: "C:/work/cadre/docs/summary-card.png", content: "" } }, ts: ago(secondsIn - 64) },
+    { kind: "tool_call", data: { toolCallId: "sum-w3", name: "Write", input: { file_path: "C:/work/kax/docs/summary-card.png", content: "" } }, ts: ago(secondsIn - 64) },
     { kind: "tool_result", data: { toolCallId: "sum-w3", output: "ok" }, ts: ago(secondsIn - 65) },
     { kind: "assistant_text", data: { text: `${prose} ${prose}` }, ts: ago(secondsIn - 66) },
   ];
@@ -623,15 +623,15 @@ export function backgroundTasksTranscript(): SeedTranscriptEvent[] {
     { kind: "tool_call", data: { toolCallId: id, name, input: {} }, ts: ago(seconds) },
     { kind: "tool_result", data: { toolCallId: id, output: answer(output), isError: false }, ts: ago(seconds) },
   ];
-  const GEN = "mcp__cadre__asset_studio__generate_image";
-  const POLL = "mcp__cadre__asset_studio__operation_status";
+  const GEN = "mcp__kax__asset_studio__generate_image";
+  const POLL = "mcp__kax__asset_studio__operation_status";
   return [
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Draw the knight set, and build the editor while you are at it." }, ts: ago(905) },
     { kind: "state_update", data: { state: "running" }, ts: ago(904) },
     ...tool("gen-idle", GEN, op("op-idle", "queued", "Knight, idle pose, side view, 64px pixel art"), 890),
     ...tool("gen-walk", GEN, op("op-walk", "queued", "Knight, walk cycle, 8 frames, 64px pixel art"), 885),
     ...tool("gen-dragon", GEN, op("op-dragon", "queued", "Dragon boss, breathing fire"), 880),
-    ...tool("build", "mcp__cadre__unreal_build__build", { id: "run-lq3k2x9a-1f2e3d4c", kind: "build", label: "Build KnightsEditor Development", state: "running", createdAt: ago(760), startedAt: ago(755) }, 750),
+    ...tool("build", "mcp__kax__unreal_build__build", { id: "run-lq3k2x9a-1f2e3d4c", kind: "build", label: "Build KnightsEditor Development", state: "running", createdAt: ago(760), startedAt: ago(755) }, 750),
     { kind: "tool_call", data: { toolCallId: "dev", name: "Bash", input: { command: "pnpm dev", description: "Start the game's web preview", run_in_background: true } }, ts: ago(740) },
     { kind: "tool_result", data: { toolCallId: "dev", output: "Command running in background with ID: b7x2k", backgroundTaskId: "b7x2k" }, ts: ago(740) },
     ...tool("poll-idle", POLL, op("op-idle", "completed", "Knight, idle pose, side view, 64px pixel art", { startedAt: ago(889), finishedAt: ago(700), resultVersionId: "v-idle" }), 690),
@@ -758,7 +758,7 @@ export function machineryTranscript(): SeedTranscriptEvent[] {
  * thing being looked at: `fixedTimestamp(seq)` would make every round read as taking no time.
  */
 /**
- * An `mcp_status` roster with every count the strip can carry: one of CADRE's own servers up, one
+ * An `mcp_status` roster with every count the strip can carry: one of KAX's own servers up, one
  * of the machine's down with the vendor's own message, one still starting. The failure text is what
  * codex-cli 0.149.1 really said for a binary that did not exist.
  */
@@ -791,14 +791,14 @@ export function roundsTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: at(1, 13) },
 
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Good. Run the suite against it and fix whatever it finds." }, ts: at(2) },
-    { kind: "tool_call", data: { toolCallId: "r2-a", name: "Bash", input: { command: "pnpm --filter @cadre/client test" } }, ts: at(2, 6) },
+    { kind: "tool_call", data: { toolCallId: "r2-a", name: "Bash", input: { command: "pnpm --filter @kax/client test" } }, ts: at(2, 6) },
     { kind: "tool_result", data: { toolCallId: "r2-a", output: "Test Files  2 failed | 228 passed\n     Tests  6 failed | 3352 passed" }, ts: at(5, 40) },
     { kind: "tool_call", data: { toolCallId: "r2-b", name: "Grep", input: { pattern: "75ch", path: "packages/client/src" } }, ts: at(5, 44) },
     { kind: "tool_result", data: { toolCallId: "r2-b", output: "packages/client/src/components/transcript/parts.tsx:119" }, ts: at(5, 45) },
     { kind: "tool_call", data: { toolCallId: "r2-c", name: "Edit", input: { file_path: "packages/client/src/components/transcript/parts.tsx" } }, ts: at(5, 51) },
     { kind: "tool_result", data: { toolCallId: "r2-c", output: "1 replacement" }, ts: at(5, 52) },
     { kind: "assistant_text", data: { text: "The width fixture pinned `75ch`, which the metrics change made meaningless. Re-running." }, ts: at(5, 55) },
-    { kind: "tool_call", data: { toolCallId: "r2-d", name: "Bash", input: { command: "pnpm --filter @cadre/client test" } }, ts: at(6, 2) },
+    { kind: "tool_call", data: { toolCallId: "r2-d", name: "Bash", input: { command: "pnpm --filter @kax/client test" } }, ts: at(6, 2) },
     { kind: "tool_result", data: { toolCallId: "r2-d", output: "ENOENT: no such file or directory, open 'vitest.config.ts'", isError: true }, ts: at(6, 4) },
     { kind: "tool_call", data: { toolCallId: "r2-e", name: "Bash", input: { command: "cd packages/client && pnpm test" } }, ts: at(6, 8) },
     { kind: "tool_result", data: { toolCallId: "r2-e", output: "Test Files  230 passed\n     Tests  3358 passed" }, ts: at(9, 30) },
@@ -849,7 +849,7 @@ export function roundOutcomesTranscriptSample(): SeedTranscriptEvent[] {
     },
     {
       kind: "tool_result",
-      data: { toolCallId: `o${n}-a`, output: "error: could not compile `cadre-protocol`", isError: true },
+      data: { toolCallId: `o${n}-a`, output: "error: could not compile `kax-protocol`", isError: true },
       ts: at(n * 4, 41),
     },
     { kind: "assistant_text", data: { text: reply }, ts: at(n * 4 + 1, 12) },
@@ -1038,7 +1038,7 @@ export function mentionTranscriptSample(): SeedTranscriptEvent[] {
 /**
  * Every surface a file path can reach a reader through, in one conversation.
  *
- * The session's cwd is `C:/work/cadre` (see `seedActiveTranscript`), so the relative paths here are
+ * The session's cwd is `C:/work/kax` (see `seedActiveTranscript`), so the relative paths here are
  * *inside* the project and the `C:/Temp/...` one is not — which is the pair the "outside" mark
  * exists to distinguish, and the reason both are in the same shot.
  *
@@ -1074,12 +1074,12 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
         text:
           "The guard is in `packages/client/src/sample.ts:42`, and the helper it calls lives in "
           + "packages/client/src/workbench/services.ts:889. I wrote the run up to "
-          + "C:/Temp/cadre-scratch/report.md, which is outside the project.\n\n"
+          + "C:/Temp/kax-scratch/report.md, which is outside the project.\n\n"
           + "Nothing else changed — the relay at relay.example.com is untouched, and the read/write "
           + "split in the design is as it was.",
       },
     },
-    { kind: "tool_call", data: { toolCallId: "f3", name: "Edit", input: { file_path: "C:/Temp/cadre-scratch/report.md" } } },
+    { kind: "tool_call", data: { toolCallId: "f3", name: "Edit", input: { file_path: "C:/Temp/kax-scratch/report.md" } } },
     { kind: "tool_result", data: { toolCallId: "f3", output: "Updated 1 file" } },
     /*
       The paths that are *not* files, in the two largest families the harvest turned up — an HTTP
@@ -1095,7 +1095,7 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
         text:
           "Unrelated, for comparison: the route is POST /auth/verify and it is handled at "
           + "services/api/internal/server. The old checkout was at "
-          + "/work/cadre/.claude/worktrees/gone, which no longer exists. Version v0.2.19 ships "
+          + "/work/kax/.claude/worktrees/gone, which no longer exists. Version v0.2.19 ships "
           + "console.log daemon.info .ts .",
       },
     },
@@ -1115,9 +1115,9 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
  * Every path is under {@link EDITOR_CWD}, which is the session's cwd in both scenarios that use this.
  */
 // Spelled out rather than built from `EDITOR_CWD`, which is declared further down this module.
-export const CJK_LINK_IMAGE_PATH = "C:/work/cadre/.tools/archive/viewer-now3.png";
-export const CJK_LINK_GIF_PATH = "C:/work/cadre/games/rust-town/art/walk_loop.gif";
-export const CJK_LINK_DOC_PATH = "C:/work/cadre/games/rust-town/README.md";
+export const CJK_LINK_IMAGE_PATH = "C:/work/kax/.tools/archive/viewer-now3.png";
+export const CJK_LINK_GIF_PATH = "C:/work/kax/games/rust-town/art/walk_loop.gif";
+export const CJK_LINK_DOC_PATH = "C:/work/kax/games/rust-town/README.md";
 
 export function cjkLinkTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -1131,17 +1131,17 @@ export function cjkLinkTranscriptSample(): SeedTranscriptEvent[] {
       data: {
         text:
           "试玩版已经启动，打开 **http://127.0.0.1:56885/**，方向键走，F3 打开调速滑条。\n\n"
-          + "![抽帧工具实测](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "![抽帧工具实测](C:\\work\\kax\\.tools\\archive\\viewer-now3.png)\n\n"
           + "走路循环在games\\rust-town\\art\\walk_loop.gif里，说明见games/rust-town/README.md。\n\n"
           + "旧的截图已经删掉了：\n\n"
-          + "![旧截图](C:\\work\\cadre\\.tools\\archive\\old-shot.png)",
+          + "![旧截图](C:\\work\\kax\\.tools\\archive\\old-shot.png)",
       },
     },
   ];
 }
 
 /** A script the agent wrote, for the "run it?" confirmation of #1378's toolbar. */
-export const FILE_ACTIONS_SCRIPT_PATH = "C:/work/cadre/games/rust-town/run_demo.bat";
+export const FILE_ACTIONS_SCRIPT_PATH = "C:/work/kax/games/rust-town/run_demo.bat";
 
 /**
  * A reply naming an artifact, its notes and the script that builds it — the three kinds of file the
@@ -1161,7 +1161,7 @@ export function fileActionsTranscriptSample(): SeedTranscriptEvent[] {
         text:
           "The walk cycle is in games/rust-town/art/walk_loop.gif, and the notes are in "
           + "games/rust-town/README.md.\n\n"
-          + "![walk cycle](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "![walk cycle](C:\\work\\kax\\.tools\\archive\\viewer-now3.png)\n\n"
           + "To rebuild it, run games/rust-town/run_demo.bat.",
       },
     },
@@ -1334,7 +1334,7 @@ export function markdownTranscriptSample(): SeedTranscriptEvent[] {
 
 /** One line of shell far wider than any turn, so a chat fence has to scroll it rather than wrap it. */
 const LONG_COMMAND =
-  "CADRE_TEST_BINARY=$(pwd)/crates/target/debug/cadre pnpm --filter @cadre/client exec playwright test e2e/inline-code-chip.spec.ts --reporter=line --workers=1";
+  "KAX_TEST_BINARY=$(pwd)/crates/target/debug/kax pnpm --filter @kax/client exec playwright test e2e/inline-code-chip.spec.ts --reporter=line --workers=1";
 
 /**
  * Inline `code` in every context the chat renders it in (#1025): running prose, a heading, list
@@ -1370,7 +1370,7 @@ export function inlineCodeTranscriptSample(): SeedTranscriptEvent[] {
 }
 
 /** The cwd every editor scenario seeds its session with. */
-export const EDITOR_CWD = "C:/work/cadre";
+export const EDITOR_CWD = "C:/work/kax";
 /** The file the editor scenarios open, absolute and under EDITOR_CWD. */
 export const EDITOR_FILE_PATH = `${EDITOR_CWD}/packages/client/src/sample.ts`;
 
@@ -1414,7 +1414,7 @@ export const EDITOR_MARKDOWN_PATH = `${EDITOR_CWD}/docs/BUDGETS.md`;
 /**
  * A PNG the fixture document points at **relatively**, so the pane's own image wiring is under
  * test rather than a scenario-supplied loader: the resolution is the renderer's, the read goes
- * through the `cadre://` provider, and a text-only filesystem seam would fail it with `EILSEQ`.
+ * through the `kax://` provider, and a text-only filesystem seam would fail it with `EILSEQ`.
  */
 export const EDITOR_MARKDOWN_IMAGE_PATH = `${EDITOR_CWD}/docs/img/budget.png`;
 
@@ -1503,7 +1503,7 @@ it, which is what makes scroll position a thing worth synchronising at all.
  * left as TeX source, a `[image: …]` chip where a diagram should be and an image that loaded
  * without being asked all look like this document rendering correctly until you look at it.
  */
-export const MARKDOWN_DOCUMENT_URI = "cadre://machine-studio/c:/work/cadre/docs/TOKENS.md";
+export const MARKDOWN_DOCUMENT_URI = "kax://machine-studio/c:/work/kax/docs/TOKENS.md";
 
 export const MARKDOWN_DOCUMENT_SOURCE = `# Token budgets
 
@@ -1541,7 +1541,7 @@ And one this app will not fetch on its own:
  * checking is the renderer's own.
  */
 export const MARKDOWN_DOCUMENT_IMAGES: Readonly<Record<string, string>> = {
-  "cadre://machine-studio/c:/work/cadre/docs/img/scheduler.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96">
+  "kax://machine-studio/c:/work/kax/docs/img/scheduler.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96">
   <rect x="1" y="1" width="358" height="94" rx="8" fill="#eef2ff" stroke="#6366f1"/>
   <rect x="20" y="28" width="90" height="40" rx="6" fill="#ffffff" stroke="#6366f1"/>
   <text x="65" y="53" font-family="sans-serif" font-size="13" text-anchor="middle" fill="#312e81">collect</text>
@@ -1670,7 +1670,7 @@ export function permissionRequestEvent(requestId: string, tool: string): SeedTra
     data: {
       requestId,
       tool,
-      details: { command: "pnpm --filter @cadre/client test" },
+      details: { command: "pnpm --filter @kax/client test" },
     },
   };
 }
@@ -1747,7 +1747,7 @@ const CHAT_IMAGE_ATTACHMENT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width
 
 export const CHAT_IMAGE_CHART_PATH = `${EDITOR_CWD}/docs/img/frames.svg`;
 export const CHAT_IMAGE_SPRITE_PATH = "C:/Users/me/.codex/generated_images/s1/ig_sprite.svg";
-export const CHAT_IMAGE_ATTACHMENT_PATH = `${EDITOR_CWD}/.cadre/attachments/relay-status.svg`;
+export const CHAT_IMAGE_ATTACHMENT_PATH = `${EDITOR_CWD}/.kax/attachments/relay-status.svg`;
 const CODEX_CLIPBOARD_PATH = "C:/Temp/codex-clipboard.svg";
 /** A path the viewer's role may not read: the scenario's filesystem refuses it with `EACCES`. */
 export const CHAT_IMAGE_DENIED_PATH = "C:/Users/someone/Pictures/private.png";

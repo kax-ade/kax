@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // A deliberately wrong relay, so the harness's correctness checks can be shown to fire.

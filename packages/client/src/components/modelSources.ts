@@ -1,8 +1,8 @@
-import type { MachineModel, Vendor } from "@cadre/protocol";
+import type { MachineModel, Vendor } from "@kax/protocol";
 
 /**
- * Where CADRE learned about a model. A row carries every tag that applies, because one id can be
- * reported by the CLI, listed by the endpoint and added by hand. CADRE keeps no table of its own,
+ * Where KAX learned about a model. A row carries every tag that applies, because one id can be
+ * reported by the CLI, listed by the endpoint and added by hand. KAX keeps no table of its own,
  * so there is no fourth source.
  *
  * Here rather than in `ProvidersSection` because the composers filter by it too: the Models list's
@@ -39,13 +39,13 @@ export function loadHiddenModelSources(raw: unknown): HiddenModelSources {
  * The Models page folds several advertised strings into one row and so can carry several tags; a
  * menu entry is one string, so it has one. Mirrors `modelRows`' rule: a daemon's stamped `origin`
  * decides, and an older daemon's list is the command line's. A row with no source to name — the
- * `default` row CADRE adds, or an origin this build does not know — has no tag, and is never hidden.
+ * `default` row KAX adds, or an origin this build does not know — has no tag, and is never hidden.
  */
 export function modelSourceTagOf(model: MachineModel, stamped: boolean): ModelSourceTag | undefined {
   if (model.source === "custom") return "custom";
   if (model.origin === "endpoint") return "upstream";
   if (model.origin === "cli") return "cli";
-  // `default` names no source when nothing says one listed it: it is the row CADRE adds for every
+  // `default` names no source when nothing says one listed it: it is the row KAX adds for every
   // vendor, and a vendor with nothing else (gemini) must not read as one whose CLI answered.
   if (model.origin !== undefined || stamped || model.id === "default") return undefined;
   // A daemon that stamps nothing: its list was only ever the command line's.

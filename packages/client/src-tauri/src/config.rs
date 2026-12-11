@@ -4,11 +4,11 @@
 //!
 //! Four storage mechanisms for one product's configuration. Settings (theme, locale, fonts,
 //! keybindings, the daemon url, scope selection memory) lived in the webview's `localStorage` under
-//! `cadre.settings`; user themes lived in `$APPCONFIG/themes/*.json`, written by the webview through
-//! `tauri-plugin-fs` and a `fs:scope` grant; credentials lived in `~/.cadre/accounts/`. A webview
+//! `kax.settings`; user themes lived in `$APPCONFIG/themes/*.json`, written by the webview through
+//! `tauri-plugin-fs` and a `fs:scope` grant; credentials lived in `~/.kax/accounts/`. A webview
 //! profile is not the machine, so the first two lost state to anything that cleared site data,
 //! moved a profile, or ran the packaged app beside `pnpm dev` — and `$APPCONFIG` was a *third* root
-//! beside the `~/.cadre` the CLI and daemon already use.
+//! beside the `~/.kax` the CLI and daemon already use.
 //!
 //! Now there is one root and one seam. Credentials keep their own path deliberately (see below);
 //! everything else the GUI owns is a document here.
@@ -25,11 +25,11 @@
 //!
 //! # Why credentials are not documents here
 //!
-//! `credentials.rs` shells out to the `cadre` sidecar because the CLI and the daemon read those same
+//! `credentials.rs` shells out to the `kax` sidecar because the CLI and the daemon read those same
 //! files, and a second implementation of the format would let sign-out semantics drift. Nothing
 //! outside the GUI reads *these* documents, so they are written directly — which also means a
 //! forgotten theme or project selection is not another casualty of a missing sidecar, the way
-//! `cadre_credentials_list` is in a checkout that has not run `cargo build`.
+//! `kax_credentials_list` is in a checkout that has not run `cargo build`.
 //!
 //! # Why the body is opaque
 //!
@@ -227,7 +227,7 @@ pub fn write(state_dir: &Path, name: &str, body: &str) -> Result<(), String> {
     std::fs::create_dir_all(parent)
         .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
     // Beside the target, not in the temp dir: a rename across filesystems is not atomic, and
-    // `CADRE_CONFIG_DIR` can easily point somewhere other than the volume `%TEMP%` is on.
+    // `KAX_CONFIG_DIR` can easily point somewhere other than the volume `%TEMP%` is on.
     let temp = path.with_extension("json.tmp");
     // Whatever an interrupted write left, unlinked before `create_new` below refuses it. Unlinking a
     // symlink removes the link, never the target, which is the point.
@@ -406,7 +406,7 @@ fn read_head(path: &Path, max_bytes: usize) -> Result<Option<String>, String> {
 
 /// Copy user themes out of the pre-unification `$APPCONFIG/themes` into `gui/themes`, once.
 ///
-/// Themes were the one config the webview wrote **outside** `~/.cadre`, through `tauri-plugin-fs`.
+/// Themes were the one config the webview wrote **outside** `~/.kax`, through `tauri-plugin-fs`.
 /// That plugin is gone, so without this every theme a user had exported would simply stop appearing
 /// — silently, since the new reader would list an empty directory and report no error. Raised by an
 /// independent review.
@@ -485,10 +485,10 @@ pub fn remove(state_dir: &Path, name: &str) -> Result<(), String> {
 /// `0o600` where the OS has modes, skipped where it does not.
 ///
 /// The same discipline — and the same limitation — as `write_private_json` in
-/// `crates/cadred/src/paths.rs`: applied at **create** time, because that is the only moment a mode
+/// `crates/kaxd/src/paths.rs`: applied at **create** time, because that is the only moment a mode
 /// applies, and absent on Windows. These documents hold no secrets, but they do hold the path of
 /// every project you work on, and they sit in a directory whose other files are `0o600`; being the
-/// one world-readable corner of `~/.cadre` would be a surprise rather than a decision.
+/// one world-readable corner of `~/.kax` would be a surprise rather than a decision.
 fn write_private(path: &Path, body: &str) -> Result<(), String> {
     let mut options = std::fs::OpenOptions::new();
     // `create_new`, not `create().truncate()`. The temp path is predictable, so a truncating open
@@ -526,7 +526,7 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("cadre-config-{name}"));
+            let dir = std::env::temp_dir().join(format!("kax-config-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
             Self(dir)
         }

@@ -14,8 +14,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // The wire, end to end, driven by a Go client.
@@ -29,9 +29,9 @@ import (
 // ceiling -- and as the fast loop.
 
 const (
-	testIssuer   = "cadre-api-test"
-	testUserAud  = "cadre-relay"
-	testMachAud  = "cadre-relay-uplink"
+	testIssuer   = "kax-api-test"
+	testUserAud  = "kax-relay"
+	testMachAud  = "kax-relay-uplink"
 	testMachine  = "m-1"
 	testSession  = "s-1"
 	testOwner    = "u-owner"
@@ -151,7 +151,7 @@ func (h *harness) token(t *testing.T, kind tokens.Kind, id string) string {
 	return token
 }
 
-// tokenAt mints a token carrying `aze`, which is what `cadre-api` stamps from the principal's
+// tokenAt mints a token carrying `aze`, which is what `kax-api` stamps from the principal's
 // row in `authorization_epoch` at mint time.
 func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) string {
 	t.Helper()
@@ -224,7 +224,7 @@ type client struct {
 }
 
 // pushedEventTypes are the envelope types the relay sends unbidden. `org`, `share` and
-// `share.revoked` join the list with orgbus.go: they arrive from `cadre-api` by way of Redis and are
+// `share.revoked` join the list with orgbus.go: they arrive from `kax-api` by way of Redis and are
 // as unsolicited as a registry event.
 var pushedEventTypes = map[string]bool{
 	"registry": true, "presence": true, "viewer.left": true, "fenced": true,

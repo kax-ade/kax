@@ -128,7 +128,7 @@ export function RegenerateRecoveryCode({
     const host = hostOf(server.relayUrl);
     const stamp = savedAt.toISOString().slice(0, 10);
     try {
-      const result = await saveImpl(contents, `cadre-recovery-code-${host}-${stamp}.txt`);
+      const result = await saveImpl(contents, `kax-recovery-code-${host}-${stamp}.txt`);
       if (!live.current) return;
       setSaveStatus(result === "saved" ? "saved" : result === "cancelled" ? "" : "saving to a file is not available here");
     } catch (err) {

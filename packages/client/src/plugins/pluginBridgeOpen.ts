@@ -1,5 +1,5 @@
 /**
- * The `cadre-plugin-bridge.open` family: the host-owned methods a plugin asks the host to open a
+ * The `kax-plugin-bridge.open` family: the host-owned methods a plugin asks the host to open a
  * surface with.
  *
  * # Why this is a dispatch fallback and not a registration
@@ -12,7 +12,7 @@
  *
  * # Why the arm is not optional
  *
- * Without it, an unregistered `cadre-plugin-bridge.open` falls to the **service forward**, which
+ * Without it, an unregistered `kax-plugin-bridge.open` falls to the **service forward**, which
  * routes a call to the calling plugin's own `service` if its manifest declares one. A plugin shipping
  * a service could therefore answer a name the host is supposed to own — a hole, not a mistake in a
  * manifest. Answering the method here for every plugin closes it: the name is the host's whichever
@@ -69,8 +69,8 @@ import {
  * confirmation's sentence table (`pluginConfirm.ts`) and the reader below cannot drift — the same
  * reason `pluginDataBridge.ts` names its family.
  */
-export const PLUGIN_BRIDGE_OPEN_METHOD = "cadre-plugin-bridge.open";
-export const PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD = "cadre-plugin-bridge.openExternal";
+export const PLUGIN_BRIDGE_OPEN_METHOD = "kax-plugin-bridge.open";
+export const PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD = "kax-plugin-bridge.openExternal";
 
 /** Whether a method name is one this family answers. */
 export function isPluginBridgeOpenMethod(method: string): boolean {
@@ -80,7 +80,7 @@ export function isPluginBridgeOpenMethod(method: string): boolean {
 /**
  * The longest address `openExternal` accepts, before and after normalisation.
  *
- * The same bound a native panel document's `action: { url }` has (`@cadre/protocol/plugin-panel`),
+ * The same bound a native panel document's `action: { url }` has (`@kax/protocol/plugin-panel`),
  * so a plugin cannot open through one door what the other refuses.
  */
 export const PLUGIN_EXTERNAL_URL_MAX = 4096;
@@ -154,7 +154,7 @@ export interface PluginOpenDeps {
  * see a success for a surface that never appeared.
  *
  * That is defence in depth rather than the only guard. `workbench/pluginBridge.ts` reserves the
- * `cadre-plugin-bridge.` prefix at dispatch, so a host that wired **no arm at all** refuses the name
+ * `kax-plugin-bridge.` prefix at dispatch, so a host that wired **no arm at all** refuses the name
  * rather than forwarding it — the same rule `plugin.data.` already has.
  */
 export function pluginBridgeOpenRegistration(
@@ -282,7 +282,7 @@ async function openPanelView(
  * **The session check comes first**, before the target is looked at: a frame with no `sessionId` — an
  * `app`-, machine- or project-level one — has no session whose Review tab could be opened, and
  * answering "no session" names the real reason rather than pretending the target was at fault. The
- * Review tab is one per session (`cadre-review:/<sessionId>`), which is what makes this a
+ * Review tab is one per session (`kax-review:/<sessionId>`), which is what makes this a
  * session-scoped method and not a general one.
  *
  * **The target is confined to the two git prefixes**, rather than passed through for the workbench to
@@ -305,7 +305,7 @@ async function openReviewDiff(params: unknown, sessionId: string | undefined, de
  *
  * The question here is the *host's*, and it is not the one the daemon answers. The daemon validates
  * a target's **syntax** — a sha's length and hexadecimalness, a path's dashes and `..`
- * (`crates/cadred/src/git_view.rs::parse_target`), and that is the one implementation of that rule;
+ * (`crates/kaxd/src/git_view.rs::parse_target`), and that is the one implementation of that rule;
  * restating it here would be a second opinion, and the second one is the one that drifts
  * (`pluginDataBridge.ts` makes the same argument about the same field).
  *

@@ -46,11 +46,11 @@ test("a missing file, a missing anchor, and a repo URL to a deleted path all fai
       "[gone](docs/deleted.md)",
       "[bad anchor](docs/guide.md#no-such-heading)",
       "[self](#readme-heading)",
-      "[repo url](https://github.com/AlayaGear/gear-cadre/blob/main/docs/nope.md)",
-      "[current repo url](https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/nope.md)",
-      "[earlier repo url](https://github.com/Gear-for-games/gear-cadre/blob/main/docs/nope.md)",
+      "[repo url](https://github.com/kax-ade/kax/blob/main/docs/nope.md)",
+      "[current repo url](https://github.com/kax-ade/kax/blob/main/docs/nope.md)",
+      "[earlier repo url](https://github.com/kax-ade/kax/blob/main/docs/nope.md)",
       "[external](https://example.com/whatever)",
-      "[issue](https://github.com/AlayaGear/gear-cadre/issues/1)",
+      "[issue](https://github.com/kax-ade/kax/issues/1)",
       "# README heading",
     ].join("\n"),
     "docs/guide.md": "# Getting started\n[up](../README.md#readme-heading)\n[dir](../docs)\n",
@@ -61,9 +61,9 @@ test("a missing file, a missing anchor, and a repo URL to a deleted path all fai
     [
       ["README.md", "docs/deleted.md"],
       ["README.md", "docs/guide.md#no-such-heading"],
-      ["README.md", "https://github.com/AlayaGear/gear-cadre/blob/main/docs/nope.md"],
-      ["README.md", "https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/nope.md"],
-      ["README.md", "https://github.com/Gear-for-games/gear-cadre/blob/main/docs/nope.md"],
+      ["README.md", "https://github.com/kax-ade/kax/blob/main/docs/nope.md"],
+      ["README.md", "https://github.com/kax-ade/kax/blob/main/docs/nope.md"],
+      ["README.md", "https://github.com/kax-ade/kax/blob/main/docs/nope.md"],
     ],
   );
 });
@@ -98,7 +98,7 @@ test("Setext headings define anchors; list items and table rows above a rule do 
 test("only main is read as a repo path, and an untracked file does not satisfy a link", () => {
   const root = fixture({
     "README.md": [
-      "[other branch](https://github.com/AlayaGear/gear-cadre/blob/some-branch/not-here.md)",
+      "[other branch](https://github.com/kax-ade/kax/blob/some-branch/not-here.md)",
       "[untracked](local-notes.md)",
       "[tracked dir](docs)",
     ].join("\n"),

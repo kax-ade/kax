@@ -46,7 +46,7 @@ func TestOAuthUsesPKCEAndAuthenticatedUserinfo(t *testing.T) {
 		switch r.URL.Path {
 		case "/oauth/token":
 			id, secret, ok := r.BasicAuth()
-			if !ok || id != "cadre-web" || secret != "secret" {
+			if !ok || id != "kax-web" || secret != "secret" {
 				t.Error("OAuth client not authenticated")
 			}
 			if err := r.ParseForm(); err != nil {
@@ -66,7 +66,7 @@ func TestOAuthUsesPKCEAndAuthenticatedUserinfo(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c, _ := New(Config{Issuer: server.URL, ClientID: "cadre-web", ClientSecret: "secret", CookieKey: make([]byte, 32)})
+	c, _ := New(Config{Issuer: server.URL, ClientID: "kax-web", ClientSecret: "secret", CookieKey: make([]byte, 32)})
 	challenge := sha256.Sum256([]byte("verifier"))
 	if !strings.Contains(c.Authorize("state", "verifier", "https://relay.zz/auth/clerk/callback"), base64.RawURLEncoding.EncodeToString(challenge[:])) {
 		t.Fatal("no S256 challenge")

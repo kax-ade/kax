@@ -3,13 +3,13 @@ import { ReplyCommandProvider } from "./replyCommands.js";
 import { useRoundState } from "./Round.js";
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ResponseRevealContext } from "./responseReveal.js";
-import { useAuiState } from "@cadre/assistant-ui-base";
+import { useAuiState } from "@kax/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
 import type {
   DataMessagePartComponent,
   TextMessagePartComponent,
-} from "@cadre/assistant-ui-base";
-import type { MentionRef } from "@cadre/protocol";
+} from "@kax/assistant-ui-base";
+import type { MentionRef } from "@kax/protocol";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
 import type { TFunction } from "i18next";
 import { cn } from "../../lib/utils.js";
@@ -25,14 +25,14 @@ import { useViewer, isLocalInstallId, type ViewerIdentity } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
-  type CadreAttachment,
-  type CadreAuthor,
-  type CadrePluginOrigin,
-  type CadreLogData,
+  type KaxAttachment,
+  type KaxAuthor,
+  type KaxPluginOrigin,
+  type KaxLogData,
   type LogLine,
-  type CadrePlanData,
-  type CadreSentPayload,
-  type CadreTimeDividerData,
+  type KaxPlanData,
+  type KaxSentPayload,
+  type KaxTimeDividerData,
 } from "./convert.js";
 import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
@@ -329,9 +329,9 @@ export function TranscriptText({ text, partIndex, sourceSeq }: { text: string; p
 
 type MessageLike = { role?: string; metadata?: { custom?: Record<string, unknown> } };
 
-function authorOf(message: unknown): CadreAuthor | undefined {
+function authorOf(message: unknown): KaxAuthor | undefined {
   const author = (message as MessageLike | undefined)?.metadata?.custom?.["author"];
-  return typeof author === "object" && author !== null ? (author as CadreAuthor) : undefined;
+  return typeof author === "object" && author !== null ? (author as KaxAuthor) : undefined;
 }
 
 /**
@@ -417,9 +417,9 @@ export interface UserTurn {
    * reader who restarts both see that this turn came from a plugin rather than from a person, which
    * a badge drawn by the sender's own window could never give them.
    */
-  plugin?: CadrePluginOrigin;
+  plugin?: KaxPluginOrigin;
   /**
-   * CADRE's own automation class, when the turn was not a person's and not a plugin's — `loop_fire`
+   * KAX's own automation class, when the turn was not a person's and not a plugin's — `loop_fire`
    * or `goal_continuation` today, and any member a newer daemon adds.
    *
    * Carried as the raw string because `AutomationOrigin` is an open enum: a value this build has
@@ -448,7 +448,7 @@ export interface UserTurn {
  * its own: a stamped identity always wins, because the machine's owner is an inference about the
  * host and a stamped author is a fact about the message.
  */
-export type { CadrePluginOrigin };
+export type { KaxPluginOrigin };
 
 export function useUserTurn(): UserTurn {
   const authorId = useAuiState(selectAuthorId);
@@ -457,7 +457,7 @@ export function useUserTurn(): UserTurn {
   const pluginOriginJson = useAuiState(selectPluginOriginJson);
   const automation = useAuiState(selectAutomationOrigin);
   const attribution = useMemo(() => ({
-    ...(pluginOriginJson.length === 0 ? {} : { plugin: JSON.parse(pluginOriginJson) as CadrePluginOrigin }),
+    ...(pluginOriginJson.length === 0 ? {} : { plugin: JSON.parse(pluginOriginJson) as KaxPluginOrigin }),
     ...(automation.length === 0 ? {} : { automation }),
   }), [pluginOriginJson, automation]);
   const viewer = useViewer();
@@ -515,9 +515,9 @@ export function resolveUserTurn(
  * `useAuiState` memoizes on selector identity and settles with `Object.is`, so returning the
  * object itself would re-render on every tick.
  */
-function sentOf(message: unknown): CadreSentPayload | undefined {
+function sentOf(message: unknown): KaxSentPayload | undefined {
   const sent = (message as MessageLike | undefined)?.metadata?.custom?.["sent"];
-  return typeof sent === "object" && sent !== null ? (sent as CadreSentPayload) : undefined;
+  return typeof sent === "object" && sent !== null ? (sent as KaxSentPayload) : undefined;
 }
 
 /**
@@ -538,13 +538,13 @@ const selectMentionsJson = (state: TurnState): string => {
   missing), and the arrays are kept in a small table under that key for the bubble to look up.
   Bounded, so a long archive scrolled end to end does not keep every image it ever showed.
 */
-const ATTACHMENTS_BY_KEY = new Map<string, readonly CadreAttachment[]>();
+const ATTACHMENTS_BY_KEY = new Map<string, readonly KaxAttachment[]>();
 const ATTACHMENTS_KEPT = 256;
 
 const selectAttachmentsKey = (state: TurnState): string => {
   const raw = (state.message as MessageLike | undefined)?.metadata?.custom?.["attachments"];
   if (!Array.isArray(raw) || raw.length === 0) return "";
-  const attachments = raw as readonly CadreAttachment[];
+  const attachments = raw as readonly KaxAttachment[];
   // Everything that changes what is drawn is in the key, not only the bytes' address: the same image
   // can be kept by one archive and over the budget of another, and must not be shown as the first.
   // Bytes without an address are told apart by their length and both ends.
@@ -619,7 +619,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const held = mentions.length > 0;
   /*
     Image attachments are drawn as images. `withAttachments` sent them as trailing absolute paths
-    under `.cadre/attachments/`, which is what the agent needed; the reader needs the picture. Only
+    under `.kax/attachments/`, which is what the agent needed; the reader needs the picture. Only
     with a session to read them from, and never for a held turn, whose mention offsets index the
     text as sent.
   */
@@ -1005,7 +1005,7 @@ const LEVEL_ICON: Readonly<Record<LogLevel, LucideIcon>> = {
  * Session activity uses the tool-call header and panel geometry. Severity stays readable for
  * warnings/errors and in accessible names; routine rows do not carry logger prefixes.
  */
-const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
+const LogPart: DataMessagePartComponent<KaxLogData> = (props) => {
   const t = useT();
   const [open, setOpen] = useState(false);
   const bodyId = useId();
@@ -1014,12 +1014,12 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
     **The generic does not actually narrow, and this cast is not laziness.**
     `DataMessagePartProps<T>` is `MessagePartState & DataMessagePart<T>`, and `MessagePartState` is
     a union that *already contains* `DataMessagePart<any>` — so the intersection resolves `data` to
-    `any & CadreLogData`, which is `any`. Every other part component in this file has the same
+    `any & KaxLogData`, which is `any`. Every other part component in this file has the same
     untyped `data` and gets away with it because none of them index with it or pass it to a
     callback; this one does both, so `noImplicitAny` is what surfaced the problem rather than a
     reader noticing. Narrowed once, here, so the body below is genuinely checked.
   */
-  const data = props.data as CadreLogData;
+  const data = props.data as KaxLogData;
   // A translated sentence per line, joined with a space. Two lines happen for one payload only - a
   // rebind that gave something up - and a translator needs each sentence whole, which is why the
   // converter hands over keys rather than an assembled string.
@@ -1029,7 +1029,7 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
   // vendor's source for, where an invented English sentence would be worse than useless.
   const bare = text === "" ? data.phase ?? data.kind : undefined;
   const body = data.body;
-  // A `note` is the emitter's own sentence and belongs on the line - see `CadreLogData.note`.
+  // A `note` is the emitter's own sentence and belongs on the line - see `KaxLogData.note`.
   const note = data.note;
   const head = bare ?? text;
   const prose = note === undefined ? head : `${head} ${note}`;
@@ -1110,11 +1110,11 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
  * itself rather than as a pointer to it.
  *
  * Still **registered** in `DATA_COMPONENTS`, deliberately: an unregistered `data-*` part falls
- * through to `DataFallback`, which draws a loud `[data-cadre-plan]` row — the opposite of the ask.
+ * through to `DataFallback`, which draws a loud `[data-kax-plan]` row — the opposite of the ask.
  * The converter keeps emitting the part (and keeps hiding the `TodoWrite` it replaces), so the
  * transcript model is unchanged and the card reads the same events it always did.
  */
-const PlanPart: DataMessagePartComponent<CadrePlanData> = () => null;
+const PlanPart: DataMessagePartComponent<KaxPlanData> = () => null;
 
 /** The band, in whole days, inside which a weekday name still locates a day for a reader. */
 const WEEKDAY_BAND_DAYS = 7;
@@ -1195,7 +1195,7 @@ export function calendarDaysBetween(fromMs: number, toMs: number): number {
  * in English on an English machine and pass every English test while doing it. The one word that
  * comes from the catalog is `timeYesterday`, because that genuinely is a word.
  */
-const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data }) => {
+const TimeDividerPart: DataMessagePartComponent<KaxTimeDividerData> = ({ data }) => {
   const t = useT();
   const locale = useLocale();
   const at = Date.parse(data.at);
@@ -1215,7 +1215,7 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
 
   // Today is the only case that needs no day at all, and the only one measured from the reader's own
   // clock rather than from the converter's flag — see the docblock.
-  if (back === 0) return <Meta marker="data-cadre-time-divider">{time}</Meta>;
+  if (back === 0) return <Meta marker="data-kax-time-divider">{time}</Meta>;
   /*
     `back` is negative for a stamp later than this machine's clock — a peer whose clock runs ahead, a
     transcript from the future relative to a system time that is behind. It falls through to the
@@ -1231,7 +1231,7 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
   // `data.dayChanged` is deliberately not read. It records the converter's decision — was the day
   // the trigger — and what the reader needs to know is whether the turn was *today*, which is a
   // question about their clock and not about the message before this one.
-  return <Meta marker="data-cadre-time-divider">{`${day} ${time}`}</Meta>;
+  return <Meta marker="data-kax-time-divider">{`${day} ${time}`}</Meta>;
 };
 
 /**
@@ -1311,7 +1311,7 @@ type RawPart = {
  * file and should say so on screen. A part type we never emit is not.
  *
  * The `data-*` name comes from {@link dataPartName} rather than being sliced off `type` here, because
- * the library rewrites `{ type: "data-cadre-error" }` to `{ type: "data", name: "cadre-error" }` and a
+ * the library rewrites `{ type: "data-kax-error" }` to `{ type: "data", name: "kax-error" }` and a
  * switch that knew only the converter's spelling drew nothing at all. That function is the one place
  * both shapes are understood.
  */
@@ -1319,7 +1319,7 @@ export function AssistantPart({ part, partIndex }: { part: unknown; partIndex?: 
   const raw = (part ?? {}) as RawPart;
   const type = typeof raw.type === "string" ? raw.type : "";
   if (type === "text") {
-    const seq = (raw.providerMetadata as { cadre?: { sourceSeq?: number } } | undefined)?.cadre?.sourceSeq;
+    const seq = (raw.providerMetadata as { kax?: { sourceSeq?: number } } | undefined)?.kax?.sourceSeq;
     return <TextPart text={typeof raw.text === "string" ? raw.text : ""} partIndex={partIndex} sourceSeq={seq} />;
   }
   if (type === "tool-call") {

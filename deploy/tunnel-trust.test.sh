@@ -64,7 +64,7 @@ CADDY
 caddy_bin="${CADDY_BIN:-$(command -v caddy || true)}"
 start_caddy() {
   if [ -n "$caddy_bin" ]; then
-    CADRE_TUNNEL_PROXY_IP=127.0.0.1 "$caddy_bin" run --config "$work/Caddyfile" --adapter caddyfile >"$work/caddy.log" 2>&1 & caddy_pid=$!
+    KAX_TUNNEL_PROXY_IP=127.0.0.1 "$caddy_bin" run --config "$work/Caddyfile" --adapter caddyfile >"$work/caddy.log" 2>&1 & caddy_pid=$!
     pids+=($caddy_pid)
   else
     echo "error: no caddy binary (set CADDY_BIN) -- refusing to pass without running caddy" >&2; exit 1
@@ -114,23 +114,23 @@ if docker compose version >/dev/null 2>&1; then
   base_env="${TUNNEL_TEST_ENV_FILE:-$here/.env.example}"
   compose() { docker compose --env-file "$work/env" -f "$here/docker-compose.yml" -f "$here/docker-compose.dev.yml" \
     -f "$here/docker-compose.tunnel.yml" --profile proxy config 2>&1; }
-  grep -v '^CADRE_TUNNEL_' "$base_env" > "$work/env"
-  echo "CADRE_TUNNEL_BIND=192.0.2.10" >> "$work/env"
+  grep -v '^KAX_TUNNEL_' "$base_env" > "$work/env"
+  echo "KAX_TUNNEL_BIND=192.0.2.10" >> "$work/env"
   if refused="$(compose)"; then
-    bad "compose rendered the tunnel stack with no CADRE_TUNNEL_PROXY_IP; it must refuse"
-  elif echo "$refused" | grep -q "CADRE_TUNNEL_PROXY_IP"; then
-    ok "compose refuses the tunnel stack without CADRE_TUNNEL_PROXY_IP, naming it"
+    bad "compose rendered the tunnel stack with no KAX_TUNNEL_PROXY_IP; it must refuse"
+  elif echo "$refused" | grep -q "KAX_TUNNEL_PROXY_IP"; then
+    ok "compose refuses the tunnel stack without KAX_TUNNEL_PROXY_IP, naming it"
   else
     bad "compose failed for another reason, so the refusal was not shown: $refused"
   fi
-  echo "CADRE_TUNNEL_PROXY_IP=192.0.2.20" >> "$work/env"
+  echo "KAX_TUNNEL_PROXY_IP=192.0.2.20" >> "$work/env"
   if ! rendered="$(compose)"; then
     bad "compose did not render the tunnel stack: $rendered"
   fi
   echo "$rendered" | grep -q "target: /etc/caddy/global.d/tunnel.caddy" \
     && ok "the override mounts the option where the Caddyfile imports from" || bad "the override does not mount caddy/tunnel/global.caddy into /etc/caddy/global.d"
-  echo "$rendered" | grep -q "CADRE_TUNNEL_PROXY_IP: 192.0.2.20" \
-    && ok "the override passes the proxy address to caddy" || bad "caddy's environment has no CADRE_TUNNEL_PROXY_IP"
+  echo "$rendered" | grep -q "KAX_TUNNEL_PROXY_IP: 192.0.2.20" \
+    && ok "the override passes the proxy address to caddy" || bad "caddy's environment has no KAX_TUNNEL_PROXY_IP"
 elif [ "${TUNNEL_TEST_REQUIRE_COMPOSE:-}" = 1 ]; then
   bad "no docker compose, and TUNNEL_TEST_REQUIRE_COMPOSE=1"
 else

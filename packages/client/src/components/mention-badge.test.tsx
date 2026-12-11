@@ -10,7 +10,7 @@ import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -33,8 +33,8 @@ const webPlatform: Platform = {
 const project: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -59,7 +59,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: "Fix the transport race",
     status: "running",
     startedAt: JUST_NOW,

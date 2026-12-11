@@ -1,4 +1,4 @@
-import type { MachineProvider, ProviderExecutable } from "@cadre/protocol";
+import type { MachineProvider, ProviderExecutable } from "@kax/protocol";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -21,9 +21,9 @@ import { ProvidersSection } from "./ProvidersSection.js";
 
 const UNSET: ProviderExecutable = {
   method: "env",
-  envVar: "CADRE_CLAUDE_PATH",
+  envVar: "KAX_CLAUDE_PATH",
   state: "missing",
-  detail: "CADRE_CLAUDE_PATH is not set in the CADRE daemon's environment",
+  detail: "KAX_CLAUDE_PATH is not set in the KAX daemon's environment",
   configVersion: "exec-1",
 };
 
@@ -51,11 +51,11 @@ function running(nonce: string, activeSessions?: number): DaemonStatus {
     info: {
       pid: 1,
       port: 7878,
-      stateDir: "/home/ada/.cadre",
-      logFile: "/home/ada/.cadre/logs/daemon.log",
+      stateDir: "/home/ada/.kax",
+      logFile: "/home/ada/.kax/logs/daemon.log",
       startedBy: "app",
       nonce,
-      cadreVersion: "0.2.0",
+      kaxVersion: "0.2.0",
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],
@@ -100,7 +100,7 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
     mount(controllerFor(async () => snapshot(UNSET)), daemon);
     const link = await screen.findByRole("button", { name: "restart the daemon" });
     // The unset sentence drops its own instruction, because the link below it is the instruction.
-    expect(screen.getByText("CADRE_CLAUDE_PATH is not set for the daemon.")).toBeTruthy();
+    expect(screen.getByText("KAX_CLAUDE_PATH is not set for the daemon.")).toBeTruthy();
     expect(screen.getByText(/after setting or changing it/)).toBeTruthy();
 
     await userEvent.click(link);
@@ -138,7 +138,7 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
 
   it("says the app needs the variable too, since the app is what starts the daemon", async () => {
     mount(controllerFor(async () => snapshot(UNSET)), daemonControls());
-    expect(await screen.findByText(/The CADRE app must have it too/)).toBeTruthy();
+    expect(await screen.findByText(/The KAX app must have it too/)).toBeTruthy();
   });
 
   it("is not offered on the web build, which has no local daemon to manage", async () => {
@@ -154,7 +154,7 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
       daemonControls({ busy: "restart", status: { state: "starting", url: "ws://127.0.0.1:7878" } }),
     );
     expect(await screen.findByText("Restarting the daemon…")).toBeTruthy();
-    expect(screen.getByText("CADRE_CLAUDE_PATH is not set for the daemon.")).toBeTruthy();
+    expect(screen.getByText("KAX_CLAUDE_PATH is not set for the daemon.")).toBeTruthy();
     expect(screen.queryByText(/Set it and restart the daemon to use this/)).toBeNull();
   });
 
@@ -178,7 +178,7 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
     // The status poll answers after mount, so `undefined` then `boot-1` is the ordinary start.
     const read = vi.fn(async () => snapshot(UNSET));
     const view = mount(controllerFor(read), daemonControls({ status: null }));
-    await screen.findByText(/CADRE_CLAUDE_PATH is not set for the daemon/);
+    await screen.findByText(/KAX_CLAUDE_PATH is not set for the daemon/);
     view.rerender(daemonControls());
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(read).toHaveBeenCalledTimes(1);
@@ -191,10 +191,10 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
       .mockResolvedValueOnce(snapshot(UNSET))
       .mockResolvedValue(snapshot(set));
     const view = mount(controllerFor(read), daemonControls());
-    await screen.findByText("CADRE_CLAUDE_PATH is not set for the daemon.");
+    await screen.findByText("KAX_CLAUDE_PATH is not set for the daemon.");
     view.rerender(daemonControls({ busy: "restart", status: { state: "starting", url: "ws://127.0.0.1:7878" } }));
     view.rerender(daemonControls({ status: running("boot-2", 0) }));
-    expect(await screen.findByText("CADRE_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText("KAX_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 3000 })).toBeTruthy();
   });
 
   it("retries the re-read while the connection to the new daemon is still coming up", async () => {
@@ -207,9 +207,9 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
       .mockRejectedValueOnce(new Error("machine.providers.read was not sent: no connection to this machine"))
       .mockResolvedValue(snapshot(set));
     const view = mount(controllerFor(read), daemonControls());
-    await screen.findByText("CADRE_CLAUDE_PATH is not set for the daemon.");
+    await screen.findByText("KAX_CLAUDE_PATH is not set for the daemon.");
     view.rerender(daemonControls({ status: running("boot-2", 0) }));
-    expect(await screen.findByText("CADRE_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 4000 })).toBeTruthy();
+    expect(await screen.findByText("KAX_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 4000 })).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(4);
   });
 
@@ -228,7 +228,7 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
     const read = vi.fn(async () => snapshot(UNSET)).mockImplementationOnce(async () => snapshot(UNSET))
       .mockImplementationOnce(() => pendingRead);
     const view = mount(controllerFor(read), daemonControls());
-    await screen.findByText("CADRE_CLAUDE_PATH is not set for the daemon.");
+    await screen.findByText("KAX_CLAUDE_PATH is not set for the daemon.");
 
     vi.useFakeTimers();
     try {
@@ -253,13 +253,13 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
       .mockResolvedValueOnce(snapshot(UNSET))
       .mockResolvedValue(snapshot(set));
     const view = mount(controllerFor(read), daemonControls());
-    await screen.findByText("CADRE_CLAUDE_PATH is not set for the daemon.");
+    await screen.findByText("KAX_CLAUDE_PATH is not set for the daemon.");
     expect(read).toHaveBeenCalledTimes(1);
     // The same boot re-rendered is not a restart.
     view.rerender(daemonControls());
     expect(read).toHaveBeenCalledTimes(1);
     view.rerender(daemonControls({ status: running("boot-2", 0) }));
-    expect(await screen.findByText("CADRE_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText("KAX_CLAUDE_PATH is /opt/claude/bin/claude.", {}, { timeout: 3000 })).toBeTruthy();
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   });
 });

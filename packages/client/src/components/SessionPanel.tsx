@@ -6,8 +6,8 @@ import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
-import { providerCan, providerLabel, vendorCanSetModel } from "@cadre/protocol";
+import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@kax/protocol";
+import { providerCan, providerLabel, vendorCanSetModel } from "@kax/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
 import { useCachedTranscript } from "./transcript/cachedTranscript.js";
@@ -63,7 +63,7 @@ import { RewindDialog } from "./branch/RewindDialog.js";
 import { BranchDialog } from "./branch/BranchDialog.js";
 import { SuspensionNotice } from "./branch/SuspensionNotice.js";
 import { branchPointFor } from "./branch/branchPoint.js";
-import type { BranchPoint } from "@cadre/protocol";
+import type { BranchPoint } from "@kax/protocol";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
 import { useGearZeroMessageCoins } from "./GearZeroMessageCoins.js";
@@ -113,7 +113,7 @@ const EMPTY_COMMANDS: readonly SlashCommand[] = [];
  * conversation to `Next::Awaken`, resumes it **in place at the same id, appending to the same
  * transcript**, and then delivers the text. So the pane was declining the one command the daemon
  * would have honoured, and doing it at scale: a mirrored transcript flips to `ended` five minutes
- * after anyone last typed into it (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is why the report
+ * after anyone last typed into it (`kax-daemon-support`'s `DEFAULT_IDLE`), which is why the report
  * was about *many* sessions rather than one.
  *
  * So the question this asks is `state`, the axis that says what is *executing* the conversation, and
@@ -127,7 +127,7 @@ const EMPTY_COMMANDS: readonly SlashCommand[] = [];
  *    can reach. Above `occupied` because it is the more complete explanation — an occupied note
  *    invites a take-over, and no take-over command can leave this client — and below the role
  *    because a role is true whatever the network is doing.
- * 3. **Occupied** — a process CADRE does not manage is executing it. The sentence is never drawn:
+ * 3. **Occupied** — a process KAX does not manage is executing it. The sentence is never drawn:
  *    the pane lays the take-over overlay over the composer instead, and that says it. It is here
  *    so the state has a true answer rather than falling through to "not loaded", and so `writable`
  *    is false for the reason it is false.
@@ -458,7 +458,7 @@ export function SessionPanel({
    * bar on every transcript in the app.
    *
    * **`hasMore` and not a `seam` field of its own**, because the daemon has only ever had one fact
-   * to report: `crates/cadre-adapter/src/history.rs` computed both from `start > floor`, so the
+   * to report: `crates/kax-adapter/src/history.rs` computed both from `start > floor`, so the
    * second name advertised a `!hasMore && seam` state that could not occur. "There is transcript
    * below what is held" and "what is held opens mid-conversation" are the same statement as long as
    * the file's first byte is the conversation's first message.
@@ -469,9 +469,9 @@ export function SessionPanel({
    * - a vendor that **rotates or truncates its own transcript** in place, so byte 0 is mid-thread.
    *   Neither Claude nor Codex does today -- checked across a 2,396-file local corpus.
    * - a mirror attached to an **already-trimmed file**, e.g. a transcript copied or restored by
-   *   something outside CADRE that kept only a suffix.
+   *   something outside KAX that kept only a suffix.
    * - a **resume that writes a new file** without materializing the old one. The fork path does
-   *   materialize it -- `crates/cadre-archive/src/fork.rs` writes the whole decrypted archive to the
+   *   materialize it -- `crates/kax-archive/src/fork.rs` writes the whole decrypted archive to the
    *   new session's path before the fork spawns -- so a future resume path that does not is the
    *   case to watch.
    */
@@ -539,7 +539,7 @@ export function SessionPanel({
   });
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
-   * process CADRE does not manage is executing it. A `dead` one is not read-only — typing into it
+   * process KAX does not manage is executing it. A `dead` one is not read-only — typing into it
    * awakens it — which is the whole behaviour change, and why this is no longer "is it a mirror".
    */
   const occupied = useSessionState((s) => s.sessions.get(sessionId)?.state === "occupied");
@@ -598,7 +598,7 @@ export function SessionPanel({
           // The bare verb: what it stops is named, emphasised, in the sentence above it.
           confirm: t("session.sessionPanel.takeOverCta"),
           // Says what is being waited *for*, not just that something is happening: this asks a
-          // process outside CADRE to stop and waits for it to finish writing, which is seconds
+          // process outside KAX to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.
           pending: t("session.sessionPanel.stoppingProcess"),
           force: {
@@ -616,7 +616,7 @@ export function SessionPanel({
           // nothing will be stopped: the label can never promise more than the sentence claims.
           //
           // `occupant.detail` is **not** rendered. It is the daemon's own English ("a codex
-          // process holds this conversation's writer lock, though CADRE cannot see which one"),
+          // process holds this conversation's writer lock, though KAX cannot see which one"),
           // written for a log line, and it once stood in for the caveat here - so a reader got the
           // same fact twice in two registers, one of them untranslated. The translated sentence
           // says what to do about it, which the detail never did.
@@ -646,18 +646,18 @@ export function SessionPanel({
    *
    * A tailed transcript records no identity for the person who typed, so its human turns arrive
    * with no author (`adapter/src/mirror/transcript.ts`). On this machine that person is the reader:
-   * a conversation no binding of CADRE's is executing was typed into by a human at a terminal, and
+   * a conversation no binding of KAX's is executing was typed into by a human at a terminal, and
    * `machineId` says which machine's. Read from elsewhere, it is somebody else's and stays on the
    * left.
    *
    * **Tested against `tracked`, not against the state**, and that is not interchangeable. The
-   * question is "did CADRE write these turns", which is about the past — and a state moves. A
-   * PTY session CADRE ran and which has since exited becomes `dead`, and a state-based test would
+   * question is "did KAX write these turns", which is about the past — and a state moves. A
+   * PTY session KAX ran and which has since exited becomes `dead`, and a state-based test would
    * flip every one of its unattributed turns to the reader's on the way, re-attributing history
    * because a process ended. `tracked` only ever goes false -> true, and it goes true at exactly
-   * the moment CADRE starts stamping authorship, so turns written before it are the human's and
+   * the moment KAX starts stamping authorship, so turns written before it are the human's and
    * turns after it carry a name of their own.
-   * Machine ids are compared case-insensitively, matching how they are folded into `cadre://`
+   * Machine ids are compared case-insensitively, matching how they are folded into `kax://`
    * authorities everywhere else. A local machine the client cannot name (`undefined`) claims
    * nothing: an unknown machine must never match, or the guess it stands in for would be the
    * thing deciding whose words these are.
@@ -681,7 +681,7 @@ export function SessionPanel({
    * would take away the one thing still working, on the surface where the reader would most notice.
    *
    * Compared case-insensitively, exactly as `typedHere` above compares the same two values: machine
-   * ids are folded when they become `cadre://` authorities, so a case difference would make the
+   * ids are folded when they become `kax://` authorities, so a case difference would make the
    * relay look down for one row and up for its neighbour.
    */
   const relayOffline = useRelayOffline();
@@ -692,7 +692,7 @@ export function SessionPanel({
   /**
    * Whether to offer the stop at all — the same three refusals `ops.rs::interrupt` makes, asked
    * before the command is sent rather than after. An observer is read-only, an occupied session
-   * belongs to a process CADRE does not manage, and a session that is not running has no turn.
+   * belongs to a process KAX does not manage, and a session that is not running has no turn.
    */
   const providerOff = useSessionState((s) => {
     const row = s.sessions.get(sessionId);
@@ -822,7 +822,7 @@ export function SessionPanel({
    * `cancelled` from that silence, which is what it did: a human's live Claude session, nine tool
    * uses into a round, read "cooked for 8m 6s, 9 tool uses, cancelled" with its work folded away.
    * `dead` counts as known when a liveness probe actually checked the process (Claude/Codex) or
-   * CADRE executed it; for an unprobed Antigravity (`gemini`) mirror, `VendorLiveness` has no
+   * KAX executed it; for an unprobed Antigravity (`gemini`) mirror, `VendorLiveness` has no
    * probe so `state` is always `dead` even while `agy` is actively writing (`status === "running"`).
    * There, `status !== "running"` (flipped to `ended` after `DEFAULT_IDLE`) is the honest signal
    * that the external session went away.
@@ -840,7 +840,7 @@ export function SessionPanel({
    * **An unsettled round on a live session is open.** Fixing the *word* for the mirror case above
    * left the *fold* and the *clock* wrong: with `running` false the round still collapsed to its
    * last block and the header still read "cooked for 8m 6s", frozen, while the occupant's `claude`
-   * worked on — so a person watching a terminal session in CADRE saw one tool call at a time and a
+   * worked on — so a person watching a terminal session in KAX saw one tool call at a time and a
    * stopwatch that never moved. The transcript's silence is not evidence the round ended; the one
    * thing that is evidence is the process going away, which `roundDead` says (a probed process
    * exiting, or an unprobed mirror flipping to `ended` after `DEFAULT_IDLE` without a write). Until
@@ -855,7 +855,7 @@ export function SessionPanel({
   const roundOpen = !roundDead && (activity.kind !== "idle" || !roundSettled);
   /**
    * Whether the inline running plan should show at the foot of the transcript: any live turn on a
-   * CADRE-managed session (`alive`, which always emits `state_update` -> `activity.kind !== "idle"`),
+   * KAX-managed session (`alive`, which always emits `state_update` -> `activity.kind !== "idle"`),
    * or an unsettled round on a live mirrored session (`occupied` for probed Claude/Codex mirrors, or
    * `unprobedMirrorRunning` for Antigravity mirrors — neither has `alive === true`, and neither emits
    * `state_update`). An idle `alive` session with no `state_update` yet keeps its plan in the
@@ -881,7 +881,7 @@ export function SessionPanel({
    * exactly as it does for a Claude one, and the *only* statement of the limitation arrived
    * afterwards as a daemon refusal — in the chat transcript, which is the tab the reader has just
    * left. What they see is a terminal pane saying "Waiting for the terminal…" for a terminal that is
-   * never coming, which reads as a bug in CADRE rather than as a boundary of it.
+   * never coming, which reads as a bug in KAX rather than as a boundary of it.
    *
    * **Asked through `terminalAvailability`, the same derivation the spawn surface uses**, rather
    * than by hard-coding the vendor here. That matters in both directions. The machine's advertised
@@ -905,7 +905,7 @@ export function SessionPanel({
    *
    * A mirrored session records no author at all -- the vendor transcript files carry none -- and the
    * answer comes from the *host* rather than from the message: those turns were typed at that
-   * machine's keyboard, and CADRE sharing is relay-level (a grantee is given `fs.*` and session
+   * machine's keyboard, and KAX sharing is relay-level (a grantee is given `fs.*` and session
    * access, never a shell), so nobody but the machine's owner can have typed them.
    * `MachineInfo.ownerUserId`/`ownerName` is the roster row read just above.
    *
@@ -924,7 +924,7 @@ export function SessionPanel({
    *
    * That is the condition under which the label says `You`, and printing the reader's own display
    * name there would be a different change to a different rule. Outside it the owner's name goes
-   * through even when the owner *is* the reader -- an unattributed turn in a session CADRE has since
+   * through even when the owner *is* the reader -- an unattributed turn in a session KAX has since
    * taken over is one they typed before the takeover, and their name is a better heading for it than
    * a role noun. See `humanSpeaker` for why `you` is the narrower answer.
    */
@@ -966,7 +966,7 @@ export function SessionPanel({
    *
    * **The `occupied` arm is the one that matters, and it is the whole distinction this pane draws.**
    * Switching to the terminal is otherwise silent and automatic: a `dead` conversation is awakened
-   * into one and an `alive` one is rebound into one, both of which are things done to CADRE's own
+   * into one and an `alive` one is rebound into one, both of which are things done to KAX's own
    * process or to no process at all. A conversation some *other* `claude`/`codex` is holding is not
    * like that — taking it over stops that process, which is somebody's work, and no view change may
    * do that on a click. So that case keeps a named button and the sentence that qualifies it, which
@@ -1007,7 +1007,7 @@ export function SessionPanel({
    * **The `occupied` arm above says the same thing now, and used to be the hole** (issue #251). It
    * ordered ahead of the observer arm, so an observer reading an occupied session was handed the one
    * control that seizes it - and the daemon refuses that, in the take-over path itself
-   * (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` inside `takeover`), so the click bought
+   * (`crates/kax-daemon/src/ops.rs`, `refuse_observer` inside `takeover`), so the click bought
    * them nothing but a refusal in the transcript. The order is unchanged, because occupancy really
    * is the more specific fact; what changed is that the arm reads the role instead of assuming a
    * collaborator. See {@link OBSERVER_NO_TAKEOVER}.
@@ -1180,7 +1180,7 @@ export function SessionPanel({
    *
    * The **`/` command dispatch** is the other, and shares the slot rather than adding a second line
    * under the field. Both answer one question — "why did what I just did not work?" — and they
-   * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
+   * cannot be true at once: a line beginning with a KAX command never reaches the send that would
    * have carried an attachment.
    */
   const [composerProblem, setComposerProblemState] = useState<string | undefined>(undefined);
@@ -1246,7 +1246,7 @@ export function SessionPanel({
   const canOpenDiff = viewKinds.includes("diff") && onOpenView !== undefined;
 
   /**
-   * Why a command CADRE implements cannot run **in this pane**, as opposed to on this vendor.
+   * Why a command KAX implements cannot run **in this pane**, as opposed to on this vendor.
    *
    * The daemon's advertisement answers the vendor question — it knows `can_set_model` and nothing
    * about worktrees or which pane a session is drawn in. This answers the rest, and it is
@@ -1265,14 +1265,14 @@ export function SessionPanel({
   );
 
   /**
-   * Run a CADRE command, or say why it did not run.
+   * Run a KAX command, or say why it did not run.
    *
    * **The single place a command takes effect.** Choosing a row from the `/` menu only writes text,
    * because a reader can type the whole line by hand and never open the menu — so understanding the
    * string twice is how the two readings come to disagree.
    *
    * The state changes go to the daemon and the surfaces are opened here, which is the split the
-   * design draws: `cadred` cannot open a pane, and `cadre` on a terminal would print where this
+   * design draws: `kaxd` cannot open a pane, and `kax` on a terminal would print where this
    * switches a view. Same command, same grammar, same availability; different rendering.
    */
   const runCommand = useCallback(
@@ -1426,11 +1426,11 @@ export function SessionPanel({
   );
 
   const storeApi = useStoreApi();
-  const messageCoinsIdentity = useMemo<PluginIdentity | undefined>(() => session?.machineId === undefined || session.cwd === undefined ? undefined : ({ machineId: session.machineId, sessionId, workspacePath: session.cwd, contextId, pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", instanceId: `composer-${sessionId}` }), [session?.machineId, session?.cwd, sessionId, contextId]);
+  const messageCoinsIdentity = useMemo<PluginIdentity | undefined>(() => session?.machineId === undefined || session.cwd === undefined ? undefined : ({ machineId: session.machineId, sessionId, workspacePath: session.cwd, contextId, pluginId: "kax.gear-zero-assets", contributionId: "kax.gear-zero-assets.editor", instanceId: `composer-${sessionId}` }), [session?.machineId, session?.cwd, sessionId, contextId]);
   const ordinaryMessageSend = useCallback((text: string) => controller.sendInput(sessionId, text), [controller, sessionId]);
   const isForkDraft = useSessionState(state => Object.values(state.forkDrafts).some(draft => draft.sessionId === sessionId));
   const messageOptions = useCallback(() => { const state = storeApi.getState(), effort = effortForMessage(state, sessionId)?.send, replyLanguage = replyLanguageForMessage(state.replyLanguage, state.locale, hostLanguageTags()); return { steer: state.steerable.has(sessionId), ...(effort === undefined ? {} : { effort }), ...(replyLanguage === undefined ? {} : { replyLanguage }) }; }, [storeApi, sessionId]);
-  const messageCoins = useGearZeroMessageCoins({ identity: messageCoinsIdentity, available: (localContext || reachableLocally) && !isPty && !isForkDraft && !!machine?.plugins?.some(plugin => plugin.manifest.id === "cadre.gear-zero-assets" && plugin.enabled), disabled: !writable, ordinary: ordinaryMessageSend, messageOptions });
+  const messageCoins = useGearZeroMessageCoins({ identity: messageCoinsIdentity, available: (localContext || reachableLocally) && !isPty && !isForkDraft && !!machine?.plugins?.some(plugin => plugin.manifest.id === "kax.gear-zero-assets" && plugin.enabled), disabled: !writable, ordinary: ordinaryMessageSend, messageOptions });
   const sendWithMessageCoins = messageCoins.send;
   const sendInput = useCallback(
     (text: string, reviewable = true) => {
@@ -1439,9 +1439,9 @@ export function SessionPanel({
       // text by itself never reaches that path and should not be left with the red line.
       setComposerProblem(undefined);
       /*
-        **Before anything else, and it returns rather than falling through.** A CADRE command is
+        **Before anything else, and it returns rather than falling through.** A KAX command is
         never handed to the agent as text: `/goal` forwarded would start the vendor's own
-        continuation engine beside CADRE's, which is the two-engines failure the goal/loop design
+        continuation engine beside KAX's, which is the two-engines failure the goal/loop design
         §11 exists to prevent.
 
         `slashCommands` is the daemon's advertisement, so a session that advertises nothing parses
@@ -2251,7 +2251,7 @@ export function SessionPanel({
         <SendFailureNotice sessionId={sessionId} onResend={writable ? (draft, mentions) => controller.sendInput(sessionId, draft, mentions) : undefined} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
-          process CADRE does not manage is executing this conversation — a fact about a *process*,
+          process KAX does not manage is executing this conversation — a fact about a *process*,
           which the transcript's freshness does not report. Somebody else's `claude` that has not
           written for five minutes flips the mirror to `ended` (`DEFAULT_IDLE`) while it is still
           running, and the extra condition then dropped the pid, the take-over and the caveat, and

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
+import type { MachineProviderAccountsResultMsg } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -99,7 +99,7 @@ describe("private coding-provider accounts", () => {
     await screen.findByText("Login interrupted — retire and replace this account");
     const row = within(screen.getByText("Personal").closest("article")!);
     expect(row.getByRole("button", { name: "Use for future chats" }).hasAttribute("disabled")).toBe(true);
-    expect(row.queryByText(/cadre provider-accounts login/)).toBeNull();
+    expect(row.queryByText(/kax provider-accounts login/)).toBeNull();
   });
   it("ignores old-machine answers", async () => {
     const old = deferred<MachineProviderAccountsResultMsg>();

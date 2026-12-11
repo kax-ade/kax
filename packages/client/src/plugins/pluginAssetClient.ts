@@ -1,11 +1,11 @@
-import { PLUGIN_ASSET_CHUNK, PLUGIN_ASSET_MAX_BYTES } from "@cadre/protocol";
+import { PLUGIN_ASSET_CHUNK, PLUGIN_ASSET_MAX_BYTES } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 import type { PluginAssetSource } from "../workbench/pluginAssets.js";
 import { randomPluginToken } from "../workbench/pluginBridge.js";
 
 /**
  * The engine-backed {@link PluginAssetSource}: one `machine.plugins.asset.read` per read, answered
- * by the daemon's `plugin.asset.chunk` frames (`crates/cadred/src/plugins/mod.rs`,
+ * by the daemon's `plugin.asset.chunk` frames (`crates/kaxd/src/plugins/mod.rs`,
  * `answer_asset_read`) and reassembled here.
  *
  * The wire contract this leans on: every chunk carries the command's `requestId`, the machine it

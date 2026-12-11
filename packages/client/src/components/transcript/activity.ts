@@ -13,7 +13,7 @@
  * of one turn rather than of the session.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { isThinkingHeartbeat, thinkingPiece } from "./convert.js";
 import { describeTool } from "./tool-kind.js";
@@ -38,7 +38,7 @@ export type ActivityVerb =
 
 export type SessionActivity =
   | { kind: "idle" }
-  /** Blocked on a person — an outstanding permission request is the only cause CADRE models. */
+  /** Blocked on a person — an outstanding permission request is the only cause KAX models. */
   | { kind: "requires_action"; since: string }
   | {
       kind: "running";
@@ -93,7 +93,7 @@ const THOUGHT_LIMIT = 120;
  * How a tool name reads in the strip, and where its target comes from.
  *
  * Keyed on the vendor's name verbatim, because that is what the wire carries and mapping it to a
- * CADRE taxonomy first would only add a second table to keep in step. `ToolCallData.kind` exists
+ * KAX taxonomy first would only add a second table to keep in step. `ToolCallData.kind` exists
  * and is deliberately *not* used: it is optional, no Claude path sets it, and a table keyed on
  * something usually absent would answer `working` for almost every call.
  */
@@ -379,12 +379,12 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
  * nothing to show either way. It is wrong for the round header, which infers `cancelled` for a
  * round that stopped on work — an inference that needs "stopped" to be a fact. A mirrored
  * conversation publishes no `state_update` (a re-read transcript is not a running session, see
- * `cadre_protocol::lifecycle`), so its newest round may be in flight right now and read `idle` here
+ * `kax_protocol::lifecycle`), so its newest round may be in flight right now and read `idle` here
  * all the same; calling it cancelled was a live human-driven session reading "cooked for 8m 6s,
  * 9 tool uses, cancelled" mid-tool.
  *
  * **Per round, not per transcript.** An edge older than the newest prompt is a fact about an earlier
- * round: a conversation CADRE once ran (edges throughout) that a person then resumed in a terminal
+ * round: a conversation KAX once ran (edges throughout) that a person then resumed in a terminal
  * (mirrored from there on) has plenty of edges and none about the round in flight. The daemon
  * publishes `running` when it ingests a prompt and `idle` when the turn settles, so a round it saw
  * has an edge at or below its prompt and one it never saw has none; the scan stops at the newest
@@ -406,7 +406,7 @@ export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
     const kind = event.event.kind;
     if (kind === "state_update") return true;
     if (kind === "user_message") return false;
-    // Native turn completion records arrive without a CADRE lifecycle edge.
+    // Native turn completion records arrive without a KAX lifecycle edge.
     const phase = kind === "status" ? dataOf(event).phase : undefined;
     if (!newerWork && isTurnCompletion(phase)) return true;
     if (kind === "assistant_text" || kind === "tool_call" || kind === "tool_result"
@@ -424,7 +424,7 @@ function describe(data: Record<string, unknown>): { verb: ActivityVerb; target?:
   const toolCallId = idOf(data);
   const acpKind = typeof data.kind === "string" && data.kind !== "" ? data.kind : undefined;
   if (name === "exec" || name.startsWith("functions.") || name.startsWith("mcp__") || name === "apply_patch" || name === "fileChange" || (!known && acpKind !== undefined)) {
-    const description = describeTool(name, data.input, acpKind ? { cadre: { acpKind } } : undefined);
+    const description = describeTool(name, data.input, acpKind ? { kax: { acpKind } } : undefined);
     const verbs: Partial<Record<typeof description.verb, ActivityVerb>> = {
       ran: "running", read: "reading", viewed: "reading", edited: "editing", created: "writing", deleted: "editing", wrote: "writing",
       searched: "searching", searchedWeb: "searching", fetched: "fetching", delegated: "delegating", called: "working",

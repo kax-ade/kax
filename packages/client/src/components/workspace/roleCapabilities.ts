@@ -31,7 +31,7 @@
  * moved.
  */
 
-import type { WorkspaceRole } from "@cadre/protocol";
+import type { WorkspaceRole } from "@kax/protocol";
 import { roleCanManage } from "../use-active-workspace.js";
 
 /** A slug under `workspace.roles.*`. */

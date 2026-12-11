@@ -1,6 +1,6 @@
 {
  "history": {
-  "harness": "cadre-loadgen at 40125abc/ef0fb03b: sent wall-clock due times, so sub-millisecond scheduled latencies in these runs are unreliable; verdicts and CPU/RSS/throughput are not affected",
+  "harness": "kax-loadgen at 40125abc/ef0fb03b: sent wall-clock due times, so sub-millisecond scheduled latencies in these runs are unreliable; verdicts and CPU/RSS/throughput are not affected",
   "results": {
    "cap1-500": {
     "connect": {
@@ -1422,7 +1422,7 @@
  "host": "Apple M5 Pro Mac mini, 15 logical CPUs (hw.perflevel0 'Super' x5, hw.perflevel1 'Performance' x10), 24 GiB, macOS 27.0, go1.27.1; shared with other agents' builds and test runs",
  "relayCommit": "7f36cdaf (origin/main); this branch does not touch internal/relay",
  "runs": {
-  "harness": "cadre-loadgen at b954161a (monotonic due times, due-time phases, global nonce subjects)",
+  "harness": "kax-loadgen at b954161a (monotonic due times, due-time phases, global nonce subjects)",
   "results": {
    "cap1-1000": {
     "caveats": [

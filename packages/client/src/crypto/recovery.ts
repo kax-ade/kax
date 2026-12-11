@@ -8,8 +8,8 @@ import {
   openWithRecoveryCode,
   sealWithRecoveryCode,
   type RecoveryCodeWrap,
-} from "@cadre/crypto";
-import type { RecoveryWrapEntry } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { RecoveryWrapEntry } from "@kax/protocol";
 
 export interface RecoveryProvisioningInput {
   deviceId: string;

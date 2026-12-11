@@ -38,7 +38,7 @@ test("a crowded tab strip keeps its spacer: tabs scroll instead", async ({ page 
   // Polled: the workbench lays the strips out over a few frames after the page reports ready.
   await expect.poll(() => page.evaluate(() => {
     // The group hosting the window controls is the one with least room to spare.
-    const strip = document.querySelector<HTMLElement>(".cadre-strip-controls")?.parentElement;
+    const strip = document.querySelector<HTMLElement>(".kax-strip-controls")?.parentElement;
     const tabs = strip?.querySelector<HTMLElement>(".tabs-container");
     return tabs !== undefined && tabs !== null && tabs.scrollWidth > tabs.clientWidth;
   }), { message: "the strip is not crowded, so this case proves nothing" }).toBe(true);
@@ -50,14 +50,14 @@ test("a crowded tab strip keeps its spacer: tabs scroll instead", async ({ page 
 
 test("a long buddy title truncates and the header keeps its drag gap", async ({ page }) => {
   await gotoScenario(page, "buddy-long-title", { query: { windowChrome: "right" } });
-  const header = page.locator(".cadre-session-titlebar [data-drag-spacer]");
+  const header = page.locator(".kax-session-titlebar [data-drag-spacer]");
   await expect(header).toHaveCount(1);
   const [spacer] = (await spacersHit(page)).filter((s) => s.width > 0);
   expect(spacer).toBeDefined();
   const sized = await header.boundingBox();
   expect(sized!.width).toBeGreaterThanOrEqual(56);
   const hit = await page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>(".cadre-session-titlebar [data-drag-spacer]")!;
+    const el = document.querySelector<HTMLElement>(".kax-session-titlebar [data-drag-spacer]")!;
     const r = el.getBoundingClientRect();
     return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
   });
@@ -66,8 +66,8 @@ test("a long buddy title truncates and the header keeps its drag gap", async ({ 
 
 test("a short buddy title is as wide as its text, not as wide as the row", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only", { query: { windowChrome: "right" } });
-  const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
-  const row = await page.locator(".cadre-session-titlebar").boundingBox();
+  const title = await page.locator(".kax-session-titlebar [data-session-title]").boundingBox();
+  const row = await page.locator(".kax-session-titlebar").boundingBox();
   expect(title!.width).toBeLessThan(row!.width / 2);
 });
 
@@ -98,8 +98,8 @@ test("the title's hover box hugs the name: the same padding either side, nothing
 
 test("the short title is also content-sized in a browser, where nothing drags", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
-  const row = await page.locator(".cadre-session-titlebar").boundingBox();
+  const title = await page.locator(".kax-session-titlebar [data-session-title]").boundingBox();
+  const row = await page.locator(".kax-session-titlebar").boundingBox();
   expect(title!.width).toBeLessThan(row!.width / 2);
   await expect(page.locator("[data-drag-spacer]")).toHaveCount(0);
 });

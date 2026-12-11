@@ -1,7 +1,7 @@
-//! Dev-vs-bundled path resolution (bundled-daemon design §13.1) and the `cadre_paths` command.
+//! Dev-vs-bundled path resolution (bundled-daemon design §13.1) and the `kax_paths` command.
 //!
 //! Both layouts must work: `pnpm tauri dev` for a contributor running their own `cargo build`, and
-//! the installed app finding its packaged `cadre` sidecar. The decision is `cfg!(debug_assertions)`
+//! the installed app finding its packaged `kax` sidecar. The decision is `cfg!(debug_assertions)`
 //! — the same flag `main.rs` already uses to pick `windows_subsystem` — and the path logic is a pure
 //! function over `(exe_dir, resource_dir, exists)` so §13.3 can test it without a running app.
 
@@ -10,30 +10,30 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 /// What the webview is told about where things are. `isDev` is what makes the two `cli-missing`
-/// messages in `main.rs` differ: "run `cargo build`" for a checkout, "reinstall CADRE" for an
+/// messages in `main.rs` differ: "run `cargo build`" for a checkout, "reinstall KAX" for an
 /// install.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paths {
     /// The native CLI — the only executable this app runs. Non-null in every packaged build and in
     /// any checkout that has run `cargo build`; `null` means there is nothing to run at all, which
-    /// `cadre_exec` reports rather than works around.
+    /// `kax_exec` reports rather than works around.
     pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
     /// The packaged plugin bundles (one package directory per bundled plugin under
     /// `plugin-bundles/`, each with its `manifest.json`), handed to the daemon as
-    /// `CADRE_PLUGIN_ROOT`. `null` in dev, where the daemon reads the checkout's
+    /// `KAX_PLUGIN_ROOT`. `null` in dev, where the daemon reads the checkout's
     /// `plugins/*/dist` itself.
     ///
     /// No Node runtime rides with it: the daemon finds one on the machine, or the person chooses or
-    /// downloads one from Settings (`crates/cadred/src/node_runtime.rs`). The 30 MB sidecar this
+    /// downloads one from Settings (`crates/kaxd/src/node_runtime.rs`). The 30 MB sidecar this
     /// used to pair with was the wrong shape as well as too large -- Node has to exist where the
     /// *daemon* runs, which is not always where the app is installed.
     pub plugin_root: Option<String>,
-    /// The bundled Claude host's resource directory, handed to the daemon as `CADRE_CLAUDE_HOST`.
+    /// The bundled Claude host's resource directory, handed to the daemon as `KAX_CLAUDE_HOST`.
     /// `null` in dev (the daemon finds the checkout's `packages/claude-host/src/host.mjs` itself)
-    /// and in a local build packed with `CADRE_BUNDLE_CLAUDE_HOST=0` — see
+    /// and in a local build packed with `KAX_BUNDLE_CLAUDE_HOST=0` — see
     /// [`resolve_claude_host_bundle`].
     pub claude_host: Option<String>,
     /// The bundled Anthropic sandbox runtime entry point, or `null` in dev where the checkout's
@@ -77,10 +77,10 @@ mod os_user_tests {
     }
 }
 
-/// §7.1: one state root, `CADRE_CONFIG_DIR ?? ~/.cadre` — the *same* directory a contributor's
-/// `cadre up` uses, which is what makes adoption work with no configuration (§13.1).
+/// §7.1: one state root, `KAX_CONFIG_DIR ?? ~/.kax` — the *same* directory a contributor's
+/// `kax up` uses, which is what makes adoption work with no configuration (§13.1).
 ///
-/// Kept byte-for-byte equivalent to `default_config_dir()` in `crates/cadred/src/paths.rs`; the two
+/// Kept byte-for-byte equivalent to `default_config_dir()` in `crates/kaxd/src/paths.rs`; the two
 /// disagreeing would mean the app reveals one folder and the daemon locks another.
 pub fn state_dir_from(
     config_dir: Option<String>,
@@ -89,12 +89,12 @@ pub fn state_dir_from(
     if let Some(dir) = config_dir.filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    home.map(|home| home.join(".cadre"))
-        .ok_or_else(|| "no home directory and no CADRE_CONFIG_DIR".to_string())
+    home.map(|home| home.join(".kax"))
+        .ok_or_else(|| "no home directory and no KAX_CONFIG_DIR".to_string())
 }
 
 pub fn state_dir() -> Result<PathBuf, String> {
-    state_dir_from(std::env::var("CADRE_CONFIG_DIR").ok(), home_dir())
+    state_dir_from(std::env::var("KAX_CONFIG_DIR").ok(), home_dir())
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -108,11 +108,11 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The native CLI's binary name — `[[bin]] name = "cadre"` in `crates/cadre-cli/Cargo.toml`.
+/// The native CLI's binary name — `[[bin]] name = "kax"` in `crates/kax-cli/Cargo.toml`.
 ///
-/// Distinct from the app's own binary (`cadre-desktop`), which is what makes the sidecar lookup
-/// below safe: a bundled `cadre` beside the executable can never resolve to the GUI itself.
-const NATIVE_CLI_STEM: &str = "cadre";
+/// Distinct from the app's own binary (`kax-desktop`), which is what makes the sidecar lookup
+/// below safe: a bundled `kax` beside the executable can never resolve to the GUI itself.
+const NATIVE_CLI_STEM: &str = "kax";
 
 /// Where a contributor's `cargo build` leaves the native CLI, relative to the repository root.
 ///
@@ -129,8 +129,8 @@ const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] = [
 
 /// Proves an ancestor really is the repository root before anything under it is run.
 ///
-/// Without it the walk tests `<ancestor>/crates/target/debug/cadre` at *every* level up to the
-/// drive root, so a `C:\crates\target\debug\cadre.exe` planted above the checkout would be executed
+/// Without it the walk tests `<ancestor>/crates/target/debug/kax` at *every* level up to the
+/// drive root, so a `C:\crates\target\debug\kax.exe` planted above the checkout would be executed
 /// as though it were the project's own build. The workspace manifest has to sit beside the target
 /// directory for that to be a real Cargo layout, which a decoy would have to reproduce wholesale.
 const CRATES_MANIFEST: [&str; 2] = ["crates", "Cargo.toml"];
@@ -138,7 +138,7 @@ const CRATES_MANIFEST: [&str; 2] = ["crates", "Cargo.toml"];
 /// The native CLI, if this installation has one — which it normally does, and must.
 ///
 /// The Rust port **is** packaged: `bundle.externalBin` in `tauri.conf.json` declares
-/// `binaries/cadre` as a Tauri sidecar, filled by `pnpm --filter @cadre/client build:sidecar` and
+/// `binaries/kax` as a Tauri sidecar, filled by `pnpm --filter @kax/client build:sidecar` and
 /// installed beside the app executable with the target triple stripped off — which is precisely the
 /// first place the bundled branch below looks. `None` therefore means something went wrong with
 /// packaging, or that this is a checkout where nobody has run `cargo build`. There is no longer a
@@ -232,14 +232,14 @@ pub fn resolve_plugin_bundle(
 ///
 /// **Its own resource directory, not `plugin-bundles/`.** Three reasons, and each is load-bearing:
 /// `plugin-bundles/` is a third-party roster that `pack-sidecar.mjs` wipes and rebuilds from what
-/// the plugin registry lists; the host is CADRE's own code and must not be replaceable by an
+/// the plugin registry lists; the host is KAX's own code and must not be replaceable by an
 /// installed plugin id; and the host wants a non-empty check of its own on a release build.
 ///
 /// **Every installer ships it.** Shipping the vendor's SDK inside an installer was a
 /// redistribution decision — `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its
 /// Commercial Terms — and the owner approved it (#1366). The opt-in switch that stood in for the
 /// decision is why 0.2.20 to 0.2.22 shipped without the host; it is now an opt-out
-/// (`CADRE_BUNDLE_CLAUDE_HOST=0`) for local builds only. This still returns `None` when the file is
+/// (`KAX_BUNDLE_CLAUDE_HOST=0`) for local builds only. This still returns `None` when the file is
 /// absent, so the daemon reports a missing host rather than being pointed at a directory that does
 /// not hold one.
 ///
@@ -302,17 +302,17 @@ pub fn any_child_has_manifest(root: &Path) -> bool {
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one that can be spawned.
 ///
 /// This is not tidying. `AppHandle::path().resource_dir()` canonicalises, and on Windows a
-/// canonicalised path comes back verbatim — `\\?\C:\Users\…\Gear Cadre`. The prefix was first found
+/// canonicalised path comes back verbatim — `\\?\C:\Users\…\Kax`. The prefix was first found
 /// through the packaged engine, which Node could not run at all: it parses `\\?\C:` as a UNC *host
-/// and share*, so `node \\?\C:\…\engine\cadre.js` died before it evaluated a byte, with
+/// and share*, so `node \\?\C:\…\engine\kax.js` died before it evaluated a byte, with
 /// `EISDIR: illegal operation on a directory, lstat 'C:'` from `resolveMainPath`. Measured against
-/// the installed 0.1.0 app: the same arguments succeeded (`cadre 0.1.0 …`) the moment the prefix was
+/// the installed 0.1.0 app: the same arguments succeeded (`kax 0.1.0 …`) the moment the prefix was
 /// gone. The engine is now retired and the sidecar has taken its place, which changes who is
 /// mangled and not whether — `bundled_strips_the_windows_verbatim_prefix` holds the same line for
-/// the `cadre` binary resolved out of the resource directory.
+/// the `kax` binary resolved out of the resource directory.
 ///
 /// It is a **packaging-only** failure, which is why nothing caught it. A dev build resolves the
-/// repository's own `crates/target/<profile>/cadre` by walking up from `target/`, never touches
+/// repository's own `crates/target/<profile>/kax` by walking up from `target/`, never touches
 /// `resource_dir()` and so never sees a verbatim path; only an installed app does.
 ///
 /// Only the two prefixes that *have* a plain equivalent are rewritten — `\\?\C:\…` → `C:\…` and
@@ -326,7 +326,7 @@ pub fn any_child_has_manifest(root: &Path) -> bool {
 /// devices — where the verbatim namespace passes the bytes through untouched. So a directory
 /// genuinely named `install.` is `\\?\C:\install.` and *also* `C:\install`, two different places. A
 /// path with such a component is therefore returned as it came: the app then reports no CLI found,
-/// which is a legible failure, rather than running whatever `C:\install\cadre.exe` happens to be —
+/// which is a legible failure, rather than running whatever `C:\install\kax.exe` happens to be —
 /// which would be an execution primitive for anyone able to create that sibling.
 ///
 /// Trailing and repeated separators *are* dropped, because `components()` normalises them and
@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn a_verbatim_drive_path_loses_the_prefix() {
         assert_eq!(
-            without_verbatim_prefix(Path::new(r"\\?\C:\Users\me\AppData\Local\Gear Cadre")),
-            PathBuf::from(r"C:\Users\me\AppData\Local\Gear Cadre"),
+            without_verbatim_prefix(Path::new(r"\\?\C:\Users\me\AppData\Local\Kax")),
+            PathBuf::from(r"C:\Users\me\AppData\Local\Kax"),
         );
     }
 
@@ -426,8 +426,8 @@ mod tests {
     #[test]
     fn a_verbatim_unc_path_becomes_an_ordinary_unc_path() {
         assert_eq!(
-            without_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Gear Cadre")),
-            PathBuf::from(r"\\server\share\Gear Cadre"),
+            without_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Kax")),
+            PathBuf::from(r"\\server\share\Kax"),
         );
     }
 
@@ -436,7 +436,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_verbatim_volume_path_is_left_alone() {
-        let guid = r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Gear Cadre";
+        let guid = r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Kax";
         assert_eq!(
             without_verbatim_prefix(Path::new(guid)),
             PathBuf::from(guid)
@@ -447,8 +447,8 @@ mod tests {
     #[test]
     fn an_ordinary_path_is_returned_unchanged() {
         for path in [
-            r"C:\Program Files\Gear Cadre",
-            r"\\server\share\Gear Cadre",
+            r"C:\Program Files\Kax",
+            r"\\server\share\Kax",
             r"relative\dir",
         ] {
             assert_eq!(
@@ -473,7 +473,7 @@ mod tests {
 
     /// The namespaces disagree about these, so rewriting would name a different file. `install.` is
     /// the realistic one: Win32 trims the trailing dot, the verbatim namespace does not, so a
-    /// rewrite would silently redirect the app to `C:\install\cadre.exe` — a file anyone able to
+    /// rewrite would silently redirect the app to `C:\install\kax.exe` — a file anyone able to
     /// create that sibling directory controls.
     #[cfg(windows)]
     #[test]
@@ -525,31 +525,31 @@ mod tests {
     }
 
     #[test]
-    fn state_dir_prefers_cadre_config_dir_over_home() {
+    fn state_dir_prefers_kax_config_dir_over_home() {
         assert_eq!(
             state_dir_from(
-                Some("/tmp/cadre-test".into()),
+                Some("/tmp/kax-test".into()),
                 Some(PathBuf::from("/home/me"))
             )
             .unwrap(),
-            PathBuf::from("/tmp/cadre-test"),
+            PathBuf::from("/tmp/kax-test"),
         );
         assert_eq!(
             state_dir_from(Some(String::new()), Some(PathBuf::from("/home/me"))).unwrap(),
-            PathBuf::from("/home/me/.cadre"),
+            PathBuf::from("/home/me/.kax"),
         );
         assert_eq!(
             state_dir_from(None, Some(PathBuf::from("/home/me"))).unwrap(),
-            PathBuf::from("/home/me/.cadre"),
+            PathBuf::from("/home/me/.kax"),
         );
         assert!(state_dir_from(None, None).is_err());
     }
 
-    /// The CLI as it lands on *this* platform — `cadre.exe` on Windows, `cadre` elsewhere. Built
+    /// The CLI as it lands on *this* platform — `kax.exe` on Windows, `kax` elsewhere. Built
     /// from the same constant the resolver uses, so these tests assert the resolution rather than
     /// re-asserting the suffix.
     fn native_at(dir: &str) -> String {
-        format!("{dir}/cadre{}", std::env::consts::EXE_SUFFIX)
+        format!("{dir}/kax{}", std::env::consts::EXE_SUFFIX)
     }
 
     /// What marks `/repo` as the repository root, and therefore the only level the walk will search.
@@ -588,7 +588,7 @@ mod tests {
 
     /// `ancestors()` runs to the drive root, so without the manifest check a binary planted in any
     /// directory *above* the checkout would be executed as though the project had built it. Here
-    /// `/crates/target/debug/cadre` exists and `/repo`'s real build does not; the decoy must lose.
+    /// `/crates/target/debug/kax` exists and `/repo`'s real build does not; the decoy must lose.
     #[test]
     fn a_binary_planted_above_the_checkout_is_not_run() {
         let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
@@ -612,7 +612,7 @@ mod tests {
     }
 
     /// The normal answer in a checkout where nobody has run `cargo build`, and what sends
-    /// `cadre_exec` down the Node path.
+    /// `kax_exec` down the Node path.
     #[test]
     fn dev_without_a_cargo_build_resolves_nothing() {
         let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
@@ -621,10 +621,10 @@ mod tests {
 
     #[test]
     fn bundled_finds_the_sidecar_beside_the_executable() {
-        let sidecar = native_at("/Applications/Gear Cadre.app/Contents/MacOS");
+        let sidecar = native_at("/Applications/Kax.app/Contents/MacOS");
         assert_eq!(
             resolve_native_cli(
-                Path::new("/Applications/Gear Cadre.app/Contents/MacOS"),
+                Path::new("/Applications/Kax.app/Contents/MacOS"),
                 false,
                 None,
                 &only(&[&sidecar]),
@@ -635,15 +635,15 @@ mod tests {
 
     #[test]
     fn bundled_falls_back_to_the_resource_dir() {
-        let resource = PathBuf::from("/Applications/Gear Cadre.app/Contents/Resources");
-        let placed = native_at("/Applications/Gear Cadre.app/Contents/Resources");
+        let resource = PathBuf::from("/Applications/Kax.app/Contents/Resources");
+        let placed = native_at("/Applications/Kax.app/Contents/Resources");
         assert_eq!(
             resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed])),
             Some(PathBuf::from(&placed)),
         );
     }
 
-    /// What an installation whose sidecar did not make it answers: nothing, which `cadre_exec` now
+    /// What an installation whose sidecar did not make it answers: nothing, which `kax_exec` now
     /// reports as `cli-missing` because there is no second implementation to fall back to.
     /// `build.rs` exists to keep this case out of a release build in the first place.
     #[test]
@@ -656,11 +656,11 @@ mod tests {
     }
 
     /// The hazard that makes the "beside the executable" lookup safe to have at all. The app binary
-    /// is `cadre-desktop`, and a prefix match on `cadre` would resolve the GUI as its own CLI —
-    /// `cadre_exec` would then spawn a second copy of the app on every status poll.
+    /// is `kax-desktop`, and a prefix match on `kax` would resolve the GUI as its own CLI —
+    /// `kax_exec` would then spawn a second copy of the app on every status poll.
     #[test]
     fn the_apps_own_binary_is_never_mistaken_for_the_cli() {
-        let app = format!("/app/cadre-desktop{}", std::env::consts::EXE_SUFFIX);
+        let app = format!("/app/kax-desktop{}", std::env::consts::EXE_SUFFIX);
         assert_eq!(
             resolve_native_cli(Path::new("/app"), false, None, &only(&[&app])),
             None
@@ -673,8 +673,8 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn bundled_strips_the_windows_verbatim_prefix() {
-        let resource = PathBuf::from(r"\\?\C:\Program Files\Gear Cadre\resources");
-        let placed = native_at("C:/Program Files/Gear Cadre/resources");
+        let resource = PathBuf::from(r"\\?\C:\Program Files\Kax\resources");
+        let placed = native_at("C:/Program Files/Kax/resources");
         let resolved =
             resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed]))
                 .expect("resolves once the verbatim prefix is stripped");
@@ -713,7 +713,7 @@ mod tests {
 
     /// The one `bundle.externalBin` entry naming the native CLI, relative to the directory holding
     /// `tauri.conf.json`. Panicking here is the drift being caught: no entry means an installer that
-    /// ships no `cadre` binary at all.
+    /// ships no `kax` binary at all.
     fn external_bin_entry() -> String {
         let conf: serde_json::Value =
             serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
@@ -785,8 +785,8 @@ mod tests {
         );
 
         // …and the app, given exactly that layout, finds it.
-        let exe_dir = Path::new("/Applications/Gear Cadre");
-        let sidecar = format!("/Applications/Gear Cadre/{installed}");
+        let exe_dir = Path::new("/Applications/Kax");
+        let sidecar = format!("/Applications/Kax/{installed}");
         assert_eq!(
             resolve_native_cli(exe_dir, false, None, &only(&[&sidecar])),
             Some(PathBuf::from(&sidecar)),
@@ -853,13 +853,13 @@ mod tests {
 
     // ---------------------------------------------------------------- the updater's packaging
 
-    /// The NSIS hook that moves a running `cadre.exe` aside must be *named by the config* and must
+    /// The NSIS hook that moves a running `kax.exe` aside must be *named by the config* and must
     /// *exist on disk*.
     ///
     /// This is the same class of drift `bundle.externalBin` has a guard for, and it fails the same
     /// silent way: a hook the config has stopped naming is not an error, it is simply never run, and
     /// the consequence — an installer that dies with "Access is denied" partway through replacing
-    /// `cadre.exe` — only appears on a machine that has a daemon running, which no CI job does. The
+    /// `kax.exe` — only appears on a machine that has a daemon running, which no CI job does. The
     /// installer workflow is Windows-only and manual-dispatch, so nothing else in the tree would
     /// notice for a release or two.
     #[test]
@@ -894,7 +894,7 @@ mod tests {
              do — Windows cannot overwrite a running executable",
         );
 
-        // #750: uninstalling offers to run `cadre uninstall` — and must never do so on an upgrade,
+        // #750: uninstalling offers to run `kax uninstall` — and must never do so on an upgrade,
         // silently, or with `--purge`, each of which would destroy running sessions or keys.
         let uninstall = source
             .split("!macro NSIS_HOOK_PREUNINSTALL")
@@ -903,7 +903,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{hook} defines no pre-uninstall hook"));
         assert!(
             uninstall.contains(&format!("{NATIVE_CLI_STEM}.exe\" uninstall'")),
-            "{hook}'s pre-uninstall hook no longer offers `cadre uninstall`",
+            "{hook}'s pre-uninstall hook no longer offers `kax uninstall`",
         );
         for guard in [
             "$UpdateMode <> 1",
@@ -931,7 +931,7 @@ mod tests {
     ///
     /// Both arrive from the release workflow's environment (`update.rs`), and this file is what a
     /// fork builds from. A URL or key landing here by a well-meaning edit would point every fork's
-    /// users at our update server — the boundary `CADRE_OFFICIAL_RELAY_URL` draws for sign-in, which
+    /// users at our update server — the boundary `KAX_OFFICIAL_RELAY_URL` draws for sign-in, which
     /// is deliberately drawn in the workflow rather than in a committed file.
     #[test]
     fn the_committed_config_ships_no_update_feed() {
@@ -956,7 +956,7 @@ mod tests {
     /// `src-tauri/target/debug`, past `packages/client`, to the `crates/Cargo.toml` marker — and a
     /// hand-written `exists` set cannot be wrong about that layout the way the real one can.
     ///
-    /// Both outcomes assert something: with `cargo build -p cadre-cli` run, the resolver must return
+    /// Both outcomes assert something: with `cargo build -p kax-cli` run, the resolver must return
     /// that exact binary; without it, `None` rather than anything picked up on the way to the drive
     /// root. Only the first is a strong claim, so this test is worth as much as the tree it runs in.
     #[test]
@@ -1052,7 +1052,7 @@ mod tests {
         declared.expect("`[workspace.package]` in crates/Cargo.toml declares a `version`")
     }
 
-    /// The version `crates/` actually pins, which is what `cadre --version` prints.
+    /// The version `crates/` actually pins, which is what `kax --version` prints.
     fn crates_workspace_version() -> &'static str {
         workspace_package_version(CRATES_WORKSPACE_MANIFEST)
     }
@@ -1062,7 +1062,7 @@ mod tests {
     /// `getVersion()` returns to Settings → About; this crate's `[package] version` is what cargo
     /// sees and what Tauri falls back to if the config ever loses its key; and
     /// `crates/Cargo.toml`'s `[workspace.package] version` is what every Rust crate inherits, which
-    /// is what `cadre --version` and `daemon.info` report through `CADRE_VERSION`.
+    /// is what `kax --version` and `daemon.info` report through `KAX_VERSION`.
     ///
     /// The three used to be held together by `packages/cli/src/version.test.ts`. That package is
     /// deleted; the pair that survived moved here, and the third came back when `crates/` stopped
@@ -1088,7 +1088,7 @@ mod tests {
         assert_eq!(
             declared,
             crates_workspace_version(),
-            "tauri.conf.json says `{declared}` and crates/Cargo.toml says `{}`; `cadre --version` \
+            "tauri.conf.json says `{declared}` and crates/Cargo.toml says `{}`; `kax --version` \
              would name a different build from the app it ships with",
             crates_workspace_version(),
         );
@@ -1106,7 +1106,7 @@ mod tests {
         let manifest = concat!(
             "[workspace]\n",
             "resolver = \"2\"\n",
-            "members = [\"cadre-*\"]\n",
+            "members = [\"kax-*\"]\n",
             "\n",
             "[workspace.package]\n",
             "# version = \"9.9.9\"\n",
@@ -1203,9 +1203,9 @@ mod tests {
     #[test]
     fn the_plugin_bundle_needs_a_package_manifest_and_never_resolves_in_dev() {
         let resource = if cfg!(windows) {
-            Path::new(r"C:\Program Files\Gear Cadre\resources")
+            Path::new(r"C:\Program Files\Kax\resources")
         } else {
-            Path::new("/Applications/Gear Cadre.app/Contents/Resources")
+            Path::new("/Applications/Kax.app/Contents/Resources")
         };
         let root = resource.join("plugin-bundles");
         let root_text = root.to_string_lossy().into_owned();
@@ -1249,8 +1249,7 @@ mod tests {
     /// child without one, a bare file, an empty root and a missing root are not.
     #[test]
     fn a_bundle_root_is_recognised_by_a_child_package_manifest() {
-        let root =
-            std::env::temp_dir().join(format!("cadre-plugin-bundles-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kax-plugin-bundles-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         assert!(
             !any_child_has_manifest(&root),
@@ -1262,8 +1261,8 @@ mod tests {
             !any_child_has_manifest(&root),
             "a manifest at the root itself is not a package"
         );
-        fs::create_dir_all(root.join("cadre.asset-studio")).unwrap();
-        fs::write(root.join("cadre.asset-studio").join("manifest.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("kax.asset-studio")).unwrap();
+        fs::write(root.join("kax.asset-studio").join("manifest.json"), "{}").unwrap();
         assert!(any_child_has_manifest(&root));
         fs::remove_dir_all(&root).unwrap();
     }

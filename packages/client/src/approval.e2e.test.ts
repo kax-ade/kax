@@ -1,8 +1,8 @@
 /**
- * Two viewers, one question, and a **real `cadred`** deciding who answered it.
+ * Two viewers, one question, and a **real `kaxd`** deciding who answered it.
  *
  * The daemon is the Rust binary in its own process (see `test-support/rust-daemon.ts`); the agent
- * is scripted through `CADRE_FAKE_ADAPTER`. Everything above the socket — three engines, three
+ * is scripted through `KAX_FAKE_ADAPTER`. Everything above the socket — three engines, three
  * stores, three controllers — is the shipping client, which is the half this suite is about.
  */
 import { describe, it, expect, afterEach } from "vitest";

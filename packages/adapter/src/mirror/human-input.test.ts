@@ -259,7 +259,7 @@ describe("extractCodexHumanInput", () => {
   });
 });
 
-describe("CADRE's reply-language reminder (#1383)", () => {
+describe("KAX's reply-language reminder (#1383)", () => {
   // The daemon appends it to the turn the agent receives; the vendor writes that turn into the
   // transcript an archive is made of. Unstripped, every archived message shows it as the person's.
   it.each([

@@ -1,6 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION } from "@kax/protocol";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -169,10 +169,10 @@ test("sidebar chat list groups by project, dates rows and keeps paths off them",
   await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
 
   // Project headings, and most-recent-first inside the busy one. `<h3>` rather than a text match:
-  // the machine switcher above the list also carries the word `cadre` in its tooltip, and a bare
+  // the machine switcher above the list also carries the word `kax` in its tooltip, and a bare
   // `getByText` would be satisfied by a project name appearing anywhere at all.
   const headings = chats.getByRole("heading", { level: 3 });
-  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: /^kax$/ })).toHaveCount(1);
   await expect(headings.filter({ hasText: /^api$/ })).toHaveCount(1);
   // ...and the machine is no longer one of them. It is the selector above, not a heading below.
   await expect(headings.filter({ hasText: "Studio Workstation" })).toHaveCount(0);
@@ -230,7 +230,7 @@ test("sidebar chat list groups by project, dates rows and keeps paths off them",
   const switcher = page.getByLabel("Switch machine");
   await expect(switcher).toContainText("Studio Workstation");
   await expect(switcher).toHaveAccessibleDescription(/Studio Workstation$/);
-  await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
+  await expect(chats.getByText("C:/work/kax")).toHaveCount(0);
 
   // A session with neither a name nor a user message still reads.
   await expect(chats.getByText("Untitled session").first()).toBeVisible();
@@ -302,12 +302,12 @@ test("a machine-level new chat stays out of the sidebar, which still marks unrea
   // without hovering a heading you had no reason to hover.
   const heading = page.getByRole("region", { name: "chats" })
     .getByRole("heading", { level: 3 })
-    .filter({ hasText: /^cadre/ });
+    .filter({ hasText: /^kax/ });
   await expect(heading).toContainText("offline");
   // And the fix is one hover away, on the card the heading opens. Hovered, not clicked: a click on
   // the name folds the project.
   await heading.locator("[data-project-fold]").hover();
-  await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "reconnect kax" })).toBeVisible();
 });
 
 /**
@@ -349,7 +349,7 @@ test("the machine switcher carries the roster and new workspace in a relay works
 test("a project's menu reaches the permissions of every machine it is checked out on", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
 
-  await page.getByRole("button", { name: "actions for cadre" }).click();
+  await page.getByRole("button", { name: "actions for kax" }).click();
   await expect(page.getByRole("menuitem", { name: "permissions for Studio Workstation" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "permissions for Travel Laptop" })).toBeVisible();
 });
@@ -369,7 +369,7 @@ test("the chat list gives registered, inferred and pathless entries their own he
   await gotoScenario(page, "sidebar-default");
 
   const headings = page.getByRole("region", { name: "chats" }).getByRole("heading", { level: 3 });
-  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(headings.filter({ hasText: /^kax$/ })).toHaveCount(1);
   await expect(headings.filter({ hasText: /^api$/ })).toHaveCount(1);
   await expect(headings.filter({ hasText: "Not in project" })).toHaveCount(1);
 
@@ -392,8 +392,8 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await gotoScenario(page, "sidebar-org-project");
 
   const chats = page.getByRole("region", { name: "chats" });
-  const cadre = chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ });
-  await expect(cadre).toHaveCount(1);
+  const kax = chats.getByRole("heading", { level: 3 }).filter({ hasText: /^kax$/ });
+  await expect(kax).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toBeVisible();
   await expect(chats.getByRole("heading", { name: "Local only", exact: true })).toHaveCount(0);
   await expect(chats.getByRole("button", { name: /^open session .*Local scratch chat/ })).toHaveCount(0);
@@ -406,8 +406,8 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
 
-  // Still one heading, still called `cadre` - and now holding the other checkout's session.
-  await expect(cadre).toHaveCount(1);
+  // Still one heading, still called `kax` - and now holding the other checkout's session.
+  await expect(kax).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toBeVisible();
   await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toHaveCount(0);
   await expect(chats.getByText("Side quest")).toHaveCount(0);
@@ -420,7 +420,7 @@ test("the Projects menu opens every workspace project and its editor", async ({ 
   await page.getByRole("menuitem", { name: "Open projects list" }).click();
   const projects = page.getByTestId("projects-page");
   await expect(projects).toBeVisible();
-  await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();
+  await expect(projects.getByRole("button", { name: "edit kax" })).toBeVisible();
   await expect(projects.getByRole("button", { name: /edit relay/i })).toBeVisible();
 
   await projects.getByRole("button", { name: /edit relay/i }).click();
@@ -462,7 +462,7 @@ test("an occupied session locks the composer with explicit actions, and asks bef
   // One control. The view bar used to carry a second take-over beside its own copy of the
   // explanation, and the two read as two warnings; now the line over the composer is the only
   // place either is said, so a loose /take over/i has exactly one thing to match - and it is the
-  // line itself, naming the pid, because CADRE knows which process it is about to end.
+  // line itself, naming the pid, because KAX knows which process it is about to end.
   await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
   const region = page.getByRole("button", { name: "Take over", exact: true });
   await expect(region).toBeVisible();
@@ -482,7 +482,7 @@ test("an occupied session locks the composer with explicit actions, and asks bef
  * The mirrored-session ownership rule, measured on both sides of the fact that decides it.
  *
  * A transcript on disk records no identity for whoever typed, so these turns carry no author at
- * all. The session says whose they are: a conversation CADRE is not executing, **on this machine**,
+ * all. The session says whose they are: a conversation KAX is not executing, **on this machine**,
  * was typed by the reader; the same session read from another machine was not. Geometry, because "right"
  * and "left" is the entire claim - and the same transcript is used for both, so nothing but the
  * session can be producing the difference.
@@ -746,7 +746,7 @@ test("sign-in contacts the dev relay this build was served with", async ({ page 
    * stays put; answered, it would be replaced by the password form within one request.
    *
    * Derived rather than hardcoded because the env var is the supported override: a distribution
-   * that sets CADRE_OFFICIAL_RELAY_URL and then runs the suite would otherwise fail this test for
+   * that sets KAX_OFFICIAL_RELAY_URL and then runs the suite would otherwise fail this test for
    * doing exactly what it is meant to do. Unset -- every run today -- this is the dev server's
    * own proxied origin.
    *
@@ -757,7 +757,7 @@ test("sign-in contacts the dev relay this build was served with", async ({ page 
    * Matched as a host because that is what the sentence carries: the whole URL would assert the
    * catalog's wording as much as the define.
    */
-  const url = new URL(process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:3000");
+  const url = new URL(process.env.KAX_OFFICIAL_RELAY_URL || "http://localhost:3000");
   await expect(page.getByRole("status")).toContainText(url.host);
   // The regression this replaces an assertion about a radio with: with an empty define there is
   // no official screen at all, so the dialog would open on the box instead.
@@ -1164,7 +1164,7 @@ test("local boot is usable with no server joined and no login gate", async ({ pa
   const chats = page.getByLabel("chats", { exact: true });
   await expect(chats).toBeVisible();
   await expect(page.getByLabel("Switch machine")).toContainText("This machine");
-  await expect(chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ })).toHaveCount(1);
+  await expect(chats.getByRole("heading", { level: 3 }).filter({ hasText: /^kax$/ })).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /open session/i }).first()).toBeVisible();
   await expect(chats.getByText("Unknown machine")).toHaveCount(0);
   // The complaint this redesign fixes: a row shows a title, never the working directory.
@@ -1229,10 +1229,10 @@ test("a relay context whose server is gone names the relay and says not joined",
 
 /**
  * The scenario has no `localDaemon` at all - the web build, and any host with no local process to
- * manage. `cadre up` is not the lesser advice there, it is the only advice that works, so it stays
+ * manage. `kax up` is not the lesser advice there, it is the only advice that works, so it stays
  * and no Settings route is offered: that section renders nothing without a daemon to manage.
  */
-test("no daemon reachable, and none this app can manage, keeps the cadre up hint", async ({ page }) => {
+test("no daemon reachable, and none this app can manage, keeps the kax up hint", async ({ page }) => {
   await gotoScenario(page, "local-daemon-unreachable");
 
   const panel = page.getByLabel("daemon unavailable");
@@ -1241,7 +1241,7 @@ test("no daemon reachable, and none this app can manage, keeps the cadre up hint
   const url = panel.getByText("ws://127.0.0.1:7878");
   await expect(url).toBeVisible();
   await expect(url).toHaveClass(/font-mono/);
-  await expect(panel.getByText("cadre up")).toBeVisible();
+  await expect(panel.getByText("kax up")).toBeVisible();
   await expect(panel.getByLabel("open daemon settings")).toHaveCount(0);
   // And nothing opened itself over it: there is nothing in Settings to act on here.
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1251,14 +1251,14 @@ test("no daemon reachable, and none this app can manage, keeps the cadre up hint
   await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 });
 
-test("a failed connect shows the reason verbatim and no cadre up hint", async ({ page }) => {
+test("a failed connect shows the reason verbatim and no kax up hint", async ({ page }) => {
   await gotoScenario(page, "local-daemon-failed");
 
   const panel = page.getByLabel("daemon unavailable");
   await expect(panel.getByText("Couldn't connect to the daemon")).toBeVisible();
   await expect(panel.getByText("invalid url scheme")).toBeVisible();
   await expect(panel.getByText("ws://127.0.0.1:7878")).toBeVisible();
-  await expect(panel.getByText("cadre up")).toHaveCount(0);
+  await expect(panel.getByText("kax up")).toHaveCount(0);
 });
 
 /**
@@ -1306,7 +1306,7 @@ test("the Daemon page keeps the local fields and drops the relay toggle", async 
  * sees after closing it.
  *
  * The seam is still additive - Retry is the panel's own - but the terminal hint is gone: where this
- * app can start a daemon, `cadre up` sent the user away from the Start button in the same row.
+ * app can start a daemon, `kax up` sent the user away from the Start button in the same row.
  */
 test("a stopped daemon offers Start in the panel's actions seam", async ({ page }) => {
   await gotoScenario(page, "daemon-stopped");
@@ -1314,7 +1314,7 @@ test("a stopped daemon offers Start in the panel's actions seam", async ({ page 
   const panel = page.getByLabel("daemon unavailable");
   await expect(panel).toBeVisible();
   await expect(panel.getByLabel("retry daemon connection")).toBeVisible();
-  await expect(panel.getByText("cadre up")).toHaveCount(0);
+  await expect(panel.getByText("kax up")).toHaveCount(0);
   await expect(panel.getByLabel("open daemon settings")).toBeVisible();
 
   const start = panel.getByLabel("start daemon");
@@ -1342,7 +1342,7 @@ test("a daemonless launch starts a daemon by itself and says so", async ({ page 
   await expect(panel).toContainText("ws://127.0.0.1:7878");
 
   // The start really happened, and exactly once.
-  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
+  const calls = await page.evaluate(() => window.__kaxDaemonCalls ?? []);
   expect(calls.filter((call) => call === "start")).toHaveLength(1);
 
   // And no Settings dialog over the top of it: the app no longer sends the reader somewhere to
@@ -1366,7 +1366,7 @@ test("the workspace nav is inert while no engine is running", async ({ page }) =
   await expect(search).toHaveAttribute("aria-disabled", "true");
   await expect(search).toHaveAccessibleDescription("Not available until the engine is running");
   await search.click({ force: true });
-  await expect(page.locator("[data-cadre-workspace-dialog='search']")).toHaveCount(0);
+  await expect(page.locator("[data-kax-workspace-dialog='search']")).toHaveCount(0);
 
   // The way to change the daemon URL stays open: that is the one thing a failed start needs.
   await expect(page.getByLabel("open settings")).toBeVisible();
@@ -1395,8 +1395,8 @@ test("a start with no Node reports the engine's reason and hint, and offers no s
   await gotoScenario(page, "daemon-error-node-missing");
 
   const failure = page.getByLabel("daemon failure");
-  await expect(failure).toContainText("CADRE needs Node.js 22 or newer");
-  await expect(failure).toContainText("set CADRE_NODE");
+  await expect(failure).toContainText("KAX needs Node.js 22 or newer");
+  await expect(failure).toContainText("set KAX_NODE");
   await expect(page.getByLabel("start daemon")).toHaveCount(0);
 });
 
@@ -1406,7 +1406,7 @@ test("a Node below the gate is refused on open, naming the version found and the
   // Nothing is clicked: this is the state the window opens in on a machine whose Node is too old.
   const failure = page.getByLabel("daemon failure");
   await expect(failure).toContainText("Found Node v18.20.4");
-  await expect(failure).toContainText("CADRE needs Node.js 22 or newer");
+  await expect(failure).toContainText("KAX needs Node.js 22 or newer");
   await expect(failure).toContainText("Upgrade to Node.js 22 or newer");
   await expect(page.getByLabel("start daemon")).toHaveCount(0);
 });
@@ -1458,7 +1458,7 @@ test("an adopted foreground daemon says where it came from, and can still be sto
   const origin = block.getByLabel("daemon origin");
   await expect(origin).toBeVisible();
   await expect(origin)
-    .toHaveText("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
+    .toHaveText("This daemon was started from a terminal (kax up, pid 61176), which is watching it.");
   // Both, and together: they share one gate (`canOfferStop`), so an assertion on only one of them
   // would keep passing if that gate came back for the other.
   //
@@ -1480,10 +1480,10 @@ test("a daemon this app started offers Stop and names no origin", async ({ page 
   await expect(block.getByLabel("daemon state")).toHaveText("running");
   await expect(block.locator("dt", { hasText: "Process ID" }).locator("+ dd")).toHaveText("61176");
   await expect(block.locator("dt", { hasText: "Port" }).locator("+ dd")).toHaveText("7878");
-  // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
+  // The daemon's own version under its own name, and no Node: `kaxd` spawns `claude`/`codex`
   // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
-  // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.
-  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol ${PROTOCOL_VERSION} - claude, codex`);
+  // `node none (rust kaxd 0.0.0)` — kaxd's version inside the Node field.
+  await expect(block.getByLabel("daemon versions")).toHaveText(`kaxd ${APP_VERSION} · protocol ${PROTOCOL_VERSION} - claude, codex`);
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
   // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
@@ -1552,7 +1552,7 @@ async function tokenClasses(page: import("@playwright/test").Page): Promise<Reco
   });
 }
 
-/** The editor's painted background, and the CADRE token it is meant to match. */
+/** The editor's painted background, and the KAX token it is meant to match. */
 async function editorVsAppBackground(page: import("@playwright/test").Page): Promise<[string, string]> {
   // Wait for the thing being measured. The `!` below used to stand in for this, which made the
   // test race the editor's first paint: under full-suite load the element is not there yet,
@@ -1569,7 +1569,7 @@ async function editorVsAppBackground(page: import("@playwright/test").Page): Pro
   });
 }
 
-test("editor scenario highlights with TextMate grammars under the CADRE theme", async ({ page }) => {
+test("editor scenario highlights with TextMate grammars under the KAX theme", async ({ page }) => {
   await gotoScenario(page, "editor-file");
   await expect(page.locator(".monaco-editor")).toBeVisible();
   await expect(page.getByText("loadBudgets")).toBeVisible();
@@ -1586,7 +1586,7 @@ test("editor scenario highlights with TextMate grammars under the CADRE theme", 
   expect(painted).toBe(token);
 });
 
-test("editor scenario follows the dark CADRE background, not Monaco's default", async ({ page }) => {
+test("editor scenario follows the dark KAX background, not Monaco's default", async ({ page }) => {
   await gotoScenario(page, "editor-theme-dark");
   // Prove the app really is in dark mode before comparing anything to it.
   await expect(page.locator("html")).toHaveAttribute("data-mode", "dark");
@@ -1661,12 +1661,12 @@ test.describe("transcript markdown", () => {
    * The weak version of this test checks only that the page did not navigate. A handler that
    * calls `preventDefault()` and forwards nothing passes it - that is a link which silently does
    * nothing, and it looks identical from outside. So every case below reads back the exact URL
-   * the platform was handed (`window.__cadreOpenExternal`), and the no-navigation assertions
+   * the platform was handed (`window.__kaxOpenExternal`), and the no-navigation assertions
    * stay as the other half rather than as the whole thing.
    */
   test.describe("markdown links", () => {
     /** Every URL handed to `platform.openExternal`, in order. */
-    const opened = (page: Page) => page.evaluate(() => window.__cadreOpenExternal ?? []);
+    const opened = (page: Page) => page.evaluate(() => window.__kaxOpenExternal ?? []);
 
     test("hands the exact URL to the platform, by click, middle click and keyboard alike", async ({ page }) => {
       await gotoScenario(page, "markdown-transcript");
@@ -1722,11 +1722,11 @@ test.describe("transcript markdown", () => {
         await expect(inert).toHaveCount(1);
         await inert.click();
       }
-      const file = transcript.locator("[data-cadre-file-link]", { hasText: "the local notes" });
+      const file = transcript.locator("[data-kax-file-link]", { hasText: "the local notes" });
       await expect(file).toHaveCount(1);
       // Its label names no file, so the real destination is on screen beside it - the same rule the
       // concealed-destination case above asserts for `http` links, and for the same reason.
-      await expect(file.locator("[data-cadre-file-destination]")).toHaveText("(./notes.md)");
+      await expect(file.locator("[data-kax-file-destination]")).toHaveText("(./notes.md)");
       await expect(transcript.locator("a[href^='javascript:']")).toHaveCount(0);
       await expect(transcript.locator("a[href='./notes.md']")).toHaveCount(0);
       await expect(transcript.locator("a[href='#what-i-found']")).toHaveCount(0);

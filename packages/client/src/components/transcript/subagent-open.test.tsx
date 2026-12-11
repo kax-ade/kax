@@ -1,7 +1,7 @@
 import { fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 
 const opened = vi.hoisted(() => vi.fn(async (_id: string) => {}));
 vi.mock("../openSubagent.js", () => ({ openSubagent: opened, openShell: vi.fn() }));

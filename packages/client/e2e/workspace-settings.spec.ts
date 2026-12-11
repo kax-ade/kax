@@ -35,7 +35,7 @@ test("the window has no connection header left", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
   await expect(page.getByLabel("Switch machine")).toBeVisible();
 
-  await expect(page.getByText("Gear Cadre")).toHaveCount(0);
+  await expect(page.getByText("Kax")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
   await expect(page.getByRole("status", { name: "connection state" })).toHaveCount(0);
   await expect(page.getByLabel("transport", { exact: true })).toHaveCount(0);

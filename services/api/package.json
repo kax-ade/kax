@@ -1,5 +1,5 @@
 {
-  "name": "@cadre/api",
+  "name": "@kax/api",
   "version": "0.0.0",
   "private": true,
   "description": "Identity service (Go): accounts, devices, tokens. Owns the Ed25519 signing key and publishes its public half at /.well-known/jwks.json; the relay is a verifier. See docs/superpowers/specs/2026-08-14-go-services-migration-architecture.md §4.1.",

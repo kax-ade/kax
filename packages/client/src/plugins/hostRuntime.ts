@@ -36,7 +36,7 @@
 import type { DownloadTokenMsg } from "./assetStudioContract.js";
 import type { AssetStudioDownloadResult, AssetStudioUploadRequest } from "./assetStudioTransfers.js";
 import type { PluginIdentity } from "./pluginClient.js";
-import type { PluginAnchors } from "@cadre/protocol";
+import type { PluginAnchors } from "@kax/protocol";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 
 /**

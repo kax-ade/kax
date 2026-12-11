@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
 )
 
 // The owner-facing permissions surface: the role grid, the people list, and the two writes.

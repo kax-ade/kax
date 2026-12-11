@@ -1,6 +1,6 @@
 # GUI dev framework — how to view and test the desktop client
 
-The desktop GUI (`@cadre/client`) renders in a Tauri webview that an automated agent can't
+The desktop GUI (`@kax/client`) renders in a Tauri webview that an automated agent can't
 observe, and the unit tests run in jsdom (no pixels). This framework lets you **render the
 real app in arbitrary, deterministic states, capture screenshots you can read, and run
 interaction/DOM tests headlessly** — without a live daemon or relay.
@@ -12,7 +12,7 @@ Design + rationale: `docs/superpowers/specs/2026-06-15-gui-dev-framework-design.
 ### 1. View the GUI (screenshots you can Read)
 
 ```bash
-pnpm --filter @cadre/client screenshots
+pnpm --filter @kax/client screenshots
 ```
 
 This launches headless Chromium against the scenarios app and writes one PNG per scenario to
@@ -22,7 +22,7 @@ see the rendered UI. Screenshots are gitignored artifacts — regenerate them an
 ### 2. Test the GUI (the gate)
 
 ```bash
-pnpm --filter @cadre/client test:e2e
+pnpm --filter @kax/client test:e2e
 ```
 
 Runs the Playwright DOM-assertion + interaction specs (`e2e/scenarios.spec.ts`,
@@ -37,17 +37,17 @@ used to enumerate its files, and three written, committed specs sat in no list a
 workflow for months (issue #227). If a spec must stay out, add it to `testIgnore` and say why —
 so skipping is the thing a diff shows, rather than the thing that happens by default.
 
-The existing jsdom unit tests are unchanged and still run via `pnpm --filter @cadre/client test`.
+The existing jsdom unit tests are unchanged and still run via `pnpm --filter @kax/client test`.
 
 ### 3. Test the *packaged* app (Windows only, needs an installer)
 
 ```bash
-pnpm --filter @cadre/client test:packaged
+pnpm --filter @kax/client test:packaged
 ```
 
 Everything above runs the bundle in Chromium behind an HTTP server, which cannot see the
 packaging layer at all: assets embedded in the executable and served over `tauri://`, the
-Content-Security-Policy arriving as a response header with Tauri's own nonces, and the `cadre`
+Content-Security-Policy arriving as a response header with Tauri's own nonces, and the `kax`
 engine living beside the app as a bundled sidecar. Those break independently, and have — the
 first run of this spec found that the installed app could not execute its engine at all (the Node
 engine it had then has since been replaced by the Rust sidecar).
@@ -55,15 +55,15 @@ engine it had then has since been replaced by the Rust sidecar).
 It needs an installed artifact, so it is **not** part of `test:e2e`:
 
 ```bash
-pnpm --filter @cadre/client tauri build
-"packages/client/src-tauri/target/release/bundle/nsis/Gear Cadre_<version>_x64-setup.exe" /S
-pnpm --filter @cadre/client test:packaged
+pnpm --filter @kax/client tauri build
+"packages/client/src-tauri/target/release/bundle/nsis/Kax_<version>_x64-setup.exe" /S
+pnpm --filter @kax/client test:packaged
 ```
 
 It launches the installed app with WebView2 remote debugging on, attaches Playwright over
-CDP, and points the window at a stub daemon (in an isolated `CADRE_CONFIG_DIR` and
-`WEBVIEW2_USER_DATA_FOLDER`, so it touches neither your `~/.cadre` nor your app profile).
-`CADRE_PACKAGED_APP` overrides where it looks for the exe.
+CDP, and points the window at a stub daemon (in an isolated `KAX_CONFIG_DIR` and
+`WEBVIEW2_USER_DATA_FOLDER`, so it touches neither your `~/.kax` nor your app profile).
+`KAX_PACKAGED_APP` overrides where it looks for the exe.
 
 **Run it locally; CI cannot.** `.github/workflows/installer.yml` builds, installs and
 verifies the packaged engine on pushes to `main`, but it does not drive the window: the
@@ -77,13 +77,13 @@ webviews expose no CDP endpoint.
 Playwright needs a browser binary:
 
 ```bash
-pnpm --filter @cadre/client exec playwright install chromium
+pnpm --filter @kax/client exec playwright install chromium
 ```
 
 ## Browse interactively (optional, for a human)
 
 ```bash
-pnpm --filter @cadre/client scenarios   # vite dev on http://localhost:3100
+pnpm --filter @kax/client scenarios   # vite dev on http://localhost:3100
 ```
 
 Open `http://localhost:3100/scenarios.html` for an index of every scenario, or
@@ -92,7 +92,7 @@ Open `http://localhost:3100/scenarios.html` for an index of every scenario, or
 ## Scenarios
 
 Each scenario seeds a real store + controller (via `src/scenarios/seed.ts` and a
-`MockSessionTransport` that records sent commands on `window.__cadreScenario`) and renders the
+`MockSessionTransport` that records sent commands on `window.__kaxScenario`) and renders the
 real components. They live in `packages/client/src/scenarios/registry.tsx`. Current set:
 
 `disconnected` · `connected-empty` · `session-transcript` · `permission-prompt` ·
@@ -151,7 +151,7 @@ frames omit `allow-modals` and `allow-forms`, so the adapters use in-frame dialo
 handlers. The build counts the upstream `prompt` and `confirm` sites it rewrites, and an unexpected
 count means the new release needs review. See [the upstream patch table](../packages/client/scripts/plugin-frame-upstream.mjs).
 
-Asset Studio stages uploads in `.cadre/asset-studio/.import-tmp/` inside the workspace. The client
+Asset Studio stages uploads in `.kax/asset-studio/.import-tmp/` inside the workspace. The client
 creates the staging directory before its first write. Test an upload with a fresh workspace when
 changing this code. The daemon-backed [Asset Studio test](../packages/client/e2e/plugin-real-daemon.spec.ts)
 and [UI Studio test](../packages/client/e2e/plugin-ui-studio-real-daemon.spec.ts) exercise the

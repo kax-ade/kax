@@ -83,18 +83,18 @@ describe("describeTool", () => {
     expect(describeTool("run_command", { CommandLine: "git status", WaitMsBeforeAsync: 5000 })).toMatchObject({ kind: "shell", verb: "ran", command: "git status", target: "git status" });
   });
 
-  it("regulates Antigravity tools to the CADRE format used by Claude and Codex", () => {
-    expect(describeTool("read_file", { Path: "D:\\cadre\\AGENTS.md", StartLine: 1 })).toMatchObject({
-      kind: "read", verb: "read", filePath: "D:\\cadre\\AGENTS.md", keep: "tail",
+  it("regulates Antigravity tools to the KAX format used by Claude and Codex", () => {
+    expect(describeTool("read_file", { Path: "D:\\kax\\AGENTS.md", StartLine: 1 })).toMatchObject({
+      kind: "read", verb: "read", filePath: "D:\\kax\\AGENTS.md", keep: "tail",
     });
-    expect(describeTool("edit_file", { Path: "D:\\cadre\\src\\a.ts", Target: "x", Replacement: "y" })).toMatchObject({
-      kind: "edit", verb: "edited", filePath: "D:\\cadre\\src\\a.ts", keep: "tail",
+    expect(describeTool("edit_file", { Path: "D:\\kax\\src\\a.ts", Target: "x", Replacement: "y" })).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "D:\\kax\\src\\a.ts", keep: "tail",
     });
-    expect(describeTool("write_file", { Path: "D:\\cadre\\src\\new.ts", Content: "hi" }, undefined, "Created file.")).toMatchObject({
-      kind: "edit", verb: "created", filePath: "D:\\cadre\\src\\new.ts", keep: "tail",
+    expect(describeTool("write_file", { Path: "D:\\kax\\src\\new.ts", Content: "hi" }, undefined, "Created file.")).toMatchObject({
+      kind: "edit", verb: "created", filePath: "D:\\kax\\src\\new.ts", keep: "tail",
     });
-    expect(describeTool("write_file", { Path: "D:\\cadre\\src\\log.txt", Content: "line\n", Append: true })).toMatchObject({
-      kind: "edit", verb: "edited", filePath: "D:\\cadre\\src\\log.txt",
+    expect(describeTool("write_file", { Path: "D:\\kax\\src\\log.txt", Content: "line\n", Append: true })).toMatchObject({
+      kind: "edit", verb: "edited", filePath: "D:\\kax\\src\\log.txt",
     });
     expect(describeTool("search_web", { query: "tauri webview" })).toMatchObject({
       kind: "web", verb: "searchedWeb", target: "tauri webview",
@@ -134,10 +134,10 @@ describe("describeTool", () => {
       kind: "edit", verb: "edited", filePath: "/repo/a.ts",
     });
     // Live ACP fallback when a tool title is free-form and carries an ACP kind.
-    expect(describeTool("Read package.json", { path: "package.json" }, { cadre: { acpKind: "read" } })).toMatchObject({
+    expect(describeTool("Read package.json", { path: "package.json" }, { kax: { acpKind: "read" } })).toMatchObject({
       kind: "read", verb: "read", target: "package.json", filePath: "package.json",
     });
-    expect(describeTool("Run tests", { command: "pnpm test" }, { cadre: { acpKind: "execute" } })).toMatchObject({
+    expect(describeTool("Run tests", { command: "pnpm test" }, { kax: { acpKind: "execute" } })).toMatchObject({
       kind: "shell", verb: "ran", target: "pnpm test", command: "pnpm test",
     });
   });
@@ -182,8 +182,8 @@ describe("describeTool", () => {
     expect(describeTool("commandExecution", { command: "cat src/a.ts", cwd: "/repo/sub", commandActions: action("src/a.ts") })).toMatchObject({
       target: "src/a.ts", filePath: "/repo/sub/src/a.ts",
     });
-    expect(describeTool("commandExecution", { command: "cat ./a.ts", cwd: "C:\\work\\cadre", commandActions: action("./a.ts") })).toMatchObject({
-      filePath: "C:\\work\\cadre\\a.ts",
+    expect(describeTool("commandExecution", { command: "cat ./a.ts", cwd: "C:\\work\\kax", commandActions: action("./a.ts") })).toMatchObject({
+      filePath: "C:\\work\\kax\\a.ts",
     });
     // Absolute already, or nowhere to resolve it from: as written.
     expect(describeTool("commandExecution", { command: "cat /etc/hosts", cwd: "/repo", commandActions: action("/etc/hosts") })).toMatchObject({ filePath: "/etc/hosts" });
@@ -325,7 +325,7 @@ describe("parseShellOutput", () => {
     });
     expect(toolOutcome("other", "Script failed\nWall time 0.1 seconds\nOutput:\nboom", false, undefined).failed).toBe(true);
     // An exit code off the wire outranks a line the output might have printed itself.
-    const zero = { cadre: { exitCode: 0 } };
+    const zero = { kax: { exitCode: 0 } };
     expect(toolOutcome("shell", "Script failed\nWall time 0.1 seconds\nOutput:\nlog", false, zero).failed).toBe(false);
   });
 
@@ -358,7 +358,7 @@ describe("toolOutcome", () => {
   });
 
   it("prefers the wire's exit code and duration over anything parsed", () => {
-    const outcome = toolOutcome("shell", "ok", false, { cadre: { exitCode: 0, durationMs: 42 } });
+    const outcome = toolOutcome("shell", "ok", false, { kax: { exitCode: 0, durationMs: 42 } });
     expect(outcome).toMatchObject({ failed: false, exitCode: 0, durationMs: 42 });
   });
 
@@ -402,9 +402,9 @@ describe("summarizeRun", () => {
   it("counts Antigravity tool bursts like Claude and Codex runs", () => {
     const summary = summarizeRun([
       { toolName: "run_command", argsText: JSON.stringify({ CommandLine: "git status" }), result: "ok" },
-      { toolName: "read_file", argsText: JSON.stringify({ Path: "D:\\cadre\\AGENTS.md" }), result: "1: hi" },
-      { toolName: "edit_file", argsText: JSON.stringify({ Path: "D:\\cadre\\a.ts", Target: "a", Replacement: "b" }), result: "ok" },
-      { toolName: "write_file", argsText: JSON.stringify({ Path: "D:\\cadre\\b.ts", Content: "x" }), result: "Created file." },
+      { toolName: "read_file", argsText: JSON.stringify({ Path: "D:\\kax\\AGENTS.md" }), result: "1: hi" },
+      { toolName: "edit_file", argsText: JSON.stringify({ Path: "D:\\kax\\a.ts", Target: "a", Replacement: "b" }), result: "ok" },
+      { toolName: "write_file", argsText: JSON.stringify({ Path: "D:\\kax\\b.ts", Content: "x" }), result: "Created file." },
     ]);
     expect(summary).toMatchObject({ count: 4, counts: { ran: 1, read: 1, edited: 1, created: 1 }, allShell: false, failed: false });
   });

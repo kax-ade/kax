@@ -1,5 +1,5 @@
 /**
- * The two remark plugins CADRE adds to a stock `react-markdown` pipeline.
+ * The two remark plugins KAX adds to a stock `react-markdown` pipeline.
  *
  * Both are ~20 lines, so they live here rather than as dependencies: `remark-breaks` and a
  * "show the HTML" plugin would be two more packages in a tree that is already 90-odd transitive
@@ -20,7 +20,7 @@ interface MdNode {
   url?: string;
   /**
    * mdast's escape hatch into hast. {@link remarkFilePaths} sets `hName`/`hProperties` on a node
-   * of its own invention, which is what turns it into a `<cadre-file>` element the component map
+   * of its own invention, which is what turns it into a `<kax-file>` element the component map
    * can claim — see the note there about why this is not done with a URL scheme.
    */
   data?: { hName?: string; hProperties?: Record<string, string> };
@@ -419,10 +419,10 @@ export const remarkSoftBreaks: MdPlugin = () => (tree) => {
 };
 
 /** The element name a path becomes, claimed by the component map in `Markdown.tsx`. */
-export const FILE_PATH_TAG = "cadre-file";
+export const FILE_PATH_TAG = "kax-file";
 
 /** Where the path is carried across into hast. A `data-*` name, because hast lower-cases the rest. */
-export const FILE_PATH_ATTRIBUTE = "data-cadre-path";
+export const FILE_PATH_ATTRIBUTE = "data-kax-path";
 
 /** The one thing this plugin needs to know, injected so `plugins.ts` stays free of the grammar. */
 export type FilePathMatcher = (text: string) => { start: number; end: number }[];
@@ -435,19 +435,19 @@ export type FileLinkMatcher = (url: string) => string | undefined;
  *
  * ## Why a custom element and not a link with a scheme
  *
- * The obvious shape is to emit an mdast `link` whose url is `cadre-file:…` and to dispatch on it in
+ * The obvious shape is to emit an mdast `link` whose url is `kax-file:…` and to dispatch on it in
  * the `a` component. It was rejected: `react-markdown` sanitizes hrefs with `defaultUrlTransform`,
  * so the scheme would have to be allowed through — and widening that sanitizer in a renderer whose
- * input is model output is a bigger change than a node type nobody can author. A `cadreFilePath`
+ * input is model output is a bigger change than a node type nobody can author. A `kaxFilePath`
  * node exists only *after* this plugin has run, so no markdown an agent writes produces one
  * directly.
  *
  * **That is not, by itself, protection against a link whose label denies its target**, and it would
  * be a comfortable place to stop and be wrong. The `link` branch below deliberately converts a
  * relative link — that is what makes `[the spec](docs/design.md)` work — so an agent writing
- * `[README.md](secrets/other.ts)` gets a `cadreFilePath` whose label says one file and whose target
+ * `[README.md](secrets/other.ts)` gets a `kaxFilePath` whose label says one file and whose target
  * is another. What answers that is the renderer, which shows the real destination beside a label
- * that differs from it; see the `cadre-file` entry in `Markdown.tsx`. Both halves are needed, and
+ * that differs from it; see the `kax-file` entry in `Markdown.tsx`. Both halves are needed, and
  * neither is sufficient.
  *
  * ## What it walks
@@ -469,7 +469,7 @@ export const remarkFilePaths =
   () =>
   (tree) => {
     const mark = (text: string): MdNode => ({
-      type: "cadreFilePath",
+      type: "kaxFilePath",
       data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: text } },
       children: [{ type: "text", value: text }],
     });
@@ -491,15 +491,15 @@ export const remarkFilePaths =
                 : undefined;
           if (matched !== undefined) {
             children[index] = {
-              type: "cadreFilePath",
-              // When `matchLink` supplies the decoded path, omit `data-cadre-from: "link"` so
+              type: "kaxFilePath",
+              // When `matchLink` supplies the decoded path, omit `data-kax-from: "link"` so
               // downstream readers (`videoMentions.ts`) do not decode percent-escapes a second time.
               data: {
                 hName: FILE_PATH_TAG,
                 hProperties:
                   matchLink !== undefined
                     ? { [FILE_PATH_ATTRIBUTE]: matched }
-                    : { [FILE_PATH_ATTRIBUTE]: matched, "data-cadre-from": "link" },
+                    : { [FILE_PATH_ATTRIBUTE]: matched, "data-kax-from": "link" },
               },
               children: child.children ?? [],
             };
@@ -513,7 +513,7 @@ export const remarkFilePaths =
             // clickable; converting it to plain text would have taken the chip away from every
             // `` `src/App.tsx` `` an agent writes, which is most of the paths in a transcript.
             children[index] = {
-              type: "cadreFilePath",
+              type: "kaxFilePath",
               data: { hName: FILE_PATH_TAG, hProperties: { [FILE_PATH_ATTRIBUTE]: value } },
               children: [child],
             };
@@ -544,7 +544,7 @@ export const remarkFilePaths =
   };
 
 /** The element a run of images becomes, claimed by the component map in `Markdown.tsx`. */
-export const IMAGE_ROW_TAG = "cadre-image-row";
+export const IMAGE_ROW_TAG = "kax-image-row";
 
 /** A paragraph that holds images and nothing else but the space and line breaks between them. */
 function imagesOnly(node: MdNode): MdNode[] | undefined {
@@ -568,7 +568,7 @@ function imagesOnly(node: MdNode): MdNode[] | undefined {
  * each used to take a full-height tile of its own on its own line: the reader scrolled to compare
  * pictures meant to be compared. A **run** is one or more consecutive paragraphs that hold only
  * images (and the blank space or line breaks between them); when it holds two or more images it
- * becomes one `<cadre-image-row>` element whose children are those images, in order, which
+ * becomes one `<kax-image-row>` element whose children are those images, in order, which
  * `Markdown.tsx` draws as one wrapping row sharing one lightbox.
  *
  * An image *in a sentence* is left where it is — it is part of the prose — and so is a lone image,
@@ -588,7 +588,7 @@ export const remarkImageRows: MdPlugin = () => (tree) => {
         const first = run.paragraphs[0]!.position as MdPosition | undefined;
         const last = run.paragraphs[run.paragraphs.length - 1]!.position as MdPosition | undefined;
         out.push({
-          type: "cadreImageRow",
+          type: "kaxImageRow",
           data: { hName: IMAGE_ROW_TAG },
           children: run.images,
           ...(first && last ? { position: { start: first.start, end: last.end } } : {}),

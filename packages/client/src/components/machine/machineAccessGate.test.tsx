@@ -1,4 +1,4 @@
-import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -57,8 +57,8 @@ function project(): ProjectInfo {
   return {
     projectId: "p-1",
     machineId: "m-1",
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     vcs: {
       kind: "git",
       refKind: "branch",
@@ -132,7 +132,7 @@ function mount(where: "local" | "relay", seed?: (store: ReturnType<typeof create
 
 const disabled = async (label: string) => (await screen.findByLabelText(label) as HTMLInputElement).disabled;
 
-const UNKNOWN = "CADRE does not know what you may do on this machine, so its settings are read-only until it does.";
+const UNKNOWN = "KAX does not know what you may do on this machine, so its settings are read-only until it does.";
 const CHECKING = "Checking what you may do on this machine…";
 
 describe("machine settings, when the relay has not answered", () => {

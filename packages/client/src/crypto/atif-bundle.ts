@@ -1,16 +1,16 @@
-import { b64decode } from "@cadre/crypto";
+import { b64decode } from "@kax/crypto";
 import { storeZip, type ZipEntry } from "../lib/zip.js";
 
 /**
- * An archive's portable transcript, exported as the **ATIF bundle** a consumer outside CADRE reads:
+ * An archive's portable transcript, exported as the **ATIF bundle** a consumer outside KAX reads:
  * `trajectory.json` beside the `images/` its content parts name, with every other attached file
  * under `files/`.
  *
- * In the archive the bundle is one sealed document — the blobs ride in `extra.cadre.assets` — so it
- * is end-to-end encrypted as one object and a revision is one upload. That form is CADRE's; an ATIF
+ * In the archive the bundle is one sealed document — the blobs ride in `extra.kax.assets` — so it
+ * is end-to-end encrypted as one object and a revision is one upload. That form is KAX's; an ATIF
  * image part names a *path* (`images/<sha256>.png`), and Harbor's validator checks that the path
  * resolves. Exporting writes each blob to the path its parts already name, takes the blobs out of
- * the document, and records in `extra.cadre.assetFiles` where each one went.
+ * the document, and records in `extra.kax.assetFiles` where each one went.
  */
 
 /** Where an asset of this type goes, and its extension: the four ATIF image types under `images/`. */
@@ -40,9 +40,9 @@ export function atifBundleEntries(document: string): ZipEntry[] {
   // **Each trajectory chose its own paths.** The same bytes can be stored by two of them under two
   // media types — an image in one, `application/octet-stream` in another — and so under two paths,
   // so a file is written per distinct *path*, and each trajectory's `assetFiles` lists its own.
-  for (const cadre of eachCadre(doc)) {
-    const assets = cadre["assets"];
-    delete cadre["assets"];
+  for (const kax of eachKax(doc)) {
+    const assets = kax["assets"];
+    delete kax["assets"];
     if (typeof assets !== "object" || assets === null) continue;
     const assetFiles: Record<string, string> = {};
     for (const [sha256, asset] of Object.entries(assets as Record<string, unknown>)) {
@@ -57,20 +57,20 @@ export function atifBundleEntries(document: string): ZipEntry[] {
       }
       assetFiles[sha256] = path;
     }
-    if (Object.keys(assetFiles).length > 0) cadre["assetFiles"] = assetFiles;
+    if (Object.keys(assetFiles).length > 0) kax["assetFiles"] = assetFiles;
   }
   const trajectory = new TextEncoder().encode(`${JSON.stringify(doc, null, 2)}\n`);
   return [{ path: "trajectory.json", bytes: trajectory }, ...entries];
 }
 
-/** The `extra.cadre` object of the trajectory and of every embedded subagent, whatever its shape. */
-function eachCadre(doc: Record<string, unknown>): Array<Record<string, unknown>> {
+/** The `extra.kax` object of the trajectory and of every embedded subagent, whatever its shape. */
+function eachKax(doc: Record<string, unknown>): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   const visit = (trajectory: unknown) => {
     if (typeof trajectory !== "object" || trajectory === null) return;
     const record = trajectory as Record<string, unknown>;
-    const cadre = (record["extra"] as { cadre?: unknown } | undefined)?.cadre;
-    if (typeof cadre === "object" && cadre !== null) out.push(cadre as Record<string, unknown>);
+    const kax = (record["extra"] as { kax?: unknown } | undefined)?.kax;
+    if (typeof kax === "object" && kax !== null) out.push(kax as Record<string, unknown>);
     if (Array.isArray(record["subagent_trajectories"])) record["subagent_trajectories"].forEach(visit);
   };
   visit(doc);

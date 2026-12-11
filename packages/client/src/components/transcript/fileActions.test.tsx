@@ -1,7 +1,7 @@
 /**
  * The floating toolbar on a file link (#1378, #1379, #1386): what it offers, where, and what each
  * button asks the daemon for. The daemon's own refusals are tested in Rust
- * (`crates/cadred/src/native_open_tests.rs`); these are about the client never *offering* what
+ * (`crates/kaxd/src/native_open_tests.rs`); these are about the client never *offering* what
  * cannot work, and never running a file without asking.
  */
 
@@ -26,7 +26,7 @@ function hostWith(native?: NativeFileActions): FileLinkHost {
   return {
     machineId: "m-1",
     machineName: "workstation",
-    scope: { cwd: "/work/cadre", roots: [{ kind: "project", path: "/work/cadre" }], pathStyle: "posix" },
+    scope: { cwd: "/work/kax", roots: [{ kind: "project", path: "/work/kax" }], pathStyle: "posix" },
     open: vi.fn(async () => {}),
     stat: vi.fn(async () => true),
     ...(native === undefined ? {} : { native }),
@@ -46,15 +46,15 @@ async function mountLink(host: FileLinkHost) {
       <ContentContextMenu />
     </>,
   );
-  await waitFor(() => expect(view.container.querySelector("[data-cadre-file-link]")).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector("[data-kax-file-link]")).not.toBeNull());
   // Right-click opens the context menu with the file actions (no floating hover toolbar).
-  fireEvent.contextMenu(view.container.querySelector("[data-cadre-file-link]")!);
-  await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
+  fireEvent.contextMenu(view.container.querySelector("[data-kax-file-link]")!);
+  await waitFor(() => expect(document.body.querySelector("[data-kax-file-actions]")).not.toBeNull());
   return view;
 }
 
 function action(name: string): HTMLElement {
-  const found = document.body.querySelector<HTMLElement>(`[data-cadre-file-action="${name}"]`);
+  const found = document.body.querySelector<HTMLElement>(`[data-kax-file-action="${name}"]`);
   if (!found) throw new Error(`no ${name} action`);
   return found;
 }
@@ -105,22 +105,22 @@ describe("FileLink context menu", () => {
         <ContentContextMenu />
       </>,
     );
-    await waitFor(() => expect(view.container.querySelector("[data-cadre-file-link]")).not.toBeNull());
-    const link = view.container.querySelector("[data-cadre-file-link]")!;
+    await waitFor(() => expect(view.container.querySelector("[data-kax-file-link]")).not.toBeNull());
+    const link = view.container.querySelector("[data-kax-file-link]")!;
     fireEvent.pointerEnter(link);
     fireEvent.focus(link);
-    expect(document.body.querySelector("[data-cadre-file-actions]")).toBeNull();
+    expect(document.body.querySelector("[data-kax-file-actions]")).toBeNull();
     fireEvent.contextMenu(link);
-    await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
+    await waitFor(() => expect(document.body.querySelector("[data-kax-file-actions]")).not.toBeNull());
   });
 
-  it("keeps the default click on the link: it opens in Cadre, and so does the context menu's first item", async () => {
+  it("keeps the default click on the link: it opens in Kax, and so does the context menu's first item", async () => {
     const host = hostWith(nativeWith());
     const { container } = await mountLink(host);
-    fireEvent.click(action("cadre"));
-    fireEvent.click(container.querySelector("[data-cadre-file-link]")!);
+    fireEvent.click(action("kax"));
+    fireEvent.click(container.querySelector("[data-kax-file-link]")!);
     expect(host.open).toHaveBeenCalledTimes(2);
-    expect(host.open).toHaveBeenCalledWith("m-1", "/work/cadre/src/walk_loop.gif", undefined);
+    expect(host.open).toHaveBeenCalledWith("m-1", "/work/kax/src/walk_loop.gif", undefined);
     expect(host.native!.reveal).not.toHaveBeenCalled();
   });
 
@@ -128,11 +128,11 @@ describe("FileLink context menu", () => {
     const native = nativeWith();
     const { container } = await mountLink(hostWith(native));
     fireEvent.click(action("reveal"));
-    fireEvent.contextMenu(container.querySelector("[data-cadre-file-link]")!);
-    await waitFor(() => expect(document.body.querySelector("[data-cadre-file-actions]")).not.toBeNull());
+    fireEvent.contextMenu(container.querySelector("[data-kax-file-link]")!);
+    await waitFor(() => expect(document.body.querySelector("[data-kax-file-actions]")).not.toBeNull());
     fireEvent.click(action("open"));
-    expect(native.reveal).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif");
-    expect(native.open).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif", false);
+    expect(native.reveal).toHaveBeenCalledWith("/work/kax/src/walk_loop.gif");
+    expect(native.open).toHaveBeenCalledWith("/work/kax/src/walk_loop.gif", false);
   });
 
   it("copies the absolute path", async () => {
@@ -142,15 +142,15 @@ describe("FileLink context menu", () => {
     await act(async () => {
       fireEvent.click(action("copy"));
     });
-    expect(writeText).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif");
+    expect(writeText).toHaveBeenCalledWith("/work/kax/src/walk_loop.gif");
   });
 
   it("hides the native actions when the host has none (a browser tab)", async () => {
     await mountLink(hostWith(undefined));
-    expect(document.body.querySelector('[data-cadre-file-action="reveal"]')).toBeNull();
-    expect(document.body.querySelector('[data-cadre-file-action="open"]')).toBeNull();
-    expect(document.body.querySelector('[data-cadre-file-action="copy"]')).not.toBeNull();
-    expect(document.body.querySelector('[data-cadre-file-action="cadre"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-kax-file-action="reveal"]')).toBeNull();
+    expect(document.body.querySelector('[data-kax-file-action="open"]')).toBeNull();
+    expect(document.body.querySelector('[data-kax-file-action="copy"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-kax-file-action="kax"]')).not.toBeNull();
   });
 
   it("greys them out with the reason, and does nothing when pressed, for a file on another machine", async () => {
@@ -183,9 +183,9 @@ describe("FileLink context menu", () => {
     expect(dialog.textContent).toContain("walk_loop.gif");
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => {
-      fireEvent.click(document.querySelector("[data-cadre-file-run-accept]")!);
+      fireEvent.click(document.querySelector("[data-kax-file-run-accept]")!);
     });
-    expect(open).toHaveBeenLastCalledWith("/work/cadre/src/walk_loop.gif", true);
+    expect(open).toHaveBeenLastCalledWith("/work/kax/src/walk_loop.gif", true);
   });
 
   it("can reveal instead of running", async () => {
@@ -202,7 +202,7 @@ describe("FileLink context menu", () => {
     await act(async () => {
       fireEvent.click(screen.getByText("Show in folder instead"));
     });
-    expect(native.reveal).toHaveBeenCalledWith("/work/cadre/src/walk_loop.gif");
+    expect(native.reveal).toHaveBeenCalledWith("/work/kax/src/walk_loop.gif");
     expect(native.open).toHaveBeenCalledTimes(1);
   });
 
@@ -222,7 +222,7 @@ describe("FileLink context menu", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
       container
-        .querySelector("[data-cadre-file-link]")
+        .querySelector("[data-kax-file-link]")
         ?.closest("[data-tooltip-anchor]")
         ?.getAttribute("data-tooltip-label"),
     ).toContain("path is not inside any root");
@@ -241,7 +241,7 @@ describe("FileLinkProvider's native actions", () => {
       type: "session.list.result",
       sessions: [
         {
-          sessionId: "s-1", machineId: sessionMachine, vendor: "claude", cwd: "/work/cadre",
+          sessionId: "s-1", machineId: sessionMachine, vendor: "claude", cwd: "/work/kax",
           name: "s", status: "running", startedAt: "2026-09-28T10:00:00Z", lastSeq: -1, state: "dead",
         },
       ],
@@ -270,10 +270,10 @@ describe("FileLinkProvider's native actions", () => {
   it("sends fs.openNative for the session's machine with the session id, on the local machine", async () => {
     const { host, openNative } = view(true);
     expect(host()?.native?.unavailable).toBeUndefined();
-    await host()!.native!.reveal("/work/cadre/a.png");
-    await host()!.native!.open("/work/cadre/run.sh", true);
-    expect(openNative).toHaveBeenCalledWith("m-1", "/work/cadre/a.png", { action: "reveal", sessionId: "s-1" });
-    expect(openNative).toHaveBeenCalledWith("m-1", "/work/cadre/run.sh", {
+    await host()!.native!.reveal("/work/kax/a.png");
+    await host()!.native!.open("/work/kax/run.sh", true);
+    expect(openNative).toHaveBeenCalledWith("m-1", "/work/kax/a.png", { action: "reveal", sessionId: "s-1" });
+    expect(openNative).toHaveBeenCalledWith("m-1", "/work/kax/run.sh", {
       action: "open",
       sessionId: "s-1",
       allowExecutable: true,

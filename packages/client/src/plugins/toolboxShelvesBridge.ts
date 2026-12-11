@@ -130,7 +130,7 @@ export class ToolboxShelvesActions {
 }
 export function registerToolboxShelvesBridge(support: ToolboxShelvesSupport, repository?: LibraryRepository): () => void {
  const actions = new ToolboxShelvesActions(support, repository);
- const off = (['begin', 'read', 'open', 'cancel'] as const).map(method => registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.toolbox', `host.toolbox.shelves.${method}`, {
+ const off = (['begin', 'read', 'open', 'cancel'] as const).map(method => registerMachinePluginBridgeMethod('kax.game-design', 'kax.game-design.toolbox', `host.toolbox.shelves.${method}`, {
   requiresWrite: true, effect: 'read', handler: (raw, identity, context) => actions.run(method, raw, identity, context),
  }));
  return () => { actions.dispose(); off.forEach(dispose => dispose()); };

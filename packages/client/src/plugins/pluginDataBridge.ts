@@ -53,7 +53,7 @@ import {
 } from "./pluginData.js";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import type { SessionState } from "../store/store.js";
-import type { SessionHistoryResultMsg } from "@cadre/protocol";
+import type { SessionHistoryResultMsg } from "@kax/protocol";
 
 /**
  * The method names, and **the whole family**.
@@ -489,7 +489,7 @@ async function forwardData(
  * reader replaces whatever it held"), and a greedy oldest-first fill over an over-budget page kept an
  * older plan and dropped the newer one — a checklist the agent abandoned, presented as current, with
  * nothing in the answer saying so. Paging could not recover it either: the daemon's cursor is the
- * offset of the window's *oldest* line (`cadre-adapter/src/history.rs`: `start =
+ * offset of the window's *oldest* line (`kax-adapter/src/history.rs`: `start =
  * lines.first().offset`), so the next page is older still and the dropped newer plan was never handed
  * to any caller.
  *

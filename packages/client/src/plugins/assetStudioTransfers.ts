@@ -170,7 +170,7 @@ export class AssetStudioTransfers {
   }
 
   /**
-   * Import a picked file: stage its bytes under `.cadre/asset-studio/`, then ask the studio to
+   * Import a picked file: stage its bytes under `.kax/asset-studio/`, then ask the studio to
    * read that path.
    */
   async upload<T = unknown>(
@@ -214,7 +214,7 @@ export class AssetStudioTransfers {
     const stillBound = () => !controller.signal.aborted && this.#workspaceFor(identity) === workspace;
     try {
       // `fs.writeFile`'s `create` makes the file, never its parents, and a fresh workspace has no
-      // `.cadre/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
+      // `.kax/asset-studio/.import-tmp/` yet -- the first upload into any project failed here
       // with ENOENT until the directory was asked for first. Recursive, so a half-existing chain
       // is not an error either.
       await this.#fs.mkdir(identity.machineId, staging.dir, { recursive: true, signal: controller.signal });
@@ -442,8 +442,8 @@ function stagingPathIn(workspace: string, id: string): { dir: string; file: stri
   const withoutTrailing = root.replace(/[\\/]+$/, "");
   const base = withoutTrailing || "/";
   const dir = base === "/"
-    ? "/.cadre/asset-studio/.import-tmp"
-    : `${base}${separator}.cadre${separator}asset-studio${separator}.import-tmp`;
+    ? "/.kax/asset-studio/.import-tmp"
+    : `${base}${separator}.kax${separator}asset-studio${separator}.import-tmp`;
   return { dir, file: `${dir}${separator}${id}` };
 }
 

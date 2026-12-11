@@ -64,7 +64,7 @@ describe("longContextIdFor", () => {
   });
 
   /**
-   * `default` is exempt from every rule here: it is CADRE's sentinel, `draftSpawn.ts` drops the key
+   * `default` is exempt from every rule here: it is KAX's sentinel, `draftSpawn.ts` drops the key
    * entirely for it, and `default[1m]` would be a string no vendor has a meaning for.
    */
   it("never suffixes the default sentinel", () => {
@@ -151,7 +151,7 @@ describe("nameModel", () => {
       id: "sonnet",
       confirmed: "claude-sonnet-5",
     });
-    // Without the CLI's word there is nothing to propose: CADRE keeps no alias table.
+    // Without the CLI's word there is nothing to propose: KAX keeps no alias table.
     expect(nameModel("claude", "sonnet", ["claude-sonnet-5"])).toEqual({ id: "sonnet", unlisted: true });
     expect(nameModel("claude", "opus", SERVED, "claude-opus-5-5")).toEqual({ id: "opus", unlisted: true });
   });

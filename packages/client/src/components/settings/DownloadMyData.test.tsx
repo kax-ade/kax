@@ -15,7 +15,7 @@ const joined: JoinedServer = {
   displayName: "tester",
 };
 
-const BYTES = new TextEncoder().encode('{"format":"cadre.account-export","version":1}');
+const BYTES = new TextEncoder().encode('{"format":"kax.account-export","version":1}');
 
 function setup(
   outcome: AccountExportOutcome | Error,
@@ -49,12 +49,12 @@ describe("DownloadMyData", () => {
   });
 
   it("fetches this membership's export and saves the relay's bytes under the relay's file name", async () => {
-    const { exportImpl, saveImpl } = setup({ kind: "exported", filename: "cadre-account-export-2026-10-26.json", bytes: BYTES });
+    const { exportImpl, saveImpl } = setup({ kind: "exported", filename: "kax-account-export-2026-10-26.json", bytes: BYTES });
     expect(screen.getByText(/relay\.test stores about your account/)).toBeTruthy();
     press();
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Your data was saved."));
     expect(exportImpl).toHaveBeenCalledWith("https://relay.test", "tok", undefined);
-    expect(saveImpl).toHaveBeenCalledWith("cadre-account-export-2026-10-26.json", "application/json", BYTES);
+    expect(saveImpl).toHaveBeenCalledWith("kax-account-export-2026-10-26.json", "application/json", BYTES);
   });
 
   it("says nothing was saved when the dialog is dismissed", async () => {
@@ -100,7 +100,7 @@ describe("exportAccount (the request)", () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
       new Response(BYTES, {
         status: 200,
-        headers: { "content-disposition": 'attachment; filename="cadre-account-export-2026-10-26.json"' },
+        headers: { "content-disposition": 'attachment; filename="kax-account-export-2026-10-26.json"' },
       }),
     );
     const outcome = await exportAccount("https://relay.test/", "tok", fetchImpl as unknown as typeof fetch);
@@ -109,7 +109,7 @@ describe("exportAccount (the request)", () => {
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer tok");
     expect(outcome.kind).toBe("exported");
     if (outcome.kind !== "exported") return;
-    expect(outcome.filename).toBe("cadre-account-export-2026-10-26.json");
+    expect(outcome.filename).toBe("kax-account-export-2026-10-26.json");
     expect(new TextDecoder().decode(outcome.bytes)).toBe(new TextDecoder().decode(BYTES));
   });
 
@@ -118,7 +118,7 @@ describe("exportAccount (the request)", () => {
       new Response(BYTES, { status: 200, headers: { "content-disposition": 'attachment; filename="../../evil.json"' } }),
     );
     const outcome = await exportAccount("https://relay.test", "tok", fetchImpl as unknown as typeof fetch);
-    expect(outcome.kind === "exported" && outcome.filename).toBe("cadre-account-export.json");
+    expect(outcome.kind === "exported" && outcome.filename).toBe("kax-account-export.json");
   });
 
   it("answers signed-out on 401 and throws on any other refusal", async () => {

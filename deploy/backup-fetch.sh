@@ -7,24 +7,24 @@
 #   deploy/backup-fetch.sh --list
 #   deploy/backup-fetch.sh                 # newest
 #   deploy/backup-fetch.sh 20260925T031500Z
-#   deploy/backup-fetch.sh -o /srv/restore # where to unpack, default $CADRE_BACKUP_DIR/fetched
+#   deploy/backup-fetch.sh -o /srv/restore # where to unpack, default $KAX_BACKUP_DIR/fetched
 #
 # Prints the path it wrote on stdout and nothing else, so a caller can do:
 #
 #   dir="$(deploy/backup-fetch.sh)" && deploy/restore.sh --yes "$dir"
 #
 # Configuration is backup-offsite.sh's, from the same `.env` or the environment; see the header
-# there. CADRE_OFFSITE_PASSPHRASE_FILE is required whenever the stored objects are `.tar.enc`.
+# there. KAX_OFFSITE_PASSPHRASE_FILE is required whenever the stored objects are `.tar.enc`.
 
 set -euo pipefail
 
-export CADRE_OFFSITE_CALLER_PWD="$PWD"
+export KAX_OFFSITE_CALLER_PWD="$PWD"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
-ENV_FILE="${CADRE_ENV_FILE:-$here/.env}"
-BACKUP_DIR="${CADRE_BACKUP_DIR:-$here/backups}"
-AWS_IMAGE="${CADRE_OFFSITE_AWS_IMAGE:-amazon/aws-cli:2.37.2}"
+ENV_FILE="${KAX_ENV_FILE:-$here/.env}"
+BACKUP_DIR="${KAX_BACKUP_DIR:-$here/backups}"
+AWS_IMAGE="${KAX_OFFSITE_AWS_IMAGE:-amazon/aws-cli:2.37.2}"
 
 die() { echo "backup-fetch: $*" >&2; exit 1; }
 log() { echo "backup-fetch: $*" >&2; }
@@ -33,10 +33,10 @@ log() { echo "backup-fetch: $*" >&2; }
 . "$here/offsite-lib.sh"
 offsite_load_env "$ENV_FILE"
 
-target="${CADRE_OFFSITE_TARGET:-}"
-[ -n "$target" ] || die "CADRE_OFFSITE_TARGET is not set; see the header of backup-offsite.sh"
-stamp="${CADRE_OFFSITE_STAMP:-}"
-# Not $CADRE_BACKUP_DIR itself: on the host that made the backup, the newest stamp is already
+target="${KAX_OFFSITE_TARGET:-}"
+[ -n "$target" ] || die "KAX_OFFSITE_TARGET is not set; see the header of backup-offsite.sh"
+stamp="${KAX_OFFSITE_STAMP:-}"
+# Not $KAX_BACKUP_DIR itself: on the host that made the backup, the newest stamp is already
 # there as the local copy, and unpacking over it would be refused (or, worse, not be).
 out="$BACKUP_DIR/fetched"
 while [ $# -gt 0 ]; do
@@ -72,7 +72,7 @@ remote_list() {
           *) ls -l "$dest" | awk '{print $5, $9}' ;;
         esac
         ;;
-      *) die "CADRE_OFFSITE_TARGET must start with s3:// or rsync:" ;;
+      *) die "KAX_OFFSITE_TARGET must start with s3:// or rsync:" ;;
     esac
   } | awk '/^[0-9]+ [0-9]{8}T[0-9]{6}Z[.]tar([.]enc)?$/'
 }
@@ -127,9 +127,9 @@ esac
 
 case "$name" in
   *.enc)
-    passphrase_file="$(offsite_abspath "${CADRE_OFFSITE_PASSPHRASE_FILE:-}")"
-    [ -n "$passphrase_file" ] || die "the stored backup is encrypted; set CADRE_OFFSITE_PASSPHRASE_FILE"
-    [ -r "$passphrase_file" ] || die "CADRE_OFFSITE_PASSPHRASE_FILE=$passphrase_file is not readable"
+    passphrase_file="$(offsite_abspath "${KAX_OFFSITE_PASSPHRASE_FILE:-}")"
+    [ -n "$passphrase_file" ] || die "the stored backup is encrypted; set KAX_OFFSITE_PASSPHRASE_FILE"
+    [ -r "$passphrase_file" ] || die "KAX_OFFSITE_PASSPHRASE_FILE=$passphrase_file is not readable"
     openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$passphrase_file" \
       -in "$work/$name" -out "$work/$stamp.tar" || die "decryption failed (wrong passphrase?)"
     name="$stamp.tar"

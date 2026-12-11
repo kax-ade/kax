@@ -13,9 +13,9 @@ const SCENE_LOAD = { timeout: 20_000 };
 
 test("a failed scene model read clears the old renderer and can be retried",async({page})=>{
   test.setTimeout(60_000);
-  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
+  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
-  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
+  const frame=page.locator("[data-kax-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await page.evaluate(async()=>{
     const modulePath="/src/workbench/services.ts";
@@ -36,9 +36,9 @@ test("a failed scene model read clears the old renderer and can be retried",asyn
 
 test("asset thumbnails use real geometry without disturbing the selected preview",async({page})=>{
   test.setTimeout(60_000);
-  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
+  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
-  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
+  const frame=page.locator("[data-kax-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
   await expect(frame.locator(".scene-card")).toHaveCount(3,SCENE_LOAD);
@@ -87,9 +87,9 @@ test("asset thumbnails use real geometry without disturbing the selected preview
 test("saved scene assets can be selected, isolated, grouped, restored and sent for improvement", async ({page}) => {
   test.setTimeout(60_000);
   await gotoScenario(page,"buddy-3d-previewer");
-  await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
-  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
+  const frame=page.locator("[data-kax-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
   await expect(frame.getByRole("status")).toContainText("4 个场景节点",SCENE_LOAD);
@@ -111,13 +111,13 @@ test("saved scene assets can be selected, isolated, grouped, restored and sent f
   await frame.getByRole("combobox",{name:"已保存资产组"}).selectOption({label:"庭院树木"});
   await expect(frame.getByRole("checkbox",{name:"TreeTrunk",exact:true})).toBeChecked();
   await expect(frame.getByRole("checkbox",{name:"TreeCanopy",exact:true})).toBeChecked();
-  await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-model", ".cadre/scene-assets/fixture.glb");
+  await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-model", ".kax/scene-assets/fixture.glb");
   await page.screenshot({path:"screenshots/scene-assets.png"});
 });
 
 test("embedded model images decode under the shipped CSP",async({page})=>{
-  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await openPluginEditor(page,"3D Asset Studio");
-  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
+  await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());await openPluginEditor(page,"3D Asset Studio");
+  const frame=page.locator("[data-kax-plugin-pane] iframe").contentFrame();
   await frame.getByRole("option").filter({hasText:"assets/models/crate.glb"}).click();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-model","assets/models/crate.glb");
   await expect(frame.getByTestId("3d-previewer")).not.toHaveAttribute("data-pbr-error",/.+/);

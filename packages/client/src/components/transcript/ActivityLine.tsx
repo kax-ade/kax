@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
@@ -10,7 +10,7 @@ import { CONTINUE_WAIT_MS, interruptAndContinue, stalledMinutes } from "./stall.
 /**
  * The one line at the foot of the transcript that says what the agent is doing.
  *
- * Between "you pressed send" and "the answer appeared" a CADRE pane looked *identical* to an idle
+ * Between "you pressed send" and "the answer appeared" a KAX pane looked *identical* to an idle
  * one — the transcript is append-only, so nothing moved until a whole block landed, and there was
  * no way at all to stop a turn that had gone wrong. This is the line Claude Code and Codex both
  * show: verb, target, elapsed, and a way out.

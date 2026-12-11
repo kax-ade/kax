@@ -11,7 +11,7 @@ import { z } from "./zod.js";
  * benefit.
  *
  * `gemini` is the first ACP-driven entry and, by D11, the whole first batch: Gemini CLI is the only
- * agent with verified native in-tree ACP support (`packages/cli/src/acp/`), so CADRE spawns the
+ * agent with verified native in-tree ACP support (`packages/cli/src/acp/`), so KAX spawns the
  * user's own `gemini` and needs no Node bridge — which is what keeps D3 ("no Node is bundled and
  * none is downloaded") intact. Further ACP agents arrive in later batches, paying D8's cost again.
  */

@@ -1,4 +1,4 @@
-import { MAX_LIBRARY_BYTES, emptyLibrary, type Library } from "@cadre/game-build-plugin/model";
+import { MAX_LIBRARY_BYTES, emptyLibrary, type Library } from "@kax/game-build-plugin/model";
 export interface BuildRepository {
   read(scope: string): Promise<Library>;
   update(scope: string, expected: number, mutate: (library: Library) => void, signal?: AbortSignal): Promise<Library>;
@@ -8,7 +8,7 @@ export class IndexedBuildRepository implements BuildRepository {
   private database?: Promise<IDBDatabase>;
   private db(): Promise<IDBDatabase> {
     return this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open("cadre.game-build", 1);
+      const request = indexedDB.open("kax.game-build", 1);
       request.onupgradeneeded = () => { request.result.createObjectStore("libraries"); };
       request.onsuccess = () => {
         const db = request.result; db.onversionchange = () => { db.close(); this.database = undefined; }; resolve(db);

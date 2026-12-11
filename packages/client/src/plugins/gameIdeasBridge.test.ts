@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECK_LABELS, FIELD_LABELS, assistantReply, checkCurrent, emptyIdea, type Brief, type Idea } from "@cadre/game-ideas-plugin/model";
+import { CHECK_LABELS, FIELD_LABELS, assistantReply, checkCurrent, emptyIdea, type Brief, type Idea } from "@kax/game-ideas-plugin/model";
 import { GameIdeasActions, inspectReferenceImage, registerGameIdeasBridge } from "./gameIdeasBridge.js";
 import type { GameIdeasSupport } from "./bundled/api.js";
 import { validateStoredIdea, type IdeasRepository, type StoredIdea } from "./gameIdeasStore.js";
@@ -29,7 +29,7 @@ class MemoryIdeas implements IdeasRepository {
     this.documents.set(this.key(scope, id), structuredClone(output)); return structuredClone(output);
   }
 }
-const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.game-ideas", contributionId: "cadre.game-ideas.editor", instanceId: "frame-one", machineId: "m1", contextId: "local" };
+const identity: PluginMachineBridgeIdentity = { pluginId: "kax.game-ideas", contributionId: "kax.game-ideas.editor", instanceId: "frame-one", machineId: "m1", contextId: "local" };
 const temporary: string[] = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true }))); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function design(): StoredIdea {
@@ -40,7 +40,7 @@ function design(): StoredIdea {
 }
 function checkReply() { return JSON.stringify({ reply: "Keep the first playable small.", check: { points: Object.keys(CHECK_LABELS).map(key => ({ key, status: "question", note: "Verify in a playable." })), topRisk: "Too many mechanics at once." } }); }
 async function fixture(document = design()) {
-  const parent = await mkdtemp(join(tmpdir(), "cadre-ideas-test-")); temporary.push(parent);
+  const parent = await mkdtemp(join(tmpdir(), "kax-ideas-test-")); temporary.push(parent);
   const repository = new MemoryIdeas(); await repository.update("local-m1-owner", document.idea.id, undefined, () => document);
   const locks = new Set<string>();
   vi.stubGlobal("navigator", { locks: { request: async (key: string, _options: unknown, callback: (lock: object | null) => Promise<unknown>) => {
@@ -269,7 +269,7 @@ describe("game idea host actions", () => {
     expect(result.handover!.status).toBe("ready");
     expect(await readFile(join(path, "references/chosen.png"))).toEqual(Buffer.from([1, 2, 3]));
     expect(await readdir(join(path, "references"))).toEqual(["chosen.png"]);
-    const archive = JSON.parse(await readFile(join(path, ".cadre-idea.json"), "utf8")); expect(archive.idea.engine).toBe(engine); expect(archive.idea.messages[0].text).toBe("Keep the rain");
+    const archive = JSON.parse(await readFile(join(path, ".kax-idea.json"), "utf8")); expect(archive.idea.engine).toBe(engine); expect(archive.idea.messages[0].text).toBe("Keep the rain");
     expect(await readdir(path)).toContain(engine === "godot" ? "project.godot" : "index.html");
     expect(f.support.openDraft).toHaveBeenCalledWith(identity, path, expect.stringContaining(engine === "godot" ? "Godot 4" : "Web (HTML"), expect.any(AbortSignal));
     expect(f.support.complete).not.toHaveBeenCalled();
@@ -346,20 +346,20 @@ describe("Game Ideas real frame dispatch", () => {
     const f = await fixture(), off = registerGameIdeasBridge(f.support, f.repository);
     let nonce = 0;
     const request = (method: string, patch: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest => ({
-      type: "cadre-plugin-bridge.call", ...identity, nonce: `port-${++nonce}`, ts: Date.now(), method, params: {}, ...patch,
+      type: "kax-plugin-bridge.call", ...identity, nonce: `port-${++nonce}`, ts: Date.now(), method, params: {}, ...patch,
     });
     const observer = new PluginBridgeSession(identity, () => false), writer = new PluginBridgeSession(identity, () => true, Date.now, () => false);
     try {
-      expect((await observer.handle(request("ideas.list")))?.type).toBe("cadre-plugin-bridge.error");
-      expect((await writer.handle(request("ideas.list", { machineId: "m2" })))?.type).toBe("cadre-plugin-bridge.error");
-      expect((await writer.handle(request("ideas.reference.add", { bytes: new ArrayBuffer(4 * 1024 * 1024 + 1) })))?.type).toBe("cadre-plugin-bridge.error");
+      expect((await observer.handle(request("ideas.list")))?.type).toBe("kax-plugin-bridge.error");
+      expect((await writer.handle(request("ideas.list", { machineId: "m2" })))?.type).toBe("kax-plugin-bridge.error");
+      expect((await writer.handle(request("ideas.reference.add", { bytes: new ArrayBuffer(4 * 1024 * 1024 + 1) })))?.type).toBe("kax-plugin-bridge.error");
       for (const method of ["ideas.assist", "ideas.handover"]) {
-        expect((await writer.handle(request(method, { params: { id: "idea-one", expectedRevision: 0, mode: "chat", text: "test" } })))?.type).toBe("cadre-plugin-bridge.error");
+        expect((await writer.handle(request(method, { params: { id: "idea-one", expectedRevision: 0, mode: "chat", text: "test" } })))?.type).toBe("kax-plugin-bridge.error");
       }
       expect(f.support.complete).not.toHaveBeenCalled(); expect(f.support.chooseParent).not.toHaveBeenCalled(); expect(f.support.createDirectory).not.toHaveBeenCalled();
       expect((await f.saved()).idea.revision).toBe(0);
-      const list = await writer.handle(request("ideas.list")); expect(list?.type).toBe("cadre-plugin-bridge.result");
-      if (list?.type === "cadre-plugin-bridge.result") {
+      const list = await writer.handle(request("ideas.list")); expect(list?.type).toBe("kax-plugin-bridge.result");
+      if (list?.type === "kax-plugin-bridge.result") {
         const data = JSON.parse(new TextDecoder().decode((list.result as { bytes: ArrayBuffer }).bytes));
         expect(data).toMatchObject({ ok: true, value: [{ id: "idea-one", title: "Rain garden", engine: "godot" }] });
       }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import type { ClientSocket, SessionTransport, TransportInfo } from "@cadre/transport/client";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientSocket, SessionTransport, TransportInfo } from "@kax/transport/client";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { createEngine } from "./engine.js";
 
 // A controllable fake socket implementing the transport's ClientSocket interface.

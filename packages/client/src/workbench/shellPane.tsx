@@ -5,7 +5,7 @@
  * that started it, so in buddy mode it must be a *reference* (right group, remembered per parent,
  * never closed by the planner) rather than a session editor, and focusing its tab must not move
  * `activeSessionId`. Buddy mode decides role by scheme (`sessionIdOf` in `buddyLayout.workbench.ts`),
- * so `cadre-shell:` is a reference to every rule there without `buddyLayout.ts` learning a third
+ * so `kax-shell:` is a reference to every rule there without `buddyLayout.ts` learning a third
  * role. See `docs/superpowers/specs/2026-09-07-claude-shells-design.md` §2.6.
  *
  * The body is `ShellPanel`, which reads the row off the parent's transcript and polls the daemon for
@@ -27,9 +27,9 @@ export interface ShellRef {
   taskId: string;
 }
 
-/** `cadre-shell:/<sessionId>/<taskId>` - identity, never storage, exactly as `SESSION_SCHEME` is. */
-export const SHELL_SCHEME = "cadre-shell";
-export const SHELL_EDITOR_TYPE_ID = "cadre.shellEditor";
+/** `kax-shell:/<sessionId>/<taskId>` - identity, never storage, exactly as `SESSION_SCHEME` is. */
+export const SHELL_SCHEME = "kax-shell";
+export const SHELL_EDITOR_TYPE_ID = "kax.shellEditor";
 /** Scheme-confined for `SESSION_RESOURCE_GLOB`'s reason: a bare `*` would claim every resource. */
 const SHELL_RESOURCE_GLOB = `${SHELL_SCHEME}:/**`;
 
@@ -39,7 +39,7 @@ export function shellResource(ref: ShellRef): URI {
 }
 
 /**
- * The shell a `cadre-shell:` resource names, or undefined for anything else.
+ * The shell a `kax-shell:` resource names, or undefined for anything else.
  *
  * Only the canonical form is accepted, so two spellings of one shell cannot become two tabs. The
  * task id is the last segment and may not contain `/`; the session id is everything before it,
@@ -196,13 +196,13 @@ export function registerShellPane(): Promise<ShellPaneApi> {
 
       protected createEditor(parent: HTMLElement): void {
         const host = document.createElement("div");
-        // Not `cadre-session-pane`, for `subagentPane.tsx`'s reason: buddy mode's stylesheet
+        // Not `kax-session-pane`, for `subagentPane.tsx`'s reason: buddy mode's stylesheet
         // reads that class as "the chat's group" and hides the group's tabs.
-        host.className = "cadre-shell-pane";
+        host.className = "kax-shell-pane";
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-shell-pane", "");
+        host.setAttribute("data-kax-shell-pane", "");
         parent.appendChild(host);
         this.host = host;
       }

@@ -11,7 +11,7 @@ package registry
 // actually exists -- in the two pool fields below -- rather than in two types that would only ever
 // be constructed together.
 //
-// The pools come from one `db.Open`, which is `cmd/cadre-registry`'s "one pool, not two" decision
+// The pools come from one `db.Open`, which is `cmd/kax-registry`'s "one pool, not two" decision
 // reached one layer down: `Writer`'s `search_path` is the schema this service owns, so every
 // statement below naming `publisher`, `plugin`, `plugin_version` or `plugin_asset` is unqualified
 // and lands there; `public."User"` is written out in full, and a schema-qualified read never
@@ -45,8 +45,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 // The errors a caller branches on.
@@ -58,7 +58,7 @@ import (
 var (
 	// ErrPublisherTaken is ClaimPublisher's refusal: the name already exists, or exists in another
 	// case. Case matters because `publisher.name` is the prefix of every plugin id it owns and
-	// `PluginId` admits lower case only, so `Cadre` beside `cadre` would be two accounts owning one
+	// `PluginId` admits lower case only, so `Kax` beside `kax` would be two accounts owning one
 	// namespace -- refused by `publisher_name_lower_key` in the baseline migration.
 	ErrPublisherTaken = errors.New("that publisher name is already claimed")
 
@@ -140,11 +140,11 @@ type Version struct {
 	// assert what was written rather than only what came back in order.
 	VersionSort string
 	// Manifest is the validated manifest exactly as it was published.
-	Manifest     json.RawMessage
-	EnginesCadre string
-	PublishedBy  string
-	PublishedAt  time.Time
-	YankedAt     *time.Time
+	Manifest    json.RawMessage
+	EnginesKax  string
+	PublishedBy string
+	PublishedAt time.Time
+	YankedAt    *time.Time
 	// IconObjectKey and IconMediaType are the object store key and Content-Type of the icon file
 	// found at this release's package root, or "" when the package shipped none. Discovered by the
 	// publish path from the archive, never declared by the manifest -- see migration 00002. The
@@ -177,11 +177,11 @@ type NewPlugin struct {
 // produce -- a publish is an archive -- and two calls would be two chances to write the first
 // without the second.
 type NewVersion struct {
-	PluginID     string
-	Version      string
-	Manifest     json.RawMessage
-	EnginesCadre string
-	PublishedBy  string
+	PluginID    string
+	Version     string
+	Manifest    json.RawMessage
+	EnginesKax  string
+	PublishedBy string
 	// IconObjectKey and IconMediaType are "" for a package with no icon file; both are stored as
 	// NULL then. Carried on the version rather than on the asset because an icon belongs to the
 	// release, not to one platform's archive (migration 00002).
@@ -439,7 +439,7 @@ func (s *Store) FindPlugin(ctx context.Context, id string) (Plugin, error) {
 //
 // # The manifest of an existing version wins
 //
-// When the version row is already there, `DO NOTHING` keeps the manifest, `engines_cadre` and
+// When the version row is already there, `DO NOTHING` keeps the manifest, `engines_kax` and
 // `published_by` that were recorded the first time, and the returned Version carries *those*, not
 // what was passed in. Versions are immutable, so the second publish's metadata is not stored.
 //
@@ -482,11 +482,11 @@ func insertVersion(ctx context.Context, tx *sql.Tx, in NewVersion) (Version, err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO plugin_version
-		   (plugin_id, version, version_sort, manifest, engines_cadre, published_by,
+		   (plugin_id, version, version_sort, manifest, engines_kax, published_by,
 		    icon_object_key, icon_media_type)
 		 VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)
 		 ON CONFLICT (plugin_id, version) DO NOTHING`,
-		in.PluginID, in.Version, sortKey, string(in.Manifest), in.EnginesCadre, in.PublishedBy,
+		in.PluginID, in.Version, sortKey, string(in.Manifest), in.EnginesKax, in.PublishedBy,
 		nullableText(in.IconObjectKey), nullableText(in.IconMediaType),
 	); err != nil {
 		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
@@ -523,7 +523,7 @@ func insertVersion(ctx context.Context, tx *sql.Tx, in NewVersion) (Version, err
 
 // versionSelect is the column list every version read shares, so a column added to Version is
 // added in one place and scanVersion is the only thing that has to agree with it.
-const versionSelect = `SELECT plugin_id, version, version_sort, manifest, engines_cadre,
+const versionSelect = `SELECT plugin_id, version, version_sort, manifest, engines_kax,
 	published_by, published_at, yanked_at, icon_object_key, icon_media_type FROM plugin_version`
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -537,7 +537,7 @@ func scanVersion(row rowScanner) (Version, error) {
 		iconMedia sql.NullString
 	)
 	if err := row.Scan(&version.PluginID, &version.Version, &version.VersionSort, &manifest,
-		&version.EnginesCadre, &version.PublishedBy, &version.PublishedAt, &yankedAt,
+		&version.EnginesKax, &version.PublishedBy, &version.PublishedAt, &yankedAt,
 		&iconKey, &iconMedia); err != nil {
 		return Version{}, err
 	}
@@ -604,7 +604,7 @@ func (s *Store) LatestVersions(ctx context.Context, pluginIDs []string) (map[str
 	// same however many ids a page carries and Postgres plans it once. pgx's stdlib driver takes a
 	// []string for a text[] parameter directly.
 	rows, err := s.writer.QueryContext(ctx,
-		`SELECT DISTINCT ON (plugin_id) plugin_id, version, version_sort, manifest, engines_cadre,
+		`SELECT DISTINCT ON (plugin_id) plugin_id, version, version_sort, manifest, engines_kax,
 		        published_by, published_at, yanked_at, icon_object_key, icon_media_type
 		   FROM plugin_version
 		  WHERE plugin_id = ANY($1) AND yanked_at IS NULL

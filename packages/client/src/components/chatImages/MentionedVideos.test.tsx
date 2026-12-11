@@ -65,8 +65,8 @@ describe("a video an answer names", () => {
     const paragraph = container.querySelector("[data-markdown] > p")!;
     expect(paragraph.textContent).toBe("Saved the playtest to out/playtest.mp4 for you.");
     expect(paragraph.querySelector("video")).toBeNull();
-    expect(paragraph.nextElementSibling!.hasAttribute("data-cadre-video-mentions")).toBe(true);
-    expect(paragraph.querySelector("[data-cadre-file-link='/srv/work/out/playtest.mp4']")).not.toBeNull();
+    expect(paragraph.nextElementSibling!.hasAttribute("data-kax-video-mentions")).toBe(true);
+    expect(paragraph.querySelector("[data-kax-file-link='/srv/work/out/playtest.mp4']")).not.toBeNull();
   });
 
   it("draws nothing at all for a path that is not there, and reads nothing", async () => {
@@ -78,7 +78,7 @@ describe("a video an answer names", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(container.querySelector("[data-cadre-video-mentions]")).toBeNull();
+    expect(container.querySelector("[data-kax-video-mentions]")).toBeNull();
     expect(container.querySelector("[data-chat-video]")).toBeNull();
     expect(container.querySelector("[role=alert]")).toBeNull();
     expect(files.read).not.toHaveBeenCalled();
@@ -101,7 +101,7 @@ describe("a video an answer names", () => {
     });
     const { container } = mount("![run](out/gone.mp4)", host(), files);
     await waitFor(() => expect(container.querySelector("[data-chat-video=error] [role=alert]")).not.toBeNull());
-    expect(container.querySelector("[data-cadre-video-mentions]")).toBeNull();
+    expect(container.querySelector("[data-kax-video-mentions]")).toBeNull();
   });
 
   it("one player for a file named twice and embedded once", async () => {
@@ -111,7 +111,7 @@ describe("a video an answer names", () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(container.querySelectorAll("video")).toHaveLength(1);
-    expect(container.querySelector("[data-cadre-video-mentions]")).toBeNull();
+    expect(container.querySelector("[data-kax-video-mentions]")).toBeNull();
   });
 
   it("reads nothing until the player's place is on screen", async () => {
@@ -141,16 +141,16 @@ describe("a video an answer names", () => {
     const list = Array.from({ length: 5 }, (_, i) => `- out/clip${i}.mp4`).join("\n");
     const { container } = mount(list, host(), reader());
     await waitFor(() => expect(container.querySelectorAll("video")).toHaveLength(3));
-    const more = container.querySelector<HTMLButtonElement>("[data-cadre-video-more]")!;
+    const more = container.querySelector<HTMLButtonElement>("[data-kax-video-more]")!;
     expect(more.textContent).toBe("2 more videos");
 
     fireEvent.click(more);
     await waitFor(() => expect(container.querySelectorAll("video")).toHaveLength(5));
-    expect(container.querySelector("[data-cadre-video-more]")).toBeNull();
+    expect(container.querySelector("[data-kax-video-more]")).toBeNull();
   });
 
   it("draws nothing with no session behind the chat - an archive read in the page", () => {
     const { container } = render(<MarkdownContent text="Saved out/playtest.mp4" />);
-    expect(container.querySelector("[data-cadre-video-mentions]")).toBeNull();
+    expect(container.querySelector("[data-kax-video-mentions]")).toBeNull();
   });
 });

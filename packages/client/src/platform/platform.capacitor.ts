@@ -25,9 +25,9 @@ import type { Platform } from "./types.js";
  */
 
 /** In the webview's storage: cleared on uninstall, unlike the Keychain. See `InstallMarker`. */
-const INSTALL_MARKER_KEY = "cadre.mobile.installed";
+const INSTALL_MARKER_KEY = "kax.mobile.installed";
 /** Everything this store writes sits under it, so a reinstall's wipe touches nothing else's items. */
-const SECURE_KEY_PREFIX = "cadre.credentials.";
+const SECURE_KEY_PREFIX = "kax.credentials.";
 
 async function isNative(): Promise<boolean> {
   try {

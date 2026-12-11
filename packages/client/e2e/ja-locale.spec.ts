@@ -12,7 +12,7 @@ test("selects Japanese, persists through reload and can return to English", asyn
   await expect(page.locator("html")).toHaveAttribute("lang", "ja");
   await expect(page.getByLabel("言語", { exact: true })).toHaveText("日本語");
   await expect(page.getByLabel("エージェントの返信言語", { exact: true })).toHaveText("未設定");
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").locale)).toBe("ja");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kax.settings") ?? "{}").locale)).toBe("ja");
   await page.screenshot({ path: "screenshots/ja-settings-light.png" });
   await page.reload();
   await waitForScenarioReady(page);
@@ -50,7 +50,7 @@ test.describe("Japanese system language", () => {
     await gotoScenario(page, "local-daemon-unreachable");
     await expect(page.locator("html")).toHaveAttribute("lang", "ja");
     await expect(page.getByText("接続できるデーモンがありません", { exact: true })).toBeVisible();
-    await expect(page.locator("span.font-mono").filter({ hasText: /^cadred$/ })).toBeVisible();
+    await expect(page.locator("span.font-mono").filter({ hasText: /^kaxd$/ })).toBeVisible();
     await expect(page.locator("body")).toContainText("デーモンをエンジンとしてエージェントを実行します");
     await expect(page.locator("body")).not.toContainText("<mono>");
     await page.screenshot({ path: "screenshots/ja-connection-narrow.png" });

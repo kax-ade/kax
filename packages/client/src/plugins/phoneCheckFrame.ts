@@ -1,1 +1,1 @@
-import "@cadre/phone-check-plugin/browser";
+import "@kax/phone-check-plugin/browser";

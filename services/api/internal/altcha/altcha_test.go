@@ -289,8 +289,8 @@ func TestAChallengeDoesNotCrossDeployments(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	shared := []byte("one-key-copied-into-two-deployments!!")
 
-	production := DeriveKey(shared, "cadre-api")
-	staging := DeriveKey(shared, "cadre-api-staging")
+	production := DeriveKey(shared, "kax-api")
+	staging := DeriveKey(shared, "kax-api-staging")
 
 	challenge, err := NewChallenge(production, 1000, now.Add(10*time.Minute), bytes.NewReader(bytes.Repeat([]byte{7}, 64)))
 	if err != nil {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { WorktreeInfo } from "@cadre/protocol";
+import type { WorktreeInfo } from "@kax/protocol";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";

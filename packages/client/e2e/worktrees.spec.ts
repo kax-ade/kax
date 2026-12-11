@@ -62,6 +62,6 @@ test("a read-only role can list worktrees and is offered no way to change them",
  */
 test("a project that cannot isolate says so instead of showing an empty list", async ({ page }) => {
   await gotoScenario(page, "project-worktrees-unavailable");
-  await expect(page.getByText(/not a repository CADRE can isolate/)).toBeVisible();
+  await expect(page.getByText(/not a repository KAX can isolate/)).toBeVisible();
   await expect(page.getByText("This repository has no linked worktrees yet.")).toHaveCount(0);
 });

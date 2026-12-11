@@ -1,1 +1,1 @@
-import "@cadre/git-panel-plugin/browser";
+import "@kax/git-panel-plugin/browser";

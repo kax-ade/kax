@@ -7,7 +7,7 @@ import { BUNDLED_PLUGIN_ROSTER } from "../src/scenarios/pluginRoster.js";
  *
  * **Not a literal list, and that is the fix rather than a tidy-up.** This file carried nine names
  * written out by hand, and the click below asked the page for `Installed · 9` — a button the page
- * had stopped drawing. `plugins/` gained `cadre.core` and `cadre.git-panel` in #1169, so the store
+ * had stopped drawing. `plugins/` gained `kax.core` and `kax.git-panel` in #1169, so the store
  * drew eleven, and every case here then failed on every commit: three minutes of timeout apiece, at
  * each width, for a page that was correct. `plugin-store-installed` seeds `BUNDLED_PLUGIN_ROSTER`
  * (`registry.tsx`), so the roster is what is on the page by construction; a copy of its length can
@@ -57,8 +57,8 @@ for (const width of [320, 720, 1280]) {
       What stood here was `new Set(glyphs).size === names.length`, i.e. "every card draws different
       art". That held only while the roster was nine packages naming nine different glyphs, and it is
       false by design the moment two reuse one: `PluginIcon`'s table is keyed by name, so
-      `cadre.core` and `cadre.ui-studio` both draw `interface`, and `cadre.gear-zero-assets` and
-      `cadre.git-panel` both draw `library` (#1169) — eleven packages drawing nine pieces of art.
+      `kax.core` and `kax.ui-studio` both draw `interface`, and `kax.gear-zero-assets` and
+      `kax.git-panel` both draw `library` (#1169) — eleven packages drawing nine pieces of art.
 
       **Counting distinct drawings is not enough once sharing is allowed**, and that is the subtle
       half. Eleven cards drawing nine pictures passes whether or not each card draws the *right* one,
@@ -67,7 +67,7 @@ for (const width of [320, 720, 1280]) {
       what makes the assertion about the mapping rather than about its cardinality: a name drawn
       as some *other* name's art fails the first check, and two names resolving to one picture fails
       the second. Both were exercised: the old form fails at `Expected: 11 / Received: 9` on today's
-      roster, and rendering `cadre.core` as Godot Play's art — a swap that keeps nine distinct
+      roster, and rendering `kax.core` as Godot Play's art — a swap that keeps nine distinct
       drawings — fails this one and passes the count.
     */
     const drawingByGlyph = new Map<string, string>();
@@ -142,15 +142,15 @@ test("a package the client could not read is named, with no directory to delete"
   await expect(rows).toHaveCount(5);
   // The category in the reader's own language, not a raw enum member -- per row, because the daemon's
   // rows below carry categories of their own and the same sentence can appear on both sides.
-  await expect(rows.nth(0).getByText("Made for a newer version of CADRE — update to read this package.")).toBeVisible();
+  await expect(rows.nth(0).getByText("Made for a newer version of KAX — update to read this package.")).toBeVisible();
   await expect(rows.nth(1).getByText("This package's manifest could not be read.")).toBeVisible();
   await expect(rows.nth(2).getByText("This package is missing a file its manifest names.")).toBeVisible();
   // The daemon's own rows lead with their category, then keep the daemon's sentence verbatim.
-  await expect(rows.nth(4).getByText("This package needs a different version of CADRE.")).toBeVisible();
-  await expect(rows.nth(4).getByText(/does not admit this CADRE/)).toBeVisible();
+  await expect(rows.nth(4).getByText("This package needs a different version of KAX.")).toBeVisible();
+  await expect(rows.nth(4).getByText(/does not admit this KAX/)).toBeVisible();
   // Named by what the failed document gave up, down to the last resort.
   await expect(section.getByText("Timeline", { exact: true })).toBeVisible();
-  await expect(section.getByText("cadre.timeline", { exact: true })).toBeVisible();
+  await expect(section.getByText("kax.timeline", { exact: true })).toBeVisible();
   await expect(section.getByText("A plugin", { exact: true })).toBeVisible();
   // Only the daemon's rows offer Delete -- two of them, and nothing on the reader's three.
   await expect(rows.nth(0).getByRole("button")).toHaveCount(0);

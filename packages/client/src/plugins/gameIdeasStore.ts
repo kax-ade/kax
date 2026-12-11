@@ -1,4 +1,4 @@
-import { MAX_DOCUMENT_BYTES, MAX_CONVERSATION_BYTES, MAX_CHECK_BYTES, MAX_OPERATION_BYTES, MAX_IDEAS, MAX_IMAGE_BYTES, MAX_REFERENCES, type Idea } from "@cadre/game-ideas-plugin/model";
+import { MAX_DOCUMENT_BYTES, MAX_CONVERSATION_BYTES, MAX_CHECK_BYTES, MAX_OPERATION_BYTES, MAX_IDEAS, MAX_IMAGE_BYTES, MAX_REFERENCES, type Idea } from "@kax/game-ideas-plugin/model";
 
 export type StoredIdea = { idea: Idea; images: Record<string, Uint8Array> };
 export const MAX_IDEA_ERROR_CHARS = 512;
@@ -29,7 +29,7 @@ export class IndexedIdeasRepository implements IdeasRepository {
   private database?: Promise<IDBDatabase>;
   private db(): Promise<IDBDatabase> {
     return this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open("cadre.game-ideas", 1);
+      const request = indexedDB.open("kax.game-ideas", 1);
       request.onupgradeneeded = () => { request.result.createObjectStore("ideas"); request.result.createObjectStore("summaries"); };
       request.onsuccess = () => {
         const database = request.result;

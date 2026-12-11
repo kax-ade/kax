@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { joinSessionSubagents } from "./useSessionSubagents.js";
 
 /** #1034: the adapter's live `subagent` snapshots fill the list every subagent surface reads. */

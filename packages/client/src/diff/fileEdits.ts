@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { diffLines, diffStats, splitLines, type DiffLine, type DiffStats } from "./lineDiff.js";
 import { uniqueToolCallId } from "../components/transcript/convert.js";
 import { isSubagentEvent } from "../store/subagents.js";
@@ -86,7 +86,7 @@ export interface TurnEdits {
   number: number;
   /** The prompt that opened the turn, when one did. */
   prompt: string;
-  /** The prompt's position in the events read, as `CadreRoundSpan.promptIndex` has it. */
+  /** The prompt's position in the events read, as `KaxRoundSpan.promptIndex` has it. */
   promptIndex?: number;
   files: FileDiff[];
   /** Every applied edit of the turn, in the order it ran - what a wider scope aggregates. */

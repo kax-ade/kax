@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends on --
@@ -19,7 +19,7 @@ func envMap(values map[string]string) func(string) string {
 
 // theDSN is a syntactically real connection string carrying a password, so every redaction
 // assertion below has something to fail on.
-const theDSN = "postgresql://cadre:hunter2@127.0.0.1:15433/cadre"
+const theDSN = "postgresql://kax:hunter2@127.0.0.1:15433/kax"
 
 // minimal is every variable this service cannot invent, and nothing else. Each refusal test below
 // removes or breaks exactly one entry, so a test that fails names one decision.
@@ -27,11 +27,11 @@ func minimal() map[string]string {
 	return map[string]string{
 		EnvSchema:      "registry",
 		EnvDatabaseURL: theDSN,
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvAPIBaseURL:  "https://api.example.com",
-		EnvBucket:      "cadre-plugins",
-		EnvS3AccessKey: "cadre-test-key",
-		EnvS3Secret:    "cadre-test-secret",
+		EnvBucket:      "kax-plugins",
+		EnvS3AccessKey: "kax-test-key",
+		EnvS3Secret:    "kax-test-secret",
 	}
 }
 
@@ -53,9 +53,9 @@ func TestLoadConfigDefaultsWhatItCanAndRequiresWhatItCannot(t *testing.T) {
 	if cfg.UserAudience != DefaultUserAudience || cfg.MachineAudience != DefaultMachineAudience {
 		t.Errorf("audiences = %q/%q, want the relay's defaults", cfg.UserAudience, cfg.MachineAudience)
 	}
-	// §4.4: `cadre plugin publish` mints its bearer with RelayRest::authenticate, so the registry
+	// §4.4: `kax plugin publish` mints its bearer with RelayRest::authenticate, so the registry
 	// must accept the *relay's* user audience rather than an audience of its own.
-	if cfg.UserAudience != "cadre-relay" {
+	if cfg.UserAudience != "kax-relay" {
 		t.Errorf("user audience = %q, want the relay audience the CLI already mints", cfg.UserAudience)
 	}
 	if cfg.JWKSURL != "https://api.example.com"+JWKSPath {
@@ -67,7 +67,7 @@ func TestLoadConfigDefaultsWhatItCanAndRequiresWhatItCannot(t *testing.T) {
 	if cfg.Storage.URLTTLSeconds != DefaultURLTTLSeconds {
 		t.Errorf("url ttl = %d, want the default %d", cfg.Storage.URLTTLSeconds, DefaultURLTTLSeconds)
 	}
-	if cfg.Storage.Bucket != "cadre-plugins" {
+	if cfg.Storage.Bucket != "kax-plugins" {
 		t.Errorf("bucket = %q, want the configured one", cfg.Storage.Bucket)
 	}
 	if cfg.RateLimit.Max != ratelimit.DefaultMax || cfg.RateLimit.Window != ratelimit.DefaultWindow {
@@ -139,7 +139,7 @@ func TestLoadConfigDefaultsTheAPISchemaAndValidatesIt(t *testing.T) {
 	}
 }
 
-// The two schemas must differ. One name for both would put the registry's DDL in `cadre-api`'s
+// The two schemas must differ. One name for both would put the registry's DDL in `kax-api`'s
 // schema -- and `MigrateFS`'s separate version table would not save it, because the tables
 // themselves would land beside tables another service migrates.
 func TestLoadConfigRefusesTheSameSchemaTwice(t *testing.T) {
@@ -153,7 +153,7 @@ func TestLoadConfigRefusesTheSameSchemaTwice(t *testing.T) {
 	}
 }
 
-// The bucket is required and has no default. `cadre-plugins` is the dev stack's value and belongs
+// The bucket is required and has no default. `kax-plugins` is the dev stack's value and belongs
 // in a compose file, not in a binary: a default would send a misconfigured deployment's packages
 // into whichever bucket the constant named.
 func TestLoadConfigRequiresTheRegistryBucket(t *testing.T) {
@@ -167,7 +167,7 @@ func TestLoadConfigRequiresTheRegistryBucket(t *testing.T) {
 	if !strings.Contains(err.Error(), EnvBucket) {
 		t.Errorf("error = %v, want it to name %s", err, EnvBucket)
 	}
-	if strings.Contains(err.Error(), "cadre-plugins") {
+	if strings.Contains(err.Error(), "kax-plugins") {
 		t.Errorf("error = %v, want it not to suggest a bucket name this binary would then default to", err)
 	}
 }
@@ -257,7 +257,7 @@ func TestLoadConfigRefusesABadListenAddress(t *testing.T) {
 func TestLoadConfigRefusesAPlaintextAPIOffLoopback(t *testing.T) {
 	t.Parallel()
 	values := minimal()
-	values[EnvAPIBaseURL] = "http://cadre-api:8788"
+	values[EnvAPIBaseURL] = "http://kax-api:8788"
 	_, err := LoadConfig(envMap(values))
 	if err == nil {
 		t.Fatalf("LoadConfig accepted a plaintext api base URL with no %s", EnvAllowPlaintextJWKS)
@@ -287,7 +287,7 @@ func TestPlaintextIsReportedOnlyWhenTheEndpointReallyIsPlaintext(t *testing.T) {
 	}{
 		{"https://api.example.com", false},
 		{"http://127.0.0.1:8788", false},
-		{"http://cadre-api:8788", true},
+		{"http://kax-api:8788", true},
 	} {
 		values := minimal()
 		values[EnvAPIBaseURL] = probe.base
@@ -476,7 +476,7 @@ func TestConfigStringNeverPrintsACredential(t *testing.T) {
 		if !strings.Contains(rendered, "127.0.0.1:15433") {
 			t.Errorf("String() = %q, want the database host so a boot failure names what was dialled", rendered)
 		}
-		for _, public := range []string{"registry", "cadre-plugins", DefaultAPISchema} {
+		for _, public := range []string{"registry", "kax-plugins", DefaultAPISchema} {
 			if !strings.Contains(rendered, public) {
 				t.Errorf("String() = %q, want it to name %q", rendered, public)
 			}
@@ -489,9 +489,9 @@ func TestConfigStringNeverPrintsACredential(t *testing.T) {
 func TestRedactDSNSaysNothingItCannotParse(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
-		"postgresql://cadre:hunter2@host:5432/cadre?sslmode=require&password=hunter2",
-		"host=127.0.0.1 password=hunter2 dbname=cadre",
-		"postgres://cadre:hun ter2@host/cadre",
+		"postgresql://kax:hunter2@host:5432/kax?sslmode=require&password=hunter2",
+		"host=127.0.0.1 password=hunter2 dbname=kax",
+		"postgres://kax:hun ter2@host/kax",
 		"://",
 	} {
 		redacted := redactDSN(raw)

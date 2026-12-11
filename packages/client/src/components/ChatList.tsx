@@ -3,7 +3,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, Folder, Globe, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus, RotateCcw, X } from "lucide-react";
-import { redactEndpoint, type SessionSummary } from "@cadre/protocol";
+import { redactEndpoint, type SessionSummary } from "@kax/protocol";
 import { VENDOR_LABELS } from "./machine/sections.js";
 import { SessionProviderIcon } from "./ProviderIcon.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
@@ -90,7 +90,7 @@ export function ChatList(props: ChatListProps) {
   return <ChatListContent {...props} />;
 }
 
-const HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER = "cadre.sidebar.hideProjectsWithoutLocalFolder";
+const HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER = "kax.sidebar.hideProjectsWithoutLocalFolder";
 
 function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatListProps) {
   const t = useT();

@@ -16,7 +16,7 @@ import (
 //
 // # Why the archive plane is relay-side at all
 //
-// §6 hands *settings* to `cadre-api` -- `Workspace.archiveEnabled`, the retention window, the
+// §6 hands *settings* to `kax-api` -- `Workspace.archiveEnabled`, the retention window, the
 // recovery mode -- and keeps the control plane here. The reason is fence coupling. Every chunk
 // operation is authorised against `public."MachineFence"`, which is the relay's own table and is
 // advanced only by a machine-authenticated uplink; a service that had to ask another service
@@ -57,7 +57,7 @@ const (
 	VendorClaude ArchiveVendor = "claude"
 	VendorCodex  ArchiveVendor = "codex"
 	// VendorGemini is an ACP-driven agent (ACP alignment design D11). Nothing about archival is
-	// ACP-specific -- an archive stores CADRE's own normalized log -- but the member has to exist
+	// ACP-specific -- an archive stores KAX's own normalized log -- but the member has to exist
 	// here or the daemon's `Vendor` -> `ArchiveVendor` translation is unrepresentable, and the
 	// session silently loses its archive.
 	VendorGemini ArchiveVendor = "gemini"
@@ -124,7 +124,7 @@ type ArchiveChunk struct {
 }
 
 // ArchiveProjection is a `public."ArchiveProjection"` row: one revision of the archive's
-// portable CADRE transcript (`packages/protocol/src/portable-history.ts`).
+// portable KAX transcript (`packages/protocol/src/portable-history.ts`).
 //
 // Addressed, encoded and epoch-stamped exactly as an ArchiveChunk is, and kept out of that table on
 // purpose: the chunk rows are the vendor's transcript reassembled by concatenation, and a projection
@@ -199,7 +199,7 @@ type ArchiveKeyWrap struct {
 	SenderPublicKey string
 }
 
-// WorkspaceArchiveSettings is the §6 half `cadre-api` owns and this service enforces.
+// WorkspaceArchiveSettings is the §6 half `kax-api` owns and this service enforces.
 type WorkspaceArchiveSettings struct {
 	WorkspaceID          string
 	ArchiveEnabled       bool
@@ -309,12 +309,12 @@ type UpsertKeyWrapInput struct {
 // otherwise would mean either reading `Workspace` through a write handle or writing `ArchiveChunk`
 // through a read-only one.
 //
-// Reads through the **identity** handle (`cadre-api` owns these; this service never writes them):
+// Reads through the **identity** handle (`kax-api` owns these; this service never writes them):
 // FindWorkspaceArchiveSettings, FindUserRecoveryPublicKey.
 //
 // Reads and writes through the **registry** handle: everything else. `public."SessionArchive"`,
 // `public."ArchiveChunk"` and `public."ArchiveKeyWrap"` join `Session`, `MachineFence` and
-// `KeyGrant` on the relay's side of §10.1's split -- `cadre-api` has no route that touches any of
+// `KeyGrant` on the relay's side of §10.1's split -- `kax-api` has no route that touches any of
 // them, and the archive control plane is the only writer there has ever been.
 type ArchiveStore interface {
 	// FindWorkspaceArchiveSettings reads §6's settings. ErrNotFound for a workspace that is not

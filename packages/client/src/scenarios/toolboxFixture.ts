@@ -30,7 +30,7 @@ export function installToolboxFixture(store:StoreApi<SessionState>,controller:Co
   },update:(...args)=>repository.update(...args),
  };
  registerToolboxShelvesBridge(catalogue.shelves!,shelfRepository);
- const previous=requirePluginHostRuntime(),key='cadre-toolbox-scenario',hash='a'.repeat(64),id=()=>crypto.randomUUID();
+ const previous=requirePluginHostRuntime(),key='kax-toolbox-scenario',hash='a'.repeat(64),id=()=>crypto.randomUUID();
  const state:State=JSON.parse(sessionStorage.getItem(key)??'null')??{requests:[],results:[],version:null,thingsVersion:hash,imports:[]};
  const save=()=>sessionStorage.setItem(key,JSON.stringify(state));
  window.__toolboxFixture=Object.assign(Object.create(state) as State,{changeThings(){state.thingsVersion='b'.repeat(64);save();},generations:0});
@@ -56,8 +56,8 @@ export function installToolboxFixture(store:StoreApi<SessionState>,controller:Co
   if(method==='generation.operations')return response({...account,operations:['tripo.text','seedance.text','elevenlabs.sfx','elevenlabs.music','elevenlabs.tts'].map(operation=>({operation,cost:10,parameters:{}}))});
   if(method==='generation.capabilities')return response({...account,operation:p.operation,cost:10});
   if(method==='generation.allowance')return response({...account,authorizationCurrent:true,allowance:{active:!!state.allowance,remaining:state.allowance??0}});
-  if(method==='cadre-plugin-bridge.gearZero.allowance.quote'){quotedLimit=Number(p.limit);return response({...account,token:'f'.repeat(32),sessionId:identity.sessionId,limit:p.limit,spent:0,held:0,remaining:p.limit});}
-  if(method==='cadre-plugin-bridge.gearZero.allowance.confirm'){state.allowance=quotedLimit;save();return response({granted:true});}
+  if(method==='kax-plugin-bridge.gearZero.allowance.quote'){quotedLimit=Number(p.limit);return response({...account,token:'f'.repeat(32),sessionId:identity.sessionId,limit:p.limit,spent:0,held:0,remaining:p.limit});}
+  if(method==='kax-plugin-bridge.gearZero.allowance.confirm'){state.allowance=quotedLimit;save();return response({granted:true});}
   if(['nativeImages.start','createAsset','editAsset','startOperation','generation.submit'].includes(method)){
    const gear=method==='generation.submit',jobId=gear?`genjob_${String(p.requestId)}`:id(),job={id:jobId,requestId:p.requestId as string|undefined,projectId:p.projectId as string|undefined,operation:String(p.operation??'image-generate'),prompt:String(p.prompt),model:p.model as string|undefined,status:'queued'};jobs[jobId]=job;window.__toolboxFixture!.generations++;if(gear)state.allowance=(state.allowance??0)-10;save();return response(gear?{request:{jobId,status:'queued'},job:{assets:[]}}:job);
   }
@@ -73,8 +73,8 @@ export function installToolboxFixture(store:StoreApi<SessionState>,controller:Co
  };
 
  setPluginHostRuntime({...previous,async download(identity,token){const file=providerTokens.get(token.token);return file?{bytes:file.bytes,mime:file.mime,filename:file.filename}:previous.download(identity,token);},async call(identity,method,raw){
-  if(identity.instanceId?.startsWith('toolbox-')&&identity.pluginId!=='cadre.game-design'){try{return await provider(identity,method,(raw??{}) as Record<string,unknown>);}catch(error){return {ok:false,error:{message:String(error)}};}}
-  if(identity.pluginId!=='cadre.game-design'||!method.startsWith('toolbox.')&&!method.startsWith('catalogue.import.'))return previous.call(identity,method,raw);
+  if(identity.instanceId?.startsWith('toolbox-')&&identity.pluginId!=='kax.game-design'){try{return await provider(identity,method,(raw??{}) as Record<string,unknown>);}catch(error){return {ok:false,error:{message:String(error)}};}}
+  if(identity.pluginId!=='kax.game-design'||!method.startsWith('toolbox.')&&!method.startsWith('catalogue.import.'))return previous.call(identity,method,raw);
   const p=(raw??{}) as Record<string,unknown>,gameId=identity.workspacePath?.endsWith('/moon')?'moon':identity.workspacePath?.endsWith('/broken')?'broken':'garden',title=gameId==='moon'?'Moon workshop':'Rain garden';
   try{
    if(p.game)throw new Error('This fixture has one adopted game.');
@@ -98,7 +98,7 @@ export function installToolboxFixture(store:StoreApi<SessionState>,controller:Co
    }
    if(method==='catalogue.import.begin'){importName=String(p.name);importBytes=new Uint8Array(Number(p.size));return response({id:id()});}if(method==='catalogue.import.chunk'){const chunk=Uint8Array.from(atob(String(p.base64)),c=>c.charCodeAt(0));importBytes.set(chunk,Number(p.offset));return response({received:Number(p.offset)+chunk.length});}if(method==='catalogue.import.finish')return response({path:`references/imported/${(await digest(importBytes)).slice(0,12)}-${importName}`,version:await digest(importBytes)});
    if(method==='toolbox.record'){
-    if(p.expectedVersion!==state.version)throw new Error('The Toolbox changed.');const resultId=id(),result={id:resultId,name:p.name||p.path,kind:String(p.path).endsWith('.glb')?'model':String(p.path).endsWith('.webm')?'video':String(p.path).endsWith('.wav')?'audio':'image',source:p.path,path:`.cadre/toolbox/results/${resultId}.${String(p.path).split('.').pop()}`,fingerprint:hash,size:128,placement:p.placement,parent:p.parent,requestId:p.requestId,snapshot:'available',sourceState:'unchanged'} as Snapshot;state.results.push(result);state.version=id();save();return response({recorded:true,result});
+    if(p.expectedVersion!==state.version)throw new Error('The Toolbox changed.');const resultId=id(),result={id:resultId,name:p.name||p.path,kind:String(p.path).endsWith('.glb')?'model':String(p.path).endsWith('.webm')?'video':String(p.path).endsWith('.wav')?'audio':'image',source:p.path,path:`.kax/toolbox/results/${resultId}.${String(p.path).split('.').pop()}`,fingerprint:hash,size:128,placement:p.placement,parent:p.parent,requestId:p.requestId,snapshot:'available',sourceState:'unchanged'} as Snapshot;state.results.push(result);state.version=id();save();return response({recorded:true,result});
    }
    if(method==='toolbox.import'){if(p.expectedVersion!==state.version)throw new Error('The Toolbox changed.');
     if(p.thingId&&p.expectedThingsVersion!==state.thingsVersion)throw new Error('The target things changed.');if(p.thingId==='final'&&p.acknowledgeFinal!==true)throw new Error('Final acknowledgement required.');const path=`assets/imported/toolbox-${id()}.png`;state.imports.push({path,id:String(p.id),thingId:p.thingId as string|undefined});if(p.thingId)state.thingsVersion=id();save();return response({imported:true,path,attached:Boolean(p.thingId)});

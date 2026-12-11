@@ -3,7 +3,7 @@
  *
  * `SectionKit` is shared kit: a section that reads nothing out of the store can render `Section`
  * under a host with no `AppProvider` above it, which is how the built-in git sections were built
- * to move into a plugin before the `cadre.git-panel` plugin replaced them. The card's own unit
+ * to move into a plugin before the `kax.git-panel` plugin replaced them. The card's own unit
  * tests are the other case.
  *
  * The store-less path is a `useState` fallback, and a `useState` on a component that can be reused

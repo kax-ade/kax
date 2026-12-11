@@ -82,9 +82,9 @@ type Shared struct {
 	// read and write timeout (sharing the pool); any other Scripter is used as given.
 	Client redis.Scripter
 	// Prefix namespaces every key, and is the deployment's shared Redis prefix
-	// (CADRE_RELAY_REDIS_PREFIX), so two deployments on one Redis do not share counters.
+	// (KAX_RELAY_REDIS_PREFIX), so two deployments on one Redis do not share counters.
 	Prefix string
-	// Service separates the two binaries' buckets. cadre-api and cadre-relay run different
+	// Service separates the two binaries' buckets. kax-api and kax-relay run different
 	// policies over the same client addresses, and a shared key would make the stricter one
 	// spend the other's budget.
 	Service string

@@ -24,12 +24,12 @@ import {
   generateSigningKeyPair,
   generateSymmetricKey,
   secretboxSeal,
-} from "@cadre/crypto";
-import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@kax/protocol";
 import type { StoreApi } from "zustand/vanilla";
-import type { ClientCommandMsg } from "@cadre/protocol";
-import { PROTOCOL_VERSION, builtinProviderManifest } from "@cadre/protocol";
-import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { ClientCommandMsg } from "@kax/protocol";
+import { PROTOCOL_VERSION, builtinProviderManifest } from "@kax/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@kax/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
@@ -78,7 +78,7 @@ import { notificationInbox } from "../notifications/inbox.js";
 import { ContextControlsContent } from "../components/transcript/ContextControls.js";
 import { replyCommandScenario } from "./replyCommands.js";
 import { ProviderAccounts } from "../components/machine/ProviderAccounts.js";
-import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
+import type { MachineProviderAccountsResultMsg } from "@kax/protocol";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
@@ -111,7 +111,7 @@ import {
   signInScenarioTitles,
   signInScenarioDescriptions,
   routedFetch,
-  CADRE_VERSION,
+  KAX_VERSION,
   AutoClickText,
 } from "./signin-scenarios.js";
 import { installVirtualRelay, type VerifyRefusal } from "./virtual-relay.js";
@@ -257,7 +257,7 @@ import { DEFAULT_SUMMARY_CARD_PREFS } from "../components/summary/summaryModel.j
 declare global {
   interface Window {
     /** Retry-button proof for the DaemonUnavailable scenarios; see `local-daemon-unreachable`. */
-    __cadreConnectCalls?: number;
+    __kaxConnectCalls?: number;
     /**
      * Append one transcript event to the open session, the way the wire would.
      *
@@ -267,18 +267,18 @@ declare global {
      * window, or the test measures the scroll box rather than the product. Set by the
      * `session-rounds-windowed*` scenarios through `installStreamHook`.
      */
-    __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
+    __kaxStreamEvent?: (event: { kind: string; data: unknown }) => void;
     /** Release the deferred history index in the lazy-rounds loading scenario. */
-    __cadreLoadRoundIndex?: () => void;
-    __cadreLoadRoundDetails?: () => void;
+    __kaxLoadRoundIndex?: () => void;
+    __kaxLoadRoundDetails?: () => void;
     /** Proof that a start which reported `running` reconnected through the controller. */
-    __cadreDaemonReconnects?: number;
-    /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
-    __cadreDaemonCalls?: string[];
+    __kaxDaemonReconnects?: number;
+    /** Every `kax daemon <verb>` a daemon scenario's stub was asked to run. */
+    __kaxDaemonCalls?: string[];
     /**
      * The nonce every `stop` carried, in order; `""` for one that named none.
      *
-     * "`stop` was called" is *not* the claim D3 needs. `cadre daemon stop` is unrestricted when no
+     * "`stop` was called" is *not* the claim D3 needs. `kax daemon stop` is unrestricted when no
      * nonce is named (§7.5, right for a person in a terminal), so a stop the app sends without one
      * is a stop that has opted out of the gate - and it is indistinguishable, in the call list,
      * from the stop that is allowed. This records the argument so a test can tell them apart.
@@ -296,20 +296,20 @@ declare global {
      * which is a link that silently does nothing - so the assertion that matters is which URL
      * reached the platform, and there is no other way to see it from outside the page.
      */
-    __cadreOpenExternal?: string[];
+    __kaxOpenExternal?: string[];
     /** How many update downloads the #1477 scenarios have started. */
-    __cadreUpdateInstalls?: number;
+    __kaxUpdateInstalls?: number;
     /**
      * Every package install the Plugin Store put on the wire, as the JSON of its source, in order.
      *
-     * A *record* rather than a working stub, for `__cadreOpenExternal`'s reason and one more: the
+     * A *record* rather than a working stub, for `__kaxOpenExternal`'s reason and one more: the
      * claim `plugin-store-install-dialog` needs is that a URL this page refuses **never reaches the
      * daemon**, and "nothing installed" is equally true of a send whose effect happened not to show.
      * The list is the only way to tell those apart from outside the page.
      */
-    __cadrePluginInstalls?: string[];
+    __kaxPluginInstalls?: string[];
     /** Workbench handle for e2e/workbench.spec.ts; see `WorkbenchBoot`. */
-    __cadreWorkbench?: {
+    __kaxWorkbench?: {
       panes: {
         /** `kind` defaults to the transcript, exactly as it does in the app. */
         openSession(sessionId: string, kind?: "chat" | "terminal" | "diff"): Promise<void>;
@@ -319,7 +319,7 @@ declare global {
         isSessionDirty(sessionId: string): boolean;
       };
       mounted(): string[];
-      /** The Explorer's roots, as `cadre://` URI strings. */
+      /** The Explorer's roots, as `kax://` URI strings. */
       roots(): Promise<string[]>;
       /** The Explorer's roots *with their labels* - the half a URI list cannot show. */
       folders(): Promise<{ uri: string; name: string }[]>;
@@ -331,7 +331,7 @@ declare global {
        *
        * Roots and sessions are separate arguments because they are separate
        * concerns: roots are what the Explorer *shows*, sessions are what the
-       * `cadre://` provider may *read*, and a test has to be able to move one
+       * `kax://` provider may *read*, and a test has to be able to move one
        * without the other.
        */
       setWorkspace(next: {
@@ -637,8 +637,8 @@ const MACHINES = [
 const LOCAL_PROJECT: ProjectInfo = {
   projectId: "project-local",
   machineId: "local",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -660,7 +660,7 @@ const LOCAL_WORKTREE: WorktreeInfo = {
   worktreeId: "worktree-local",
   projectId: LOCAL_PROJECT.projectId,
   ref: "main",
-  path: "C:/work/cadre",
+  path: "C:/work/kax",
   isPrimary: true,
   status: { state: "clean", changedFiles: 0 },
   lastActivityAt: "2026-06-15T09:00:00.000Z",
@@ -672,7 +672,7 @@ const LOCAL_WORKTREE: WorktreeInfo = {
  * The machine row is {@link LOCAL_MACHINE} **unadorned**, and that is the interesting half: it is
  * the client-side literal `connectLocal` seeds, so it claims no path style until the daemon's
  * `daemon.info.result` upgrades it - and an older daemon never does. This scenario therefore holds
- * the workbench to the stated fallback: `C:/work/cadre` is opened by reading the path, not by
+ * the workbench to the stated fallback: `C:/work/kax` is opened by reading the path, not by
  * reading the OS the page is rendered on (#33). The relay-mode roster covers the other half, where
  * the machine did say.
  */
@@ -693,7 +693,7 @@ function seedLocalMode(store: StoreApi<SessionState>): void {
     projectId: LOCAL_PROJECT.projectId,
     worktrees: [LOCAL_WORKTREE],
   });
-  seedSession(store, claudeSession("session-local", "C:/work/cadre", {
+  seedSession(store, claudeSession("session-local", "C:/work/kax", {
     machineId: "local",
     projectId: LOCAL_PROJECT.projectId,
     worktreeId: LOCAL_WORKTREE.worktreeId,
@@ -811,10 +811,10 @@ function scenarioPlatform(): Platform {
     async getAppVersion() { return BUILD_VERSION; },
     themeReader() { return null; },
     async exportTheme() {},
-    // Recorded, not swallowed - see `__cadreOpenExternal`. Still opens nothing, so a link that
+    // Recorded, not swallowed - see `__kaxOpenExternal`. Still opens nothing, so a link that
     // navigated would be the only thing that could change the page under test.
     async openExternal(url) {
-      (window.__cadreOpenExternal ??= []).push(url);
+      (window.__kaxOpenExternal ??= []).push(url);
     },
   };
 }
@@ -991,7 +991,7 @@ function answerProjectAdd(mock: MockSessionTransport, store: StoreApi<SessionSta
     const path = command.path;
     const machineId = typeof command.machineId === "string" ? command.machineId : "machine-studio";
     const name = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path;
-    // As cadred does: a folder already registered answers with the project that holds it, and a
+    // As kaxd does: a folder already registered answers with the project that holds it, and a
     // `parentProjectId` files it there (#914) -- so a scenario can show a folder moving.
     const held = [...store.getState().projects.values()].find((project) => project.machineId === machineId && project.path === path);
     const parentProjectId = typeof command.parentProjectId === "string" ? command.parentProjectId : held?.parentProjectId;
@@ -1163,7 +1163,7 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   answerProjectAdd(mock, store);
 
   if (typeof window !== "undefined") {
-    window.__cadreScenario = mock.handle();
+    window.__kaxScenario = mock.handle();
     startThemeBootstrap(store);
     // Scenarios drive the screenshot and e2e runs, so without this a locale set by a scenario
     // would render English and the visual check would silently pass on the wrong thing.
@@ -1198,7 +1198,7 @@ function withDaemon(
       <LocalDaemonProvider
         daemon={daemon}
         autoStart={autoStart}
-        onRunning={() => { window.__cadreDaemonReconnects = (window.__cadreDaemonReconnects ?? 0) + 1; }}
+        onRunning={() => { window.__kaxDaemonReconnects = (window.__kaxDaemonReconnects ?? 0) + 1; }}
       >
         {children}
       </LocalDaemonProvider>
@@ -1278,7 +1278,7 @@ function seedActiveTranscript(
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession(sessionId, "C:/work/cadre", {
+    claudeSession(sessionId, "C:/work/kax", {
       machineId: "machine-studio",
       lastSeq: transcript.length - 1,
       ...overrides,
@@ -1317,17 +1317,17 @@ function seedActiveTranscript(
 /**
  * What a claude session's daemon advertises, as the two `/` shots use it.
  *
- * CADRE's own six in the order `commands_registry.rs` emits them, then a vendor's — trimmed to
+ * KAX's own six in the order `commands_registry.rs` emits them, then a vendor's — trimmed to
  * three of the eighty-odd a real `initialize` reply carries, which is enough for the heading to
  * have something to head.
  */
 const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
-  { name: "goal", source: "cadre" },
-  { name: "loop", source: "cadre" },
-  { name: "model", source: "cadre" },
-  { name: "diff", source: "cadre" },
-  { name: "review", source: "cadre" },
-  { name: "mcp", source: "cadre" },
+  { name: "goal", source: "kax" },
+  { name: "loop", source: "kax" },
+  { name: "model", source: "kax" },
+  { name: "diff", source: "kax" },
+  { name: "review", source: "kax" },
+  { name: "mcp", source: "kax" },
   { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
   { name: "review-changes", source: "vendor", description: "Review the working tree" },
   { name: "rewind", source: "vendor", description: "Go back to a previous checkpoint" },
@@ -1346,7 +1346,7 @@ const SLASH_ADVERTISEMENT: readonly SlashCommand[] = [
 /**
  * Type `text` into whichever composer `children` renders — a session's by default — and hold the
  * loading marker until the typeahead has opened, so the shot is of the menu and not of the moment
- * before it. The draft composer carries the same `data-cadre-composer` attribute, which is what lets
+ * before it. The draft composer carries the same `data-kax-composer` attribute, which is what lets
  * one helper serve both.
  */
 function ScenarioTypeaheadMenu({
@@ -1366,7 +1366,7 @@ function ScenarioTypeaheadMenu({
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
-      const box = document.querySelector<HTMLTextAreaElement>("textarea[data-cadre-composer]");
+      const box = document.querySelector<HTMLTextAreaElement>("textarea[data-kax-composer]");
       if (box && !done.current) {
         done.current = true;
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
@@ -1483,7 +1483,7 @@ function ScenarioOpenUserCard({ sessionId }: { sessionId: string }) {
           trigger.click();
         }
       }
-      if (document.querySelector("[data-cadre-profile]")) {
+      if (document.querySelector("[data-kax-profile]")) {
         setOpened(true);
         return;
       }
@@ -1523,23 +1523,23 @@ const SCENARIO_CATALOG: PluginCatalogEntryMsg[] = [
     publisher: "acme",
     displayName: "Sprite Tools",
     description: "Slice, pack and re-index sprite sheets without leaving the editor.",
-    latest: { version: "1.2.0", engines: { cadre: ">=0.2.0" }, publishedAt: "2026-09-08T09:00:00Z" },
+    latest: { version: "1.2.0", engines: { kax: ">=0.2.0" }, publishedAt: "2026-09-08T09:00:00Z" },
   },
   {
     id: "acme.tilemap",
     publisher: "acme",
     displayName: "Tilemap Studio",
     description: "Paint tilemaps against a live preview of the running game.",
-    latest: { version: "0.4.1", engines: { cadre: ">=0.2.0" }, publishedAt: "2026-09-06T09:00:00Z" },
+    latest: { version: "0.4.1", engines: { kax: ">=0.2.0" }, publishedAt: "2026-09-06T09:00:00Z" },
   },
   {
     id: "northwind.shader-lab",
     publisher: "northwind",
     displayName: "Shader Lab",
-    // The row a catalog has to be able to draw without offering: its latest release needs a CADRE
+    // The row a catalog has to be able to draw without offering: its latest release needs a KAX
     // this daemon is not, so *Get* would only ever earn the daemon's refusal.
     description: "Author and hot-reload shaders.",
-    latest: { version: "3.0.0", engines: { cadre: ">=9.0.0" }, publishedAt: "2026-09-07T09:00:00Z" },
+    latest: { version: "3.0.0", engines: { kax: ">=9.0.0" }, publishedAt: "2026-09-07T09:00:00Z" },
   },
 ];
 
@@ -1552,7 +1552,7 @@ function scenarioVersionDocument(id: string, version: string): unknown {
       id,
       name: SCENARIO_CATALOG.find((entry) => entry.id === id)?.displayName ?? id,
       version,
-      engines: { cadre: ">=0.2.0" },
+      engines: { kax: ">=0.2.0" },
       // A spread worth reading in the registry confirmation (#1103): a plain, a network and a data
       // permission, drawn with the Store's own labels.
       permissions: id === "acme.sprite-tools" ? ["storage", "network", "data:sessions"] : ["storage"],
@@ -1601,7 +1601,7 @@ const scenarioRegistryDown = (async () => {
  * what a roster entry draws -- the update button is the only difference.
  */
 function scenarioOutdatedPackage(): MachinePluginStateMsg {
-  const base = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
+  const base = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "kax.ui-studio")!;
   return {
     ...base,
     manifest: { ...base.manifest, id: "acme.sprite-tools", name: "Sprite Tools", version: "1.0.0" },
@@ -1623,7 +1623,7 @@ function permissionChangeScenarios(): Scenario[] {
       // roster the daemon would have published -- the same shape `plugin-store-no-node` uses.
       let plugins: MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       seedPluginRoster(store, "machine-studio", plugins);
-      window.__cadrePluginInstalls = [];
+      window.__kaxPluginInstalls = [];
       return renderComponent(
         store,
         {
@@ -1642,9 +1642,9 @@ function permissionChangeScenarios(): Scenario[] {
           // resolves *after* the comparison has been made and the enable bit cleared -- which is why
           // the page can put the second screen up without a second round trip.
           installMachinePlugin: async (_machineId, source) => {
-            (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
+            (window.__kaxPluginInstalls ??= []).push(JSON.stringify(source));
             const widened = plugins.map((plugin) =>
-              plugin.manifest.id === "cadre.asset-studio"
+              plugin.manifest.id === "kax.asset-studio"
                 ? {
                     ...plugin,
                     // **Off on the machine**, which is what the daemon did: this is the state between
@@ -1673,7 +1673,7 @@ function permissionChangeScenarios(): Scenario[] {
               unreadable: [],
               installing: [],
               installed: {
-                pluginId: "cadre.asset-studio",
+                pluginId: "kax.asset-studio",
                 version: "0.3.0",
                 replaced: "0.2.0",
                 permissionsChanged: true,
@@ -1745,7 +1745,7 @@ function registryCatalogScenarios(): Scenario[] {
     seedPluginRoster(store, "machine-studio", options.plugins);
     store.getState().setRegistryUrl(SCENARIO_REGISTRY_URL);
     // Reset on render, so a reload starts from nothing rather than from the previous page's sends.
-    window.__cadrePluginInstalls = [];
+    window.__kaxPluginInstalls = [];
     const client = createRegistryClient(SCENARIO_REGISTRY_URL, { fetch: options.fetchImpl });
     let current = options.plugins;
     return renderComponent(
@@ -1765,9 +1765,9 @@ function registryCatalogScenarios(): Scenario[] {
           built from; a scenario that omitted it would make the app layer untestable here.
         */
         installMachinePlugin: async (_machineId, source) => {
-          (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
+          (window.__kaxPluginInstalls ??= []).push(JSON.stringify(source));
           if (source.kind !== "registry") return { plugins: current, broken: [], unreadable: [], installing: [] };
-          const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
+          const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "kax.ui-studio")!;
           const arrived: MachinePluginStateMsg = {
             ...landed,
             manifest: {
@@ -1800,7 +1800,7 @@ function registryCatalogScenarios(): Scenario[] {
       description:
         "Under the machine's own list: three published packages with their publisher, version and description, "
         + "each with *Get* — never \"Install\", which this page already spends on the app-wide layer. The third "
-        + "needs a CADRE this daemon is not, so it says so instead of offering a button whose only outcome is a refusal.",
+        + "needs a KAX this daemon is not, so it says so instead of offering a button whose only outcome is a refusal.",
       render: () => build({ plugins: enabledBundled, fetchImpl: scenarioRegistryFetch(SCENARIO_CATALOG) }),
     },
     {
@@ -2045,13 +2045,13 @@ function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
           value: {
             files: [
               new File(["fake png bytes"], "Screenshot 2026-08-19 at 14.05.png", { type: "image/png" }),
-              new File(["fake log bytes"], "cadred.log", { type: "text/plain" }),
+              new File(["fake log bytes"], "kaxd.log", { type: "text/plain" }),
             ],
           },
         });
         box.dispatchEvent(event);
       }
-      if (document.body.textContent?.includes("cadred.log")) {
+      if (document.body.textContent?.includes("kaxd.log")) {
         setStaged(true);
         return;
       }
@@ -2225,14 +2225,14 @@ function seedSummaryChats(store: StoreApi<SessionState>, second: boolean, mock?:
   if (mock !== undefined) answerVcs(mock, sessionId);
   seedSession(
     store,
-    claudeSession("agent-summary-docs", "C:/work/cadre", {
+    claudeSession("agent-summary-docs", "C:/work/kax", {
       machineId: "machine-studio",
       parentSessionId: sessionId,
       name: "Write the zh-CN strings",
     }),
   );
   if (!second) return [sessionId, undefined];
-  seedSession(store, claudeSession("session-claude-2", "C:/work/cadre", { machineId: "machine-studio", name: "Second chat" }));
+  seedSession(store, claudeSession("session-claude-2", "C:/work/kax", { machineId: "machine-studio", name: "Second chat" }));
   seedTranscript(store, "session-claude-2", agentActivityTranscript());
   return [sessionId, "session-claude-2"];
 }
@@ -2526,9 +2526,9 @@ function ScenarioTerminal({
  */
 const TERMINAL_SCREEN: string[] = [
   "\u001b[1m\u001b[38;5;208m*\u001b[39m Claude Code\u001b[0m \u001b[2mv2.1.0\u001b[0m\r\n"
-  + "\u001b[2m  C:/work/cadre  -  claude-opus-4\u001b[0m\r\n\r\n"
+  + "\u001b[2m  C:/work/kax  -  claude-opus-4\u001b[0m\r\n\r\n"
   + "\u001b[32m>\u001b[0m run the transport tests\r\n\r\n",
-  "\u001b[36m*\u001b[0m \u001b[1mBash\u001b[0m(pnpm --filter @cadre/transport test)\r\n",
+  "\u001b[36m*\u001b[0m \u001b[1mBash\u001b[0m(pnpm --filter @kax/transport test)\r\n",
   "\u001b[2m  |\u001b[0m \u001b[32mv\u001b[0m src/relay.test.ts \u001b[2m(18)\u001b[0m\r\n",
   "\u001b[2m  |\u001b[0m \u001b[32mv\u001b[0m src/webrtc.test.ts \u001b[2m(24)\u001b[0m\r\n",
   "\u001b[2m  +\u001b[0m \u001b[1m\u001b[32m42 passed\u001b[0m\r\n\r\n",
@@ -2543,13 +2543,13 @@ function seedPtySession(store: StoreApi<SessionState>, sessionId = "session-pty"
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession(sessionId, "C:/work/cadre", {
+    claudeSession(sessionId, "C:/work/kax", {
       machineId: "machine-studio",
       name: "run the transport tests",
       lastSeq: 5,
       mode: "pty",
       model: "claude-opus-4",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       worktreeId: "wt-terminal",
     }),
     { active: true },
@@ -2568,12 +2568,12 @@ function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string):
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
   store.getState().applyEvent({
     type: "worktree.list.result",
-    projectId: "project-cadre",
+    projectId: "project-kax",
     worktrees: [{
       worktreeId: session?.worktreeId ?? "wt-terminal",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       ref: "feat/pty-mode",
-      path: "C:/work/cadre-pty",
+      path: "C:/work/kax-pty",
       isPrimary: false,
       status: { state: "dirty", changedFiles: 2 },
       lastActivityAt: "2026-06-15T09:20:00.000Z",
@@ -2645,7 +2645,7 @@ function seedEnhancementMachine(store: StoreApi<SessionState>): void {
  */
 function installStreamHook(store: StoreApi<SessionState>, sessionId: string): void {
   let seq = 100_000;
-  window.__cadreStreamEvent = (event) => {
+  window.__kaxStreamEvent = (event) => {
     seq += 1;
     store.getState().applyEvent({
       type: "session.event",
@@ -2710,7 +2710,7 @@ function ScenarioAutoEnhance({ children }: { children?: React.ReactNode }) {
 
 function seedDraft(store: StoreApi<SessionState>, draft: Partial<DraftChat>, machineId = SIDEBAR_PROJECT.machineId): void {
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-kax", worktrees: SIDEBAR_WORKTREES });
   store.getState().setDraft(machineId, draft);
 }
 
@@ -2726,7 +2726,7 @@ function seedBornInTerminal(store: StoreApi<SessionState>, sessionId = "session-
   seedMachines(store, [MACHINES[0]]);
   seedSession(
     store,
-    claudeSession(sessionId, "C:/work/cadre", {
+    claudeSession(sessionId, "C:/work/kax", {
       machineId: "machine-studio",
       name: "port the tail to blocks",
       lastSeq: 5,
@@ -2920,12 +2920,12 @@ function unless(held: boolean, reason: string): readonly string[] {
 /**
  * The rendered markdown pane, once its React body has actually mounted.
  *
- * `[data-cadre-markdown-pane]` is the host the pane creates in `createEditor`, and it exists the
+ * `[data-kax-markdown-pane]` is the host the pane creates in `createEditor`, and it exists the
  * moment the tab opens - before the text model has resolved. `[data-markdown-pane]` is the React
  * body inside it, so it is the one that answers "is the document on screen".
  */
 function markdownPaneBody(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("[data-cadre-markdown-pane] [data-markdown-pane]");
+  return document.querySelector<HTMLElement>("[data-kax-markdown-pane] [data-markdown-pane]");
 }
 
 /** Whether the preview's local image has been read through the provider and drawn. */
@@ -2938,7 +2938,7 @@ function markdownImagePainted(): boolean {
  *
  * Everything below this point is the production path: `initWorkbench` builds the
  * real service graph, `AppShell` attaches the sidebar and editor parts, the file
- * explorer reads through the `cadre://` provider, and a session tab is a real
+ * explorer reads through the `kax://` provider, and a session tab is a real
  * `SessionEditorInput` in a real editor group.
  *
  * The component's whole job is to hold `data-scenario-loading` until the thing
@@ -3232,7 +3232,7 @@ function WorkbenchBoot({
         await openSubagentEditor(openSubagent);
         // The read-only note is the pane's last row, where a session's composer would be - so it is
         // the thing to wait for, and asserting *it* rather than a composer is the point of the shot.
-        const mounted = (): boolean => document.querySelector("[data-cadre-subagent-pane] [data-testid='subagent-read-only']") !== null;
+        const mounted = (): boolean => document.querySelector("[data-kax-subagent-pane] [data-testid='subagent-read-only']") !== null;
         for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
         if (!mounted()) throw new Error("openSubagent: the subagent pane never mounted its read-only note");
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
@@ -3278,8 +3278,8 @@ function WorkbenchBoot({
         await until("the inline diff never coloured", () => call()?.querySelector('[data-tool-diff] [data-diff-line] span[class^="mtk"]') != null);
         if (openToolDiff.openDiff) {
           call()!.querySelector<HTMLElement>("[data-tool-open-diff]")!.click();
-          await until("the Review never opened on the call", () => document.querySelector("[data-cadre-review-pane] [data-review-file]") !== null);
-          await until("the Review's rows were never tokenized", () => document.querySelector('[data-cadre-review-pane] [data-diff-line] span[class^="mtk"]') !== null);
+          await until("the Review never opened on the call", () => document.querySelector("[data-kax-review-pane] [data-review-file]") !== null);
+          await until("the Review's rows were never tokenized", () => document.querySelector('[data-kax-review-pane] [data-diff-line] span[class^="mtk"]') !== null);
         }
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
         await buddyLayoutSettled();
@@ -3300,7 +3300,7 @@ function WorkbenchBoot({
         // The same door the turn card's Review button uses.
         const { openReview: open } = await import("../components/openReview.js");
         await open(openReview.sessionId, { kind: "last" }, openReview.path);
-        const pane = "[data-cadre-review-pane]";
+        const pane = "[data-kax-review-pane]";
         const mounted = (): boolean => document.querySelector(`${pane} [data-review-file]`) !== null;
         for (let attempts = 0; attempts < 200 && !mounted(); attempts += 1) await sleep(25);
         if (!mounted()) throw new Error("openReview: the Review pane never listed a file");
@@ -3341,7 +3341,7 @@ function WorkbenchBoot({
         await openReviewEditor("session-editor");
         // Waited on the *fetch*: the pane's file list is empty until `vcs.diff` answers.
         const listed = (): boolean => {
-          const pane = document.querySelector("[data-cadre-review-pane] [data-review-file]");
+          const pane = document.querySelector("[data-kax-review-pane] [data-review-file]");
           return pane !== null && pane.textContent !== "";
         };
         for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
@@ -3357,7 +3357,7 @@ function WorkbenchBoot({
         const { openShellEditor } = await import("../workbench/shellPane.js");
         await openShellEditor(openShell.sessionId, openShell.taskId);
         const filled = (): boolean => {
-          const log = document.querySelector("[data-cadre-shell-pane] [data-testid='shell-log']");
+          const log = document.querySelector("[data-kax-shell-pane] [data-testid='shell-log']");
           return log !== null && (log.textContent ?? "").includes("\n");
         };
         for (let attempts = 0; attempts < 200 && !filled(); attempts += 1) await sleep(25);
@@ -3382,11 +3382,11 @@ function WorkbenchBoot({
         if (!opened) throw new Error("pressWaitingRow: the row did not open");
       }
       if (pressAskParent) {
-        const button = document.querySelector<HTMLElement>("[data-cadre-subagent-pane] [data-testid='subagent-ask-parent']");
+        const button = document.querySelector<HTMLElement>("[data-kax-subagent-pane] [data-testid='subagent-ask-parent']");
         if (button === null) throw new Error("pressAskParent: no Ask the parent action in the subagent header");
         button.click();
         const drafted = (): boolean =>
-          [...document.querySelectorAll<HTMLTextAreaElement>("[data-session-panel='session-editor'] textarea[data-cadre-composer]")]
+          [...document.querySelectorAll<HTMLTextAreaElement>("[data-session-panel='session-editor'] textarea[data-kax-composer]")]
             .some((field) => field.value.trim() !== "");
         for (let attempts = 0; attempts < 200 && !drafted(); attempts += 1) await sleep(25);
         if (!drafted()) throw new Error("pressAskParent: the parent's composer never received the draft");
@@ -3415,12 +3415,12 @@ function WorkbenchBoot({
         // arrange the column it lands in. Waited on rather than assumed, for the same reason.
         for (
           let attempts = 0;
-          attempts < 200 && !document.querySelector("[data-cadre-preview-empty]");
+          attempts < 200 && !document.querySelector("[data-kax-preview-empty]");
           attempts += 1
         ) {
           await sleep(25);
         }
-        if (!document.querySelector("[data-cadre-preview-empty]")) {
+        if (!document.querySelector("[data-kax-preview-empty]")) {
           throw new Error("pressSplitEditor: Split Editor was pressed and no previewer opened");
         }
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
@@ -3430,7 +3430,7 @@ function WorkbenchBoot({
         if (chooseFile) {
           // Our own markup this time, so a role query rather than a `data-` hook: the button is
           // what a user presses, and its label is part of what the screenshot is evidence for.
-          const choose = [...document.querySelectorAll<HTMLButtonElement>("[data-cadre-preview-empty] button")]
+          const choose = [...document.querySelectorAll<HTMLButtonElement>("[data-kax-preview-empty] button")]
             .find((candidate) => candidate.textContent?.startsWith("Choose a file"));
           if (!choose) throw new Error("chooseFile: the previewer offered no Choose a file... button");
           choose.click();
@@ -3446,7 +3446,7 @@ function WorkbenchBoot({
             spends its attempts and then reports the picker as empty.
           */
           const listed = (): boolean =>
-            document.querySelector('[role="dialog"] .cadre-path-label') !== null;
+            document.querySelector('[role="dialog"] .kax-path-label') !== null;
           for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
           if (!listed()) throw new Error("chooseFile: the picker listed nothing to choose from");
           await nextFrame();
@@ -3460,12 +3460,12 @@ function WorkbenchBoot({
         button.click();
         for (
           let attempts = 0;
-          attempts < 200 && !document.querySelector("[data-cadre-mcp-pane]");
+          attempts < 200 && !document.querySelector("[data-kax-mcp-pane]");
           attempts += 1
         ) {
           await sleep(25);
         }
-        if (!document.querySelector("[data-cadre-mcp-pane]")) {
+        if (!document.querySelector("[data-kax-mcp-pane]")) {
           throw new Error("pressMcpStrip: the strip was pressed and no MCP column opened");
         }
         const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
@@ -3483,7 +3483,7 @@ function WorkbenchBoot({
         const { openWorkspacePage } = await import("../components/workspacePages/route.js");
         openWorkspacePage("search");
         const boxOf = (): HTMLInputElement | null =>
-          document.querySelector<HTMLInputElement>("[data-cadre-search-input]");
+          document.querySelector<HTMLInputElement>("[data-kax-search-input]");
         for (let attempts = 0; attempts < 200 && !boxOf(); attempts += 1) await sleep(25);
         const box = boxOf();
         if (!box) throw new Error("openSearch: the search page carried no query box");
@@ -3503,8 +3503,8 @@ function WorkbenchBoot({
           requestSearch({ query: searchQuery, run: true });
           // The fixture answers in a microtask per machine, but React still has to paint them.
           const answered = (): boolean =>
-            document.querySelector("[data-cadre-search-hit]") !== null
-            || document.querySelector("[data-cadre-search-coverage]") !== null;
+            document.querySelector("[data-kax-search-hit]") !== null
+            || document.querySelector("[data-kax-search-coverage]") !== null;
           for (let attempts = 0; attempts < 200 && !answered(); attempts += 1) await sleep(25);
           if (!answered()) throw new Error("openSearch: the search was run and nothing answered");
         }
@@ -3522,26 +3522,26 @@ function WorkbenchBoot({
         // asks for the section rather than for a page that no longer exists.
         if (workspacePage === "members") openWorkspacePage("settings", "members");
         else openWorkspacePage("settings");
-        const framed = (): boolean => document.querySelector("[data-cadre-workspace-page]") !== null;
+        const framed = (): boolean => document.querySelector("[data-kax-workspace-page]") !== null;
         for (let attempts = 0; attempts < 200 && !framed(); attempts += 1) await sleep(25);
         if (!framed()) throw new Error("workspacePage: the page never framed itself");
         await nextFrame();
         await nextFrame();
       }
       if (openPlugin) {
-        const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
-        if ((openPlugin === "cadre.game-design.assets" || openPlugin === "cadre.game-design.toolbox")
+        const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "kax.asset-studio" : openPlugin];
+        if ((openPlugin === "kax.game-design.assets" || openPlugin === "kax.game-design.toolbox")
           && store.getState().sessions.has("session-editor")) {
           const { openPlugin: openCatalogue } = await import("../components/openPlugin.js");
-          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:openPlugin,title:target.title},
+          await openCatalogue({store},{pluginId:"kax.game-design",contributionId:openPlugin,title:target.title},
             {machineId:WORKBENCH_PROJECT.machineId,workspacePath:WORKBENCH_PROJECT.path,sessionId:"session-editor"},{contextId:store.getState().active.contextId});
-        } else if (openPlugin === "cadre.tripo") {
+        } else if (openPlugin === "kax.tripo") {
           const { openPlugin: openTripo } = await import("../components/openPlugin.js");
-          const outcome = await openTripo({ store }, { pluginId: openPlugin, contributionId: "cadre.tripo.editor", title: target.title },
+          const outcome = await openTripo({ store }, { pluginId: openPlugin, contributionId: "kax.tripo.editor", title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, sessionId: "session-editor" },
             { contextId: store.getState().active.contextId });
           if (outcome !== "opened") throw new Error(`Tripo Membership did not open: ${JSON.stringify(outcome)}`);
-        } else if (openPlugin === "cadre.phone-check" || openPlugin === "cadre.game-preview") {
+        } else if (openPlugin === "kax.phone-check" || openPlugin === "kax.game-preview") {
           const { openPlugin: openPreview } = await import("../components/openPlugin.js");
           const scope = store.getState().sessions.has("session-editor")
             ? { sessionId: "session-editor" }
@@ -3549,21 +3549,21 @@ function WorkbenchBoot({
           const outcome = await openPreview({ store }, { pluginId: openPlugin, contributionId: `${openPlugin}.editor`, title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...scope }, { contextId: store.getState().active.contextId });
           if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
-        } else if (openPlugin === "cadre.gear-zero-assets") {
+        } else if (openPlugin === "kax.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
-          await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
+          await openAssets({ store }, { pluginId: "kax.gear-zero-assets", contributionId: "kax.gear-zero-assets.editor", title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
         } else if (openPlugin === "coordinated-build") {
           const { openPlugin: openExecution } = await import("../components/openPlugin.js");
           const outcome = await openExecution({ store }, {
-            pluginId: "cadre.game-build", contributionId: "cadre.game-build.execution-editor", title: target.title,
+            pluginId: "kax.game-build", contributionId: "kax.game-build.execution-editor", title: target.title,
           }, { machineId: WORKBENCH_PROJECT.machineId, workspacePath: WORKBENCH_PROJECT.path, sessionId: "session-editor" },
           { contextId: store.getState().active.contextId });
           if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
-        } else if (openPlugin === "cadre.project-coordinator") {
+        } else if (openPlugin === "kax.project-coordinator") {
           const { openPlugin: openCoordinator } = await import("../components/openPlugin.js");
           const outcome = await openCoordinator({ store }, {
-            pluginId: "cadre.project-coordinator", contributionId: "cadre.project-coordinator.editor", title: target.title,
+            pluginId: "kax.project-coordinator", contributionId: "kax.project-coordinator.editor", title: target.title,
           }, { machineId: WORKBENCH_PROJECT.machineId, workspacePath: WORKBENCH_PROJECT.path, sessionId: "session-editor" },
           { contextId: store.getState().active.contextId });
           if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
@@ -3571,7 +3571,7 @@ function WorkbenchBoot({
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
           const outcome = await openDelivery({ store }, {
-            pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", title: target.title,
+            pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.delivery", title: target.title,
           }, { machineId: WORKBENCH_PROJECT.machineId, workspacePath: WORKBENCH_PROJECT.path });
           if (outcome !== "opened") {
             await settleWhen(marker, () => [`the delivery project editor to open: ${JSON.stringify(outcome)}`], alive);
@@ -3599,7 +3599,7 @@ function WorkbenchBoot({
             marker,
             () => unless(
               document.querySelector(
-                `[data-cadre-plugin-pane] iframe[title="${target.title}"][data-cadre-plugin-document="loaded"]`,
+                `[data-kax-plugin-pane] iframe[title="${target.title}"][data-kax-plugin-document="loaded"]`,
               ) !== null,
               `the ${target.title} document to load`,
             ),
@@ -3608,13 +3608,13 @@ function WorkbenchBoot({
         ) {
           return;
         }
-        if (target.action === "cadre.3d-previewer:cadre.3d-previewer.editor") {
+        if (target.action === "kax.3d-previewer:kax.3d-previewer.editor") {
           if (
             !(await settleWhen(
               marker,
               () => unless(
-                (window.__cadreThreeDPreviewerFixture?.rendered.length ?? 0) > 0,
-                "cadre.3d-previewer to finish its first model",
+                (window.__kaxThreeDPreviewerFixture?.rendered.length ?? 0) > 0,
+                "kax.3d-previewer to finish its first model",
               ),
               alive,
             ))
@@ -3630,7 +3630,7 @@ function WorkbenchBoot({
         await nextFrame();
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
-      // only, exactly like `window.__cadreScenario`: the behaviours it exposes
+      // only, exactly like `window.__kaxScenario`: the behaviours it exposes
       // (open, close, dirty, history) are all reachable from the UI, but driving
       // them through the DOM would make the test about the chrome rather than
       // about the service it is meant to gate.
@@ -3648,7 +3648,7 @@ function WorkbenchBoot({
       /** Filled by `watchEditorPlacement`; see its comment. */
       let placements: string[][][] = [];
       let rosterWhileOffline: { plugins: readonly MachinePluginStateMsg[]; supportsProjectContext?: boolean; supportedLevels?: PluginScopeLevelMsg[] } | undefined;
-      window.__cadreWorkbench = {
+      window.__kaxWorkbench = {
         panes: await panes.initSessionPanes(),
         mounted: () => panes.mountedSessionPanes(),
         roots: () => workbench.workspaceRoots(),
@@ -3765,7 +3765,7 @@ function WorkbenchBoot({
           // scope for "which views has this user hidden".
           storage.store(
             "workbench.explorer.views.state.hidden",
-            JSON.stringify([{ id: "cadre.chats", isHidden: true }]),
+            JSON.stringify([{ id: "kax.chats", isHidden: true }]),
             0,
             0,
           );
@@ -3855,7 +3855,7 @@ function WorkbenchBoot({
           const open = (editorService as unknown as { openEditor: Record<symbol, unknown> }).openEditor;
           // The marker `directBuddyOpens` stamps on its wrapper. An own-property test
           // would answer "someone decorated this", which is a different question.
-          return open[Symbol.for("cadre.buddyDirectedOpenEditor")] === true;
+          return open[Symbol.for("kax.buddyDirectedOpenEditor")] === true;
         },
         async editorLayout() {
           const api = await import("@codingame/monaco-vscode-api");
@@ -3890,7 +3890,7 @@ function WorkbenchBoot({
       // afterwards. Without this the marker below is held forever and the page never settles - it
       // fails as "the scenario did not become ready", which says nothing about the boot.
       .catch((error: unknown) => {
-        console.error("[cadre] the scenario workbench boot did not finish", error);
+        console.error("[kax] the scenario workbench boot did not finish", error);
       })
       .finally(() => {
         if (!cancelled) setReady(true);
@@ -3900,7 +3900,7 @@ function WorkbenchBoot({
   }, [machineId, openPath, dirty, buddy, openSecondSession, openPlugin]);
 
   // `data-workbench-boot` is rendered in *both* states, and that is the point: it is how
-  // `markReady` knows this scenario has a `window.__cadreWorkbench` coming and must not call the
+  // `markReady` knows this scenario has a `window.__kaxWorkbench` coming and must not call the
   // page ready until it arrives. A marker that only existed while loading would vanish at exactly
   // the moment the question is asked. See `main.tsx`'s `workbenchHandle`.
   return ready ? (
@@ -3951,13 +3951,13 @@ async function typeIntoActiveEditor(text: string): Promise<void> {
  *
  * Two different reasons a second root exists, in one fixture: `WORKTREE_CWD` is a
  * *worktree* of the registered project, so it is a labelled sibling of the
- * primary checkout (`cadre (feat/sidebar)` beside `cadre (main)`); `SIDECAR_CWD`
+ * primary checkout (`kax (feat/sidebar)` beside `kax (main)`); `SIDECAR_CWD`
  * belongs to no project at all and is only there because a session is running in
  * it - which since the tree became project-scoped means it is a **separate
  * switcher entry**, not a third root beside the two above. Selecting it is what
  * puts it on screen, and `workbench-loose-session` is that selection.
  */
-const WORKTREE_CWD = "C:/work/cadre-sidebar";
+const WORKTREE_CWD = "C:/work/kax-sidebar";
 const WORKTREE_FILE_PATH = `${WORKTREE_CWD}/packages/client/src/sample.ts`;
 const SIDECAR_CWD = "C:/work/sidecar";
 const SIDECAR_FILE_PATH = `${SIDECAR_CWD}/notes.md`;
@@ -3965,9 +3965,9 @@ const SIDECAR_FILE_SOURCE = "# Sidecar\n\nA directory no project claims, with a 
 
 /** The registered project the workbench scenarios take their roots from. */
 const WORKBENCH_PROJECT: ProjectInfo = {
-  projectId: "project-cadre",
+  projectId: "project-kax",
   machineId: "machine-studio",
-  name: "cadre",
+  name: "kax",
   path: EDITOR_CWD,
   vcs: {
     kind: "git",
@@ -3979,14 +3979,14 @@ const WORKBENCH_PROJECT: ProjectInfo = {
 };
 
 const WORKBENCH_WORKTREES: WorktreeInfo[] = [
-  { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: EDITOR_CWD, isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
-  { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: WORKTREE_CWD, isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
+  { worktreeId: "wt-main", projectId: "project-kax", ref: "main", path: EDITOR_CWD, isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
+  { worktreeId: "wt-sidebar", projectId: "project-kax", ref: "feat/sidebar", path: WORKTREE_CWD, isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
 ];
 
 /**
  * A workbench scenario: the real `AppShell` over a seeded store, with the
  * in-memory fixture filesystem installed as the machine's seam so the editor and
- * the `cadre://` provider have something to read.
+ * the `kax://` provider have something to read.
  */
 function workbenchScenario(
   options: ScenarioOptions & {
@@ -4008,7 +4008,7 @@ function workbenchScenario(
     /** A round that produced images, and the files behind them. See `chatImagesTranscript`. */
     imageTranscript?: boolean;
     /**
-     * A conversation long enough to scroll, with `window.__cadreStreamEvent` installed on it, so a
+     * A conversation long enough to scroll, with `window.__kaxStreamEvent` installed on it, so a
      * spec can stream into the chat **inside the real shell** (either layout) rather than into a bare
      * pane. `transcript-send-and-follow.spec.ts` uses it.
      */
@@ -4127,7 +4127,7 @@ function workbenchScenario(
      */
     vcs?: boolean;
     /**
-     * Enable the bundled `cadre.git-panel` plugin **and** serve its `plugin.data.*` reads, so its
+     * Enable the bundled `kax.git-panel` plugin **and** serve its `plugin.data.*` reads, so its
      * Summary-card section renders real content in a scenario (#1103).
      *
      * The plugin was the first consumer of the panel and data API and shipped without anyone seeing
@@ -4209,7 +4209,7 @@ function workbenchScenario(
     petEnabled?: boolean;
     /** With `pluginEnabled`, turn UI Studio on too, answered by its in-page fixture. */
     uiStudioEnabled?: boolean;
-    /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
+    /** With `pluginEnabled`, turn kax.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     modelActionsEnabled?: boolean;
     blenderSaveCardsEnabled?: boolean;
@@ -4223,7 +4223,7 @@ function workbenchScenario(
     /** With `panelFixtureEnabled`, the fixture's view declares `frame: "native"` (see `panelFixture`). */
     panelFixtureNativeView?: boolean;
     /**
-     * With `pluginEnabled`, turn `cadre.core` on too, and install the `plugin.data.*` seam over this
+     * With `pluginEnabled`, turn `kax.core` on too, and install the `plugin.data.*` seam over this
      * scenario's store.
      *
      * Two halves, because a section that reads real data needs both: the plugin must be enabled on
@@ -4258,7 +4258,7 @@ function workbenchScenario(
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
-     * "cadre-zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
+     * "kax-zero-theme-zero"` to actually paint in it; on its own it only makes the theme available.
      */
     zeroThemeEnabled?: boolean;
     /**
@@ -4357,30 +4357,30 @@ function workbenchScenario(
       : BUNDLED_PLUGIN_ROSTER;
     const enabled = roster.map((plugin) => ({
       ...plugin,
-      enabled: plugin.manifest.id === "cadre.asset-studio"
+      enabled: plugin.manifest.id === "kax.asset-studio"
         || (options.remoteFilesEnabled === true && plugin.manifest.id === REMOTE_FILES_ID)
-        || (options.petEnabled === true && plugin.manifest.id === "cadre.desktop-pet")
-        || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
-        || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
-        || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
-        || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
-        || (options.gameExportEnabled === true && plugin.manifest.id === "cadre.game-export")
-        || (options.tripoEnabled === true && plugin.manifest.id === "cadre.tripo")
-        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
-        || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
-        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
-        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.petEnabled === true && plugin.manifest.id === "kax.desktop-pet")
+        || (options.zeroThemeEnabled === true && plugin.manifest.id === "kax.zero-theme")
+        || (options.uiStudioEnabled === true && plugin.manifest.id === "kax.ui-studio")
+        || (options.pbrEnabled === true && plugin.manifest.id === "kax.3d-previewer")
+        || (options.godotPlayEnabled === true && plugin.manifest.id === "kax.godot-play")
+        || (options.gameExportEnabled === true && plugin.manifest.id === "kax.game-export")
+        || (options.tripoEnabled === true && plugin.manifest.id === "kax.tripo")
+        || (options.gamePreviewEnabled === true && plugin.manifest.id === "kax.game-preview")
+        || (options.phoneCheckEnabled === true && plugin.manifest.id === "kax.phone-check")
+        || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "kax.gear-zero-sync")
+        || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "kax.gear-zero-help")
         || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true)
-          && plugin.manifest.id === "cadre.game-design")
-        || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
-        || (options.projectCoordinatorEnabled === true && plugin.manifest.id === "cadre.project-coordinator")
-        || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
-        || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
-        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
-        || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
-        || (options.perforceEnabled === true && plugin.manifest.id === "cadre.perforce")
+          && plugin.manifest.id === "kax.game-design")
+        || (options.gameLibraryEnabled === true && plugin.manifest.id === "kax.game-library")
+        || (options.projectCoordinatorEnabled === true && plugin.manifest.id === "kax.project-coordinator")
+        || (options.gameBuildEnabled === true && plugin.manifest.id === "kax.game-build")
+        || (options.gameIdeasEnabled === true && plugin.manifest.id === "kax.game-ideas")
+        || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "kax.gear-zero-assets")
+        || (options.gitPanelEnabled === true && plugin.manifest.id === "kax.git-panel")
+        || (options.perforceEnabled === true && plugin.manifest.id === "kax.perforce")
         || (options.panelFixtureEnabled === true && plugin.manifest.id === PANEL_FIXTURE_PLUGIN_ID)
-        || (options.corePluginEnabled === true && plugin.manifest.id === "cadre.core"),
+        || (options.corePluginEnabled === true && plugin.manifest.id === "kax.core"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
     remotePluginRoster = enabled;
@@ -4422,7 +4422,7 @@ function workbenchScenario(
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
       const installed = store.getState().installedPlugins ?? [];
-      if (!installed.includes("cadre.perforce")) store.setState({ installedPlugins: [...installed, "cadre.perforce"] });
+      if (!installed.includes("kax.perforce")) store.setState({ installedPlugins: [...installed, "kax.perforce"] });
     }
     // The fixtures' seam, bound to this scenario's store for what only the store knows: the active
     // connection, and whether a tab's machine and chat are here (the pane's placeholder reads these).
@@ -4431,8 +4431,8 @@ function workbenchScenario(
       // on this path it has already run. Without the id here the contribution is never *offered*,
       // so the pane would find no section even with the roster enabled.
       const installed = store.getState().installedPlugins ?? [];
-      if (!installed.includes("cadre.git-panel")) {
-        store.setState({ installedPlugins: [...installed, "cadre.git-panel"] });
+      if (!installed.includes("kax.git-panel")) {
+        store.setState({ installedPlugins: [...installed, "kax.git-panel"] });
       }
     }
     setPluginHostRuntime({
@@ -4480,7 +4480,7 @@ function workbenchScenario(
 
         Both are the production openers, not fakes: `openPanelViewForFrame` is what `main.tsx`
         wires, over this scenario's store, and the address goes to this page's `Platform`, whose
-        `openExternal` records it on `window.__cadreOpenExternal` -- the only way a test outside the
+        `openExternal` records it on `window.__kaxOpenExternal` -- the only way a test outside the
         page can see which address, if any, reached the browser hop. The confirmation in between is
         the real one too: the bridge raises it, `PluginConfirmDialog` draws it.
       */
@@ -4497,7 +4497,7 @@ function workbenchScenario(
   }
   if(options.blenderSaveCardsEnabled) installBlenderSaveCardsFixture();
   // The project is what the workspace roots come from now, so every workbench
-  // scenario seeds one - and the roots are what the `cadre://` provider is allowed
+  // scenario seeds one - and the roots are what the `kax://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
   // `noProject` still *answers*, with an empty list: a daemon that has no projects registered is a
   // different state from one that never replied, and skipping the event would fixture the second
@@ -4517,7 +4517,7 @@ function workbenchScenario(
       ...(options.providerHandover && !options.occupiedMirror ? { tracked: true } : {}),
       // A chat in an unregistered directory belongs to no project or worktree; claiming one that
       // `project.list.result` never carried would be a dangling reference, not a fixture.
-      ...(options.noProject ? {} : { projectId: "project-cadre", worktreeId: "wt-main" }),
+      ...(options.noProject ? {} : { projectId: "project-kax", worktreeId: "wt-main" }),
       ...(options.mcpVendor === undefined ? {} : { vendor: options.mcpVendor }),
       ...(options.sessionVendor === undefined ? {} : { vendor: options.sessionVendor, model: options.sessionVendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" }),
       ...(options.codexEdits ? { vendor: "codex" as const } : {}),
@@ -4558,7 +4558,7 @@ function workbenchScenario(
               data: {
                 text: [
                   "The change is in packages/client/src/sample.ts:2 - have a look.",
-                  "Also see [BUDGETS.md](file:///C:/work/cadre/docs/BUDGETS.md#L1-L5) for the layout rules.",
+                  "Also see [BUDGETS.md](file:///C:/work/kax/docs/BUDGETS.md#L1-L5) for the layout rules.",
                 ].join("\n\n"),
               },
             },
@@ -4600,9 +4600,9 @@ function workbenchScenario(
         ? [
             // The real shapes: a `Bash` run in the background, its result naming the task, and for
             // the finished one the notification that closed it (`task` is what the adapter parses).
-            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_run", name: "Bash", input: { command: "pnpm --filter @cadre/client test:e2e 2>&1 | tail -40", description: "Run the e2e suite", run_in_background: true } } },
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_run", name: "Bash", input: { command: "pnpm --filter @kax/client test:e2e 2>&1 | tail -40", description: "Run the e2e suite", run_in_background: true } } },
             { kind: "tool_result" as const, data: { toolCallId: "toolu_sh_run", output: `Command running in background with ID: ${SHELL_RUNNING_TASK}. Output is being written to: /tmp/claude/tasks/${SHELL_RUNNING_TASK}.output.`, isError: false, backgroundTaskId: SHELL_RUNNING_TASK } },
-            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_done", name: "Bash", input: { command: "cargo build -p cadre-cli", description: "Build the daemon", run_in_background: true } } },
+            { kind: "tool_call" as const, data: { toolCallId: "toolu_sh_done", name: "Bash", input: { command: "cargo build -p kax-cli", description: "Build the daemon", run_in_background: true } } },
             { kind: "tool_result" as const, data: { toolCallId: "toolu_sh_done", output: "Command running in background with ID: b7d0neabc.", isError: false, backgroundTaskId: "b7d0neabc" } },
             { kind: "status" as const, data: { phase: "task_notification", detail: "<task-notification>…</task-notification>", task: { taskId: "b7d0neabc", toolUseId: "toolu_sh_done", status: "completed", summary: 'Background command "Build the daemon" completed (exit code 0)' } } },
           ]
@@ -4613,7 +4613,7 @@ function workbenchScenario(
     ],
   );
   if (options.scopedEdits && !options.secondRoot) {
-    store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: WORKBENCH_WORKTREES });
+    store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-kax", worktrees: WORKBENCH_WORKTREES });
   }
   if (options.streamHook) installStreamHook(store, "session-editor");
   if (options.shells) answerTaskOutput(mock, "session-editor", SHELL_RUNNING_TASK);
@@ -4647,7 +4647,7 @@ function workbenchScenario(
     seedSession(
       store,
       claudeSession("session-second", EDITOR_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 2,
+        machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", lastSeq: 2,
       }),
     );
     seedTranscript(store, "session-second", [
@@ -4667,7 +4667,7 @@ function workbenchScenario(
     //
     // **`tracked: false`, and `claudeSession`'s default was wrong for a child.** Discovery is the
     // only way a subagent enters the roster (design §2.1), and a discovered session is registered
-    // with `tracked: Some(false)` - `cadre-daemon/src/state.rs`, which reserves `true` for what the
+    // with `tracked: Some(false)` - `kax-daemon/src/state.rs`, which reserves `true` for what the
     // daemon spawned. The default said `true` here, and that is not a cosmetic slip in a fixture:
     // `SessionPanel` reads `tracked !== true` as one half of `ownsUnattributed`, so the child's
     // brief - which a vendor transcript records with no author at all - was drawn as *somebody
@@ -4677,7 +4677,7 @@ function workbenchScenario(
     seedSession(
       store,
       claudeSession("agent-a1d1f8561a527f516", EDITOR_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 3,
+        machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", lastSeq: 3,
         parentSessionId: "session-editor", parentToolCallId: "toolu_sub_a",
         name: "Refactor the parser tests", state: "dead", startedAt: minutesAgo(6),
         tracked: false,
@@ -4690,7 +4690,7 @@ function workbenchScenario(
     seedSession(
       store,
       claudeSession("019ed048-1212-75e2-b6b0-7417d7c26b7f", EDITOR_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 4,
+        machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", lastSeq: 4,
         parentSessionId: "session-editor", vendor: "codex", name: "Write the migration",
         status: "ended", state: "dead", startedAt: minutesAgo(4), tracked: false,
       }),
@@ -4706,7 +4706,7 @@ function workbenchScenario(
       seedSession(
         store,
         claudeSession(`agent-${id}`, EDITOR_CWD, {
-          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 2,
+          machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", lastSeq: 2,
           parentSessionId: "session-editor", parentToolCallId: `toolu_bg_${index + 1}`,
           name: id === "bg-godel" ? "Port the shell subsystem" : "Locating user_block", state: "alive", startedAt: minutesAgo(25),
           tracked: false,
@@ -4723,7 +4723,7 @@ function workbenchScenario(
     seedSession(
       store,
       claudeSession(`agent-${SUBAGENT_DONE_ID}`, EDITOR_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", lastSeq: 6,
+        machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", lastSeq: 6,
         parentSessionId: "session-editor", parentToolCallId: "toolu_sub_done",
         name: "Map every grammar rule in the parser", status: "ended", state: "dead", startedAt: minutesAgo(3),
         tracked: false,
@@ -4744,7 +4744,7 @@ function workbenchScenario(
     // a directory no project claims, which must not simply vanish from the tree.
     store.getState().applyEvent({
       type: "worktree.list.result",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       worktrees: WORKBENCH_WORKTREES,
     });
     seedSession(
@@ -4755,13 +4755,13 @@ function workbenchScenario(
       { kind: "assistant_text", data: { text: "Working in a directory no project claims." } },
     ]);
     // A session in the *worktree*, declaring the project it belongs to. Opening it
-    // must reveal `cadre (feat/sidebar)` inside the tree rather than add a root -
+    // must reveal `kax (feat/sidebar)` inside the tree rather than add a root -
     // and it has to name its project, because `projectIdForCwd` matches the
     // project's own path and a worktree lives outside it.
     seedSession(
       store,
       claudeSession("session-worktree", WORKTREE_CWD, {
-        machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-sidebar", lastSeq: 1,
+        machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-sidebar", lastSeq: 1,
       }),
     );
   }
@@ -4827,7 +4827,7 @@ function workbenchScenario(
   installMemoryFileSystem(
     {
       [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
-      // Always present, not only for the markdown scenarios: a root the `cadre://` provider can
+      // Always present, not only for the markdown scenarios: a root the `kax://` provider can
       // list is part of what these scenarios exercise, and one file does not make a project.
       [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
       ...(options.imageTranscript ? chatImageFiles() : {}),
@@ -5016,8 +5016,8 @@ function AutoFocusCard({ label, children }: { label: string; children: ReactNode
   );
 }
 
-/** The `cadre` project heading's name button, which carries no `aria-label` since it folds the project. */
-const PROJECT_HEADING_CADRE = 'div[role="group"][aria-label="cadre"] [data-project-fold]';
+/** The `kax` project heading's name button, which carries no `aria-label` since it folds the project. */
+const PROJECT_HEADING_KAX = 'div[role="group"][aria-label="kax"] [data-project-fold]';
 
 function AutoOpenPopover({ label, selector, gesture = "click", children }: {
   label: string;
@@ -5109,10 +5109,10 @@ function AutoOpenMenu({ label, children }: { label: string; children: ReactNode 
 
 /** The registered project the sidebar scenarios scope to. */
 const SIDEBAR_PROJECT: ProjectInfo = {
-  projectId: "project-cadre",
+  projectId: "project-kax",
   machineId: "machine-studio",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -5154,15 +5154,15 @@ const LAPTOP_PROJECT: ProjectInfo = {
 };
 
 const SIDEBAR_WORKTREES: WorktreeInfo[] = [
-  { worktreeId: "wt-main", projectId: "project-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
-  { worktreeId: "wt-sidebar", projectId: "project-cadre", ref: "feat/sidebar", path: "C:/work/cadre-sidebar", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
+  { worktreeId: "wt-main", projectId: "project-kax", ref: "main", path: "C:/work/kax", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z" },
+  { worktreeId: "wt-sidebar", projectId: "project-kax", ref: "feat/sidebar", path: "C:/work/kax-sidebar", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-15T09:20:00.000Z" },
 ];
 
 /**
  * #914 fixtures. An unregistered repository with sessions in its main checkout, in an in-repo
  * `.claude/worktrees/…` worktree and in a worktree elsewhere on disk -- each carrying the `repoRoot`
  * the daemon resolves from git's own `.git` / `commondir` records -- and a second registered folder
- * to file under `cadre`.
+ * to file under `kax`.
  */
 function seedLocalWorktrees(store: StoreApi<SessionState>): void {
   const inGear = (id: string, cwd: string, name: string, minutes: number): SessionSummary =>
@@ -5199,8 +5199,8 @@ function AddFolderDialogFor({ entryKey }: { entryKey: string }) {
  */
 function seedAutomatedRuns(store: StoreApi<SessionState>): void {
   const run = (id: string, name: string, overrides: Partial<SessionSummary>): SessionSummary =>
-    claudeSession(id, "C:/work/cadre", {
-      machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", name,
+    claudeSession(id, "C:/work/kax", {
+      machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", name,
       tracked: false, state: "dead", status: "ended", automated: true, ...overrides,
     });
   seedSession(store, run("run-review-sidebar", "Review the sidebar diff", {
@@ -5218,23 +5218,23 @@ function seedAutomatedRuns(store: StoreApi<SessionState>): void {
 function seedSidebar(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-kax", worktrees: SIDEBAR_WORKTREES });
 
-  const inCadre = (id: string, overrides: Partial<SessionSummary>): SessionSummary =>
-    claudeSession(id, "C:/work/cadre", { machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main", name: "", ...overrides });
+  const inKax = (id: string, overrides: Partial<SessionSummary>): SessionSummary =>
+    claudeSession(id, "C:/work/kax", { machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main", name: "", ...overrides });
 
-  seedSession(store, inCadre("chat-race", { name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24 }), { active: true });
-  seedSession(store, inCadre("chat-frames", { startedAt: minutesAgo(18), lastSeq: 9 }));
+  seedSession(store, inKax("chat-race", { name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24 }), { active: true });
+  seedSession(store, inKax("chat-frames", { startedAt: minutesAgo(18), lastSeq: 9 }));
   seedTranscript(store, "chat-frames", [
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the relay drop frames after a reconnect?" } },
   ]);
-  seedSession(store, inCadre("chat-untitled", { startedAt: minutesAgo(190), status: "ended" }));
+  seedSession(store, inKax("chat-untitled", { startedAt: minutesAgo(190), status: "ended" }));
   // A mirror the client HAS now attached to: started 41 minutes ago, still being typed into 9
   // minutes ago, and clicked just now - so the daemon has replayed its transcript. Those replay
   // events are stamped with the clock at the moment the tailer read each line, not when the line
   // was written, so every one of them claims "now". The row must still read 9m ago and hold its
   // place in the order: `modifiedAt` is the transcript's mtime and the only honest witness here.
-  seedSession(store, inCadre("chat-mirror", { vendor: "codex", state: "occupied", tracked: false, startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  seedSession(store, inKax("chat-mirror", { vendor: "codex", state: "occupied", tracked: false, startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
   // Four events for `lastSeq: 3`, because a replay delivers the whole transcript: a fixture whose
   // seeded seqs stop short of the summary's would pose a half-attached session, not this one.
   seedTranscript(store, "chat-mirror", [
@@ -5253,7 +5253,7 @@ function seedSidebar(store: StoreApi<SessionState>): void {
    * must read 34m ago and stay between the 18m and the 190m one; reading "just now" at the top of the
    * list is the bug.
    */
-  const takenOver = inCadre("chat-taken-over", {
+  const takenOver = inKax("chat-taken-over", {
     vendor: "codex", tracked: false, state: "occupied",
     startedAt: minutesAgo(88), modifiedAt: minutesAgo(34), lastSeq: 2, worktreeId: "wt-sidebar",
   });
@@ -5264,10 +5264,10 @@ function seedSidebar(store: StoreApi<SessionState>): void {
     { kind: "assistant_text", data: { text: "Dropping the per-chunk copy of the epoch table." }, ts: minutesAgo(0) },
   ]);
   seedSession(store, { ...takenOver, state: "alive" });
-  seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
+  seedSession(store, inKax("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
   // in the chat list are for.
-  seedSession(store, claudeSession("chat-laptop", "C:/work/cadre", {
+  seedSession(store, claudeSession("chat-laptop", "C:/work/kax", {
     machineId: "machine-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(7), lastSeq: 5,
   }));
 
@@ -5326,13 +5326,13 @@ function seedDeepHistory(store: StoreApi<SessionState>): void {
       tier < 6 ? vendorTitles[index % vendorTitles.length]!
       : tier < 9 ? prompts[index % prompts.length]!
       : undefined;
-    seedSession(store, claudeSession(`deep-${String(index).padStart(3, "0")}`, "C:/work/cadre", {
+    seedSession(store, claudeSession(`deep-${String(index).padStart(3, "0")}`, "C:/work/kax", {
       machineId: "machine-studio",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       vendor: index % 3 === 0 ? "codex" : "claude",
       // The daemon resolves the chain into `name`, so this is exactly what the wire carries: the
       // title when there is one, the folder when there is not.
-      name: title ?? "cadre",
+      name: title ?? "kax",
       title,
       startedAt: minutesAgo(age + 20),
       modifiedAt: minutesAgo(age),
@@ -5376,13 +5376,13 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
     // counted bytes would have split one.
     ["title-prompt-cjk", { name: "修复部署服务器的登录错误，并补上回归测试", title: "修复部署服务器的登录错误，并补上回归测试" }],
     // Tier 4: neither a vendor title nor a human turn inside the read budget.
-    ["title-folder", { name: "cadre" }],
+    ["title-folder", { name: "kax" }],
   ];
   rows.forEach(([id, over], index) => {
     const age = 4 + index * 37;
-    seedSession(store, claudeSession(id, "C:/work/cadre", {
+    seedSession(store, claudeSession(id, "C:/work/kax", {
       machineId: "machine-studio",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       startedAt: minutesAgo(age + 20),
       modifiedAt: minutesAgo(age),
       status: "ended",
@@ -5434,9 +5434,9 @@ function seedSessionHorizon(store: StoreApi<SessionState>, narrowed = true): voi
     ["horizon-first", "Stand the daemon up", 121 * DAY],
   ];
   rows.forEach(([id, name, age], index) => {
-    seedSession(store, claudeSession(id, "C:/work/cadre", {
+    seedSession(store, claudeSession(id, "C:/work/kax", {
       machineId: "machine-studio",
-      projectId: "project-cadre",
+      projectId: "project-kax",
       name,
       title: name,
       startedAt: minutesAgo(age + 40),
@@ -5454,7 +5454,7 @@ function seedSessionHorizon(store: StoreApi<SessionState>, narrowed = true): voi
     ["horizon-sandbox", "Teach the sandbox about UNC paths", 58 * DAY],
   ];
   laptop.forEach(([id, name, age]) => {
-    seedSession(store, claudeSession(id, "C:/work/cadre", {
+    seedSession(store, claudeSession(id, "C:/work/kax", {
       machineId: "machine-laptop",
       vendor: "codex",
       name,
@@ -5531,11 +5531,11 @@ function ProjectPanelShot({ entry, section = "general", machineId, machineName }
  * A checkout would add nothing -- the page holds the name and nothing else -- and leaving it out is
  * the honest fixture for a workspace project, which is a name first and a directory later.
  */
-function settingsProjectEntry(name = "cadre"): ProjectEntry {
+function settingsProjectEntry(name = "kax"): ProjectEntry {
   return {
     key: `${ORG_PROJECT_PREFIX}op-core`,
     name,
-    path: "C:/work/cadre",
+    path: "C:/work/kax",
     kind: "registered",
     sessionCount: 4,
     checkouts: [],
@@ -5574,8 +5574,8 @@ function worktreeProjectEntry(project = WORKTREE_PROJECT): ProjectEntry {
 const WORKTREE_PROJECT: ProjectInfo = {
   projectId: "project-worktrees",
   machineId: "machine-studio",
-  name: "cadre",
-  path: "/work/cadre",
+  name: "kax",
+  path: "/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -5624,17 +5624,17 @@ function seedWorktreeProject(
   };
   store.getState().applyEvent({ type: "project.lifecycle", change: "added", project });
   /*
-    The linked checkouts are **sidecar** — under `~/.cadre/worktrees`, the daemon's own root — which is
+    The linked checkouts are **sidecar** — under `~/.kax/worktrees`, the daemon's own root — which is
     where `WorktreeManager::create` puts them, and the main checkout is the project's own path.
   */
-  const sidecar = (slug: string): string => `/home/u/.cadre/worktrees/${project.name}/${slug}`;
+  const sidecar = (slug: string): string => `/home/u/.kax/worktrees/${project.name}/${slug}`;
   const rows = options.onlyPrimary === true
     ? [worktree(project, "wt-main", "main", project.path, true, "clean", 0)]
     : [
         worktree(project, "wt-main", "main", project.path, true, "clean", 0),
         worktree(project, "wt-feature", "feat/parser", sidecar("feat-parser"), false, "clean", 0, "2026-09-28T09:12:00.000Z"),
         worktree(project, "wt-dirty", "fix/1113", sidecar("fix-1113"), false, "dirty", 3, "2026-10-01T18:40:00.000Z"),
-        // A directory somebody deleted outside CADRE: still listed, marked, and removable so the
+        // A directory somebody deleted outside KAX: still listed, marked, and removable so the
         // record can be cleared.
         worktree(project, "wt-gone", "feat/abandoned", sidecar("feat-abandoned"), false, "clean", 0, undefined, true),
         // #1385: two finished checkouts the daemon judged idle, measured by a `sizes` listing.
@@ -5698,7 +5698,7 @@ function WorktreeCreateShot({ refused = false }: { refused?: boolean }) {
   const [busy] = useState(false);
   return (
     <WorktreeCreateDialog
-      project="cadre"
+      project="kax"
       defaultBase="main"
       refKind="branch"
       busy={busy}
@@ -5714,8 +5714,8 @@ function WorktreeCreateShot({ refused = false }: { refused?: boolean }) {
 function WorktreeRemoveShot({ dirty = false }: { dirty?: boolean }) {
   const [busy] = useState(false);
   const target = dirty
-    ? worktree(WORKTREE_PROJECT, "wt-dirty", "fix/1113", "/home/u/.cadre/worktrees/cadre/fix-1113", false, "dirty", 3)
-    : worktree(WORKTREE_PROJECT, "wt-feature", "feat/parser", "/home/u/.cadre/worktrees/cadre/feat-parser", false, "clean", 0);
+    ? worktree(WORKTREE_PROJECT, "wt-dirty", "fix/1113", "/home/u/.kax/worktrees/kax/fix-1113", false, "dirty", 3)
+    : worktree(WORKTREE_PROJECT, "wt-feature", "feat/parser", "/home/u/.kax/worktrees/kax/feat-parser", false, "clean", 0);
   return (
     <WorktreeRemoveDialog
       worktree={target}
@@ -5767,19 +5767,19 @@ function machineSettingsRoute(section: MachineSettingsSection, vendor?: Vendor):
  */
 /**
  * The daemon's refusal when an install has no Claude host (#1366), verbatim from
- * `crates/cadred/src/adapters.rs`'s `missing_claude_host_reason`.
+ * `crates/kaxd/src/adapters.rs`'s `missing_claude_host_reason`.
  */
 const CLAUDE_HOST_MISSING = {
   vendor: "claude",
   reason: "the Claude host script was not found (claude-host/host.mjs), so Claude cannot start. "
-    + "Reinstall Gear Cadre from an official installer, which ships it, or set CADRE_CLAUDE_HOST to "
+    + "Reinstall Kax from an official installer, which ships it, or set KAX_CLAUDE_HOST to "
     + "the script's path and restart the engine",
 } as const;
 
 function seedMachineSettings(store: StoreApi<SessionState>): void {
   seedMachines(store, [MACHINES[0]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-kax", worktrees: SIDEBAR_WORKTREES });
   seedSession(store, claudeSession("chat-scratch", "D:/scratch/api", {
     machineId: "machine-studio", name: "Sketch the ingest endpoint", startedAt: minutesAgo(12), lastSeq: 3,
   }));
@@ -5790,7 +5790,7 @@ function seedMachineSettings(store: StoreApi<SessionState>): void {
  *
  * **These are the ids the live vendor really returns**, measured on `claude 2.1.280` on 2026-10-14:
  * CLI aliases, each with what the CLI says it runs (`resolvedModel`), which is how the page files
- * `opus[1m]` under `claude-opus-5-5`. CADRE adds no rows of its own. A fixture of invented ids would
+ * `opus[1m]` under `claude-opus-5-5`. KAX adds no rows of its own. A fixture of invented ids would
  * photograph a blind union looking perfectly fine, which is the exact defect the grouping rule
  * exists to prevent.
  *
@@ -5840,27 +5840,27 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
-  "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
-  "cadre.game-design.toolbox": { action: "cadre.game-design:cadre.game-design.toolbox", title: "Toolbox" },
-  "cadre.tripo": { action: "cadre.tripo:cadre.tripo.editor", title: "Tripo Membership" },
-  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
-  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
-  "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
-  "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
-  "cadre.project-coordinator": { action: "cadre.project-coordinator:cadre.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
-  "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
-  "coordinated-build": { action: "cadre.game-build:cadre.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
-  "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
-  "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
-  "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
-  "cadre.game-export": { action: "cadre.game-export:cadre.game-export.editor", title: "Game Export", openTitle: "Game Export" },
-  "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
-  "gear-zero-arcade": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.arcade", title: "Gear Zero Arcade", openTitle: "Gear Zero Arcade" },
-  "cadre.gear-zero-help": { action: "cadre.gear-zero-help:cadre.gear-zero-help.editor", title: "Gear Zero Assistant" },
-  "gear-zero-delivery": { action: "cadre.gear-zero-help:cadre.gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
-  "cadre.asset-studio": { action: "cadre.asset-studio:cadre.asset-studio.editor", title: "2D Asset Studio" },
-  "cadre.3d-previewer": { action: "cadre.3d-previewer:cadre.3d-previewer.editor", title: "3D Asset Studio" },
-  "cadre.ui-studio": { action: "cadre.ui-studio:cadre.ui-studio.editor", title: "UI Studio" },
+  "kax.game-design.assets": { action: "kax.game-design:kax.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
+  "kax.game-design.toolbox": { action: "kax.game-design:kax.game-design.toolbox", title: "Toolbox" },
+  "kax.tripo": { action: "kax.tripo:kax.tripo.editor", title: "Tripo Membership" },
+  "kax.game-preview": { action: "kax.game-preview:kax.game-preview.editor", title: "Game Preview" },
+  "kax.phone-check": { action: "kax.phone-check:kax.phone-check.editor", title: "Phone Check" },
+  "kax.game-design": { action: "kax.game-design:kax.game-design.editor", title: "Game Design", openTitle: "Game Design" },
+  "kax.game-library": { action: "kax.game-library:kax.game-library.editor", title: "Game Library", openTitle: "Game Library" },
+  "kax.project-coordinator": { action: "kax.project-coordinator:kax.project-coordinator.editor", title: "Project Coordinator", openTitle: "Project Coordinator" },
+  "kax.game-build": { action: "kax.game-build:kax.game-build.editor", title: "Game Build", openTitle: "Game Build" },
+  "coordinated-build": { action: "kax.game-build:kax.game-build.execution-editor", title: "Run Game Build", openTitle: "Run Game Build" },
+  "kax.game-ideas": { action: "kax.game-ideas:kax.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
+  "kax.gear-zero-assets": { action: "kax.gear-zero-assets:kax.gear-zero-assets.editor", title: "Asset Library" },
+  "kax.godot-play": { action: "kax.godot-play:kax.godot-play.editor", title: "Godot Play" },
+  "kax.game-export": { action: "kax.game-export:kax.game-export.editor", title: "Game Export", openTitle: "Game Export" },
+  "kax.gear-zero-sync": { action: "kax.gear-zero-sync:kax.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
+  "gear-zero-arcade": { action: "kax.gear-zero-sync:kax.gear-zero-sync.arcade", title: "Gear Zero Arcade", openTitle: "Gear Zero Arcade" },
+  "kax.gear-zero-help": { action: "kax.gear-zero-help:kax.gear-zero-help.editor", title: "Gear Zero Assistant" },
+  "gear-zero-delivery": { action: "kax.gear-zero-help:kax.gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
+  "kax.asset-studio": { action: "kax.asset-studio:kax.asset-studio.editor", title: "2D Asset Studio" },
+  "kax.3d-previewer": { action: "kax.3d-previewer:kax.3d-previewer.editor", title: "3D Asset Studio" },
+  "kax.ui-studio": { action: "kax.ui-studio:kax.ui-studio.editor", title: "UI Studio" },
 } as const;
 type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 
@@ -5868,10 +5868,10 @@ type PluginOpenTarget = keyof typeof PLUGIN_OPEN_TARGETS;
 const ZERO_FONTS: FontSelection = { display: "Space Grotesk", body: "Space Grotesk", mono: "Space Mono" };
 
 /**
- * The auth half: claude signed in through the CLI, codex pointed at a CADRE profile, gemini bare.
+ * The auth half: claude signed in through the CLI, codex pointed at a KAX profile, gemini bare.
  *
  * The `reference` entries are a *display* of the vendors' own files and nothing here can edit them --
- * which is the property the whole page rests on. Gemini carries none at all, because CADRE reads no
+ * which is the property the whole page rests on. Gemini carries none at all, because KAX reads no
  * gemini configuration: an empty entry list would claim a look that never happened.
  */
 const MACHINE_PROVIDERS: MachineProvider[] = [
@@ -5888,7 +5888,7 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     },
     /*
       **Which binary, and which build** — a fact this page could not report at all until now, and
-      one no reader can work out from anywhere else on it: `CADRE_CLAUDE_PATH` outranks the `PATH`
+      one no reader can work out from anywhere else on it: `KAX_CLAUDE_PATH` outranks the `PATH`
       search, and `claude` updates itself in place.
 
       Deliberately *not* the `reference` path and not the `settingsFile` path — this is a third file
@@ -5900,7 +5900,7 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       raw: "2.1.251 (Claude Code)",
       // Found by searching, the default: nothing stored, and the variable unset.
       method: "auto",
-      envVar: "CADRE_CLAUDE_PATH",
+      envVar: "KAX_CLAUDE_PATH",
       state: "ok",
       configVersion: "exec-claude-1",
     },
@@ -5930,7 +5930,7 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
       // A path the owner chose, which is why it is not on `PATH`.
       method: "path",
       configuredPath: "/home/ada/.local/share/openai/codex",
-      envVar: "CADRE_CODEX_PATH",
+      envVar: "KAX_CODEX_PATH",
       state: "ok",
       configVersion: "exec-codex-1",
     },
@@ -5962,12 +5962,12 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     // hidden. `VendorUnavailable`'s argument, on the page where somebody would act on it.
     executable: {
       detail:
-        "CADRE_GEMINI_PATH is not set in the CADRE daemon's environment, so there is no Antigravity CLI "
+        "KAX_GEMINI_PATH is not set in the KAX daemon's environment, so there is no Antigravity CLI "
         + "executable to launch. Set it and restart the daemon, or choose another method in "
         + "Providers › Executable / CLI.",
       // The variable method with the variable unset: nothing found, so the page below is hidden.
       method: "env",
-      envVar: "CADRE_GEMINI_PATH",
+      envVar: "KAX_GEMINI_PATH",
       state: "missing",
       configVersion: "exec-gemini-1",
     },
@@ -5991,7 +5991,7 @@ const MACHINE_PROVIDERS_EXECUTABLE_WARNING: MachineProvider[] = MACHINE_PROVIDER
           raw: "v26.9.0",
           method: "path",
           configuredPath: "/opt/homebrew/bin/node",
-          envVar: "CADRE_CLAUDE_PATH",
+          envVar: "KAX_CLAUDE_PATH",
           state: "ok",
           warning:
             "Neither its --version output nor its file name mentions Claude Code. It was accepted "
@@ -6006,7 +6006,7 @@ const MACHINE_PROVIDERS_EXECUTABLE_WARNING: MachineProvider[] = MACHINE_PROVIDER
  * The same machine with claude on **`settings-file`**, which is the mode that changed meaning.
  *
  * Until now it stored a word and injected nothing, so choosing it was `cli` under another label.
- * `cadred` now reads an allowlist of credential variables out of `~/.claude/settings.json` — and
+ * `kaxd` now reads an allowlist of credential variables out of `~/.claude/settings.json` — and
  * still refuses to hand the file itself to the CLI, so the `permissions` block in it cannot ungate
  * approvals. This fixture exists to photograph the sentence that says both halves of that.
  */
@@ -6020,7 +6020,7 @@ const MACHINE_PROVIDERS_FILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) 
  * The block at the top of the page follows the mode now, and the only way to review that is to
  * photograph the same agent under each of them: `machine-settings-providers` is claude on `cli`
  * (the OAuth account), `machine-settings-providers-file` is claude on `settings-file` (the gateway
- * out of its settings file), and this is claude on `profile` (an endpoint CADRE owns). Three shots
+ * out of its settings file), and this is claude on `profile` (an endpoint KAX owns). Three shots
  * of one page, because the defect was that all three looked identical.
  */
 const MACHINE_PROVIDERS_CLAUDE_PROFILE: MachineProvider[] = MACHINE_PROVIDERS.map((entry) =>
@@ -6125,7 +6125,7 @@ const MACHINE_MODEL_VERSIONS: MachineModelVersion[] = [
  * The same advertisement from a machine that **has** chosen a default.
  *
  * One field differs, and it is the whole of what a composer ever sees of this setting: the `default`
- * row's description. `cadred::models::describe_default` replaces the vendor's own sentence, because
+ * row's description. `kaxd::models::describe_default` replaces the vendor's own sentence, because
  * with a machine default configured "currently Opus 4.8" is no longer true of that row. The id stays
  * `default`, so a spawn still drops the key and the machine still does the substituting.
  */
@@ -6163,13 +6163,13 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
         role: "owner",
         createdAt: "2026-06-25T00:00:00.000Z",
         projects: [{
-          projectId: "org-project-cadre",
+          projectId: "org-project-kax",
           workspaceId: "workspace-core",
-          name: "cadre",
+          name: "kax",
           createdAt: "2026-06-25T00:00:00.000Z",
           checkouts: [
-            { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: "daemon-cadre-studio", createdAt: "2026-06-25T00:00:00.000Z" },
-            { checkoutId: "co-laptop", projectId: "org-project-cadre", machineId: "machine-laptop", path: "D:/work/cadre", daemonProjectId: "daemon-cadre-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
+            { checkoutId: "co-studio", projectId: "org-project-kax", machineId: "machine-studio", path: "C:/work/kax", daemonProjectId: "daemon-kax-studio", createdAt: "2026-06-25T00:00:00.000Z" },
+            { checkoutId: "co-laptop", projectId: "org-project-kax", machineId: "machine-laptop", path: "D:/work/kax", daemonProjectId: "daemon-kax-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
           ],
         }],
       },
@@ -6200,21 +6200,21 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   store.getState().applyEvent({
     type: "project.list.result",
     projects: [
-      daemonProject("daemon-cadre-studio", "machine-studio", "C:/work/cadre"),
-      daemonProject("daemon-cadre-laptop", "machine-laptop", "D:/work/cadre"),
+      daemonProject("daemon-kax-studio", "machine-studio", "C:/work/kax"),
+      daemonProject("daemon-kax-laptop", "machine-laptop", "D:/work/kax"),
       daemonProject("daemon-side", "machine-studio", "C:/work/side-quest"),
       { ...daemonProject("daemon-local-only", "machine-studio", "C:/work/local-only"), name: "Local only" },
     ],
   });
 
-  seedSession(store, claudeSession("chat-org-race", "C:/work/cadre", {
-    machineId: "machine-studio", projectId: "daemon-cadre-studio", name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24,
+  seedSession(store, claudeSession("chat-org-race", "C:/work/kax", {
+    machineId: "machine-studio", projectId: "daemon-kax-studio", name: "Fix the transport race", startedAt: minutesAgo(2), lastSeq: 24,
   }), { active: true });
-  seedSession(store, claudeSession("chat-org-budget", "C:/work/cadre", {
-    machineId: "machine-studio", projectId: "daemon-cadre-studio", name: "Bump the bundle budget", startedAt: minutesAgo(95), status: "ended",
+  seedSession(store, claudeSession("chat-org-budget", "C:/work/kax", {
+    machineId: "machine-studio", projectId: "daemon-kax-studio", name: "Bump the bundle budget", startedAt: minutesAgo(95), status: "ended",
   }));
-  seedSession(store, claudeSession("chat-org-cli", "D:/work/cadre", {
-    machineId: "machine-laptop", projectId: "daemon-cadre-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(7), lastSeq: 5,
+  seedSession(store, claudeSession("chat-org-cli", "D:/work/kax", {
+    machineId: "machine-laptop", projectId: "daemon-kax-laptop", vendor: "codex", name: "Port the CLI smoke test", startedAt: minutesAgo(7), lastSeq: 5,
   }));
   // Another workspace's project: the switcher must not offer it and the list must not carry it.
   seedSession(store, claudeSession("chat-org-side", "C:/work/side-quest", {
@@ -6353,20 +6353,20 @@ function seedNoAccessMachines(store: StoreApi<SessionState>): void {
       role: "member",
       createdAt: "2026-06-25T00:00:00.000Z",
       projects: [{
-        projectId: "org-project-cadre",
+        projectId: "org-project-kax",
         workspaceId: "workspace-core",
-        name: "cadre",
+        name: "kax",
         createdAt: "2026-06-25T00:00:00.000Z",
         checkouts: [
-          { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
-          { checkoutId: "co-shared", projectId: "org-project-cadre", machineId: "machine-shared", path: "D:/srv/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
-          { checkoutId: "co-elsewhere", projectId: "org-project-cadre", machineId: "machine-elsewhere", path: "/srv/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-studio", projectId: "org-project-kax", machineId: "machine-studio", path: "C:/work/kax", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-shared", projectId: "org-project-kax", machineId: "machine-shared", path: "D:/srv/kax", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-elsewhere", projectId: "org-project-kax", machineId: "machine-elsewhere", path: "/srv/kax", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
         ],
       }],
     }],
   }, RELAY_USER.serverId);
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
-  store.getState().setActiveProjectKey("org:org-project-cadre");
+  store.getState().setActiveProjectKey("org:org-project-kax");
   // What `GET /machines/access` would have answered. Seeded directly, like `seedMachineAccessIcons`:
   // the shot is of the row, not of the round trip that fills it.
   store.getState().setMachineAccess([
@@ -6407,22 +6407,22 @@ function seedOffRosterSessionMachine(store: StoreApi<SessionState>): void {
       role: "member",
       createdAt: "2026-06-25T00:00:00.000Z",
       projects: [{
-        projectId: "org-project-cadre",
+        projectId: "org-project-kax",
         workspaceId: "workspace-core",
-        name: "cadre",
+        name: "kax",
         createdAt: "2026-06-25T00:00:00.000Z",
         checkouts: [
-          { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+          { checkoutId: "co-studio", projectId: "org-project-kax", machineId: "machine-studio", path: "C:/work/kax", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
         ],
       }],
     }],
   }, RELAY_USER.serverId);
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
-  store.getState().setActiveProjectKey("org:org-project-cadre");
-  seedSession(store, claudeSession("chat-studio", "C:/work/cadre", {
+  store.getState().setActiveProjectKey("org:org-project-kax");
+  seedSession(store, claudeSession("chat-studio", "C:/work/kax", {
     machineId: "machine-studio", name: "Trim the archive manifest", startedAt: minutesAgo(6), lastSeq: 7,
   }));
-  seedSession(store, claudeSession("chat-off-roster", "C:/work/cadre", {
+  seedSession(store, claudeSession("chat-off-roster", "C:/work/kax", {
     machineId: "DESKTOP-2ULEA0L", vendor: "codex", name: "Rebuild the ingest index", startedAt: minutesAgo(23), lastSeq: 3,
   }));
   store.getState().setMachineAccess(
@@ -6514,7 +6514,7 @@ function SidebarPanes() {
   return (
     // The column's default width, fixed: the drag edge is `SessionSidebarFrame`'s, shot in the workbench.
     <div data-session-sidebar className="flex shrink-0 flex-col bg-card text-sm" style={{ width: SESSION_SIDEBAR_DEFAULT_WIDTH }}>
-      {/* The head row, as in `AppShell`: the chat-list toggle and the Gear Cadre lockup. */}
+      {/* The head row, as in `AppShell`: the chat-list toggle and the Kax lockup. */}
       <SidebarHead />
       <MachineSwitcher />
       {/* Under the switcher, as in `AppShell`. It carries New chat, which starts a chat on the machine
@@ -6678,7 +6678,7 @@ interface ArchivedScenarioFixture {
 /** Options for {@link archivedScenarioFixture} beyond the raw transcript. */
 interface ArchivedScenarioOptions {
   vendor?: ArchiveContentsResponse["archive"]["vendor"];
-  /** A portable CADRE transcript document, sealed beside the raw chunk under the same key. */
+  /** A portable KAX transcript document, sealed beside the raw chunk under the same key. */
   projection?: unknown;
 }
 
@@ -6796,7 +6796,7 @@ function archivedScenarioFixture(rawJsonl?: string, options: ArchivedScenarioOpt
 /**
  * The portable transcript `archived-session-portable` seals — version 2, the ATIF trajectory a daemon
  * writes: the reconstructed thread, plus one event no build knows. Each text lives in its ATIF
- * `message`, lifted out of the CADRE record that names it.
+ * `message`, lifted out of the KAX record that names it.
  */
 const PORTABLE_SCENARIO_PROJECTION = {
   schema_version: "ATIF-v1.7",
@@ -6809,7 +6809,7 @@ const PORTABLE_SCENARIO_PROJECTION = {
       source: "user",
       message: "Ship the portable archive.",
       extra: {
-        cadre: {
+        kax: {
           events: [
             {
               seq: 0,
@@ -6827,9 +6827,9 @@ const PORTABLE_SCENARIO_PROJECTION = {
       step_id: 2,
       timestamp: "2026-06-16T09:12:09.000Z",
       source: "agent",
-      message: "Rendered from the portable CADRE transcript.",
+      message: "Rendered from the portable KAX transcript.",
       extra: {
-        cadre: {
+        kax: {
           events: [
             {
               seq: 120,
@@ -6847,22 +6847,22 @@ const PORTABLE_SCENARIO_PROJECTION = {
       step_id: 3,
       timestamp: "2026-06-16T09:12:11.000Z",
       source: "system",
-      message: "cadre:acme.deploy",
+      message: "kax:acme.deploy",
       extra: {
-        cadre: {
+        kax: {
           events: [{ seq: 260, ts: "2026-06-16T09:12:11.000Z", kind: "acme.deploy", data: { target: "staging", ok: true } }],
         },
       },
     },
   ],
   extra: {
-    cadre: {
-      format: "cadre.portable-transcript",
+    kax: {
+      format: "kax.portable-transcript",
       version: 2,
       provider: "claude",
       revision: 1,
       producedAt: "2026-06-26T00:00:00.000Z",
-      producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
+      producer: { name: "kaxd scenario", reader: "kax-adapter/history.read_full" },
       coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
       evidence: [],
     },
@@ -6882,7 +6882,7 @@ const MEDIA_LOST_SHA = "0".repeat(64);
 
 /**
  * `archived-session-media`: what a version-2 projection carries of a session's media, as the Rust
- * builder lays it out (`crates/cadre-adapter/src/atif.rs`). A prompt with a pasted image, an
+ * builder lays it out (`crates/kax-adapter/src/atif.rs`). A prompt with a pasted image, an
  * attached PDF and an image the archive's budget did not keep; and a tool whose output says only
  * `[input_image]`, with its screenshot carried beside the result.
  */
@@ -6900,7 +6900,7 @@ const MEDIA_SCENARIO_PROJECTION = {
         { type: "image", source: { media_type: "image/png", path: `images/${MEDIA_PASTED_SHA}.png` } },
       ],
       extra: {
-        cadre: {
+        kax: {
           events: [
             {
               seq: 0,
@@ -6929,7 +6929,7 @@ const MEDIA_SCENARIO_PROJECTION = {
           function_name: "browser_screenshot",
           arguments: {},
           extra: {
-            cadre: {
+            kax: {
               events: [{ seq: 110, ts: "2026-06-16T09:12:09.100Z", kind: "tool_call", data: {}, lift: { to: "tool_call", key: "input" } }],
             },
           },
@@ -6944,7 +6944,7 @@ const MEDIA_SCENARIO_PROJECTION = {
               { type: "image", source: { media_type: "image/png", path: `images/${MEDIA_SHOT_SHA}.png` } },
             ],
             extra: {
-              cadre: {
+              kax: {
                 events: [
                   {
                     seq: 140,
@@ -6961,7 +6961,7 @@ const MEDIA_SCENARIO_PROJECTION = {
         ],
       },
       extra: {
-        cadre: {
+        kax: {
           events: [
             {
               seq: 100,
@@ -6976,13 +6976,13 @@ const MEDIA_SCENARIO_PROJECTION = {
     },
   ],
   extra: {
-    cadre: {
-      format: "cadre.portable-transcript",
+    kax: {
+      format: "kax.portable-transcript",
       version: 2,
       provider: "claude",
       revision: 1,
       producedAt: "2026-06-26T00:00:00.000Z",
-      producer: { name: "cadred scenario", reader: "cadre-adapter/history.read_full" },
+      producer: { name: "kaxd scenario", reader: "kax-adapter/history.read_full" },
       coverage: { complete: true, sourceBytes: 4096, omittedEvents: 0 },
       evidence: [],
       assets: {
@@ -7097,16 +7097,16 @@ function chunkedArchiveFixture(rawJsonl: string, tailRecords: number) {
 }
 
 const DAEMON_URL = "ws://127.0.0.1:7878";
-const DAEMON_STATE_DIR = "C:/Users/dev/.cadre";
+const DAEMON_STATE_DIR = "C:/Users/dev/.kax";
 const DAEMON_LOG_FILE = `${DAEMON_STATE_DIR}/logs/daemon.log`;
 
 const DAEMON_LOG_TAIL = [
   "2026-08-06T09:12:03.114Z INFO  daemon === start === pid 61176 port 7878 startedBy app",
   "2026-08-06T09:12:03.402Z INFO  daemon mirror discovery scanning 2 transcript roots",
-  "2026-08-06T09:12:04.981Z ERROR daemon project registry failed to open C:/work/cadre/.git",
+  "2026-08-06T09:12:04.981Z ERROR daemon project registry failed to open C:/work/kax/.git",
   "2026-08-06T09:12:04.983Z FATAL daemon Error: EPERM: operation not permitted, open '.git/index.lock'",
   "                                     at Object.openSync (node:fs:596:3)",
-  "                                     at ProjectManager.reconcile (file:///C:/Program%20Files/CADRE/engine/cadre.js:41220:17)",
+  "                                     at ProjectManager.reconcile (file:///C:/Program%20Files/KAX/engine/kax.js:41220:17)",
 ];
 
 /**
@@ -7130,7 +7130,7 @@ const DAEMON_NONCE = "boot-4f2a91";
 function daemonRunning(
   startedBy: "app" | "cli" | "foreground",
   canStop: boolean,
-  // The app's own protocol, for the reason `cadreVersion` below is not a literal: a fixture frozen at
+  // The app's own protocol, for the reason `kaxVersion` below is not a literal: a fixture frozen at
   // `0.1.0` became a *protocol-skewed* daemon the day the protocol moved to 0.1.1. A scenario about
   // skew passes its own.
   protocolVersion = PROTOCOL_VERSION,
@@ -7158,9 +7158,9 @@ function daemonRunning(
       // that skew — so the stale-engine scenario went blank for a reason that had nothing to do
       // with the engine's build. A daemon that matches the app is the ordinary case; a scenario
       // about version skew has to arrange its own.
-      cadreVersion: BUILD_VERSION,
+      kaxVersion: BUILD_VERSION,
       protocolVersion,
-      // What `cadred` actually answers: a static Rust binary spawns `claude`/`codex` directly and
+      // What `kaxd` actually answers: a static Rust binary spawns `claude`/`codex` directly and
       // resolves no Node interpreter. The fixture used to claim a `v22.14.0` no daemon reports,
       // which is how the panel's Node copy stayed wrong in every screenshot.
       nodeVersion: "none",
@@ -7185,7 +7185,7 @@ function daemonBuiltAt(status: DaemonStatus, build: { commit: string; committedA
 }
 
 /**
- * The rejection shape every `cadre daemon <verb> --json` failure arrives in: the engine prints
+ * The rejection shape every `kax daemon <verb> --json` failure arrives in: the engine prints
  * `{ error: { … } }` to stderr and exits non-zero, and `platform.localDaemon` re-throws that text.
  */
 function daemonFailure(error: { kind: string; message: string; hint: string; logTail?: string[] }): Error {
@@ -7193,13 +7193,13 @@ function daemonFailure(error: { kind: string; message: string; hint: string; log
 }
 
 /**
- * Note one `cadre daemon <verb>` a scenario's stub was asked to run.
+ * Note one `kax daemon <verb>` a scenario's stub was asked to run.
  *
  * Module-level rather than closed over inside {@link scenarioDaemon}, because an override passed to
  * it has to record too - and an override that forgot to is a call the interaction tests cannot see.
  */
 function recordDaemonCall(verb: string): void {
-  window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), verb];
+  window.__kaxDaemonCalls = [...(window.__kaxDaemonCalls ?? []), verb];
 }
 
 
@@ -7216,7 +7216,7 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
   };
   return {
     async paths() {
-      return { nativeCli: "C:/Program Files/CADRE/cadre.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
+      return { nativeCli: "C:/Program Files/KAX/kax.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
     },
     // A scenario renders in a browser tab: no host, no `daemon.lock`, no token (#746). The stub
     // daemon behind these scenarios is not token-protected.
@@ -7266,7 +7266,7 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
 export const SCENARIO_ENROLLED_MACHINE_ID = "machine-this-box";
 export const SCENARIO_ENROLLED_BINDING_ID = "binding-this-box";
 
-/** `cadre daemon mirror --json` on a machine that has never touched the setting: on, by default. */
+/** `kax daemon mirror --json` on a machine that has never touched the setting: on, by default. */
 const MIRROR_ON: MirrorSetting = {
   enabled: true,
   explicit: false,
@@ -7314,7 +7314,7 @@ function VETTED_SESSIONS(machineId: string): SessionSummary[] {
     claudeSession("vet-game", "C:/work/rust-town", { machineId, repoRoot: "C:/work/rust-town", state: "dead", name: "Build the town square", modifiedAt: at(20) }),
     claudeSession("vet-home", "C:/Users/me", { machineId, state: "dead", name: "What is on this machine", modifiedAt: at(60) }),
     claudeSession("vet-system", "C:/Windows/System32", { machineId, state: "dead", name: "Check the drivers", modifiedAt: at(120) }),
-    claudeSession("vet-install", "C:/Program Files/Gear Cadre", { machineId, state: "dead", name: "Read the logs", modifiedAt: at(180) }),
+    claudeSession("vet-install", "C:/Program Files/Kax", { machineId, state: "dead", name: "Read the logs", modifiedAt: at(180) }),
     claudeSession("vet-temp", "C:/Users/me/AppData/Local/Temp/godot-export", { machineId, state: "dead", name: "Export a build", modifiedAt: at(240) }),
     claudeSession("vet-scratch", "C:/Users/me/Documents/Codex/2026-10-15/sprite-sheet", { machineId, vendor: "codex", state: "dead", name: "Cut a sprite sheet", modifiedAt: at(300) }),
     claudeSession("vet-missing", "C:/old/prototype", { machineId, state: "dead", name: "Prototype the jump", modifiedAt: at(360) }),
@@ -7324,7 +7324,7 @@ function VETTED_SESSIONS(machineId: string): SessionSummary[] {
 function seedVettedFolders(): void {
   scenarioFolderVerdicts.set("C:/Users/me", { refusal: "home" });
   scenarioFolderVerdicts.set("C:/Windows/System32", { caution: "system" });
-  scenarioFolderVerdicts.set("C:/Program Files/Gear Cadre", { caution: "install" });
+  scenarioFolderVerdicts.set("C:/Program Files/Kax", { caution: "install" });
   scenarioFolderVerdicts.set("C:/Users/me/AppData/Local/Temp/godot-export", { caution: "temp" });
   scenarioFolderVerdicts.set("C:/Users/me/Documents/Codex/2026-10-15/sprite-sheet", { caution: "scratch" });
   scenarioFolderVerdicts.set("C:/old/prototype", { caution: "missing" });
@@ -7437,7 +7437,7 @@ function homeScenario(
       const fixed = environment.find((issue) => issue.edit !== undefined && issue.edit.path.join("\u0000") === edit.path.join("\u0000"));
       environment = environment.filter((issue) => issue !== fixed);
       const file = fixed?.edit?.file ?? "config";
-      const backup = `${file.split(/[\\/]/).pop()}.cadre-backup-20261022T093000000Z`;
+      const backup = `${file.split(/[\\/]/).pop()}.kax-backup-20261022T093000000Z`;
       return {
         type: "machine.environment.fix.result", machineId, requestId: "scenario", file, key: fixed?.edit?.key ?? "",
         backup: file.replace(/[^\\/]*$/, backup),
@@ -7450,7 +7450,7 @@ function homeScenario(
     },
     ...(setup.godotDetected === undefined ? {} : {
       async readMachinePlugins() {
-        const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+        const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "kax.ui-studio" }));
         return { plugins, broken: [], unreadable: [], installing: [] };
       },
       async readPluginConfig() {
@@ -7475,7 +7475,7 @@ function homeScenario(
       ? daemonRunning("app", true)
       : { state: "stopped", url: DAEMON_URL, canStart: true },
     setup.sandbox ? {
-      sandbox: async () => ({ enabled: true, ready: sandboxReady, runtime: "C:/Program Files/Cadre/runtime/cli.js" }),
+      sandbox: async () => ({ enabled: true, ready: sandboxReady, runtime: "C:/Program Files/Kax/runtime/cli.js" }),
       setupSandbox: async () => { recordDaemonCall("sandbox.setup"); sandboxReady = true; },
       uninstallSandbox: async () => { recordDaemonCall("sandbox.uninstall"); sandboxReady = false; },
     } : {},
@@ -7736,7 +7736,7 @@ const SEARCH_CORPUS: Omit<SessionSearchHitMsg, "ranges">[] = [
     author: "agent",
     kind: "assistant_text",
     has: ["code"],
-    excerpt: "The deploy script rotates the credential first, so the handshake sees the new one: cadre relay deploy --rotate-turn",
+    excerpt: "The deploy script rotates the credential first, so the handshake sees the new one: kax relay deploy --rotate-turn",
     score: 6.2,
   },
   {
@@ -7775,7 +7775,7 @@ const SEARCH_CORPUS: Omit<SessionSearchHitMsg, "ranges">[] = [
     author: "agent",
     kind: "assistant_text",
     has: ["file"],
-    excerpt: "The deploy job filters by changed path, and nothing under crates/cadre-adapter changed.",
+    excerpt: "The deploy job filters by changed path, and nothing under crates/kax-adapter changed.",
     score: 5.4,
   },
   {
@@ -7871,7 +7871,7 @@ function answerBrowse(mock: MockSessionTransport, godot = false): void {
   const cwd = EDITOR_CWD;
   const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
     "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
-    "C:/work": { parent: "C:/", entries: [{ name: "cadre", path: cwd, isDir: true }] },
+    "C:/work": { parent: "C:/", entries: [{ name: "kax", path: cwd, isDir: true }] },
     [cwd]: {
       parent: "C:/work",
       entries: [
@@ -7945,7 +7945,7 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
         },
         "/home/u/code": {
           parent: "/home/u", entries: [
-            { name: "cadre", path: "/home/u/code/cadre", isDir: true },
+            { name: "kax", path: "/home/u/code/kax", isDir: true },
             { name: "demo", path: "/home/u/code/demo", isDir: true },
           ],
         },
@@ -8193,7 +8193,7 @@ function noServersScenario(mode: "light" | "dark"): ReactElement {
  * this shot would be the self-hosted screen, which is not the one nearly every real user meets.
  *
  * `fetchImpl` is passed for a reason that is new with the auto-probe: the dialog now contacts the
- * relay on open, and `relay.cadre.dev` is a real hostname. Left to the real `fetch` this
+ * relay on open, and `relay.kax.dev` is a real hostname. Left to the real `fetch` this
  * screenshot would be a picture of whatever the network did — the login form on a good day, "we
  * couldn't reach it" on a bad one, and nothing deterministic either way.
  */
@@ -8203,8 +8203,8 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
     store,
     controller,
     <SignInDialog
-      officialRelayUrl="https://relay.cadre.dev"
-      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+      officialRelayUrl="https://relay.kax.dev"
+      fetchImpl={routedFetch({ "/version": { body: KAX_VERSION } })}
       onClose={() => {}}
       onSignedIn={() => {}}
     />,
@@ -8307,7 +8307,7 @@ function transcriptFiller(n: number): string {
 /**
  * A handle on the scenario's `session.history` replies, so a test can hold one open.
  *
- * Scenario-page only, exactly like `window.__cadreScenario` and `window.__cadreWorkbench`, and here
+ * Scenario-page only, exactly like `window.__kaxScenario` and `window.__kaxWorkbench`, and here
  * for a reason a wall-clock delay could not cover. The behaviour under test is what the transcript
  * does *while a page is in flight*, so the test has to be certain the reply has not landed when it
  * takes its measurement - and "certain" is not what a timer gives you. The first version of this used
@@ -8326,7 +8326,7 @@ export interface HistoryGate {
 
 declare global {
   interface Window {
-    __cadreHistoryGate?: HistoryGate;
+    __kaxHistoryGate?: HistoryGate;
   }
 }
 
@@ -8394,7 +8394,7 @@ function answerTaskOutput(mock: MockSessionTransport, sessionId: string, taskId:
  * one uncommitted file, plus one open PR.
  *
  * Deterministic and fixture-shaped on purpose. The *correctness* of what git reports is the daemon's
- * to prove (`crates/cadred/src/git_view.rs`, over a real temporary repository); what a scenario has
+ * to prove (`crates/kaxd/src/git_view.rs`, over a real temporary repository); what a scenario has
  * to prove is that the card draws what the daemon sends, and for that a fixed answer is better than
  * a real one - a screenshot must not depend on the checkout this repository happens to be in.
  */
@@ -8416,7 +8416,7 @@ interface VcsFixtureOptions {
 }
 
 /**
- * Install the bundled `cadre.git-panel` as an **enabled, installed** plugin, so its Summary-card
+ * Install the bundled `kax.git-panel` as an **enabled, installed** plugin, so its Summary-card
  * section is offered.
  *
  * Two separate facts, and both are needed: the machine's roster row must say `enabled`, and
@@ -8458,11 +8458,11 @@ function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vend
               kind: "status",
               data: { phase: "codex_command_completed", detail: {
                 id: "native-pr", command: ["/bin/zsh", "-lc", "gh pr create --title 'Summary card' --body 'Goals, subagents and git'"],
-                output: "https://github.com/AlayaGear/gear-cadre/pull/1061\n", exitCode: 0, isError: false,
+                output: "https://github.com/kax-ade/kax/pull/1061\n", exitCode: 0, isError: false,
               } },
             } : {
               kind: "pr",
-              data: { number: 1061, repository: "AlayaGear/gear-cadre", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" },
+              data: { number: 1061, repository: "kax-ade/kax", url: "https://github.com/kax-ade/kax/pull/1061" },
             }),
           },
         }],
@@ -8476,10 +8476,10 @@ function enableGitPanel(store: StoreApi<SessionState>): void {
   const state = store.getState();
   const row = state.machines.get("machine-studio");
   const existing: readonly MachinePluginStateMsg[] = row?.plugins ?? [];
-  const plugin = existing.find((entry) => entry.manifest.id === "cadre.git-panel")
-    ?? BUNDLED_PLUGIN_ROSTER.find((entry) => entry.manifest.id === "cadre.git-panel")!;
-  const roster: MachinePluginStateMsg[] = existing.some((entry) => entry.manifest.id === "cadre.git-panel")
-    ? existing.map((entry) => (entry.manifest.id === "cadre.git-panel" ? { ...entry, enabled: true } : entry))
+  const plugin = existing.find((entry) => entry.manifest.id === "kax.git-panel")
+    ?? BUNDLED_PLUGIN_ROSTER.find((entry) => entry.manifest.id === "kax.git-panel")!;
+  const roster: MachinePluginStateMsg[] = existing.some((entry) => entry.manifest.id === "kax.git-panel")
+    ? existing.map((entry) => (entry.manifest.id === "kax.git-panel" ? { ...entry, enabled: true } : entry))
     : [...existing, { ...plugin, enabled: true }];
   state.setMachinePlugins("machine-studio", roster);
   /*
@@ -8492,8 +8492,8 @@ function enableGitPanel(store: StoreApi<SessionState>): void {
   */
   mirrorMachinePlugins("machine-studio", roster);
   const installed = store.getState().installedPlugins ?? [];
-  if (!installed.includes("cadre.git-panel")) {
-    store.setState({ installedPlugins: [...installed, "cadre.git-panel"] });
+  if (!installed.includes("kax.git-panel")) {
+    store.setState({ installedPlugins: [...installed, "kax.git-panel"] });
   }
 }
 
@@ -8586,7 +8586,7 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     { sha: "2d0a9f7e6d5c4b3a29187f6e5d4c3b2a1908f7e6", shortSha: "2d0a9f7", subject: "feat(desktop): the Summary card, pinned beside the chat (#1063)", author: "Yihao Liu", at: "2026-09-28T11:02:00Z" },
     { sha: "1c9f8e7d6c5b4a3928170f6e5d4c3b2a1908f7e5", shortSha: "1c9f8e7", subject: "docs: the git sections are a plugin boundary", author: "A colleague", at: "2026-09-27T16:20:00Z" },
     { sha: "0b8e7d6c5b4a39281706f5e4d3c2b1a0908f7e6d", shortSha: "0b8e7d6", subject: "chore(desktop): release 0.2.18", author: "A colleague", at: "2026-09-27T10:05:00Z" },
-    { sha: "fa7d6c5b4a3928170f6e5d4c3b2a1908f7e6d5c4", shortSha: "fa7d6c5", subject: "fix(cadred): bound a request by idleness", author: "A colleague", at: "2026-09-26T19:44:00Z" },
+    { sha: "fa7d6c5b4a3928170f6e5d4c3b2a1908f7e6d5c4", shortSha: "fa7d6c5", subject: "fix(kaxd): bound a request by idleness", author: "A colleague", at: "2026-09-26T19:44:00Z" },
   ];
   /*
     This chat's commits: the two `(#N)` ones it made, as the daemon would find them in the
@@ -8602,17 +8602,17 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     { path: "packages/client/src/components/summary/SectionKit.tsx", status: "added" as const, added: 96, removed: 0 },
     { path: "docs/design-system.md", status: "modified" as const, added: 7, removed: 2 },
     { path: "packages/client/screenshots/session-summary-card-wide.png", status: "untracked" as const },
-    { path: "crates/target/debug/cadre", status: "untracked" as const, binary: true },
+    { path: "crates/target/debug/kax", status: "untracked" as const, binary: true },
     { path: "packages/client/src/components/summary/SummaryCard.tsx", status: "modified" as const, added: 12, removed: 9 },
   ];
   const repo = {
-    repoName: "gear-cadre",
-    root: "C:/work/cadre",
+    repoName: "kax",
+    root: "C:/work/kax",
     branch: "summary-git-width",
     comparisonRefs: ["refs/heads/summary-git-width", "refs/remotes/origin/main", "refs/heads/main", "refs/heads/other-topic"],
     comparisonBase: "refs/heads/main",
     isWorktree: true,
-    mainRoot: "C:/work/gear-cadre",
+    mainRoot: "C:/work/kax",
     upstream: "origin/main",
     ahead: 2,
     behind: 1,
@@ -8682,8 +8682,8 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
           requestId: command.requestId,
           machineId: command.machineId,
           sessionId,
-          remoteUrl: "git@github.com:AlayaGear/gear-cadre.git",
-          github: { owner: "AlayaGear", repo: "gear-cadre" },
+          remoteUrl: "git@github.com:kax-ade/kax.git",
+          github: { owner: "kax-ade", repo: "kax" },
           // The commit subjects above reference #1059 and #1063. Asked of the forge, #1063 is an
           // issue and #1059 is a pull request - which is the case the section exists to get right.
           referencedNumbers: [1059, 1063],
@@ -8693,8 +8693,8 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
                 issuesUnavailable: "gh is not available on this machine: No such file or directory (os error 2)",
               }
             : {
-                prs: [{ number: 1061, title: "Summary card: goals, subagents and git", branch: "summary-git-width", url: "https://github.com/AlayaGear/gear-cadre/pull/1061" }],
-                issues: [{ number: 1063, title: "Summary card: no inline plan/agent frames, git sections, fixed chat width", url: "https://github.com/AlayaGear/gear-cadre/issues/1063", state: "CLOSED" }],
+                prs: [{ number: 1061, title: "Summary card: goals, subagents and git", branch: "summary-git-width", url: "https://github.com/kax-ade/kax/pull/1061" }],
+                issues: [{ number: 1063, title: "Summary card: no inline plan/agent frames, git sections, fixed chat width", url: "https://github.com/kax-ade/kax/issues/1063", state: "CLOSED" }],
               }),
         } as never);
       }, 0);
@@ -8707,7 +8707,7 @@ function answerSessionHistory(mock: MockSessionTransport, sessionId: string): vo
   const held: (() => void)[] = [];
   let asks = 0;
   if (typeof window !== "undefined") {
-    window.__cadreHistoryGate = {
+    window.__kaxHistoryGate = {
       get asks() { return asks; },
       get pending() { return held.length; },
       release() {
@@ -8827,7 +8827,7 @@ export interface ArchiveGate {
 
 declare global {
   interface Window {
-    __cadreArchiveGate?: ArchiveGate;
+    __kaxArchiveGate?: ArchiveGate;
   }
 }
 
@@ -8893,7 +8893,7 @@ function tallWindowedArchiveScenario(): ReactElement {
   let asks = 0;
   const held: (() => void)[] = [];
   if (typeof window !== "undefined") {
-    window.__cadreArchiveGate = {
+    window.__kaxArchiveGate = {
       get asks() { return asks; },
       get pending() { return held.length; },
       hold() { holding = true; },
@@ -9098,7 +9098,7 @@ function burstSize(): number {
 function bulkRoster(count: number): SessionSummary[] {
   return Array.from({ length: count }, (_, index) => claudeSession(
     `session-bulk-${index}`,
-    "C:/work/cadre",
+    "C:/work/kax",
     {
       machineId: MACHINES[0].machineId,
       name: `Conversation ${index}`,
@@ -9114,7 +9114,7 @@ function PaintClock({ label }: { label: string }): null {
     // second after. Reporting on the first would time React's commit and call it a render.
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        (window as unknown as Record<string, number>)[`__cadre${label[0].toUpperCase()}${label.slice(1)}`]
+        (window as unknown as Record<string, number>)[`__kax${label[0].toUpperCase()}${label.slice(1)}`]
           = performance.now();
       });
     });
@@ -9139,9 +9139,9 @@ function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; co
       if (index >= count) {
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
-            (window as unknown as Record<string, number>).__cadreStormMs
+            (window as unknown as Record<string, number>).__kaxStormMs
               = performance.now() - started;
-            (window as unknown as Record<string, boolean>).__cadreStormDone = true;
+            (window as unknown as Record<string, boolean>).__kaxStormDone = true;
           });
         });
         return;
@@ -9160,7 +9160,7 @@ function TitleStorm({ store, count, burst }: { store: StoreApi<SessionState>; co
           type: "session.lifecycle",
           sessionId: `session-bulk-${at}`,
           change: "created",
-          summary: claudeSession(`session-bulk-${at}`, "C:/work/cadre", {
+          summary: claudeSession(`session-bulk-${at}`, "C:/work/kax", {
             machineId: MACHINES[0].machineId,
             // A *changed* title, so nothing can be skipped as a no-op — the storm being measured is
             // the one that carries new information.
@@ -9252,13 +9252,13 @@ function chatImageRowScenario(): ReactElement {
  * scripted install reports twenty seconds at 50 KiB/s on a clock it owns, so the speed and time left
  * on screen are the same on every run. `ending` makes it fail with that reason, or cancel at once;
  * without one it waits, and Cancel settles it as the host's cancel would. Every call is counted on
- * `window.__cadreUpdateInstalls` so an e2e can see Retry and Install start a new download.
+ * `window.__kaxUpdateInstalls` so an e2e can see Retry and Install start a new download.
  */
 function scriptedUpdate(total: number | null, ending?: string) {
   let clock = 0;
   let cancelPending: (() => void) | null = null;
   const install = async (onProgress: (progress: UpdateProgress) => void): Promise<InstallOutcome> => {
-    window.__cadreUpdateInstalls = (window.__cadreUpdateInstalls ?? 0) + 1;
+    window.__kaxUpdateInstalls = (window.__kaxUpdateInstalls ?? 0) + 1;
     for (let second = 0; second <= 20; second += 1) {
       clock = second * 1000;
       onProgress({ phase: "downloading", downloaded: second * 51_200, total });
@@ -9289,7 +9289,7 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
         check={async () => ({
           state: "available",
           version: "0.2.24",
-          releasePage: "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.24",
+          releasePage: "https://github.com/kax-ade/kax-releases/releases/tag/v0.2.24",
         })}
         install={update.install}
         cancel={update.cancel}
@@ -9304,61 +9304,61 @@ export const SCENARIOS: Scenario[] = [
     id: "toolbox-chat", title: "Toolbox", description: "Tool discovery, drafts, and result shelves.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
-        toolboxEnabled: true, openPlugin: "cadre.game-design.toolbox" });
+        toolboxEnabled: true, openPlugin: "kax.game-design.toolbox" });
     },
   },
   {
     id: "toolbox-execution-chat", title: "Toolbox execution", description: "Toolbox review and execution with fixture providers.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
-        toolboxEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "cadre.game-design.toolbox" });
+        toolboxEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "kax.game-design.toolbox" });
     },
   },
   {
     id: "tripo-membership-chat", title: "Tripo Membership", description: "Tripo review and generation with a fixture account.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
-        tripoEnabled: true, openPlugin: "cadre.tripo" });
+        tripoEnabled: true, openPlugin: "kax.tripo" });
     },
   },
   {
     id: "tripo-membership-uncertain", title: "Tripo recovery", description: "Uncertain generation recovery with a fixture account.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-        tripoEnabled: true, tripoUncertain: true, openPlugin: "cadre.tripo" });
+        tripoEnabled: true, tripoUncertain: true, openPlugin: "kax.tripo" });
     },
   },
   {
     id: "toolbox-tripo-chat", title: "Toolbox with Tripo", description: "Tripo and Gear Zero routing with fixture providers.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
-        toolboxEnabled: true, tripoEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "cadre.game-design.toolbox" });
+        toolboxEnabled: true, tripoEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "kax.game-design.toolbox" });
     },
   },
-  {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},
+  {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"kax.game-design.assets"});}},
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-assets-${themeMode}`, title: `Game Assets ${themeMode}`,
     description: "Requirements and asset evidence in the product frame, with explicit daemon file doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameAssetsEnabled: true, noSession: true,
-      openPlugin: "cadre.game-design.assets" }); },
+      openPlugin: "kax.game-design.assets" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-design-${themeMode}`, title: `Game Design ${themeMode}`,
     description: "Product game design frame and host bridge with explicit daemon/file doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameDesignEnabled: true, noSession: true,
-      openPlugin: "cadre.game-design" }); },
+      openPlugin: "kax.game-design" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-library-${themeMode}`, title: `Game Library ${themeMode}`,
     description: "Product library frame/actions with real IndexedDB and explicit machine disk doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameLibraryEnabled: true,
-      noSession: true, noProject: true, openPlugin: "cadre.game-library" }); },
+      noSession: true, noProject: true, openPlugin: "kax.game-library" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `project-coordinator-${themeMode}`, title: `Project Coordinator ${themeMode}`,
     description: "Product coordinator frame, host permissions and preserved results with deterministic daemon replies.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, projectCoordinatorEnabled: true,
-      openPlugin: "cadre.project-coordinator" }); },
+      openPlugin: "kax.project-coordinator" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `coordinated-build-${themeMode}`, title: `Coordinated build execution ${themeMode}`,
@@ -9370,13 +9370,13 @@ export const SCENARIOS: Scenario[] = [
     id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
     description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
-      noSession: true, noProject: true, openPlugin: "cadre.game-build" }); },
+      noSession: true, noProject: true, openPlugin: "kax.game-build" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
     description: "Product frame, bridge and durable IndexedDB with explicit model and machine-file doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameIdeasEnabled: true,
-      noSession: true, noProject: true, openPlugin: "cadre.game-ideas" }); },
+      noSession: true, noProject: true, openPlugin: "kax.game-ideas" }); },
   })),
   {
     id: "notification-inbox",
@@ -9391,7 +9391,7 @@ export const SCENARIOS: Scenario[] = [
         { kind: "agent_question", data: { requestId: "garden-q", questions: [{ id: "flower", prompt: "Which flowers should grow beside the pond?", kind: "select", options: [], allowOther: true }], allowNotes: true } },
         { kind: "permission_request", data: { requestId: "garden-p", tool: "Bash" } },
         { kind: "plan", data: { entries: [{ content: "Add the pond and flower beds", status: "in_progress", priority: "medium" }] } },
-        { kind: "tool_call", data: { toolCallId: "garden-c", name: "mcp__cadre__assets__generate" } },
+        { kind: "tool_call", data: { toolCallId: "garden-c", name: "mcp__kax__assets__generate" } },
         { kind: "tool_result", data: { toolCallId: "garden-c", output: { id: "garden-art", status: "running", label: "Paint the water lilies" } } },
       ]);
       const inbox = notificationInbox(store);
@@ -9442,7 +9442,7 @@ export const SCENARIOS: Scenario[] = [
       const sid = "reply-command-transcript";
       const streaming = new URLSearchParams(location.search).get("streaming") === "1";
       seedMachines(store,[{...MACHINES[0],pathStyle:"posix"}]);
-      seedSession(store,claudeSession(sid,"/workspace/cadre",{machineId:MACHINES[0].machineId,mode:"sdk",lastSeq:2}),{active:true});
+      seedSession(store,claudeSession(sid,"/workspace/kax",{machineId:MACHINES[0].machineId,mode:"sdk",lastSeq:2}),{active:true});
       seedTranscript(store,sid,[
         {kind:"user_message",data:{userId:"u-1",name:"Ann",text:"Show me a command."}},
         {kind:"assistant_text",data:{text:"Run this when ready:\n\n```sh\nprintf hello\n```"}},
@@ -9452,7 +9452,7 @@ export const SCENARIOS: Scenario[] = [
       mock.send = (command) => {
         send(command);
         if (command.type === "reply.command.run") queueMicrotask(() => {
-          mock.emit({type:"reply.command.state",run:{...command,terminalId:"reply-terminal",cwd:"/workspace/cadre",status:"exited",exitCode:0}});
+          mock.emit({type:"reply.command.state",run:{...command,terminalId:"reply-terminal",cwd:"/workspace/kax",status:"exited",exitCode:0}});
           mock.emit({type:"shell.snapshot",terminalId:"reply-terminal",dataB64:btoa("hello"),cols:100,rows:30} as never);
         });
       };
@@ -9664,7 +9664,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The failure that used to have no surface at all: `cadred` refuses a spawn with an error
+     * The failure that used to have no surface at all: `kaxd` refuses a spawn with an error
      * stamped with a session id it never registers, so there was no row, no panel and no transcript
      * to carry it - the Spawn dialog closed and nothing happened. The banner sits under the
      * switcher, which is where the Spawn button that raised it lives.
@@ -9764,13 +9764,13 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);
       store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
-      seedSession(store, claudeSession("session-staging", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-staging", "C:/work/kax", {
         machineId: "machine-studio", name: "Staging deploy",
       }));
-      seedSession(store, claudeSession("session-transport", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-transport", "C:/work/kax", {
         machineId: "machine-studio", name: "Transport reconnect race",
       }));
-      seedSession(store, claudeSession("session-quiet", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-quiet", "C:/work/kax", {
         machineId: "machine-studio", name: "Nobody is waiting on this one",
       }));
       // One at the cap boundary and one below it, plus a session with somebody *else* owed an
@@ -9852,21 +9852,21 @@ export const SCENARIOS: Scenario[] = [
      * **The `/` menu, and the seam that is the whole feature.**
      *
      * Typing `/` at the start of the draft opens it; there is no button, and nothing opens inside a
-     * path, which is what `src/foo` would otherwise cost. The shot is the two halves — CADRE's own
-     * commands, which behave identically on claude, codex and gemini because CADRE implements them,
+     * path, which is what `src/foo` would otherwise cost. The shot is the two halves — KAX's own
+     * commands, which behave identically on claude, codex and gemini because KAX implements them,
      * above the vendor's own under a heading naming whose they are.
      *
      * **Filtered to `/re` rather than shot wide open**, and that is a decision about what a
      * screenshot can carry rather than a limitation. The list scrolls past five rows — a vendor
-     * advertises upwards of eighty commands — so an unfiltered shot is a picture of CADRE's half
+     * advertises upwards of eighty commands — so an unfiltered shot is a picture of KAX's half
      * with the heading below the fold, i.e. of everything except the point. Two letters put a
      * command from each side on screen with the boundary between them.
      */
     id: "composer-slash-menu",
-    title: "Composer - the / menu, CADRE's commands above the vendor's",
+    title: "Composer - the / menu, KAX's commands above the vendor's",
     description:
       "Typing `/` at the start of a message opens the command list, narrowing as more is typed. "
-      + "CADRE's own commands come first and behave the same on every vendor; the vendor's own "
+      + "KAX's own commands come first and behave the same on every vendor; the vendor's own "
       + "follow under a heading. Enter takes the highlighted one and does not send the message.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -9881,14 +9881,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * **Plugin prompts, each plugin under its own name**, between CADRE's commands and the
+     * **Plugin prompts, each plugin under its own name**, between KAX's commands and the
      * vendor's. They travel as `vendor` rows carrying `plugin` (spec 2026-10-16 "Plugin skills and
      * prompts"); a short advertisement so every section and its heading fit in one shot.
      */
     id: "composer-slash-menu-plugin-prompts",
     title: "Composer - plugin prompts in the / menu",
     description:
-      "A plugin's prompts are listed as `/<plugin>:<name>` under the plugin's name, after CADRE's "
+      "A plugin's prompts are listed as `/<plugin>:<name>` under the plugin's name, after KAX's "
       + "own commands and before the agent's. Choosing one and finishing the line sends the "
       + "plugin's full request with your words in it.",
     render() {
@@ -9898,10 +9898,10 @@ export const SCENARIOS: Scenario[] = [
         name, source: "vendor", description, argumentHint: "<what to draw>", plugin: { id, name: plugin },
       });
       store.getState().setCommands(sessionId, [
-        { name: "goal", source: "cadre" },
-        prompt("asset-studio:sprite", "Generate a 2D game sprite with Asset Studio.", "cadre.asset-studio", "2D Asset Studio"),
-        prompt("asset-studio:tileset", "Generate a seamless tileset.", "cadre.asset-studio", "2D Asset Studio"),
-        { name: "github:triage", source: "vendor", description: "Triage this branch's pull request.", plugin: { id: "cadre.github", name: "GitHub" } },
+        { name: "goal", source: "kax" },
+        prompt("asset-studio:sprite", "Generate a 2D game sprite with Asset Studio.", "kax.asset-studio", "2D Asset Studio"),
+        prompt("asset-studio:tileset", "Generate a seamless tileset.", "kax.asset-studio", "2D Asset Studio"),
+        { name: "github:triage", source: "vendor", description: "Triage this branch's pull request.", plugin: { id: "kax.github", name: "GitHub" } },
         { name: "compact", source: "vendor", description: "Clear history but keep a summary" },
       ]);
       return renderComponent(
@@ -9919,12 +9919,12 @@ export const SCENARIOS: Scenario[] = [
      * `/model` carrying `vendorLacksCapability`. Its own shot because it is the one thing the
      * filtered list above cannot also show, and because it is the design's answer to a question a
      * missing row answers badly: a reader has to be able to learn that the command exists and why
-     * it is not offered here, rather than concluding CADRE has no such thing.
+     * it is not offered here, rather than concluding KAX has no such thing.
      */
     id: "composer-slash-menu-refused",
     title: "Composer - a command this vendor cannot run",
     description:
-      "CADRE implements /model for every vendor, but only Claude can change model without "
+      "KAX implements /model for every vendor, but only Claude can change model without "
       + "restarting the agent. On the others the row is shown with the reason rather than hidden, "
       + "so the command is discoverable even where it is unavailable.",
     render() {
@@ -10154,10 +10154,10 @@ export const SCENARIOS: Scenario[] = [
      *   in grep output, and with a `:889` carried along — because the fixture filesystem below holds
      *   each of them;
      * - the **unconfirmed** ones as plain text, which is the owner's bug and the point of this
-     *   shot: `/auth/verify` and `/work/cadre/.claude/worktrees/gone` look like paths, are written
+     *   shot: `/auth/verify` and `/work/kax/.claude/worktrees/gone` look like paths, are written
      *   like paths, and are not files on this machine, so nothing about them invites a press;
      * - the `C:/Temp/...` pair, which *are* fixture files and so carry the `↗` that says they are
-     *   outside this project — the session's cwd is `C:/work/cadre`;
+     *   outside this project — the session's cwd is `C:/work/kax`;
      * - and the ones the grammar itself keeps plain: `relay.example.com`, `read/write`, `design`.
      */
     id: "session-file-links",
@@ -10174,9 +10174,9 @@ export const SCENARIOS: Scenario[] = [
         outside it, and deliberately nothing at the paths the transcript names as fake.
       */
       installMemoryFileSystem({
-        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
-        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
-        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+        "C:/work/kax/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/kax/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/kax-scratch/report.md": "# Scratch\n",
       });
       const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
@@ -10199,9 +10199,9 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       installMemoryFileSystem({
-        "C:/work/cadre/packages/client/src/sample.ts": "export const sample = 1;\n",
-        "C:/work/cadre/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
-        "C:/Temp/cadre-scratch/report.md": "# Scratch\n",
+        "C:/work/kax/packages/client/src/sample.ts": "export const sample = 1;\n",
+        "C:/work/kax/packages/client/src/workbench/services.ts": "export function openFileEditor() {}\n",
+        "C:/Temp/kax-scratch/report.md": "# Scratch\n",
       });
       const sessionId = seedActiveTranscript(store, "session-claude", filePathTranscriptSample());
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
@@ -10213,8 +10213,8 @@ export const SCENARIOS: Scenario[] = [
      *
      * - the address in the first line is bold and underlined **up to the slash** and no further -
      *   the `**`, the full-width comma and the words after it are prose again;
-     * - the image is drawn: it is referenced as `C:\work\cadre\.tools\…`, and the `\.` used to be
-     *   read as an escaped dot, so the app looked for `cadre.tools` and said it could not find it;
+     * - the image is drawn: it is referenced as `C:\work\kax\.tools\…`, and the `\.` used to be
+     *   read as an escaped dot, so the app looked for `kax.tools` and said it could not find it;
      * - `games\rust-town\art\walk_loop.gif` and `games/rust-town/README.md` are underlined although
      *   the sentence puts Chinese right against both ends of them;
      * - the last image really is missing, and its tile names the full path it was looked for at.
@@ -10234,7 +10234,7 @@ export const SCENARIOS: Scenario[] = [
   {
     /**
      * **The file toolbar (#1378, #1379, #1386).** Hover a path in the reply and a small
-     * toolbar offers Open in Cadre, Show in folder, Open with default app and Copy path. The
+     * toolbar offers Open in Kax, Show in folder, Open with default app and Copy path. The
      * scenario pretends to be the desktop app (`setNativeShellForScenarios`) on the session's own
      * machine, so the two native buttons are live; the mock daemon refuses to *open* the `.bat`
      * until the "Run it?" dialog is answered. `screenshots.spec.ts` hovers the link and the tile.
@@ -10242,7 +10242,7 @@ export const SCENARIOS: Scenario[] = [
     id: "session-file-actions",
     title: "Session - file toolbar on a link and tab action on an image",
     description:
-      "Hovering a file path shows Open in Cadre, Show in folder, Open with default app and "
+      "Hovering a file path shows Open in Kax, Show in folder, Open with default app and "
       + "Copy path. Hovering the image shows Open in new tab.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -10388,7 +10388,7 @@ export const SCENARIOS: Scenario[] = [
           at: new Date(Date.UTC(2026, 7, 31, 9, 11, 34)).toISOString(),
           // A plugin's message, waiting like any other. The stamp is the sending client's claim —
           // `SessionInput.pluginOrigin` — which is why it is drawn as "reported by".
-          pluginOrigin: { pluginId: "cadre.asset-studio", name: "Asset Studio" },
+          pluginOrigin: { pluginId: "kax.asset-studio", name: "Asset Studio" },
         },
       ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
@@ -10476,7 +10476,7 @@ export const SCENARIOS: Scenario[] = [
      *
      * Mixed on purpose: a roster of three connected servers reads the same as one with none of them
      * failing, and the plug's accessible label preserves that status without adding another box. So one
-     * of CADRE's own servers is up, one of the machine's is down with the vendor's message, and a
+     * of KAX's own servers is up, one of the machine's is down with the vendor's message, and a
      * third is still starting — every count the line can carry, on one line. The roster sits at the
      * *front* of the transcript, where claude's init frame puts it, so the fold has to reach past
      * every later event to find it.
@@ -10623,12 +10623,12 @@ export const SCENARIOS: Scenario[] = [
         event: { kind: "status", data: { phase: "informational", detail: "Goal paused" } } } as SessionEventMsg);
       const rounds: SessionRoundSummaryMsg[] = [{ id: "cached-round", head: prompt, prompt, response, tail: end,
         startedAt: ts, endedAt: ts, complete: true, outcome: "done", toolCalls: 0, truncated: false }];
-      const indexReady = new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; });
+      const indexReady = new Promise<void>((resolve) => { window.__kaxLoadRoundIndex = resolve; });
       const historyDelay = new URLSearchParams(window.location.search).get("historyDelay");
       const coldOpen = new URLSearchParams(window.location.search).get("coldOpen") === "true";
       const recentFirst = new URLSearchParams(window.location.search).get("recentFirst") === "true";
       if (coldOpen) for (const event of cached.filter((entry) => entry.event.kind !== "status")) store.getState().applyEvent(event);
-      if (historyDelay !== null) setTimeout(() => window.__cadreLoadRoundIndex?.(), Number(historyDelay));
+      if (historyDelay !== null) setTimeout(() => window.__kaxLoadRoundIndex?.(), Number(historyDelay));
       const indexedController: Controller = { ...controller,
         async readCachedTranscript() { return cached; },
         async readCachedTranscriptView() { return coldOpen ? undefined : { takenAt: Date.now(), events: cached, rounds }; },
@@ -10674,12 +10674,12 @@ export const SCENARIOS: Scenario[] = [
           startedAt: ts, endedAt: ts, complete: true, outcome: "done", toolCalls: index === 0 ? 2000 : 1, truncated: false };
       });
       const reads: { roundId?: string; cursor?: string }[] = [];
-      Object.assign(window, { __cadreRoundReads: reads });
+      Object.assign(window, { __kaxRoundReads: reads });
       const indexReady = new URLSearchParams(window.location.search).has("deferHistory")
-        ? new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; })
+        ? new Promise<void>((resolve) => { window.__kaxLoadRoundIndex = resolve; })
         : Promise.resolve();
       const detailsReady = new URLSearchParams(window.location.search).has("deferDetails")
-        ? new Promise<void>((resolve) => { window.__cadreLoadRoundDetails = resolve; })
+        ? new Promise<void>((resolve) => { window.__kaxLoadRoundDetails = resolve; })
         : Promise.resolve();
       const indexedController: Controller = { ...controller,
         async readSessionRounds(_session, roundId, cursor) {
@@ -10830,7 +10830,7 @@ export const SCENARIOS: Scenario[] = [
         adapters: [{ vendor: "codex", mode: "sdk" }],
         unavailable: [{
           vendor: "claude",
-          reason: "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.",
+          reason: "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH.",
         }],
       }]);
       return renderComponent(store, controller, <ScenarioOpenModeBadge sessionId={sessionId} />);
@@ -10877,7 +10877,7 @@ export const SCENARIOS: Scenario[] = [
       const sessionId = seedActiveTranscript(store);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", {
+        claudeSession(sessionId, "C:/work/kax", {
           machineId: "machine-studio",
           name: "Investigate why the archive epoch rotates twice on a relay reconnect, work out whether the chunk index or the key grant is the one lying about it, and land the fix with a test that fails without it",
         }),
@@ -10968,7 +10968,7 @@ export const SCENARIOS: Scenario[] = [
             data: {
               toolCallId: "agy-step-3",
               name: "edit_file",
-              input: { Path: "D:\\cadre\\packages\\client\\src\\components\\transcript\\RunningPlan.tsx" },
+              input: { Path: "D:\\kax\\packages\\client\\src\\components\\transcript\\RunningPlan.tsx" },
             },
             ts: ago(8),
           },
@@ -11057,7 +11057,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller, mock } = createScenarioContext({ themeMode: "light" });
       const sessionId = "session-fan-out";
       seedMachines(store, [MACHINES[0]]);
-      seedSession(store, claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 40 }), {
+      seedSession(store, claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 40 }), {
         active: true,
       });
       seedTranscript(store, sessionId, subagentFanOutTranscript());
@@ -11153,8 +11153,8 @@ export const SCENARIOS: Scenario[] = [
     id: "session-loop-active",
     title: "Session - a loop firing on a period",
     description:
-      "CADRE's own engine, so the controls work: pause and stop are offered because `source` is "
-      + "`cadre`. The turn each fire causes is an ordinary `user_message` carrying `origin`, which "
+      "KAX's own engine, so the controls work: pause and stop are offered because `source` is "
+      + "`kax`. The turn each fire causes is an ordinary `user_message` carrying `origin`, which "
       + "is what makes it open a round instead of piling into the previous one.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -11164,7 +11164,7 @@ export const SCENARIOS: Scenario[] = [
           kind: "loop",
           data: {
             status: "active",
-            source: "cadre",
+            source: "kax",
             schedule: { mode: "interval", everySeconds: 300 },
             prompt: "re-run the transport tests and report only what changed",
             fires: 4,
@@ -11181,7 +11181,7 @@ export const SCENARIOS: Scenario[] = [
   {
     /**
      * Two states that must not look alike: a loop a person paused (resumable, so the control turns
-     * into a play button) and one CADRE paused because another process took the session (not
+     * into a play button) and one KAX paused because another process took the session (not
      * resumable, and the daemon refuses it — `automation_ops.rs`). Both read `paused`; only the
      * second is a fact about who owns the session, which is why the engine keeps a `PauseCause`.
      */
@@ -11198,7 +11198,7 @@ export const SCENARIOS: Scenario[] = [
           kind: "loop",
           data: {
             status: "paused",
-            source: "cadre",
+            source: "kax",
             schedule: { mode: "dynamic" },
             prompt: "poll the deploy until it reports green",
             fires: 11,
@@ -11212,14 +11212,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * A mirrored session's vendor loop: `source` is not `cadre`, so **no controls at all**. Offering
-     * a stop button CADRE cannot honour is worse than offering none, and `isControllable` treats an
+     * A mirrored session's vendor loop: `source` is not `kax`, so **no controls at all**. Offering
+     * a stop button KAX cannot honour is worse than offering none, and `isControllable` treats an
      * unknown source the same way for the same reason.
      */
     id: "session-loop-vendor",
     title: "Session - a vendor's loop, read-only",
     description:
-      "Seen from a mirror, where CADRE observes and cannot drive. The reading is the half a viewer "
+      "Seen from a mirror, where KAX observes and cannot drive. The reading is the half a viewer "
       + "may have; the controls are absent because they could not work.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -11274,7 +11274,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
         { active: true },
       );
       return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
@@ -11344,7 +11344,7 @@ export const SCENARIOS: Scenario[] = [
         { vendor: "codex", id: "gpt-5", label: "GPT-5", source: "vendor" },
         { vendor: "codex", id: "gpt-5-mini", label: "GPT-5 mini", source: "vendor" },
       ]);
-      seedSession(store, claudeSession(sessionId, "C:/work/cadre", {
+      seedSession(store, claudeSession(sessionId, "C:/work/kax", {
         machineId: "machine-studio", vendor, status: "ended", state: "dead", lastSeq: 4,
         model: vendor === "codex" ? "gpt-5" : "claude-sonnet-4",
       }), { active: true });
@@ -11357,7 +11357,7 @@ export const SCENARIOS: Scenario[] = [
      *
      * The scenario above is the ordinary machine: every row is its label and the exact string a
      * spawn will send, and nothing claims more than that. This one is a machine authenticating
-     * through a CADRE profile whose endpoint has answered, and the three states are all on screen
+     * through a KAX profile whose endpoint has answered, and the three states are all on screen
      * at once: `claude-opus-5[1m]` resolved to the complete id the endpoint listed, `claude-fable-5`
      * listed as itself, and every CLI alias flagged as absent from that list — which is true, and is
      * the disagreement the alias table used to paper over by printing `claude-opus-4-8`.
@@ -11378,7 +11378,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet" }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 4, model: "sonnet" }),
         { active: true },
       );
       return renderComponent(
@@ -11414,7 +11414,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setMachineModels("machine-studio", Array.from({ length: 40 }, (_, index) => ({
         vendor: "claude" as const, id: `claude-scroll-${index}`, label: `Model ${index + 1}`, source: "vendor" as const,
       })));
-      seedSession(store, claudeSession(sessionId, "C:/work/cadre", {
+      seedSession(store, claudeSession(sessionId, "C:/work/kax", {
         machineId: "machine-studio", lastSeq: 4, model: "claude-scroll-0",
       }), { active: true });
       return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
@@ -11515,7 +11515,7 @@ export const SCENARIOS: Scenario[] = [
           data: {
             phase: "running",
             structured: true,
-            reason: "transcript ~/.claude/projects/cadre/abc.jsonl is being read after all",
+            reason: "transcript ~/.claude/projects/kax/abc.jsonl is being read after all",
           },
         },
       ]);
@@ -11667,7 +11667,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setMachineModels("machine-studio", MACHINE_MODELS_HARVESTED);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "sonnet[1m]" }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 4, model: "sonnet[1m]" }),
         { active: true },
       );
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
@@ -11690,7 +11690,7 @@ export const SCENARIOS: Scenario[] = [
       const sessionId = seedActiveTranscript(store);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", {
+        claudeSession(sessionId, "C:/work/kax", {
           machineId: "machine-studio",
           lastSeq: 4,
           vendor: "codex",
@@ -11706,7 +11706,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Session - a pasted image and a dragged file",
     description:
       "Two attachments waiting in the composer. `session.input` carries a string and nothing else, "
-      + "so on send the bytes go up the fs channel to `<cwd>/.cadre/attachments/` and the message "
+      + "so on send the bytes go up the fs channel to `<cwd>/.kax/attachments/` and the message "
       + "carries the paths - which is why the chips name files rather than showing thumbnails.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -11751,7 +11751,7 @@ export const SCENARIOS: Scenario[] = [
     id: "session-terminal-refused",
     title: "Session - a keystroke the daemon refused",
     description:
-      "Every PTY write is lease-gated in cadred and refused by name (§7.2 R3). A terminal renders no "
+      "Every PTY write is lease-gated in kaxd and refused by name (§7.2 R3). A terminal renders no "
       + "transcript for that error to land in, so without this notice a keystroke that reached no "
       + "process would be indistinguishable from one the agent ignored.",
     render() {
@@ -11810,7 +11810,7 @@ export const SCENARIOS: Scenario[] = [
       + "live and no reason line is drawn at all. The fourth control is the point of the shot - it exists "
       + "only because this folder's VCS reports `isolation: worktree` (D9), which is why a plain "
       + "directory's card carries three controls and this one carries four. `Default` is the vendor's own id "
-      + "for its default model, not an invention of CADRE's, and it is dropped from `SpawnArgs` rather "
+      + "for its default model, not an invention of KAX's, and it is dropped from `SpawnArgs` rather "
       + "than sent - so this spawn is byte-identical to the one the dialog sent.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -11869,7 +11869,7 @@ export const SCENARIOS: Scenario[] = [
         unavailable: [{
           vendor: "claude",
           reason: "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code "
-            + "(https://docs.claude.com/en/docs/claude-code/setup), or set CADRE_CLAUDE_PATH to the "
+            + "(https://docs.claude.com/en/docs/claude-code/setup), or set KAX_CLAUDE_PATH to the "
             + "full path of the executable.",
         }],
       }]);
@@ -11942,7 +11942,7 @@ export const SCENARIOS: Scenario[] = [
       });
       store.getState().applyEvent({
         type: "worktree.list.result",
-        projectId: "project-cadre",
+        projectId: "project-kax",
         worktrees: SIDEBAR_WORKTREES,
       });
       seedSession(store, claudeSession("chip-api", "D:/scratch/api", {
@@ -11991,7 +11991,7 @@ export const SCENARIOS: Scenario[] = [
       + "into a badge and the choice lives here, where a chat is started. The picker holds the model "
       + "and the switch holds the context window: this draft names `sonnet` and will spawn "
       + "`sonnet[1m]`, which is a string the machine advertised rather than one the client assembled. "
-      + "It is **on out of the box** - the setting is a `~/.cadre/gui` document, so it survives the "
+      + "It is **on out of the box** - the setting is a `~/.kax/gui` document, so it survives the "
       + "chat it was set in - and the menu behind the trigger now lists one row per model rather than "
       + "one per advertised string.",
     render() {
@@ -12052,7 +12052,7 @@ export const SCENARIOS: Scenario[] = [
     id: "spawn-draft-1m-default",
     title: "New chat - Default is exempt from the modifier entirely",
     description:
-      "`default` is CADRE's sentinel rather than a model: the spawn drops the `model` key for it, so "
+      "`default` is KAX's sentinel rather than a model: the spawn drops the `model` key for it, so "
       + "there is no id to modify and no model whose context window this could be about. The switch is "
       + "unavailable rather than off, for the same reason it is on haiku - and its sentence says which "
       + "of the two cases this is, because 'greyed out' is not an explanation.",
@@ -12146,7 +12146,7 @@ export const SCENARIOS: Scenario[] = [
       + "placeholder and the line under the card said \"Choose a model.\", so a new chat could not be "
       + "sent until somebody opened a menu and chose the entry that means \"do what you would have "
       + "done anyway\". `resolveModel` now lands on `default` whenever the list offers it - which is "
-      + "every vendor, since claude's own `initialize` lists it and CADRE's floor leads with it - so "
+      + "every vendor, since claude's own `initialize` lists it and KAX's floor leads with it - so "
       + "this draft has never had its model control touched and Send is live. Nothing about the wire "
       + "changed: `modelArgs` still drops `default`, so this spawn carries no `model` key at all.",
     render() {
@@ -12167,7 +12167,7 @@ export const SCENARIOS: Scenario[] = [
     description:
       "The same card against a machine whose settings name a default model. `default` is still the "
       + "selection and still dropped from the spawn - the substitution happens **on the machine**, in "
-      + "`BridgedAdapter::start`, so it applies to `cadre run` in a terminal there and to anyone else "
+      + "`BridgedAdapter::start`, so it applies to `kax run` in a terminal there and to anyone else "
       + "sharing the box just as much as to this composer. What changes is what the row *says*: the "
       + "daemon replaces the vendor's own \"currently Opus 4.8\" with what it will really start, "
       + "because leaving the vendor's sentence there would make it a lie. Open the model menu to read "
@@ -12333,7 +12333,7 @@ export const SCENARIOS: Scenario[] = [
     description:
       "What every ordinary session looks like in a Preview build: no Terminal entry on the switch, and "
       + "a note saying the mode is gated off rather than missing (ACP alignment design D9). The "
-      + "sentence it replaced - \"CADRE has no terminal adapter for it\" - was written when only Codex "
+      + "sentence it replaced - \"KAX has no terminal adapter for it\" - was written when only Codex "
       + "had no adapter, and read to a Claude user as a permanent boundary of the product. This is the "
       + "state session-views-sdk deliberately does not show: that one has a machine advertising the "
       + "pair, which is what a build with the mode re-enabled sends.",
@@ -12503,8 +12503,8 @@ export const SCENARIOS: Scenario[] = [
       + "problem cards that now say so. Before, both were a console line in a build with no console.",
     render() {
       const { store, controller } = createScenarioContext();
-      reportWorkbenchProblem(SETTINGS_WRITE_FAILED, new Error("EACCES: permission denied, open '~/.cadre/gui/settings.json'"));
-      reportWorkbenchProblem(credentialWriteFailed("a sign-out", "Dee on relay.example.com"), new Error("cadre accounts upsert exited with 1"));
+      reportWorkbenchProblem(SETTINGS_WRITE_FAILED, new Error("EACCES: permission denied, open '~/.kax/gui/settings.json'"));
+      reportWorkbenchProblem(credentialWriteFailed("a sign-out", "Dee on relay.example.com"), new Error("kax accounts upsert exited with 1"));
       return renderComponent(store, controller, <WorkbenchProblems />);
     },
   },
@@ -12520,15 +12520,15 @@ export const SCENARIOS: Scenario[] = [
       const text = buildDiagnostics({
         appVersion: "0.2.0",
         appBuild: { commit: "3b13a18", committedAt: "2026-09-25T04:00:00Z" },
-        engine: { cadreVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "8516cf5", committedAt: "2026-09-25T03:00:00Z" } },
+        engine: { kaxVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "8516cf5", committedAt: "2026-09-25T03:00:00Z" } },
         platform: "MacIntel — Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
         relayUrls: ["https://relay.example.com/api?token=scenario_fixture_0123456789abcdefABCDEF"],
         transportMode: "p2p",
-        transportLog: ["[cadre:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=srflx"],
+        transportLog: ["[kax:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=srflx"],
         daemonLog: [
-          "2026-09-25T04:00:00.120Z INFO cadred === start === {\"port\":7878}",
-          "2026-09-25T04:00:01.004Z INFO cadred loopback token=scenario_fixture_0123456789abcdefABCDEF accepted",
-          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/you/.cadre/logs/daemon.log)",
+          "2026-09-25T04:00:00.120Z INFO kaxd === start === {\"port\":7878}",
+          "2026-09-25T04:00:01.004Z INFO kaxd loopback token=scenario_fixture_0123456789abcdefABCDEF accepted",
+          "2026-09-25T04:00:02.511Z WARN relay reconnecting in 2000ms (/Users/you/.kax/logs/daemon.log)",
         ],
         lastServerRequestId: undefined,
         homeDir: "/Users/you",
@@ -12550,7 +12550,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 6 }),
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
@@ -12562,8 +12562,8 @@ export const SCENARIOS: Scenario[] = [
         path the machine does not have is prose now rather than a broken link.
       */
       installMemoryFileSystem({
-        "C:/work/cadre/notes.md": "# Notes\n",
-        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+        "C:/work/kax/notes.md": "# Notes\n",
+        "C:/work/kax/forward.ts": "export function acknowledge() {}\n",
       });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
@@ -12589,7 +12589,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 3 }),
         { active: true },
       );
       seedTranscript(store, sessionId, inlineCodeTranscriptSample());
@@ -12616,7 +12616,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 3 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 3 }),
         { active: true },
       );
       seedTranscript(store, sessionId, inlineCodeTranscriptSample());
@@ -12696,7 +12696,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 6 }),
         { active: true },
       );
       seedTranscript(store, sessionId, markdownTranscriptSample());
@@ -12708,8 +12708,8 @@ export const SCENARIOS: Scenario[] = [
         path the machine does not have is prose now rather than a broken link.
       */
       installMemoryFileSystem({
-        "C:/work/cadre/notes.md": "# Notes\n",
-        "C:/work/cadre/forward.ts": "export function acknowledge() {}\n",
+        "C:/work/kax/notes.md": "# Notes\n",
+        "C:/work/kax/forward.ts": "export function acknowledge() {}\n",
       });
       // The scenario platform, so a markdown link's `openExternal` is a recorded no-op rather
       // than the module default's `window.open` - the e2e gate asserts that clicking one opens
@@ -12809,7 +12809,7 @@ export const SCENARIOS: Scenario[] = [
      * generic row naming the provider rather than vanishing or failing the archive.
      */
     id: "archived-session-portable",
-    title: "Archived Session - portable CADRE transcript",
+    title: "Archived Session - portable KAX transcript",
     description:
       "The archive's sealed portable transcript is preferred over the vendor's raw one, and an "
       + "unknown namespaced event from another provider becomes a bounded generic row.",
@@ -12895,7 +12895,7 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ForkSessionDialog
           sessionId={fixture.sessionId}
-          cwd="C:/work/cadre"
+          cwd="C:/work/kax"
           targetMachines={[
             { machineId: "machine-studio", name: "Studio Workstation", publicKey: studioKey.publicKey, online: true },
             { machineId: "machine-laptop", name: "Travel Laptop", publicKey: laptopKey.publicKey, online: true },
@@ -13145,7 +13145,7 @@ export const SCENARIOS: Scenario[] = [
       // state worth a picture is the confirmation after the dialog was accepted.
       const exportDataImpl: AccountSettingsProps["exportDataImpl"] = async () => ({
         kind: "exported",
-        filename: "cadre-account-export-2026-10-26.json",
+        filename: "kax-account-export-2026-10-26.json",
         bytes: new TextEncoder().encode("{}"),
       });
       const saveDataImpl: AccountSettingsProps["saveDataImpl"] = async () => ({ saved: true, confirmed: true });
@@ -13277,7 +13277,7 @@ export const SCENARIOS: Scenario[] = [
       const imagePath = `${EDITOR_CWD}/out/shots/front.svg`;
       installMemoryFileSystem(chatImageRowFiles());
       const changes = [
-        { path: "C:/work/cadre/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
+        { path: "C:/work/kax/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
         { path: "C:\\workspace\\client\\src\\new.ts", kind: { type: "add" }, diff: "+export const enabled = true;" },
         { path: "/workspace/client/src/gone.ts", kind: { type: "delete" }, diff: "-export const legacy = true;" },
       ];
@@ -13297,28 +13297,28 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "agy-tool-rows",
     title: "Antigravity tool rows",
-    description: "Antigravity run_command, read_file, edit_file, write_file, search_web, call_mcp_tool, and invoke_subagent regulated to CADRE format.",
+    description: "Antigravity run_command, read_file, edit_file, write_file, search_web, call_mcp_tool, and invoke_subagent regulated to KAX format.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-agy-tools", [
         { kind: "user_message", data: { text: "Inspect the repo, fix the parser, and run checks." } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-2", name: "read_file", input: { Path: "D:\\cadre\\AGENTS.md", StartLine: 1, EndLine: 80 } } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-2", name: "read_file", input: { Path: "D:\\kax\\AGENTS.md", StartLine: 1, EndLine: 80 } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-2", output: "Showing lines 1-80 of 451\n1: # AGENTS.md", isError: false, durationMs: 320 } },
         { kind: "tool_call", data: { toolCallId: "agy-step-3", name: "run_command", input: { CommandLine: "git status -sb", WaitMsBeforeAsync: 5000, toolSummary: "Check git status" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-3", output: "## main...origin/main\n M packages/client/src/App.tsx\n", isError: false, exitCode: 0, durationMs: 850 } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-4", name: "edit_file", input: { Path: "D:\\cadre\\packages\\client\\src\\App.tsx", Target: "const mode = 'legacy';", Replacement: "const mode = 'cadre';" } } },
-        { kind: "tool_result", data: { toolCallId: "agy-step-4", output: "Made 1 replacement in D:\\cadre\\packages\\client\\src\\App.tsx starting at line 12 (+1/-1 lines).", isError: false } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-5", name: "write_file", input: { Path: "D:\\cadre\\packages\\client\\src\\newHelper.ts", Content: "export const ready = true;\n" } } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-4", name: "edit_file", input: { Path: "D:\\kax\\packages\\client\\src\\App.tsx", Target: "const mode = 'legacy';", Replacement: "const mode = 'kax';" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-4", output: "Made 1 replacement in D:\\kax\\packages\\client\\src\\App.tsx starting at line 12 (+1/-1 lines).", isError: false } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-5", name: "write_file", input: { Path: "D:\\kax\\packages\\client\\src\\newHelper.ts", Content: "export const ready = true;\n" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-5", output: "Created file.", isError: false } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-6", name: "search_web", input: { query: "cadre antigravity tool format" } } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-6", name: "search_web", input: { query: "kax antigravity tool format" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-6", output: "Search results summary.", isError: false } },
         { kind: "tool_call", data: { toolCallId: "agy-step-7", name: "call_mcp_tool", input: { ServerName: "overleaf", ToolName: "list_files", Arguments: {} } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-7", output: '["main.tex"]', isError: false } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-9", name: "run_command", input: { CommandLine: "cargo test -p cadre-adapter", WaitMsBeforeAsync: 10000, toolSummary: "Run adapter tests" } } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-9", name: "run_command", input: { CommandLine: "cargo test -p kax-adapter", WaitMsBeforeAsync: 10000, toolSummary: "Run adapter tests" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-9", output: "error[E0308]: mismatched types\n", isError: true, exitCode: 1, durationMs: 2400 } },
-        { kind: "tool_call", data: { toolCallId: "agy-step-10", name: "run_command", input: { CommandLine: "pnpm --filter @cadre/client test", WaitMsBeforeAsync: 5000, toolSummary: "Run client tests" } } },
-        { kind: "tool_result", data: { toolCallId: "agy-step-10", output: "Tool is running as a background task with task id: conv-agy/task-10\nTask Description: pnpm --filter @cadre/client test\nTask logs are available at: file:///tmp/task-10.log", isError: false } },
-        { kind: "status", data: { phase: "system_message", detail: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T05:40:00Z sender=conv-agy/task-10 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 60s: pnpm --filter @cadre/client test\n</SYSTEM_MESSAGE>" } },
+        { kind: "tool_call", data: { toolCallId: "agy-step-10", name: "run_command", input: { CommandLine: "pnpm --filter @kax/client test", WaitMsBeforeAsync: 5000, toolSummary: "Run client tests" } } },
+        { kind: "tool_result", data: { toolCallId: "agy-step-10", output: "Tool is running as a background task with task id: conv-agy/task-10\nTask Description: pnpm --filter @kax/client test\nTask logs are available at: file:///tmp/task-10.log", isError: false } },
+        { kind: "status", data: { phase: "system_message", detail: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T05:40:00Z sender=conv-agy/task-10 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 60s: pnpm --filter @kax/client test\n</SYSTEM_MESSAGE>" } },
         { kind: "tool_call", data: { toolCallId: "agy-step-8", name: "invoke_subagent", input: { Role: "Codebase Researcher", TypeName: "research", Prompt: "Find tool usages" } } },
         { kind: "tool_result", data: { toolCallId: "agy-step-8", output: 'Created the following subagent:\n{"conversationId":"26a80345-360a-4f80-b392-31d0de3dd2fd"}', isError: false } },
         { kind: "status", data: { phase: "system_message", detail: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T05:40:07Z sender=conv-agy/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-agy/task-10\" finished with result:\nDuration: 1m7s\nCommand exited with code 0.\n\nCommand output:\n✓ 42 tests passed\n\nLog: file:///tmp/task-10.log\n</SYSTEM_MESSAGE>" } },
@@ -13464,7 +13464,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 5 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 5 }),
         { active: true },
       );
       seedTranscript(store, sessionId, [
@@ -13524,7 +13524,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 6 }),
         { active: true },
       );
       seedTranscript(store, sessionId, [...transcriptSample(), agentQuestionEvent("request-q1")]);
@@ -13565,7 +13565,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        { ...claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 12 }), permissionMode: "bypass" },
+        { ...claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 12 }), permissionMode: "bypass" },
         { active: true },
       );
       // What a daemon from before #1417 produced for every call, now marked `automatic`.
@@ -13581,11 +13581,11 @@ export const SCENARIOS: Scenario[] = [
         { ts: minutesAgo(10), kind: "user_message", data: { text: "读一下 README.md，再运行 `dir`", userId: "u-1", name: "joker" } },
         ...automatic("toolu_01", "Read", { file_path: "README.md" }),
         { ts: minutesAgo(9), kind: "tool_call", data: { toolCallId: "toolu_01", name: "Read", input: { file_path: "README.md" } } },
-        { ts: minutesAgo(9), kind: "tool_result", data: { toolCallId: "toolu_01", output: "# CADRE\n\nA multi-agent control plane." } },
+        { ts: minutesAgo(9), kind: "tool_result", data: { toolCallId: "toolu_01", output: "# KAX\n\nA multi-agent control plane." } },
         ...automatic("toolu_02", "Bash", { command: "dir" }),
         { ts: minutesAgo(8), kind: "tool_call", data: { toolCallId: "toolu_02", name: "Bash", input: { command: "dir" } } },
         { ts: minutesAgo(8), kind: "tool_result", data: { toolCallId: "toolu_02", output: "README.md  crates  packages  services" } },
-        { ts: minutesAgo(8), kind: "assistant_text", data: { text: "README 介绍了 CADRE；目录里有 crates、packages 和 services。" } },
+        { ts: minutesAgo(8), kind: "assistant_text", data: { text: "README 介绍了 KAX；目录里有 crates、packages 和 services。" } },
       ]);
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
@@ -13594,7 +13594,7 @@ export const SCENARIOS: Scenario[] = [
     id: "local-attribution",
     title: "Local approval and disabled file writes (#893)",
     description:
-      "A session started in the home directory is told CADRE will not write files there, and an approval from a local connection names its claimed decider as unverified.",
+      "A session started in the home directory is told KAX will not write files there, and an approval from a local connection names its claimed decider as unverified.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = "session-local-attribution";
@@ -13612,7 +13612,7 @@ export const SCENARIOS: Scenario[] = [
           data: {
             phase: "fs_writes_disabled",
             reason:
-              "It is your home directory, which is too broad for CADRE to write files in. Start the session in a project folder to edit files from CADRE.",
+              "It is your home directory, which is too broad for KAX to write files in. Start the session in a project folder to edit files from KAX.",
           },
         },
         { ts: minutesAgo(11), kind: "user_message", data: { text: "List what is in my notes folder", userId: "u-1", name: "Ann" } },
@@ -13637,7 +13637,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 6 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 6 }),
         { active: true },
       );
       seedTranscript(store, sessionId, [...transcriptSample(), permissionRequestEvent("request-1", "Bash")]);
@@ -13802,7 +13802,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "workspace-invite-code",
     title: "Workspace Invite — generated",
-    description: "A minted single-use invite: the code, the cadre://join link, and the expiry.",
+    description: "A minted single-use invite: the code, the kax://join link, and the expiry.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedManagedWorkspace(store, "owner");
@@ -14018,8 +14018,8 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
       openProjectSettings({
-        entryKey: "org:org-project-cadre",
-        projectName: "cadre",
+        entryKey: "org:org-project-kax",
+        projectName: "kax",
         section: "folders",
       });
       return renderComponent(store, controller, sidebarFrame());
@@ -14036,12 +14036,12 @@ export const SCENARIOS: Scenario[] = [
         type: "project.list.result",
         projects: [
           SIDEBAR_PROJECT,
-          { ...SIDEBAR_PROJECT, projectId: "project-cadre-docs", name: "cadre-docs", path: "C:/work/cadre-docs", parentProjectId: "project-cadre" },
+          { ...SIDEBAR_PROJECT, projectId: "project-kax-docs", name: "kax-docs", path: "C:/work/kax-docs", parentProjectId: "project-kax" },
         ],
       });
       openProjectSettings({
-        entryKey: "project-cadre",
-        projectName: "cadre",
+        entryKey: "project-kax",
+        projectName: "kax",
         section: "folders",
       });
       return renderComponent(store, controller, sidebarFrame());
@@ -14060,10 +14060,10 @@ export const SCENARIOS: Scenario[] = [
       });
       // What a rename wrote: the name, against the key the model names a project by -- its root
       // folder's identity, which is what `ProjectGeneralSection` passes back from the record.
-      store.getState().renameLocalProject(folderKey(SIDEBAR_PROJECT.machineId, SIDEBAR_PROJECT.projectId), "Cadre Platform");
+      store.getState().renameLocalProject(folderKey(SIDEBAR_PROJECT.machineId, SIDEBAR_PROJECT.projectId), "Kax Platform");
       openProjectSettings({
-        entryKey: "project-cadre",
-        projectName: "Cadre Platform",
+        entryKey: "project-kax",
+        projectName: "Kax Platform",
       });
       return renderComponent(store, controller, sidebarFrame());
     },
@@ -14264,7 +14264,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <MoveFolderConfirm path="C:/work/cadre" holder="Cadre" onCancel={() => {}} onConfirm={() => {}} />,
+        <MoveFolderConfirm path="C:/work/kax" holder="Kax" onCancel={() => {}} onConfirm={() => {}} />,
       );
     },
   },
@@ -14277,7 +14277,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <MoveFolderConfirm path="C:/work/cadre" holder="" onCancel={() => {}} onConfirm={() => {}} />,
+        <MoveFolderConfirm path="C:/work/kax" holder="" onCancel={() => {}} onConfirm={() => {}} />,
       );
     },
   },
@@ -14476,8 +14476,8 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    Update Claude, with the plan the daemon would answer: the command, two CADRE chats, and three
-    processes -- one of them a terminal session CADRE never started, which is the line the dialog
+    Update Claude, with the plan the daemon would answer: the command, two KAX chats, and three
+    processes -- one of them a terminal session KAX never started, which is the line the dialog
     exists to show before anything is closed. `e2e/provider-cli-update.spec.ts` opens it.
   */
   {
@@ -14485,7 +14485,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Machine Settings — updating Claude in place",
     description:
       "Claude's page with an update planned: pressing Update Claude lists every Claude process on the "
-      + "machine, CADRE's and the rest, and the command it will run, before anything is closed.",
+      + "machine, KAX's and the rest, and the command it will run, before anything is closed.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -14682,7 +14682,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.ui-studio" }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "kax.ui-studio" }));
       seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
@@ -14736,7 +14736,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: new URLSearchParams(location.search).get("mode") === "dark" ? "dark" : "light" });
       seedMachineSettings(store);
       let plugins: readonly MachinePluginStateMsg[] = [
-        ...BUILTIN_PROVIDER_ROSTER.map((plugin) => (plugin.manifest.id === "cadre.gemini" ? { ...plugin, enabled: false } : plugin)),
+        ...BUILTIN_PROVIDER_ROSTER.map((plugin) => (plugin.manifest.id === "kax.gemini" ? { ...plugin, enabled: false } : plugin)),
         ...BUNDLED_PLUGIN_ROSTER,
       ];
       seedPluginRoster(store, "machine-studio", plugins);
@@ -14761,16 +14761,16 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — packages the daemon could not load",
     description:
       "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
-      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "not parse, one whose engine range excludes this KAX -- and the Store names them under the installed strip "
       + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
       + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
-      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "newer KAX, and one whose manifest will not parse at all. Those come from the reader rather than the "
       + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
-        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        if (plugin.manifest.id !== "kax.ui-studio") return { ...plugin, enabled: true };
         // A package installed from a local directory beside the bundled ones: the badge that says
         // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
         // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
@@ -14790,14 +14790,14 @@ export const SCENARIOS: Scenario[] = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
         { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.kax \">=1.0.0\" does not admit this KAX (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is
       // the one that failed, and a reader that invents either would be inventing a path.
       const unreadable = [
-        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
-        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { pluginId: "kax.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "kax.half-written", reason: "malformed-manifest" as const },
         { reason: "missing-file" as const },
       ];
       seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
@@ -14816,16 +14816,16 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — packages that could not be loaded (dark)",
     description:
       "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
-      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "not parse, one whose engine range excludes this KAX -- and the Store names them under the installed strip "
       + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
       + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
-      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "newer KAX, and one whose manifest will not parse at all. Those come from the reader rather than the "
       + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
-        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        if (plugin.manifest.id !== "kax.ui-studio") return { ...plugin, enabled: true };
         // A package installed from a local directory beside the bundled ones: the badge that says
         // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
         // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
@@ -14845,14 +14845,14 @@ export const SCENARIOS: Scenario[] = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
         { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.kax \">=1.0.0\" does not admit this KAX (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is
       // the one that failed, and a reader that invents either would be inventing a path.
       const unreadable = [
-        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
-        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { pluginId: "kax.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "kax.half-written", reason: "malformed-manifest" as const },
         { reason: "missing-file" as const },
       ];
       seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
@@ -14871,10 +14871,10 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — packages that could not be loaded (zh-CN, dark)",
     description:
       "The daemon found two directories under its installed root and refused both -- one with a manifest it could "
-      + "not parse, one whose engine range excludes this CADRE -- and the Store names them under the installed strip "
+      + "not parse, one whose engine range excludes this KAX -- and the Store names them under the installed strip "
       + "rather than letting a package a person put there vanish without a word. One roster entry is sideloaded. "
       + "Beside them are two entries this *client* could not read: a package carrying a contribution kind from a "
-      + "newer CADRE, and one whose manifest will not parse at all. Those come from the reader rather than the "
+      + "newer KAX, and one whose manifest will not parse at all. Those come from the reader rather than the "
       + "daemon, so they carry no directory to delete -- only what the failed document gave up, and why.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
@@ -14883,7 +14883,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setLocale("zh-CN");
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => {
-        if (plugin.manifest.id !== "cadre.ui-studio") return { ...plugin, enabled: true };
+        if (plugin.manifest.id !== "kax.ui-studio") return { ...plugin, enabled: true };
         // A package installed from a local directory beside the bundled ones: the badge that says
         // so -- and, since a stranger's package cannot name a glyph this build ships, the *other*
         // icon path. The manifest declares none and the daemon reports the `icon.svg` it found at
@@ -14903,14 +14903,14 @@ export const SCENARIOS: Scenario[] = [
         // Root-relative, the way the daemon reports one: `<id>/<version>` under the plugins root,
         // never an absolute path (`packages.rs::broken`).
         { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html (got \"editor/index.js\")", category: "malformed-manifest" as const },
-        { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)", category: "incompatible-engines" as const },
+        { directory: "legacy-pixel/1.2.0", reason: "engines.kax \">=1.0.0\" does not admit this KAX (0.2.0)", category: "incompatible-engines" as const },
       ];
       // What the *client* could not read, as `MachinePluginsResult.unreadable` carries it. No
       // directory and, in the third case, no id either: the document that would have held them is
       // the one that failed, and a reader that invents either would be inventing a path.
       const unreadable = [
-        { pluginId: "cadre.timeline", name: "Timeline", reason: "unknown-contribution" as const },
-        { pluginId: "cadre.half-written", reason: "malformed-manifest" as const },
+        { pluginId: "kax.timeline", name: "Timeline", reason: "unknown-contribution" as const },
+        { pluginId: "kax.half-written", reason: "malformed-manifest" as const },
         { reason: "missing-file" as const },
       ];
       seedPluginRoster(store, "machine-studio", plugins, { broken, unreadable });
@@ -14938,17 +14938,17 @@ export const SCENARIOS: Scenario[] = [
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       seedPluginRoster(store, "machine-studio", plugins);
       // Reset on render, so a reload starts from nothing rather than from the previous page's sends.
-      window.__cadrePluginInstalls = [];
+      window.__kaxPluginInstalls = [];
       return renderComponent(
         store,
         {
           ...controller,
           readMachinePlugins: async () => ({ plugins, broken: [], unreadable: [], installing: [] }),
-          // Recorded, not performed: see `__cadrePluginInstalls`. The roster it answers with is the
+          // Recorded, not performed: see `__kaxPluginInstalls`. The roster it answers with is the
           // one it was given, so nothing new appears -- this scenario is about the dialog, and
           // installing for real is `e2e/plugin-install.spec.ts`'s job against a real daemon.
           installMachinePlugin: async (_machineId, source) => {
-            (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
+            (window.__kaxPluginInstalls ??= []).push(JSON.stringify(source));
             return { plugins, broken: [], unreadable: [], installing: [] };
           },
         },
@@ -14965,7 +14965,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
-      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.zero-theme" }));
+      const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "kax.zero-theme" }));
       seedPluginRoster(store, "machine-studio", plugins);
       return renderComponent(
         store,
@@ -14982,7 +14982,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin Store — painted in the Zero theme",
     description: "The store itself after the Zero theme has been applied: paper background, ink borders and hard offset shadows on every raised surface.",
     render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "cadre-zero-theme-zero", fonts: ZERO_FONTS });
+      const { store, controller } = createScenarioContext({ themeMode: "light", themeId: "kax-zero-theme-zero", fonts: ZERO_FONTS });
       seedMachineSettings(store);
       const plugins = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: true }));
       seedPluginRoster(store, "machine-studio", plugins);
@@ -15046,7 +15046,7 @@ export const SCENARIOS: Scenario[] = [
         retireMachineProviderAccount: async (_machineId, vendor, id) => {
           snapshot = { ...snapshot, accounts: snapshot.accounts.map((account) => account.id === id ? { ...account, retired: true } : account), selected: snapshot.selected.map((selection) => selection.accountId === id ? { vendor } : selection) }; return snapshot;
         },
-        refreshMachineProviderAccountQuota: async () => { throw new Error("Quota unavailable: no running CADRE chat for this account"); },
+        refreshMachineProviderAccountQuota: async () => { throw new Error("Quota unavailable: no running KAX chat for this account"); },
       }, <div className="mx-auto max-w-3xl p-6"><ProviderAccounts machineId="machine-studio" machineName="Studio" vendor="codex" /></div>);
     },
   },
@@ -15087,7 +15087,7 @@ export const SCENARIOS: Scenario[] = [
   */
   {
     id: "machine-settings-providers-claude-profile",
-    title: "Machine Settings — Claude through a CADRE profile",
+    title: "Machine Settings — Claude through a KAX profile",
     description:
       "The third of Claude's three modes: the block names the profile and its endpoint, not the OAuth "
       + "account in ~/.claude.json, because that account is not what a session would authenticate with.",
@@ -15267,7 +15267,7 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setHiddenModels("machine-studio", "claude", ["kimi-k3"]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 4, model: "claude-sonnet-4" }),
         { active: true },
       );
       return renderComponent(store, controller, <ScenarioOpenModelPicker sessionId={sessionId} />);
@@ -15337,7 +15337,7 @@ export const SCENARIOS: Scenario[] = [
     id: "machine-settings-providers-discover",
     title: "Machine Settings — asking the endpoint what it serves",
     description:
-      "A CADRE profile with no model ids yet. The button beside it makes the machine request the "
+      "A KAX profile with no model ids yet. The button beside it makes the machine request the "
       + "endpoint's own list, and the paragraph under it says what that answer is and is not.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -15383,7 +15383,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "session-provider-plugin-disabled",
     title: "Session - provider plugin disabled",
-    description: "Saved CADRE history stays readable while the provider and composer are disabled.",
+    description: "Saved KAX history stays readable while the provider and composer are disabled.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store);
@@ -15434,7 +15434,7 @@ export const SCENARIOS: Scenario[] = [
     id: "machine-settings-providers-executable-missing",
     title: "Machine Settings — no usable executable",
     description:
-      "Gemini set to read CADRE_GEMINI_PATH, which the daemon does not have: the three methods, the "
+      "Gemini set to read KAX_GEMINI_PATH, which the daemon does not have: the three methods, the "
       + "reason, and auth and models hidden until a program is found.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
@@ -15461,7 +15461,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Machine Settings — restart the daemon for a variable",
     description:
       "Gemini on the variable method on this machine, with its daemon running: the description links "
-      + "the restart that makes a newly set CADRE_GEMINI_PATH take effect.",
+      + "the restart that makes a newly set KAX_GEMINI_PATH take effect.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -15515,8 +15515,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "machine-settings-providers-profile",
-    title: "Machine Settings — the CADRE config option",
-    description: "Codex authenticated through a profile CADRE owns: an endpoint, a stored token, and the models it serves.",
+    title: "Machine Settings — the KAX config option",
+    description: "Codex authenticated through a profile KAX owns: an endpoint, a stored token, and the models it serves.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -15541,7 +15541,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "machine-settings-providers-models",
     title: "Machine Settings — harvest beside the built-in floor",
-    description: "The models half on its own: the vendor's CLI aliases and CADRE's API-form floor, in two labelled groups.",
+    description: "The models half on its own: the vendor's CLI aliases and KAX's API-form floor, in two labelled groups.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachineSettings(store);
@@ -15751,13 +15751,13 @@ export const SCENARIOS: Scenario[] = [
           role: "owner",
           createdAt: "2026-06-25T00:00:00.000Z",
           projects: [{
-            projectId: "org-project-cadre",
+            projectId: "org-project-kax",
             workspaceId: "workspace-core",
-            name: "cadre",
+            name: "kax",
             createdAt: "2026-06-25T00:00:00.000Z",
             checkouts: [
-              { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: SIDEBAR_PROJECT.projectId, createdAt: "2026-06-25T00:00:00.000Z" },
-              { checkoutId: "co-laptop", projectId: "org-project-cadre", machineId: "machine-laptop", path: "C:/work/cadre", daemonProjectId: "project-cadre-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
+              { checkoutId: "co-studio", projectId: "org-project-kax", machineId: "machine-studio", path: "C:/work/kax", daemonProjectId: SIDEBAR_PROJECT.projectId, createdAt: "2026-06-25T00:00:00.000Z" },
+              { checkoutId: "co-laptop", projectId: "org-project-kax", machineId: "machine-laptop", path: "C:/work/kax", daemonProjectId: "project-kax-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
             ],
           }],
         }],
@@ -15767,13 +15767,13 @@ export const SCENARIOS: Scenario[] = [
         type: "project.list.result",
         projects: [
           SIDEBAR_PROJECT,
-          { ...SIDEBAR_PROJECT, projectId: "project-cadre-laptop", machineId: "machine-laptop" },
+          { ...SIDEBAR_PROJECT, projectId: "project-kax-laptop", machineId: "machine-laptop" },
         ],
       });
-      seedSession(store, claudeSession("session-here", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-here", "C:/work/kax", {
         machineId: "machine-studio", name: "Wire the offline bar",
       }));
-      seedSession(store, claudeSession("session-there", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-there", "C:/work/kax", {
         machineId: "machine-laptop", name: "Reviewed on the laptop",
       }));
       /*
@@ -15974,7 +15974,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 9 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 9 }),
         { active: true },
       );
       seedTranscript(store, sessionId, multiHumanTranscriptSample());
@@ -15998,7 +15998,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 9 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 9 }),
         { active: true },
       );
       seedTranscript(store, sessionId, multiHumanTranscriptSample());
@@ -16033,7 +16033,7 @@ export const SCENARIOS: Scenario[] = [
     id: "occupied-session-stopping",
     title: "Occupied session - stopping the process",
     description:
-      "A take-over is waiting on the process outside CADRE to stop: the locked composer spins, and no "
+      "A take-over is waiting on the process outside KAX to stop: the locked composer spins, and no "
       + "second stop can be sent for this session until the first is answered.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -16058,7 +16058,7 @@ export const SCENARIOS: Scenario[] = [
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, transcriptSample());
       store.getState().setTakeoverStop(session.sessionId, {
-        forceable: "take-over refused: CADRE cannot ask pid 4821 to stop gracefully on Windows",
+        forceable: "take-over refused: KAX cannot ask pid 4821 to stop gracefully on Windows",
       });
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
     },
@@ -16067,7 +16067,7 @@ export const SCENARIOS: Scenario[] = [
     /**
      * The occupied session mid-round: a mirror carries no `state_update`, so its newest round has no
      * lifecycle edge. It used to fold to its last tool call under a frozen "cooked for" — the reader
-     * watching their own terminal session in CADRE saw one step at a time and a stopwatch that never
+     * watching their own terminal session in KAX saw one step at a time and a stopwatch that never
      * moved. Now the round is live: every step shown, the clock ticking, nothing called cancelled.
      * The transcript ends on a call with no result, and has several steps, so a fold would be visible.
      */
@@ -16201,7 +16201,7 @@ export const SCENARIOS: Scenario[] = [
     */
     title: "Occupied session - observer",
     description:
-      "A process outside CADRE is running this conversation, read by an observer: the pane names the "
+      "A process outside KAX is running this conversation, read by an observer: the pane names the "
       + "process and says the role, and offers no take-over the daemon would refuse.",
     render() {
       const { store, controller } = createScenarioContext();
@@ -16264,7 +16264,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /*
-      A stopped Antigravity (`gemini`) session. CADRE resumes ACP sessions in place via
+      A stopped Antigravity (`gemini`) session. KAX resumes ACP sessions in place via
       `session/resume` (falling back to `session/load`), so the composer stays live and sending
       continues the same conversation rather than showing a dead-end refusal.
     */
@@ -16291,7 +16291,7 @@ export const SCENARIOS: Scenario[] = [
     id: "codex-no-terminal",
     title: "Dead session - a vendor with no terminal",
     description:
-      "CADRE ships no Codex PTY adapter, so this conversation cannot be run in a terminal on any "
+      "KAX ships no Codex PTY adapter, so this conversation cannot be run in a terminal on any "
       + "machine. The switch is absent and the pane says why, instead of offering a Terminal tab "
       + "that waits forever on a rebind the daemon will refuse (liveness design §7).",
     render() {
@@ -16338,7 +16338,7 @@ export const SCENARIOS: Scenario[] = [
       const session = occupiedSession("session-occupied-remote", {
         machineId: "machine-laptop",
         vendor: "codex",
-        cwd: "D:/work/cadre",
+        cwd: "D:/work/kax",
       });
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, mirrorTranscriptSample());
@@ -16356,7 +16356,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]]);
       seedSession(
         store,
-        claudeSession(sessionId, "C:/work/cadre", { machineId: "machine-studio", lastSeq: 4 }),
+        claudeSession(sessionId, "C:/work/kax", { machineId: "machine-studio", lastSeq: 4 }),
         { active: true },
       );
       seedTranscript(store, sessionId, longPromptTranscriptSample());
@@ -16460,7 +16460,7 @@ export const SCENARIOS: Scenario[] = [
       seedLocalMode(store);
       store.getState().setTransportMode({ mode: "direct" });
       // Unset, so the field photographs its placeholder — the hostname the daemon reports for
-      // itself, which is the value `cadre login --name` would default to.
+      // itself, which is the value `kax login --name` would default to.
       const scenarioController: Controller = {
         ...controller,
         async readMachineName() {
@@ -16599,7 +16599,7 @@ export const SCENARIOS: Scenario[] = [
           return runtime;
         },
         async installMachineNode() {
-          const managed = { path: "C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe", version: "22.12.0", source: "managed" as const };
+          const managed = { path: "C:\\Users\\you\\.kax\\node\\node-v22.12.0-win-x64\\node.exe", version: "22.12.0", source: "managed" as const };
           runtime = { ...runtime, version: "v3", resolution: { ...runtime.resolution, managed,
             node: { ...managed, source: "configured" }, configured: { path: managed.path, version: managed.version, error: null },
           } };
@@ -16665,7 +16665,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
       store.getState().setTransportMode({ mode: "direct" });
-      const managedPath = "C:\\Users\\you\\.cadre\\node\\node-v22.12.0-win-x64\\node.exe";
+      const managedPath = "C:\\Users\\you\\.kax\\node\\node-v22.12.0-win-x64\\node.exe";
       const scenarioController: Controller = {
         ...controller,
         async readMachineName() {
@@ -16840,25 +16840,25 @@ export const SCENARIOS: Scenario[] = [
           createdAt: "2026-06-25T00:00:00.000Z",
           projects: [
             {
-              projectId: "org-project-cadre",
+              projectId: "org-project-kax",
               workspaceId: "workspace-core",
-              name: "Cadre",
+              name: "Kax",
               createdAt: "2026-06-25T00:00:00.000Z",
               checkouts: [
                 {
-                  checkoutId: "checkout-cadre-studio",
-                  projectId: "org-project-cadre",
+                  checkoutId: "checkout-kax-studio",
+                  projectId: "org-project-kax",
                   machineId: "machine-studio",
-                  path: "C:/work/cadre",
-                  daemonProjectId: "daemon-cadre",
+                  path: "C:/work/kax",
+                  daemonProjectId: "daemon-kax",
                   createdAt: "2026-06-25T00:00:00.000Z",
                 },
                 {
-                  checkoutId: "checkout-cadre-laptop",
-                  projectId: "org-project-cadre",
+                  checkoutId: "checkout-kax-laptop",
+                  projectId: "org-project-kax",
                   machineId: "machine-laptop",
-                  path: "D:/work/cadre",
-                  daemonProjectId: "daemon-cadre-laptop",
+                  path: "D:/work/kax",
+                  daemonProjectId: "daemon-kax-laptop",
                   createdAt: "2026-06-25T00:00:00.000Z",
                 },
               ],
@@ -16873,7 +16873,7 @@ export const SCENARIOS: Scenario[] = [
                   checkoutId: "checkout-relay-studio",
                   projectId: "org-project-relay",
                   machineId: "machine-studio",
-                  path: "C:/work/cadre/packages/relay",
+                  path: "C:/work/kax/packages/relay",
                   daemonProjectId: "daemon-relay",
                   createdAt: "2026-06-25T00:00:00.000Z",
                 },
@@ -16887,10 +16887,10 @@ export const SCENARIOS: Scenario[] = [
         type: "project.list.result",
         projects: [
           {
-            projectId: "daemon-cadre",
+            projectId: "daemon-kax",
             machineId: "machine-studio",
-            name: "cadre",
-            path: "C:/work/cadre",
+            name: "kax",
+            path: "C:/work/kax",
             vcs: {
               kind: "git",
               refKind: "branch",
@@ -16900,10 +16900,10 @@ export const SCENARIOS: Scenario[] = [
             health: "ok",
           },
           {
-            projectId: "daemon-cadre-laptop",
+            projectId: "daemon-kax-laptop",
             machineId: "machine-laptop",
-            name: "cadre",
-            path: "D:/work/cadre",
+            name: "kax",
+            path: "D:/work/kax",
             vcs: {
               kind: "git",
               refKind: "branch",
@@ -16916,7 +16916,7 @@ export const SCENARIOS: Scenario[] = [
             projectId: "daemon-relay",
             machineId: "machine-studio",
             name: "relay",
-            path: "C:/work/cadre/packages/relay",
+            path: "C:/work/kax/packages/relay",
             vcs: {
               kind: "none",
               refKind: "none",
@@ -16928,19 +16928,19 @@ export const SCENARIOS: Scenario[] = [
       });
       store.getState().applyEvent({
         type: "worktree.list.result",
-        projectId: "daemon-cadre",
+        projectId: "daemon-kax",
         worktrees: [
-          { worktreeId: "org-wt-main", projectId: "daemon-cadre", ref: "main", path: "C:/work/cadre", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-25T09:00:00.000Z" },
-          { worktreeId: "org-wt-u6", projectId: "daemon-cadre", ref: "feat/u6", path: "C:/work/cadre-u6", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-25T11:00:00.000Z" },
+          { worktreeId: "org-wt-main", projectId: "daemon-kax", ref: "main", path: "C:/work/kax", isPrimary: true, status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-06-25T09:00:00.000Z" },
+          { worktreeId: "org-wt-u6", projectId: "daemon-kax", ref: "feat/u6", path: "C:/work/kax-u6", isPrimary: false, status: { state: "dirty", changedFiles: 4 }, lastActivityAt: "2026-06-25T11:00:00.000Z" },
         ],
       });
-      seedSession(store, claudeSession("session-org-u6", "C:/work/cadre-u6", {
+      seedSession(store, claudeSession("session-org-u6", "C:/work/kax-u6", {
         machineId: "machine-studio",
-        projectId: "daemon-cadre",
+        projectId: "daemon-kax",
         worktreeId: "org-wt-u6",
         name: "Implement org sidebar",
       }), { active: true });
-      seedSession(store, claudeSession("session-org-relay", "C:/work/cadre/packages/relay", {
+      seedSession(store, claudeSession("session-org-relay", "C:/work/kax/packages/relay", {
         machineId: "machine-studio",
         projectId: "daemon-relay",
         vendor: "codex",
@@ -17359,7 +17359,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "workbench-shell",
     title: "Workbench - shell",
-    description: "The real workbench: rail, project switcher, sidebar part with both CADRE panes and the file explorer, and a session tab in the editor part.",
+    description: "The real workbench: rail, project switcher, sidebar part with both KAX panes and the file explorer, and a session tab in the editor part.",
     render() {
       return workbenchScenario({ themeMode: "light" });
     },
@@ -17535,8 +17535,8 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-multi-root",
     title: "Workbench - project roots",
     description:
-      "The selected project's two worktrees as labelled Explorer siblings - cadre (main), "
-      + "cadre (feat/sidebar) - and nothing else: a session is also running in a directory no "
+      "The selected project's two worktrees as labelled Explorer siblings - kax (main), "
+      + "kax (feat/sidebar) - and nothing else: a session is also running in a directory no "
       + "project claims, and that directory is a switcher entry rather than a third root.",
     render() {
       return workbenchScenario({ themeMode: "light", secondRoot: true });
@@ -17661,7 +17661,7 @@ export const SCENARIOS: Scenario[] = [
      * A path in the conversation, with nothing open beside it — the state a click has to get *out*
      * of. `e2e/file-links.spec.ts` presses the link and watches the right group appear with the
      * file in it, which is the one claim this feature makes that no unit test can settle: buddy
-     * mode's placement is real, the path resolved against the session's cwd, and the `cadre://`
+     * mode's placement is real, the path resolved against the session's cwd, and the `kax://`
      * provider served the read.
      */
     id: "buddy-file-link",
@@ -17836,7 +17836,7 @@ export const SCENARIOS: Scenario[] = [
     id,
     title: `Plugin - the git panel, ${what}`,
     description:
-      `The bundled cadre.git-panel plugin drawing its Summary-card section from the host's real ` +
+      `The bundled kax.git-panel plugin drawing its Summary-card section from the host's real ` +
       `plugin.data.* answers: ${what}. The frame is a sandboxed document in host-drawn chrome, and ` +
       `every value it draws crossed the plugin bridge -- which is the seam that was broken.`,
     render() {
@@ -17874,11 +17874,11 @@ export const SCENARIOS: Scenario[] = [
       answerPluginHistory(mock, sessionId, "claude");
       const roster: MachinePluginStateMsg[] = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({
         ...plugin,
-        enabled: ["cadre.zero-theme", "cadre.desktop-pet", "cadre.git-panel", "cadre.github"].includes(plugin.manifest.id),
+        enabled: ["kax.zero-theme", "kax.desktop-pet", "kax.git-panel", "kax.github"].includes(plugin.manifest.id),
       }));
       store.getState().setMachinePlugins("machine-studio", roster);
       mirrorMachinePlugins("machine-studio", roster);
-      const stored = settingsFromDocument(JSON.stringify({ installedPlugins: ["cadre.zero-theme", "cadre.desktop-pet"], zeroPluginsSplitVersion: 1 }));
+      const stored = settingsFromDocument(JSON.stringify({ installedPlugins: ["kax.zero-theme", "kax.desktop-pet"], zeroPluginsSplitVersion: 1 }));
       store.setState({ installedPlugins: stored.installedPlugins });
       installPluginGitData(store, controller);
       return renderComponent(store, controller, <PlatformProvider value={scenarioPlatform()}><SessionPanel sessionId={sessionId} /></PlatformProvider>);
@@ -17889,7 +17889,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Plugin - the git panel extended by GitHub and GitLab plugins",
     description:
       "Git owns the panel; the GitHub and GitLab plugins contribute review requests to its "
-      + "`cadre.git-panel.reviewRequests` point through the host's broker. GitHub reports one PR "
+      + "`kax.git-panel.reviewRequests` point through the host's broker. GitHub reports one PR "
       + "open now and opened by this chat; GitLab does not apply to this origin. The base daemon's "
       + "GitHub reader is not asked.",
     render() {
@@ -17900,11 +17900,11 @@ export const SCENARIOS: Scenario[] = [
       // Counted so the spec can prove the base daemon's GitHub reader went unasked.
       const send = mock.send.bind(mock);
       (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
-        if (command.type === "vcs.remote") (window as unknown as { __cadreVcsRemoteReads?: number }).__cadreVcsRemoteReads = ((window as unknown as { __cadreVcsRemoteReads?: number }).__cadreVcsRemoteReads ?? 0) + 1;
+        if (command.type === "vcs.remote") (window as unknown as { __kaxVcsRemoteReads?: number }).__kaxVcsRemoteReads = ((window as unknown as { __kaxVcsRemoteReads?: number }).__kaxVcsRemoteReads ?? 0) + 1;
         send(command as never);
       };
       enableGitPanel(store);
-      for (const id of ["cadre.github", "cadre.gitlab"]) {
+      for (const id of ["kax.github", "kax.gitlab"]) {
         const roster = (store.getState().machines.get("machine-studio")?.plugins ?? []).map((entry) => entry.manifest.id === id ? { ...entry, enabled: true } : entry);
         const missing = BUNDLED_PLUGIN_ROSTER.find((entry) => entry.manifest.id === id)!;
         const next = roster.some((entry) => entry.manifest.id === id) ? roster : [...roster, { ...missing, enabled: true }];
@@ -17913,7 +17913,7 @@ export const SCENARIOS: Scenario[] = [
       }
       installPluginGitData(store, controller);
       const runtime = requirePluginHostRuntime();
-      const url = "https://github.com/AlayaGear/gear-cadre/pull/1061";
+      const url = "https://github.com/kax-ade/kax/pull/1061";
       setPluginHostRuntime({
         ...runtime,
         // The host's broker, over the real roster; each contributor's service answers as the daemon's
@@ -17921,9 +17921,9 @@ export const SCENARIOS: Scenario[] = [
         openRegistration: (request: PluginBridgeCallRequest) => pluginExtensionRegistration(request, {
           roster: machinePlugins,
           call: async (identity) => {
-            ((window as unknown as { __cadreForgeCalls?: string[] }).__cadreForgeCalls ??= []).push(identity.pluginId);
-            return identity.pluginId === "cadre.github"
-              ? { ok: true, value: { applies: true, forge: "github", kind: "pullRequest", requests: [{ number: 1061, kind: "pullRequest", title: "Summary card: goals, subagents and git", url, project: "AlayaGear/gear-cadre", instance: "github.com", state: "open", provenance: { observedOnRemote: true, createdBySession: true } }], sessionComplete: true } }
+            ((window as unknown as { __kaxForgeCalls?: string[] }).__kaxForgeCalls ??= []).push(identity.pluginId);
+            return identity.pluginId === "kax.github"
+              ? { ok: true, value: { applies: true, forge: "github", kind: "pullRequest", requests: [{ number: 1061, kind: "pullRequest", title: "Summary card: goals, subagents and git", url, project: "kax-ade/kax", instance: "github.com", state: "open", provenance: { observedOnRemote: true, createdBySession: true } }], sessionComplete: true } }
               : { ok: true, value: { applies: false, forge: "gitlab" } };
           },
         }),
@@ -18316,7 +18316,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    The `cadre.core` section. **One scenario, themed by the `mode` query**: the screenshot block
+    The `kax.core` section. **One scenario, themed by the `mode` query**: the screenshot block
     renders it twice rather than the roster carrying a
     second id, so the two shots cannot drift apart in anything but the palette.
 
@@ -18329,7 +18329,7 @@ export const SCENARIOS: Scenario[] = [
     id: "session-core-summary",
     title: "Session - the Summary card's Core section",
     description:
-      "The `cadre.core` display plugin's section, rendering the harness's own surfaces from the real "
+      "The `kax.core` display plugin's section, rendering the harness's own surfaces from the real "
       + "`plugin.data.*` family: the session's subagents (three delegations, one still running) and "
       + "its plan (two of five entries through, the current one highlighted and the finished ones "
       + "struck through). The section is a sandboxed frame in host-drawn chrome, and it carries none "
@@ -18342,11 +18342,11 @@ export const SCENARIOS: Scenario[] = [
       // harness `#1103` named as missing, and this section is its first real consumer.
       installPluginDataFixture(store);
       const [sessionId] = seedSummaryChats(store, false, mock);
-      // `cadre.core` **enabled** on the session's machine, which is half of what a data read needs:
+      // `kax.core` **enabled** on the session's machine, which is half of what a data read needs:
       // the family is refused to a plugin the machine has not enabled, exactly as in the app. Seeded
       // after `seedSummaryChats`, because that is what puts the session and its machine row in the
       // store for the enable bit to be about.
-      const roster = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "cadre.core" }));
+      const roster = BUNDLED_PLUGIN_ROSTER.map((plugin) => ({ ...plugin, enabled: plugin.manifest.id === "kax.core" }));
       seedPluginRoster(store, "machine-studio", roster, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
       mirrorMachinePlugins("machine-studio", roster);
       return renderComponent(
@@ -18386,7 +18386,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return workbenchScenario({
         themeMode: "light",
-        themeId: "cadre-zero-theme-zero",
+        themeId: "kax-zero-theme-zero",
         fonts: ZERO_FONTS,
         layoutMode: "buddy",
         pluginEnabled: true,
@@ -18401,7 +18401,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return workbenchScenario({
         themeMode: "dark",
-        themeId: "cadre-zero-theme-zero",
+        themeId: "kax-zero-theme-zero",
         fonts: ZERO_FONTS,
         layoutMode: "buddy",
         pluginEnabled: true,
@@ -18425,8 +18425,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-3d-previewer",
-    title: "Buddy - cadre.3d-previewer enabled",
-    description: "cadre.3d-previewer is enabled for the session's machine and offered in the plugins menu beside an open file.",
+    title: "Buddy - kax.3d-previewer enabled",
+    description: "kax.3d-previewer is enabled for the session's machine and offered in the plugins menu beside an open file.",
     render() {
       return workbenchScenario({
         themeMode: "dark",
@@ -18443,15 +18443,15 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "buddy-fbx-intake", title: "FBX intake", description: "Real opaque worker and renderer; explicit test-local IPC service seam requires the FBX browser spec.",
-    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,fbxIntakeEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,fbxIntakeEnabled:true,gameAssetsEnabled:true,openPlugin:"kax.3d-previewer"}); },
   },
   {
     id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",
-    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,gameAssetsEnabled:true,openPlugin:"kax.3d-previewer"}); },
   },
   {
     id: "buddy-3d-previewer-open",
-    title: "Buddy - cadre.3d-previewer animation gallery",
+    title: "Buddy - kax.3d-previewer animation gallery",
     description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
     render() {
       return workbenchScenario({
@@ -18460,7 +18460,7 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         pbrEnabled: true,
-        openPlugin: "cadre.3d-previewer",
+        openPlugin: "kax.3d-previewer",
       });
     },
   },
@@ -18475,11 +18475,11 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-gear-zero-help",
     title: "Zero room assistance lobby",
     description: "Real machine-scoped plugin with explicit cloud and import doubles.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-help" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "kax.gear-zero-help" }); },
   },
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-generation-${themeMode}`, title: `Gear Zero chat generation ${themeMode}`, description: "Actual chat editor/frame/host confirmation with explicitly doubled native journal and billing.",
-    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroGeneration:true,openPlugin:"cadre.gear-zero-assets"}); },
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroGeneration:true,openPlugin:"kax.gear-zero-assets"}); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-message-coins-${themeMode}`, title: `Message coins ${themeMode}`, description: "Production composer and owner review dialog, with explicit native receipt and billing doubles.",
@@ -18487,11 +18487,11 @@ export const SCENARIOS: Scenario[] = [
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
-    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"cadre.gear-zero-assets"}); },
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"kax.gear-zero-assets"}); },
   })),
   {
     id: "buddy-gear-zero-assets-machine", title: "Gear Zero Assets without a project", description: "Browse without a target project; imports are unavailable.",
-    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,noProject:true,openPlugin:"cadre.gear-zero-assets"}); },
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,noProject:true,openPlugin:"kax.gear-zero-assets"}); },
   },
   {
     id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",
@@ -18503,7 +18503,7 @@ export const SCENARIOS: Scenario[] = [
     description: "The packaged Game Preview frame with a native fixture.",
     render() {
       return workbenchScenario({ themeMode: unsupported ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true,
-        noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: unsupported, openPlugin: "cadre.game-preview" });
+        noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: unsupported, openPlugin: "kax.game-preview" });
     },
   })),
   {
@@ -18512,7 +18512,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Capture, annotate, save and reopen fixture pixels. Host review and storage use the product code.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-        spotEvidenceEnabled: true, gamePreviewEnabled: true, pbrEnabled: true, openPlugin: "cadre.game-preview" });
+        spotEvidenceEnabled: true, gamePreviewEnabled: true, pbrEnabled: true, openPlugin: "kax.game-preview" });
     },
   },
   ...([false, true] as const).map(project => ({
@@ -18521,18 +18521,18 @@ export const SCENARIOS: Scenario[] = [
     description: "The packaged Phone Check frame with a fixture report.",
     render() {
       return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
-        noSession: project, phoneCheckEnabled: true, openPlugin: "cadre.phone-check" });
+        noSession: project, phoneCheckEnabled: true, openPlugin: "kax.phone-check" });
     },
   })),
   {
     id: "buddy-game-export", title: "Game Export review", description: "Product frame and bridge with explicit daemon fixture; local static ZIP review only.",
-    render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "cadre.game-export" }); },
+    render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "kax.game-export" }); },
   },
   {
     id: "buddy-gear-zero-sync",
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "kax.gear-zero-sync" }); },
   },
   {
     id: "gear-zero-arcade",
@@ -18544,13 +18544,13 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-godot-play",
     title: "Buddy - Godot Play ready in the desktop workbench",
     description: "The real sandboxed Godot Play controls with explicit daemon and native test doubles. Native rendering is verified separately in Tauri.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, openPlugin: "cadre.godot-play" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, openPlugin: "kax.godot-play" }); },
   },
   {
     id: "buddy-godot-play-unsupported",
     title: "Buddy - Godot Play requires a local Mac desktop",
     description: "The same product frame explains the unsupported browser or remote connection and disables running.",
-    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, godotPlayUnsupported: true, openPlugin: "cadre.godot-play" }); },
+    render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, godotPlayEnabled: true, godotPlayUnsupported: true, openPlugin: "kax.godot-play" }); },
   },
   {
     id: "buddy-ui-studio-pane",
@@ -18581,7 +18581,7 @@ export const SCENARIOS: Scenario[] = [
         openFile: true,
         pluginEnabled: true,
         uiStudioEnabled: true,
-        openPlugin: "cadre.ui-studio",
+        openPlugin: "kax.ui-studio",
       });
     },
   },
@@ -18592,7 +18592,7 @@ export const SCENARIOS: Scenario[] = [
       "**Choose a file...** pressed in the empty previewer. There is no file tree in this app, so "
       + "this picker is the only way to open a file from the GUI - it browses the *active chat's* "
       + "machine, starting in that chat's working directory, and what it selects is registered as "
-      + "a workspace root before it is opened (the `cadre://` provider refuses anything outside "
+      + "a workspace root before it is opened (the `kax://` provider refuses anything outside "
       + "one).",
     render() {
       return workbenchScenario({
@@ -18739,7 +18739,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "editor-file",
     title: "Editor - file open",
-    description: "A file open in the editor part, with TextMate highlighting and the CADRE theme.",
+    description: "A file open in the editor part, with TextMate highlighting and the KAX theme.",
     render() {
       return workbenchScenario({ themeMode: "light", openFile: true });
     },
@@ -18755,7 +18755,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "editor-theme-dark",
     title: "Editor - dark theme",
-    description: "The same file under the dark theme tokens, proving editor colours follow CADRE.",
+    description: "The same file under the dark theme tokens, proving editor colours follow KAX.",
     render() {
       return workbenchScenario({ themeMode: "dark", openFile: true });
     },
@@ -18902,14 +18902,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "local-daemon-unreachable",
     title: "Local Daemon Unreachable",
-    description: "Nothing answered at daemonUrl: the no-daemon panel with the cadre up hint and Retry.",
+    description: "Nothing answered at daemonUrl: the no-daemon panel with the kax up hint and Retry.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       store.getState().setConnection("error");
       const scenarioController: Controller = {
         ...controller,
         async connect() {
-          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+          window.__kaxConnectCalls = (window.__kaxConnectCalls ?? 0) + 1;
           store.getState().setConnection("connecting");
         },
       };
@@ -18919,7 +18919,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "local-daemon-failed",
     title: "Local Daemon Connect Failed",
-    description: "The connect attempt failed with a stated reason: reason verbatim, no cadre up hint.",
+    description: "The connect attempt failed with a stated reason: reason verbatim, no kax up hint.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       store.getState().setConnection("error", "invalid url scheme");
@@ -18949,7 +18949,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = daemonPanelContext();
       const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
         start: async () => {
-          window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+          window.__kaxDaemonCalls = [...(window.__kaxDaemonCalls ?? []), "start"];
           /*
             Never resolves, which is what holds the shot: the panel this scenario is *of* exists
             only while a start is in flight, and a start that answered would take it away before
@@ -18964,7 +18964,7 @@ export const SCENARIOS: Scenario[] = [
       const scenarioController: Controller = {
         ...controller,
         async connect() {
-          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+          window.__kaxConnectCalls = (window.__kaxConnectCalls ?? 0) + 1;
         },
       };
       // The one scenario that opts in - see `withDaemon`. Every other page keeps its daemon exactly
@@ -18976,8 +18976,8 @@ export const SCENARIOS: Scenario[] = [
     id: "daemon-stopped",
     title: "Daemon Stopped (Start button)",
     description:
-      "A daemon this app can start, with the app's own automatic start off - a `cadre up` the user "
-      + "stopped, say. No `cadre up` hint: this app owns a daemon it can start, so the seam's Start "
+      "A daemon this app can start, with the app's own automatic start off - a `kax up` the user "
+      + "stopped, say. No `kax up` hint: this app owns a daemon it can start, so the seam's Start "
       + "button and a route back into Settings are the whole answer. The workspace nav beside it is "
       + "inert, because every page it opens needs a daemon to answer.",
     render() {
@@ -18985,7 +18985,7 @@ export const SCENARIOS: Scenario[] = [
       // Start succeeds, so the interaction test can also prove the reconnect that follows it.
       const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
         start: async () => {
-          window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+          window.__kaxDaemonCalls = [...(window.__kaxDaemonCalls ?? []), "start"];
           return daemonRunning("app", true);
         },
       });
@@ -19027,8 +19027,8 @@ export const SCENARIOS: Scenario[] = [
         start: async () => {
           throw daemonFailure({
             kind: "node-missing",
-            message: "CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\you\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
-            hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
+            message: "KAX needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\Program Files\\nodejs\\node.exe, C:\\Users\\you\\AppData\\Local\\nvs\\node\\24.3.0\\x64\\node.exe",
+            hint: "Install Node.js 22 or newer, or set KAX_NODE to a specific node executable.",
           });
         },
       });
@@ -19050,8 +19050,8 @@ export const SCENARIOS: Scenario[] = [
       // this is what the window shows on open rather than something the user has to press for.
       const daemon = scenarioDaemon(daemonFailure({
         kind: "node-too-old",
-        message: "Found Node v18.20.4 at C:\\Program Files\\nodejs\\node.exe — CADRE needs Node.js 22 or newer.",
-        hint: "Upgrade to Node.js 22 or newer, or set CADRE_NODE to a newer node executable.",
+        message: "Found Node v18.20.4 at C:\\Program Files\\nodejs\\node.exe — KAX needs Node.js 22 or newer.",
+        hint: "Upgrade to Node.js 22 or newer, or set KAX_NODE to a newer node executable.",
       }));
       return renderApp(store, controller, daemon);
     },
@@ -19059,13 +19059,13 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "daemon-error-port-in-use",
     title: "Daemon Error - port in use",
-    description: "The port is held by something that is not a cadred: the offender named, Change port offered, never a start.",
+    description: "The port is held by something that is not a kaxd: the offender named, Change port offered, never a start.",
     render() {
       const { store, controller } = daemonPanelContext();
       const daemon = scenarioDaemon(daemonFailure({
         kind: "port-in-use",
-        message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon.",
-        hint: "Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.",
+        message: "Port 7878 is in use by pid 4216 (node.exe), which is not a KAX daemon.",
+        hint: "Change the daemon port (`kax up --port <n>`) or stop whatever holds it.",
       }));
       // Retry has two halves - re-probe and re-dial - and `scenarioDaemon` records only the
       // probe, so a Retry that had quietly stopped dialling would still look busy. This counts
@@ -19078,7 +19078,7 @@ export const SCENARIOS: Scenario[] = [
       const scenarioController: Controller = {
         ...controller,
         async connect() {
-          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+          window.__kaxConnectCalls = (window.__kaxConnectCalls ?? 0) + 1;
         },
       };
       return renderApp(store, scenarioController, daemon);
@@ -19110,7 +19110,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "daemon-adopted-foreground",
     title: "Daemon Adopted (started from a terminal)",
-    description: "A contributor's cadre up, adopted: the origin copy says where it came from, and Stop is still offered (#347 withdrew adopt-never-kill).",
+    description: "A contributor's kax up, adopted: the origin copy says where it came from, and Stop is still offered (#347 withdrew adopt-never-kill).",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -19210,7 +19210,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <AutoClickByLabel label="mirror sessions started outside CADRE">
+        <AutoClickByLabel label="mirror sessions started outside KAX">
           <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />
         </AutoClickByLabel>,
         scenarioDaemon(daemonRunning("app", true)),
@@ -19267,7 +19267,7 @@ export const SCENARIOS: Scenario[] = [
         sidebarFrame(),
         scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
           start: async () => {
-            window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+            window.__kaxDaemonCalls = [...(window.__kaxDaemonCalls ?? []), "start"];
             return daemonRunning("app", true);
           },
         }),
@@ -19386,7 +19386,7 @@ export const SCENARIOS: Scenario[] = [
     id: "sidebar-project-folded",
     title: "Sidebar - a project folded away",
     description:
-      "The default sidebar with **cadre** folded by a click on its name. Its chats are gone, its "
+      "The default sidebar with **kax** folded by a click on its name. Its chats are gone, its "
       + "chevron points right, and the heading carries how many it is holding, so a folded project "
       + "still says whether it hides one conversation or forty. The fold is remembered "
       + "(`collapsedProjects`), like a machine's.",
@@ -19394,7 +19394,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
       // `project:` + the entry key, which for a local registered project is its `projectId`.
-      store.getState().setProjectCollapsed("project:project-cadre", true);
+      store.getState().setProjectCollapsed("project:project-kax", true);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
@@ -19473,8 +19473,8 @@ export const SCENARIOS: Scenario[] = [
       seedTitleTiers(store);
       const raw = '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n<objective>rebuild local lively and fix the settings panel</objective>\nContinuation behavior: keep working.\n</codex_internal_context>';
       const stale = raw.replace(/\s+/g, " ").slice(0, 100);
-      seedSession(store, claudeSession("title-control-codex", "C:/work/cadre", {
-        vendor: "codex", machineId: "machine-studio", projectId: "project-cadre",
+      seedSession(store, claudeSession("title-control-codex", "C:/work/kax", {
+        vendor: "codex", machineId: "machine-studio", projectId: "project-kax",
         name: stale, title: stale, startedAt: minutesAgo(1), lastSeq: 0,
       }));
       seedTranscript(store, "title-control-codex", [{ kind: "user_message", data: { text: raw } }]);
@@ -19624,7 +19624,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachines(store, [MACHINES[0]]);
-      const source = claudeSession("branch-source", "C:/work/cadre", {
+      const source = claudeSession("branch-source", "C:/work/kax", {
         machineId: "machine-studio",
         name: "Trim the archive manifest",
       });
@@ -19653,12 +19653,12 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedMachines(store, [MACHINES[0]]);
-      const source = claudeSession("branch-source", "C:/work/cadre", {
+      const source = claudeSession("branch-source", "C:/work/kax", {
         machineId: "machine-studio",
         name: "Trim the archive manifest",
       });
       seedSession(store, source);
-      const branched = claudeSession("branch-native", "C:/work/cadre", {
+      const branched = claudeSession("branch-native", "C:/work/kax", {
         machineId: "machine-studio",
         name: "Trim the archive manifest (branch)",
         branchedFrom: {
@@ -19710,7 +19710,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedMachines(store, [MACHINES[0]]);
-      const base = claudeSession("done-header", "C:/work/cadre", {
+      const base = claudeSession("done-header", "C:/work/kax", {
         machineId: "machine-studio",
         name: "Trim the archive manifest",
         status: "ended",
@@ -19787,12 +19787,12 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-group-by-folder",
     title: "Sidebar Grouped By Folder",
-    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from cadre.",
+    description: "The same machine read the other way: every checkout its own heading, including the worktree cut from kax.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
       // A session living in the *worktree* rather than in the project root, which is the only thing
-      // that makes the two readings differ. Under `project` it folds into cadre; under `folder` it
+      // that makes the two readings differ. Under `project` it folds into kax; under `folder` it
       // earns a heading of its own.
       /*
         **No `projectId`**, and that is the whole point of the fixture rather than an omission.
@@ -19801,7 +19801,7 @@ export const SCENARIOS: Scenario[] = [
         session that names its project folds under it whether or not the worktree listing ever
         arrived -- which makes a declared fixture green against the very defect this is here to
         catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
-        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        and is the majority case on a working machine; the only thing that can file it under `kax`
         is `projectIdForCwd` being handed the worktree listing.
       */
       seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
@@ -19870,31 +19870,31 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    /** #914: a local project with two folders, after `api` was added to `cadre`. */
+    /** #914: a local project with two folders, after `api` was added to `kax`. */
     id: "sidebar-local-project-folders",
     title: "Sidebar - a local project with two folders",
-    description: "D:/scratch/api filed under cadre: its sessions join cadre's, and its own project is gone.",
+    description: "D:/scratch/api filed under kax: its sessions join kax's, and its own project is gone.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
       store.getState().applyEvent({
         type: "project.list.result",
-        projects: [SIDEBAR_PROJECT, { ...SIDEBAR_PROJECT, projectId: "project-api", name: "api", path: "D:/scratch/api", parentProjectId: "project-cadre" }],
+        projects: [SIDEBAR_PROJECT, { ...SIDEBAR_PROJECT, projectId: "project-api", name: "api", path: "D:/scratch/api", parentProjectId: "project-kax" }],
       });
-      return renderComponent(store, controller, <AutoOpenPopover label="the cadre project heading" selector={PROJECT_HEADING_CADRE} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
+      return renderComponent(store, controller, <AutoOpenPopover label="the kax project heading" selector={PROJECT_HEADING_KAX} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
     },
   },
   {
     /** #914: the local workspace's "Add folder…" on a project, open. */
     id: "project-add-folder",
     title: "Add a folder to a local project",
-    description: "Detected folders and other projects' folders on this machine, each one Add away from cadre.",
+    description: "Detected folders and other projects' folders on this machine, each one Add away from kax.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
       store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT, NOTES_PROJECT] });
       seedLocalWorktrees(store);
-      return renderComponent(store, controller, <>{sidebarFrame()}<AddFolderDialogFor entryKey="project-cadre" /></>);
+      return renderComponent(store, controller, <>{sidebarFrame()}<AddFolderDialogFor entryKey="project-kax" /></>);
     },
   },
   {
@@ -19911,14 +19911,14 @@ export const SCENARIOS: Scenario[] = [
         session that names its project folds under it whether or not the worktree listing ever
         arrived -- which makes a declared fixture green against the very defect this is here to
         catch. A *mirrored* session, picked up from a transcript on disk, carries no project at all
-        and is the majority case on a working machine; the only thing that can file it under `cadre`
+        and is the majority case on a working machine; the only thing that can file it under `kax`
         is `projectIdForCwd` being handed the worktree listing.
       */
       seedSession(store, claudeSession("chat-worktree", WORKTREE_CWD, {
         machineId: "machine-studio", tracked: false,
         name: "Rework the pane splitter", startedAt: minutesAgo(6), lastSeq: 4,
       }));
-      return renderComponent(store, controller, <AutoOpenPopover label="the cadre project heading" selector={PROJECT_HEADING_CADRE} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
+      return renderComponent(store, controller, <AutoOpenPopover label="the kax project heading" selector={PROJECT_HEADING_KAX} gesture="focus">{sidebarFrame()}</AutoOpenPopover>);
     },
   },
   {
@@ -19974,8 +19974,8 @@ export const SCENARIOS: Scenario[] = [
         to produce without making the claim any clearer.
       */
       for (let i = 0; i < 18; i += 1) {
-        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/cadre", {
-          machineId: "machine-studio", projectId: "project-cadre", worktreeId: "wt-main",
+        seedSession(store, claudeSession(`chat-bulk-${i}`, "C:/work/kax", {
+          machineId: "machine-studio", projectId: "project-kax", worktreeId: "wt-main",
           name: `Trace the retry budget, run ${i + 1}`, startedAt: minutesAgo(40 + i),
         }));
       }
@@ -20045,14 +20045,14 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      // Re-announced with the provenance a CADRE spawn carries, through the lifecycle the daemon
+      // Re-announced with the provenance a KAX spawn carries, through the lifecycle the daemon
       // sends, so the card reads the same summary a real one would.
       const race = store.getState().sessions.get("chat-race")!;
       store.getState().applyEvent({
         type: "session.lifecycle",
         sessionId: "chat-race",
         change: "created",
-        summary: { ...race, spawnSource: "cadre", spawnSourceDetail: "Ann", startedAt: minutesAgo(135), modifiedAt: minutesAgo(2) },
+        summary: { ...race, spawnSource: "kax", spawnSourceDetail: "Ann", startedAt: minutesAgo(135), modifiedAt: minutesAgo(2) },
       });
       return renderComponent(
         store,
@@ -20130,7 +20130,7 @@ export const SCENARIOS: Scenario[] = [
       seedOrgSpannedProject(store);
       const owner = { userId: RELAY_USER.userId, displayName: "Studio Owner", role: "owner" as const, createdAt: "" };
       const colleague = { userId: "user-colleague", displayName: "Travel Teammate", role: "member" as const, createdAt: "" };
-      let members: import("@cadre/protocol").WorkspaceMemberInfo[] = [owner];
+      let members: import("@kax/protocol").WorkspaceMemberInfo[] = [owner];
       return renderComponent(store, {
         ...controller,
         listWorkspaceMembers: async () => [owner, colleague],
@@ -20155,7 +20155,7 @@ export const SCENARIOS: Scenario[] = [
         ...org,
         workspaces: org.workspaces.map((workspace) => ({
           ...workspace,
-          projects: workspace.projects.map((project) => project.projectId !== "org-project-cadre" ? project : {
+          projects: workspace.projects.map((project) => project.projectId !== "org-project-kax" ? project : {
             ...project,
             checkouts: project.checkouts.map((checkout) => checkout.machineId === "machine-studio"
               ? { ...checkout, daemonProjectId: null } : checkout),
@@ -20165,7 +20165,7 @@ export const SCENARIOS: Scenario[] = [
       seedSession(store, claudeSession("stale-outside", "C:/work/private", {
         machineId: "machine-studio", projectId: "former-project", name: "Unattached chat", startedAt: minutesAgo(3),
       }));
-      seedSession(store, claudeSession("stale-inside", "C:/work/cadre/packages/client", {
+      seedSession(store, claudeSession("stale-inside", "C:/work/kax/packages/client", {
         machineId: "machine-studio", projectId: "former-project", name: "Recovered checkout chat",
         state: "occupied", startedAt: minutesAgo(180), modifiedAt: minutesAgo(180), lastSeq: -1,
       }));
@@ -20233,7 +20233,7 @@ export const SCENARIOS: Scenario[] = [
    *
    * This is the scenario the rework is visible in. It used to photograph a banner - *"This machine was
    * added. It joins the workspace when the local daemon restarts"*, with `[Restart now]` beside it -
-   * because `cadred` read its bindings once at boot and this window could not prove a stop would not
+   * because `kaxd` read its bindings once at boot and this window could not prove a stop would not
    * kill somebody's running agent. The daemon reconciles `bindings/` while it runs, so the click ends
    * where it was always meant to and there is no banner left to shoot.
    */
@@ -20529,7 +20529,7 @@ export const SCENARIOS: Scenario[] = [
       "#1380 items 2-5, as reported: unityMCP points at 127.0.0.1:8080 with nothing listening, Codex's "
       + "config.toml carries features.rmcp_client (which Codex ignores) and a notify program that is gone, "
       + "ANTHROPIC_BASE_URL names a dead address, and 59 Codex catalogue models are not served by the proxy. "
-      + "Each vendor-file fix opens a confirmation; the models are hidden in CADRE's own pickers.",
+      + "Each vendor-file fix opens a confirmation; the models are hidden in KAX's own pickers.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       const config = "C:\\Users\\dev\\.codex\\config.toml";
@@ -20643,7 +20643,7 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    #1382: "Import all local sessions" took 31 folders with it on a real machine -- System32, CADRE's
+    #1382: "Import all local sessions" took 31 folders with it on a real machine -- System32, KAX's
     install folder, temp folders, deleted ones, Codex's dated scratch folders -- and the home
     directory, refused, came back as "A version-control action failed". The machine now judges each
     folder first: the home directory is not offered (and says why), and the rest are labelled.
@@ -20653,7 +20653,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Import projects - folders the machine cautions about",
     description:
       "The Import projects page on a machine whose sessions also ran in the home directory, System32, "
-      + "CADRE's install folder, a temp folder, a Codex scratch folder and a deleted folder. The home "
+      + "KAX's install folder, a temp folder, a Codex scratch folder and a deleted folder. The home "
       + "directory is listed under Not offered with the reason; the others are labelled.",
     render() {
       const view = workbenchScenario({
@@ -20742,13 +20742,13 @@ export const SCENARIOS: Scenario[] = [
             role: "owner",
             createdAt: "2026-06-25T00:00:00.000Z",
             projects: [{
-              projectId: "org-project-cadre",
+              projectId: "org-project-kax",
               workspaceId: "workspace-core",
               name: WORKBENCH_PROJECT.name,
               createdAt: "2026-06-25T00:00:00.000Z",
               checkouts: [{
-                checkoutId: "checkout-cadre",
-                projectId: "org-project-cadre",
+                checkoutId: "checkout-kax",
+                projectId: "org-project-kax",
                 machineId: WORKBENCH_PROJECT.machineId,
                 path: WORKBENCH_PROJECT.path,
                 daemonProjectId: WORKBENCH_PROJECT.projectId,
@@ -20947,7 +20947,7 @@ export const SCENARIOS: Scenario[] = [
       // construction (see `SessionState.awaitingSessionList`), so the loading state has to be asked
       // for explicitly - which is exactly the asymmetry that keeps every other scenario quiet.
       store.getState().awaitSessionList(MACHINES[1].machineId);
-      seedSession(store, claudeSession("session-laptop-1", "C:/work/cadre", {
+      seedSession(store, claudeSession("session-laptop-1", "C:/work/kax", {
         machineId: MACHINES[1].machineId,
         name: "Started before the list landed",
         modifiedAt: minutesAgo(4),
@@ -20995,7 +20995,7 @@ export const SCENARIOS: Scenario[] = [
     description:
       "The same roster, then one `session.lifecycle` per conversation carrying its derived title - "
       + "which is how they really arrive, behind the roster and one wire frame each. Reports the "
-      + "total in `window.__cadreStormMs`.",
+      + "total in `window.__kaxStormMs`.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);

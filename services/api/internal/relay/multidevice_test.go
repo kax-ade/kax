@@ -12,16 +12,16 @@ import (
 
 	"golang.org/x/crypto/nacl/box"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // One human, two machines: issue #180.
 //
 // # The failure these cases are written against
 //
-// Every `cadre login` mints a *fresh* device keypair, so a person signed in on a laptop and a
+// Every `kax login` mints a *fresh* device keypair, so a person signed in on a laptop and a
 // desktop holds two unrelated private keys. The relay used to answer "what is this user's public
 // key?" with `ORDER BY "createdAt" ASC LIMIT 1` -- the oldest live device -- so every grant a
 // machine sealed went to whichever machine they signed into first. On the other one `box_open`
@@ -45,7 +45,7 @@ import (
 // the relay half -- the half the issue is filed against -- and the daemon half has nothing to read
 // until it lands.
 
-// deviceKeypair stands in for one `cadre login`: a device row and the private key only that
+// deviceKeypair stands in for one `kax login`: a device row and the private key only that
 // machine holds.
 type deviceKeypair struct {
 	id        string
@@ -113,7 +113,7 @@ func TestASecondDeviceCanOpenTheGrantSealedForIt(t *testing.T) {
 	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
 	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "")
 
-	// Two `cadre login`s by one person, in the order they happened.
+	// Two `kax login`s by one person, in the order they happened.
 	laptop := newDeviceKeypair(t, "d-laptop")
 	desktop := newDeviceKeypair(t, "d-desktop")
 	dbtest.SeedDevice(t, dsn, laptop.id, "u-owner", laptop.publicKey, "cli", "laptop", false)
@@ -443,7 +443,7 @@ func shareFor(shares []MachineShareInfo, userID string) (MachineShareInfo, bool)
 // path.
 //
 // This is the answer to "what happens when somebody signs in on a third machine?". Nothing emits an
-// event when a `Device` row appears -- device enrolment is `cadre-api`'s identity surface and it
+// event when a `Device` row appears -- device enrolment is `kax-api`'s identity surface and it
 // raises no org decision -- so the new device holds a private key nothing has been sealed to. The
 // sweep re-derives each connected machine's share set on its ticker and diffs the *whole* value, so
 // the enlarged device set is a change and the daemon is told within one interval. Late, not never,

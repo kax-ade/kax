@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { buildChatListModel } from "../components/session-list.js";
 import { basename, explorerRoots, explorerScope } from "./roots.js";
 
@@ -17,8 +17,8 @@ function project(over: Partial<ProjectInfo> = {}): ProjectInfo {
   return {
     projectId: "p-1",
     machineId: "m-1",
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     vcs: {
       kind: "git",
       refKind: "branch",
@@ -40,18 +40,18 @@ function worktree(over: Partial<WorktreeInfo> & Pick<WorktreeInfo, "worktreeId" 
   };
 }
 
-const MAIN = worktree({ worktreeId: "wt-main", ref: "main", path: "C:/work/cadre", isPrimary: true });
-const FEATURE = worktree({ worktreeId: "wt-x", ref: "feat/x", path: "C:/work/cadre-x" });
+const MAIN = worktree({ worktreeId: "wt-main", ref: "main", path: "C:/work/kax", isPrimary: true });
+const FEATURE = worktree({ worktreeId: "wt-x", ref: "feat/x", path: "C:/work/kax-x" });
 
 describe("explorerRoots", () => {
   it("gives a project with no worktree list a root under its plain name", () => {
     expect(explorerRoots({ projects: [project()], worktrees: new Map(), sessions: [] })).toEqual([
-      { machineId: "m-1", path: "C:/work/cadre", label: "cadre" },
+      { machineId: "m-1", path: "C:/work/kax", label: "kax" },
     ]);
   });
 
   // The label is where the project/worktree relationship lives, because VS Code roots are flat and
-  // `~/.cadre/worktrees` is outside the project directory - so nesting is not available at all.
+  // `~/.kax/worktrees` is outside the project directory - so nesting is not available at all.
   it("labels each worktree root 'project (ref)', primary first", () => {
     expect(
       explorerRoots({
@@ -60,8 +60,8 @@ describe("explorerRoots", () => {
         sessions: [],
       }),
     ).toEqual([
-      { machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" },
-      { machineId: "m-1", path: "C:/work/cadre-x", label: "cadre (feat/x)" },
+      { machineId: "m-1", path: "C:/work/kax", label: "kax (main)" },
+      { machineId: "m-1", path: "C:/work/kax-x", label: "kax (feat/x)" },
     ]);
   });
 
@@ -70,9 +70,9 @@ describe("explorerRoots", () => {
     const roots = explorerRoots({
       projects: [project()],
       worktrees: new Map([["p-1", [MAIN, FEATURE]]]),
-      sessions: [{ machineId: "m-1", cwd: "C:/work/cadre-x" }],
+      sessions: [{ machineId: "m-1", cwd: "C:/work/kax-x" }],
     });
-    expect(roots.map((root) => root.label)).toEqual(["cadre (main)", "cadre (feat/x)"]);
+    expect(roots.map((root) => root.label)).toEqual(["kax (main)", "kax (feat/x)"]);
   });
 
   it("adds nothing for a session inside a project root", () => {
@@ -80,11 +80,11 @@ describe("explorerRoots", () => {
       projects: [project()],
       worktrees: new Map([["p-1", [MAIN]]]),
       sessions: [
-        { machineId: "m-1", cwd: "C:/work/cadre" },
-        { machineId: "m-1", cwd: "C:/work/cadre/packages/client" },
+        { machineId: "m-1", cwd: "C:/work/kax" },
+        { machineId: "m-1", cwd: "C:/work/kax/packages/client" },
       ],
     });
-    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" }]);
+    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/kax", label: "kax (main)" }]);
   });
 
   /**
@@ -113,7 +113,7 @@ describe("explorerRoots", () => {
     expect(roots).toEqual([{ machineId: "m-1", path: "D:/scratch/api", label: "api" }]);
   });
 
-  // Multi-machine is CADRE's normal case, so two roots that would answer to the same name are
+  // Multi-machine is KAX's normal case, so two roots that would answer to the same name are
   // named apart. Only the ambiguous ones: a single-machine user never sees a machine they did
   // not ask about.
   it("qualifies a label by machine only when two roots would share it", () => {
@@ -124,8 +124,8 @@ describe("explorerRoots", () => {
       machineNames: new Map([["m-1", "Studio"], ["m-2", "Laptop"]]),
     });
     expect(roots).toEqual([
-      { machineId: "m-1", path: "C:/work/cadre", label: "cadre · Studio" },
-      { machineId: "m-2", path: "C:/work/cadre", label: "cadre · Laptop" },
+      { machineId: "m-1", path: "C:/work/kax", label: "kax · Studio" },
+      { machineId: "m-2", path: "C:/work/kax", label: "kax · Laptop" },
       { machineId: "m-1", path: "C:/work/zeta", label: "zeta" },
     ]);
   });
@@ -136,14 +136,14 @@ describe("explorerRoots", () => {
       worktrees: new Map(),
       sessions: [],
     });
-    expect(roots.map((root) => root.label)).toEqual(["cadre · m-1", "cadre · m-2"]);
+    expect(roots.map((root) => root.label)).toEqual(["kax · m-1", "kax · m-2"]);
   });
 
   // `fsProvider`'s single case-folding policy: folding everywhere would merge two different
   // checkouts on a case-sensitive filesystem, and the second tree would never appear.
   it("folds path case only when told the machine is Windows", () => {
     const input = {
-      projects: [project(), project({ projectId: "p-2", path: "C:/Work/Cadre", name: "Cadre" })],
+      projects: [project(), project({ projectId: "p-2", path: "C:/Work/Kax", name: "Kax" })],
       worktrees: new Map(),
       sessions: [],
     };
@@ -161,10 +161,10 @@ describe("explorerRoots", () => {
   it("folds each machine's paths by that machine's rules, in one list", () => {
     const roots = explorerRoots({
       projects: [
-        project({ projectId: "p-w1", machineId: "m-win", path: "C:/work/cadre" }),
-        project({ projectId: "p-w2", machineId: "m-win", path: "C:/Work/Cadre" }),
-        project({ projectId: "p-p1", machineId: "m-posix", path: "/srv/cadre" }),
-        project({ projectId: "p-p2", machineId: "m-posix", path: "/srv/Cadre" }),
+        project({ projectId: "p-w1", machineId: "m-win", path: "C:/work/kax" }),
+        project({ projectId: "p-w2", machineId: "m-win", path: "C:/Work/Kax" }),
+        project({ projectId: "p-p1", machineId: "m-posix", path: "/srv/kax" }),
+        project({ projectId: "p-p2", machineId: "m-posix", path: "/srv/Kax" }),
       ],
       worktrees: new Map(),
       sessions: [],
@@ -173,19 +173,19 @@ describe("explorerRoots", () => {
 
     // Ordered by `byProject` - one name here, so by machine - which is why m-posix leads.
     expect(roots.map((root) => `${root.machineId}|${root.path}`)).toEqual([
-      "m-posix|/srv/cadre",
-      "m-posix|/srv/Cadre",
-      "m-win|C:/work/cadre",
+      "m-posix|/srv/kax",
+      "m-posix|/srv/Kax",
+      "m-win|C:/work/kax",
     ]);
   });
 
   it("normalizes paths and drops the ones that normalize to nothing", () => {
     const roots = explorerRoots({
-      projects: [project({ path: "C:\\work\\cadre\\packages\\.." })],
+      projects: [project({ path: "C:\\work\\kax\\packages\\.." })],
       worktrees: new Map(),
       sessions: [{ machineId: "m-1", cwd: "" }, { machineId: "", cwd: "D:/x" }],
     });
-    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/cadre", label: "cadre" }]);
+    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/kax", label: "kax" }]);
   });
 
   it("orders projects by name so the tree does not depend on arrival order", () => {
@@ -194,16 +194,16 @@ describe("explorerRoots", () => {
       worktrees: new Map(),
       sessions: [],
     });
-    expect(roots.map((root) => root.label)).toEqual(["cadre", "zeta"]);
+    expect(roots.map((root) => root.label)).toEqual(["kax", "zeta"]);
   });
 
   it("never lets a project root be displaced by a session in the same directory", () => {
     const roots = explorerRoots({
       projects: [project()],
       worktrees: new Map([["p-1", [MAIN]]]),
-      sessions: [{ machineId: "m-1", cwd: "C:/work/cadre" }],
+      sessions: [{ machineId: "m-1", cwd: "C:/work/kax" }],
     });
-    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" }]);
+    expect(roots).toEqual([{ machineId: "m-1", path: "C:/work/kax", label: "kax (main)" }]);
   });
 });
 
@@ -250,7 +250,7 @@ describe("explorerScope", () => {
   }
 
   const SIDECAR = session({ sessionId: "s-loose", cwd: "D:/scratch/api" });
-  const IN_PROJECT = session({ sessionId: "s-cadre", cwd: "C:/work/cadre", projectId: "p-1" });
+  const IN_PROJECT = session({ sessionId: "s-kax", cwd: "C:/work/kax", projectId: "p-1" });
 
   it("gives the selected project its checkouts, and no other project's", () => {
     const other = project({ projectId: "p-2", name: "zeta", path: "C:/work/zeta" });
@@ -259,7 +259,7 @@ describe("explorerScope", () => {
     // And the roots that follow really are only that project's worktrees.
     expect(
       explorerRoots({ ...scope, worktrees: new Map([["p-1", [MAIN, FEATURE]], ["p-2", [MAIN]]]) }).map((r) => r.label),
-    ).toEqual(["cadre (main)", "cadre (feat/x)"]);
+    ).toEqual(["kax (main)", "kax (feat/x)"]);
   });
 
   /** The pre-scoping behaviour, kept - for the entry it actually belongs to. */
@@ -274,9 +274,9 @@ describe("explorerScope", () => {
   /** ...and is *not* a root beside another project's checkouts, which is the defect being fixed. */
   it("drops a session of another entry from the selected project's tree", () => {
     const scope = scopeFor([IN_PROJECT, SIDECAR], [project()], "p-1");
-    expect(scope.sessions.map((s) => s.cwd)).toEqual(["C:/work/cadre"]);
+    expect(scope.sessions.map((s) => s.cwd)).toEqual(["C:/work/kax"]);
     expect(explorerRoots({ ...scope, worktrees: new Map([["p-1", [MAIN]]]) })).toEqual([
-      { machineId: "m-1", path: "C:/work/cadre", label: "cadre (main)" },
+      { machineId: "m-1", path: "C:/work/kax", label: "kax (main)" },
     ]);
   });
 
@@ -304,8 +304,8 @@ describe("explorerScope", () => {
 
 describe("basename", () => {
   it("names a directory by its last segment, and a drive root by the drive", () => {
-    expect(basename("C:/work/cadre")).toBe("cadre");
-    expect(basename("C:/work/cadre/")).toBe("cadre");
+    expect(basename("C:/work/kax")).toBe("kax");
+    expect(basename("C:/work/kax/")).toBe("kax");
     expect(basename("/srv/app")).toBe("app");
     expect(basename("C:/")).toBe("C:");
   });

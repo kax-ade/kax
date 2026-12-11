@@ -1,4 +1,4 @@
-import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayIdentity } from "@kax/transport/client";
 import type {
   RecoveryCodeWrapReplaceRequest,
   RecoveryCodeWrapResponse,
@@ -9,7 +9,7 @@ import type {
   RootWrapKind,
   RootWrapPutRequest,
   RootWrapResponse,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { t } from "../i18n/index.js";
 import { reachable, relayFailure } from "./errors.js";
 

@@ -1,4 +1,4 @@
-import type { OrgProjectNode, ProjectInfo } from "@cadre/protocol";
+import type { OrgProjectNode, ProjectInfo } from "@kax/protocol";
 import { normalizePath } from "./machine-overview.js";
 import {
   claimFor, localProjectFolders, localProjectOf, relayHeldClaim, type ClaimSources, type FolderClaim,
@@ -295,7 +295,7 @@ async function addToLocalProject(
     of its own, and reporting that as success is the silent no-op this check exists to prevent.
   */
   if (registered.projectId !== parentProjectId && registered.parentProjectId !== parentProjectId) {
-    throw new Error("this machine's CADRE daemon is too old to add folders to a project — update CADRE on it");
+    throw new Error("this machine's KAX daemon is too old to add folders to a project — update KAX on it");
   }
   return { kind: "added", projectId: registered.projectId, path: registered.path };
 }

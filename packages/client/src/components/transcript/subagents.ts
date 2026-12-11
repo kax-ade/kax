@@ -22,7 +22,7 @@
  * {@link SubagentRun} has to change.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { roundOutcomeOf } from "./convert.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { CLOSE_TOOL, SPAWN_TOOLS, attachSubagentSessions, childIdOf, codexSpawnOutput, taskNotificationOf, type ChildRef } from "./board.js";
@@ -262,7 +262,7 @@ export interface ChildSession extends ChildRef {
  *
  * A **detached** Claude run still running whose child session has ended is read as completed at the
  * join: the live SDK stream carries no `<task-notification>` a client can parse, so without this a
- * background agent launched from CADRE would read "running" for ever. Codex's children are closed by
+ * background agent launched from KAX would read "running" for ever. Codex's children are closed by
  * `close_agent`, which the parent always calls, so this fallback is Claude's only.
  */
 export function withSubagentSessions(runs: readonly SubagentRun[], children: readonly ChildSession[]): SubagentRun[] {

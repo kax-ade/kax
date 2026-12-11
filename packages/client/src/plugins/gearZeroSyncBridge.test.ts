@@ -16,11 +16,11 @@ it("saves a complete authorized attachment through the native save path", async 
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   vi.mocked(saveStudioExport).mockResolvedValue({ saved: true, confirmed: true });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
   const params = { requestId: "help_1", attachmentId: "image_1", fileName: "basket.webp", sizeBytes: first.length + last.length, accountId: "helper", environment: "https://zero-staging.alayalab.ai" };
-  const reply = await session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params });
-  expect(reply?.type).toBe("cadre-plugin-bridge.result");
+  const reply = await session.handle({ type: "kax-plugin-bridge.call", ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params });
+  expect(reply?.type).toBe("kax-plugin-bridge.result");
   expect(call.mock.calls.map(([, method, values]) => [method, (values as { offset: number }).offset])).toEqual([["help.attachment", 0], ["help.attachment", first.length]]);
   expect(call).toHaveBeenCalledWith(identity, "help.attachment", expect.objectContaining({ requestId: "help_1", attachmentId: "image_1", accountId: "helper", environment: params.environment }));
   const [name, mime, bytes] = vi.mocked(saveStudioExport).mock.calls[0]!;
@@ -40,9 +40,9 @@ it.each(["refused", "closed", "logout", "cancelled", "oversized", "short", "inva
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   vi.mocked(saveStudioExport).mockResolvedValue({ saved: false, confirmed: false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", instanceId: "attachment", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
-  const request = { type: "cadre-plugin-bridge.call" as const, ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params: { requestId: "help_1", attachmentId: "image_1", fileName: issue === "invalid-name" ? "file.exe" : "basket.webp", sizeBytes: issue === "short" ? 3 : 2, environment: "staging" } };
+  const request = { type: "kax-plugin-bridge.call" as const, ...identity, nonce: "save", ts: Date.now(), method: "help.attachment.save", params: { requestId: "help_1", attachmentId: "image_1", fileName: issue === "invalid-name" ? "file.exe" : "basket.webp", sizeBytes: issue === "short" ? 3 : 2, environment: "staging" } };
   const result = session.handle(request);
   await Promise.resolve();
   expect(call).toHaveBeenCalledTimes(issue === "invalid-name" ? 0 : 1);
@@ -53,15 +53,15 @@ it.each(["refused", "closed", "logout", "cancelled", "oversized", "short", "inva
   const reply = await result;
   expect(saveStudioExport).toHaveBeenCalledTimes(issue === "cancelled" ? 1 : 0);
   if (issue === "cancelled" || issue === "refused") {
-    expect(reply?.type).toBe("cadre-plugin-bridge.result");
-    if (reply?.type === "cadre-plugin-bridge.result") {
+    expect(reply?.type).toBe("kax-plugin-bridge.result");
+    if (reply?.type === "kax-plugin-bridge.result") {
       const envelope = JSON.parse(new TextDecoder().decode((reply.result as { bytes: ArrayBuffer }).bytes));
       expect(issue === "cancelled" ? envelope.value.saved : envelope.ok).toBe(false);
     }
   }
   if (["short", "invalid-name", "oversized", "transport-error"].includes(issue)) {
-    expect(reply?.type).toBe("cadre-plugin-bridge.result");
-    if (reply?.type === "cadre-plugin-bridge.result") {
+    expect(reply?.type).toBe("kax-plugin-bridge.result");
+    if (reply?.type === "kax-plugin-bridge.result") {
       const envelope = JSON.parse(new TextDecoder().decode((reply.result as { bytes: ArrayBuffer }).bytes));
       expect(envelope.ok).toBe(false);
       expect(envelope.error.code).toBe("HELP_ATTACHMENT_SAVE");
@@ -82,13 +82,13 @@ it("carries a complete large source manifest through the bounded binary channel"
   setPluginHostRuntime({ canWrite: () => true, call: async () => envelope, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor",
+  const identity: PluginBridgeIdentity = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor",
     instanceId: "large-project", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
-  const reply = await session.handle({ type: "cadre-plugin-bridge.call", nonce: "large-manifest", ts: Date.now(),
+  const reply = await session.handle({ type: "kax-plugin-bridge.call", nonce: "large-manifest", ts: Date.now(),
     ...identity, method: "project.inspect", params: { project: "." } });
-  expect(reply?.type).toBe("cadre-plugin-bridge.result");
-  if (reply?.type !== "cadre-plugin-bridge.result") throw new Error("manifest refused");
+  expect(reply?.type).toBe("kax-plugin-bridge.result");
+  if (reply?.type !== "kax-plugin-bridge.result") throw new Error("manifest refused");
   const result = reply.result as { encoding: string; bytes: ArrayBuffer };
   expect(result.encoding).toBe("json");
   expect(reply.transfer).toEqual([result.bytes]);
@@ -101,19 +101,19 @@ it("forwards project scope and refuses an app frame without a machine", async ()
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity: PluginBridgeIdentity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor",
+  const identity: PluginBridgeIdentity = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor",
     instanceId: "sync-tab", machineId: "local-machine", workspacePath: "/games/test", contextId: "local" };
-  const request = (scope: PluginBridgeIdentity) => ({ type: "cadre-plugin-bridge.call" as const,
+  const request = (scope: PluginBridgeIdentity) => ({ type: "kax-plugin-bridge.call" as const,
     nonce: "sync-request", ts: Date.now(), ...scope, method: "status", params: {} });
   const project = new PluginBridgeSession(identity, () => true);
-  expect((await project.handle(request(identity)))?.type).toBe("cadre-plugin-bridge.result");
+  expect((await project.handle(request(identity)))?.type).toBe("kax-plugin-bridge.result");
   expect(call).toHaveBeenCalledWith(identity, "status", {});
   const names = { ...request(identity), nonce: "localize-request", method: "presentation.localize", params: { title: "鱼塘小馆" } };
-  expect((await project.handle(names))?.type).toBe("cadre-plugin-bridge.error");
+  expect((await project.handle(names))?.type).toBe("kax-plugin-bridge.error");
   call.mockClear();
   const appIdentity = { ...identity, machineId: undefined, workspacePath: undefined, contextId: undefined };
   const app = new PluginBridgeSession(appIdentity, () => true);
-  expect((await app.handle(request(appIdentity)))?.type).toBe("cadre-plugin-bridge.error");
+  expect((await app.handle(request(appIdentity)))?.type).toBe("kax-plugin-bridge.error");
   expect(call).not.toHaveBeenCalled();
   project.dispose(); app.dispose();
 });
@@ -127,21 +127,21 @@ it("opens ready, reviewable or previously imported daemon-mapped assistance proj
   setPluginHostRuntime({ canWrite: () => true, call, openHelpProject, helpProjectRoots: () => ["/games"], upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: "lobby", machineId: "local", contextId: "local" };
+  const identity = { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", instanceId: "lobby", machineId: "local", contextId: "local" };
   const session = new PluginBridgeSession(identity, () => true);
-  const request = (nonce: string) => ({ type: "cadre-plugin-bridge.call" as const, ...identity, nonce, ts: Date.now(), method: "help.open", params: { requestId: "help_1" } });
-  expect((await session.handle(request("pending")))?.type).toBe("cadre-plugin-bridge.error");
+  const request = (nonce: string) => ({ type: "kax-plugin-bridge.call" as const, ...identity, nonce, ts: Date.now(), method: "help.open", params: { requestId: "help_1" } });
+  expect((await session.handle(request("pending")))?.type).toBe("kax-plugin-bridge.error");
   expect(openHelpProject).not.toHaveBeenCalled();
   ready = true;
-  expect((await session.handle(request("ready")))?.type).toBe("cadre-plugin-bridge.result");
+  expect((await session.handle(request("ready")))?.type).toBe("kax-plugin-bridge.result");
   expect(call).toHaveBeenLastCalledWith(identity, "help.project", { requestId: "help_1" });
   expect(openHelpProject).toHaveBeenCalledWith(identity, "/games/fix", undefined);
   ready = false; head = "imported-head";
-  expect((await session.handle(request("interrupted")))?.type).toBe("cadre-plugin-bridge.result");
+  expect((await session.handle(request("interrupted")))?.type).toBe("kax-plugin-bridge.result");
   expect(openHelpProject).toHaveBeenCalledTimes(2);
   head = undefined; ready = true;
   for (phase of ["scope", "conflicts"]) {
-    expect((await session.handle(request(phase)))?.type).toBe("cadre-plugin-bridge.result");
+    expect((await session.handle(request(phase)))?.type).toBe("kax-plugin-bridge.result");
   }
   expect(openHelpProject).toHaveBeenCalledTimes(4);
   session.dispose();
@@ -157,9 +157,9 @@ it("opens a host-owned folder picker without reading the stale project and cance
   setPluginHostRuntime({ canWrite: () => true, call, chooseSyncFolder, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "folder", machineId: "local", contextId: "local", workspacePath: "/missing" };
+  const identity = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor", instanceId: "folder", machineId: "local", contextId: "local", workspacePath: "/missing" };
   const session = new PluginBridgeSession(identity, () => true);
-  const result = session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "choose", ts: Date.now(), method: "workspace.choose", params: { flow: "download", environment: "staging" } });
+  const result = session.handle({ type: "kax-plugin-bridge.call", ...identity, nonce: "choose", ts: Date.now(), method: "workspace.choose", params: { flow: "download", environment: "staging" } });
   await vi.waitFor(() => expect(chooseSyncFolder).toHaveBeenCalledOnce());
   expect(chooseSyncFolder.mock.calls[0]![1]).toBe("download");
   expect(call).not.toHaveBeenCalled();
@@ -168,14 +168,14 @@ it("opens a host-owned folder picker without reading the stale project and cance
 });
 
 
-it.each([["cadre.gear-zero-sync", "cadre.gear-zero-sync.editor"], ["cadre.gear-zero-help", "cadre.gear-zero-help.delivery"]])("acknowledges %s navigation in the host without a daemon request", async (pluginId, contributionId) => {
+it.each([["kax.gear-zero-sync", "kax.gear-zero-sync.editor"], ["kax.gear-zero-help", "kax.gear-zero-help.delivery"]])("acknowledges %s navigation in the host without a daemon request", async (pluginId, contributionId) => {
   const call = vi.fn();
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
   const identity = { pluginId, contributionId, instanceId: "ack", machineId: "local", contextId: "local", workspacePath: "/games" };
   const session = new PluginBridgeSession(identity, () => true);
-  const result = await session.handle({ type: "cadre-plugin-bridge.call", ...identity, nonce: "ack", ts: Date.now(), method: "flow.ack", params: { flowRequest: 1 } });
-  expect(result?.type).toBe("cadre-plugin-bridge.result");
+  const result = await session.handle({ type: "kax-plugin-bridge.call", ...identity, nonce: "ack", ts: Date.now(), method: "flow.ack", params: { flowRequest: 1 } });
+  expect(result?.type).toBe("kax-plugin-bridge.result");
   expect(call).not.toHaveBeenCalled();
   session.dispose();
 });
@@ -185,14 +185,14 @@ it("uploads an 8 MiB cover through binary input without lifting the JSON limit",
   setPluginHostRuntime({ canWrite: () => true, call, upload: async () => null,
     download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerGearZeroSyncBridge({ isLocal: () => true });
-  const identity = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", instanceId: "cover", machineId: "local", contextId: "local", workspacePath: "/games/test" };
+  const identity = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor", instanceId: "cover", machineId: "local", contextId: "local", workspacePath: "/games/test" };
   const session = new PluginBridgeSession(identity, () => true);
   const bytes = new Uint8Array(8 * 1024 * 1024).fill(7);
-  const request = { type: "cadre-plugin-bridge.call" as const, ...identity, nonce: "cover", ts: Date.now(), method: "cover.upload", params: { gameId: "game", versionId: "v2", expectedCoverId: "old", expectedAccountId: "owner" }, bytes: bytes.buffer };
-  expect((await session.handle(request))?.type).toBe("cadre-plugin-bridge.result");
+  const request = { type: "kax-plugin-bridge.call" as const, ...identity, nonce: "cover", ts: Date.now(), method: "cover.upload", params: { gameId: "game", versionId: "v2", expectedCoverId: "old", expectedAccountId: "owner" }, bytes: bytes.buffer };
+  expect((await session.handle(request))?.type).toBe("kax-plugin-bridge.result");
   expect(call).toHaveBeenCalledWith(identity, "cover.upload", expect.objectContaining({ ...request.params, contentBase64: Buffer.from(bytes).toString("base64") }));
-  expect((await session.handle({...request, nonce:"oversized", bytes:new ArrayBuffer(bytes.length+1)}))?.type).toBe("cadre-plugin-bridge.error");
-  expect((await session.handle({...request, nonce:"json", bytes:undefined, params:{...request.params,contentBase64:Buffer.from(bytes).toString("base64")}}))?.type).toBe("cadre-plugin-bridge.error");
+  expect((await session.handle({...request, nonce:"oversized", bytes:new ArrayBuffer(bytes.length+1)}))?.type).toBe("kax-plugin-bridge.error");
+  expect((await session.handle({...request, nonce:"json", bytes:undefined, params:{...request.params,contentBase64:Buffer.from(bytes).toString("base64")}}))?.type).toBe("kax-plugin-bridge.error");
   expect(call).toHaveBeenCalledTimes(1);
   session.dispose();
 });

@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   b64, boxSeal, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal,
-} from "@cadre/crypto";
+} from "@kax/crypto";
 import {
   MAX_RELAY_FRAME_BYTES,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
 import { MultiMachineTransport } from "./multi-machine.js";
@@ -126,7 +126,7 @@ describe("RelayTransportClient", () => {
         const request = raw as { type: string; sessionId?: string };
         // The liveness probe leaves a session nobody joined (see HEARTBEAT_SESSION_ID); it is
         // traffic this suite's assertions must not count.
-        if (request.type === "session.leave" && request.sessionId === "cadre.keepalive") {
+        if (request.type === "session.leave" && request.sessionId === "kax.keepalive") {
           ack({ ok: true });
           return;
         }
@@ -842,7 +842,7 @@ describe("RelayTransportClient", () => {
    * Without this it is discarded, and the discard is a deadlock rather than a delay: the attach is
    * the request that would *cause* the grant it needs, so the machine never learns anyone asked,
    * and `refetchOnce` cannot repair it because it re-fetches grants without resending what it
-   * dropped. `cadre attach` on such a session exited 0 having joined nothing.
+   * dropped. `kax attach` on such a session exited 0 having joined nothing.
    *
    * `s-9` has no grant, which is both the "session the machine no longer has" case and the
    * room-join race in one fixture.

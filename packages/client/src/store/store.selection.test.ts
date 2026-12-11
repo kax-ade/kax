@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import type { JoinedServer } from "./context.js";
 import { MAX_REMEMBERED_PROJECTS, recallProject, recallSession } from "./selectionMemory.js";
 import { createSessionStore } from "./store.js";
@@ -164,7 +164,7 @@ describe("upgrading from the single global activeProjectKey", () => {
   afterEach(() => localStorage.clear());
 
   it("files the stored key under the scope that launch would have restored", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [SERVER],
       pinnedWorkspaces: [{ serverId: SERVER.serverId, workspaceId: "w-1" }],
       lastContextId: SERVER.serverId,
@@ -179,7 +179,7 @@ describe("upgrading from the single global activeProjectKey", () => {
   });
 
   it("files a local-only launch's key under Local", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ activeProjectKey: "cwd:d:/repo" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ activeProjectKey: "cwd:d:/repo" }));
     const store = createSessionStore();
     expect(store.getState().activeProjectKey).toBe("cwd:d:/repo");
   });
@@ -187,7 +187,7 @@ describe("upgrading from the single global activeProjectKey", () => {
   it("stops writing the ungrouped key, so nothing can disagree about which project is active", () => {
     const store = createSessionStore();
     store.getState().setActiveProjectKey("cwd:d:/repo");
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.activeProjectKey).toBeUndefined();
     expect(persisted.selectionMemory).toBeDefined();
   });
@@ -198,7 +198,7 @@ describe("upgrading from the single global activeProjectKey", () => {
    * selection on every boot rather than once. Raised by an independent review.
    */
   it("still migrates when the stored memory is present but unreadable", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       activeProjectKey: "cwd:d:/repo",
       selectionMemory: null,
     }));
@@ -206,9 +206,9 @@ describe("upgrading from the single global activeProjectKey", () => {
   });
 
   it("writes the upgrade back, so the next boot has nothing left to migrate", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ activeProjectKey: "cwd:d:/repo" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ activeProjectKey: "cwd:d:/repo" }));
     createSessionStore();
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const persisted = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(persisted.activeProjectKey).toBeUndefined();
     // `machines` rides beside `projects` now — the sidebar remembers which machine each workspace
     // was left on, the way it already remembered the project.
@@ -216,7 +216,7 @@ describe("upgrading from the single global activeProjectKey", () => {
   });
 
   it("lets live memory win over a stale key left by a downgrade", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       activeProjectKey: "cwd:d:/stale",
       selectionMemory: { projects: { "local\n": "cwd:d:/live" }, sessions: {} },
     }));

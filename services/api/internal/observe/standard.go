@@ -17,20 +17,20 @@ import (
 // `job` label Prometheus adds is what tells them apart.
 var (
 	// HTTPRequests counts completed requests by route pattern, method and status code.
-	HTTPRequests = Default.Counter("cadre_http_requests_total",
+	HTTPRequests = Default.Counter("kax_http_requests_total",
 		"HTTP requests completed, by ServeMux route pattern, method and status code.",
 		"route", "method", "code")
 	// HTTPDuration is request latency. Hijacked (WebSocket) requests are excluded: their duration
 	// is the socket's lifetime, which would swamp every latency quantile.
-	HTTPDuration = Default.Histogram("cadre_http_request_duration_seconds",
+	HTTPDuration = Default.Histogram("kax_http_request_duration_seconds",
 		"HTTP request latency in seconds, by route pattern and method. WebSocket upgrades excluded.",
 		DefaultLatencyBuckets, "route", "method")
 	// RateLimitRejections counts 429s by bucket (`global` or `credential`).
-	RateLimitRejections = Default.Counter("cadre_ratelimit_rejections_total",
+	RateLimitRejections = Default.Counter("kax_ratelimit_rejections_total",
 		"Requests refused by the per-client rate limiter, by bucket.", "bucket")
 	// AuthFailures counts refused credentials: `http` is a 401 from any route (bad or missing
 	// bearer, wrong password), `ws` a refused relay handshake.
-	AuthFailures = Default.Counter("cadre_auth_failures_total",
+	AuthFailures = Default.Counter("kax_auth_failures_total",
 		"Refused credentials, by surface (http = any 401 response, ws = refused relay handshake).", "surface")
 )
 
@@ -48,17 +48,17 @@ func init() {
 	})
 }
 
-// RegisterBuildInfo exports the constant `cadre_build_info{service,version}` series, so a
+// RegisterBuildInfo exports the constant `kax_build_info{service,version}` series, so a
 // dashboard can overlay deploys on every other graph.
 func RegisterBuildInfo(service, version string) {
-	Default.GaugeVecFunc("cadre_build_info", "Always 1; labels carry the running build.",
+	Default.GaugeVecFunc("kax_build_info", "Always 1; labels carry the running build.",
 		[]string{"service", "version"}, func() []Sample { return []Sample{{Labels: []string{service, version}, Value: 1}} })
 }
 
 // RegisterDBPools exports connection-pool saturation for each named *sql.DB. A pool whose
 // `in_use` sits at `max_open` and whose wait count climbs is the database being the bottleneck.
 func RegisterDBPools(pools map[string]*sql.DB) {
-	Default.GaugeVecFunc("cadre_db_pool_connections", "Database pool connections, by pool and state.",
+	Default.GaugeVecFunc("kax_db_pool_connections", "Database pool connections, by pool and state.",
 		[]string{"pool", "state"}, func() []Sample {
 			var samples []Sample
 			for _, name := range sortedKeys(pools) {
@@ -71,7 +71,7 @@ func RegisterDBPools(pools map[string]*sql.DB) {
 			}
 			return samples
 		})
-	Default.CounterVecFunc("cadre_db_pool_wait_total", "Connections waited for because the pool was exhausted.",
+	Default.CounterVecFunc("kax_db_pool_wait_total", "Connections waited for because the pool was exhausted.",
 		[]string{"pool"}, func() []Sample {
 			var samples []Sample
 			for _, name := range sortedKeys(pools) {
@@ -79,7 +79,7 @@ func RegisterDBPools(pools map[string]*sql.DB) {
 			}
 			return samples
 		})
-	Default.CounterVecFunc("cadre_db_pool_wait_seconds_total", "Total time spent waiting for a pool connection.",
+	Default.CounterVecFunc("kax_db_pool_wait_seconds_total", "Total time spent waiting for a pool connection.",
 		[]string{"pool"}, func() []Sample {
 			var samples []Sample
 			for _, name := range sortedKeys(pools) {
@@ -89,15 +89,15 @@ func RegisterDBPools(pools map[string]*sql.DB) {
 		})
 }
 
-// RegisterDependencyProbes exports `cadre_dependency_up{dependency}` and
-// `cadre_dependency_probe_seconds{dependency}`, measured at scrape time with a one-second bound.
+// RegisterDependencyProbes exports `kax_dependency_up{dependency}` and
+// `kax_dependency_probe_seconds{dependency}`, measured at scrape time with a one-second bound.
 //
 // Scrape-time rather than on a background ticker: the listener is internal, so the only caller is
 // Prometheus at its own interval, and a probe nobody reads is load for nothing. A nil probe is
 // skipped -- that dependency is not configured, which is not the same as down.
 func RegisterDependencyProbes(probes map[string]func(context.Context) error) {
 	measure := newProbeCache(probes, time.Second, time.Now)
-	Default.GaugeVecFunc("cadre_dependency_up", "1 if the dependency answered its probe at scrape time.",
+	Default.GaugeVecFunc("kax_dependency_up", "1 if the dependency answered its probe at scrape time.",
 		[]string{"dependency"}, func() []Sample {
 			results := measure()
 			samples := make([]Sample, 0, len(results))
@@ -106,7 +106,7 @@ func RegisterDependencyProbes(probes map[string]func(context.Context) error) {
 			}
 			return samples
 		})
-	Default.GaugeVecFunc("cadre_dependency_probe_seconds", "Round-trip time of the dependency probe at scrape time.",
+	Default.GaugeVecFunc("kax_dependency_probe_seconds", "Round-trip time of the dependency probe at scrape time.",
 		[]string{"dependency"}, func() []Sample {
 			results := measure()
 			samples := make([]Sample, 0, len(results))

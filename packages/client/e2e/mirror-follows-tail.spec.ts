@@ -2,7 +2,7 @@
  * **A live mirrored session follows its new output** - against a real daemon tailing a real Claude
  * transcript that grows, which is the only place the defect shows.
  *
- * The report: in a mirrored session (a conversation running in a terminal, read by CADRE), new
+ * The report: in a mirrored session (a conversation running in a terminal, read by KAX), new
  * output stopped scrolling into view. Measured here before the fix: a prompt followed fine, but the
  * next update *within* the round - a tool call, its result, more text - left the pane 700px above
  * the end for good. The round-history view swaps the live round for its re-read copy, the content
@@ -75,10 +75,10 @@ test.afterEach(async () => {
   holder = undefined; proxy = undefined; daemon = undefined; root = undefined;
 });
 
-/** A machine with one conversation running in a terminal, opened in CADRE and read to the end. */
+/** A machine with one conversation running in a terminal, opened in KAX and read to the end. */
 async function openLiveMirror(page: Page) {
   test.setTimeout(180_000);
-  root = mkdtempSync(join(tmpdir(), "cadre-mirror-follow-"));
+  root = mkdtempSync(join(tmpdir(), "kax-mirror-follow-"));
   const home = join(root, "home");
   const cwd = join(root, "work");
   mkdirSync(home, { recursive: true });
@@ -100,9 +100,9 @@ async function openLiveMirror(page: Page) {
   proxy = await interceptingProxy(daemon.url, (message) => message);
 
   await page.addInitScript(([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify({ daemonUrl: proxy.url, userId: "mirror-follow", name: "Mirror Follow", servers: [], pinnedWorkspaces: [] })] as const);
+    ["kax.settings", JSON.stringify({ daemonUrl: proxy.url, userId: "mirror-follow", name: "Mirror Follow", servers: [], pinnedWorkspaces: [] })] as const);
   await page.goto(`${dist.origin}/index.html`);
-  await page.getByText("started outside cadre").first().click({ timeout: 60_000 });
+  await page.getByText("started outside kax").first().click({ timeout: 60_000 });
   const viewport = page.locator("[role=log]").first();
   await expect(viewport).toContainText("Earlier prompt 7", { timeout: 30_000 });
   const fromEnd = () => viewport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);

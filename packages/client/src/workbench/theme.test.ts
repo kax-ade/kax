@@ -17,7 +17,7 @@ describe("buildThemeColors", () => {
   };
   const read = reader(PALETTE);
 
-  it("maps CADRE tokens onto VS Code colour ids", () => {
+  it("maps KAX tokens onto VS Code colour ids", () => {
     expect(buildThemeColors(read)).toMatchObject({
       "editor.background": "#101014",
       "editor.foreground": "#e8e8ea",

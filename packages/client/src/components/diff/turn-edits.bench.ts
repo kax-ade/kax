@@ -1,5 +1,5 @@
 import { bench, describe, expect } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { editsOfRoundEvents } from "./useSessionEdits.js";
 
 const ts = "2026-10-01T10:00:00.000Z";

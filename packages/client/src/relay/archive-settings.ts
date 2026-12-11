@@ -2,7 +2,7 @@ import {
   WorkspaceArchiveSettingsResponse,
   type ArchiveMode,
   type WorkspaceArchiveSettingsRequest,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 
 export interface WorkspaceArchiveSettings {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download } from "lucide-react";
-import type { RecoveryStatusResponse } from "@cadre/protocol";
+import type { RecoveryStatusResponse } from "@kax/protocol";
 import { recoverWithCode, recoverWithKey } from "../../relay/enrolment.js";
 import { countRecoveryKeyLabels, parseRecoveryKeyFile } from "../../relay/recovery-key-file.js";
 import type { JoinedServer } from "../../store/context.js";

@@ -1,11 +1,11 @@
-import type { ClientCommandMsg, DaemonEventMsg, FolderVerdictMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, FolderVerdictMsg } from "@kax/protocol";
 
 /**
  * What the scenario machine says about a folder when the import page asks (`project.vetFolders`,
  * #1382), by path. A path not in the map is an ordinary folder. Cleared for every scenario.
  */
 export const scenarioFolderVerdicts = new Map<string, Omit<FolderVerdictMsg, "path">>();
-import type { SessionTransport, TransportInfo } from "@cadre/transport/client";
+import type { SessionTransport, TransportInfo } from "@kax/transport/client";
 
 export interface ScenarioHandle {
   sent: ClientCommandMsg[];
@@ -14,7 +14,7 @@ export interface ScenarioHandle {
 
 declare global {
   interface Window {
-    __cadreScenario?: ScenarioHandle;
+    __kaxScenario?: ScenarioHandle;
   }
 }
 
@@ -45,7 +45,7 @@ export class MockSessionTransport implements SessionTransport {
   send(command: ClientCommandMsg): void {
     this.sent.push(command);
     if (command.type === "fs.openNative") {
-      // What the daemon answers on the local socket (`crates/cadred/src/native_open.rs`): a script
+      // What the daemon answers on the local socket (`crates/kaxd/src/native_open.rs`): a script
       // or an executable is refused until the person confirms; anything else "opens". Nothing is
       // opened, of course - the e2e reads `sent` to see what was asked.
       const runs = /\.(sh|bat|cmd|ps1|exe|msi|command|app|js|vbs)$/i.test(command.path);

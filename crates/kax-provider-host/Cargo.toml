@@ -1,0 +1,29 @@
+# `kax-provider-host` — the daemon half of a supervised agent-provider worker.
+#
+# A separate crate rather than a module of `kax-adapter` for the reason `kax-acp` is one: it is
+# an adapter with its own process boundary and its own test double (`kax-echo-worker`), and the
+# test double has to be a binary of *this* package for its integration tests to find it through
+# `CARGO_BIN_EXE_*`. `kaxd` registers it only when explicitly configured (see the README).
+[package]
+name = "kax-provider-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Supervises a native agent-provider worker over kax-provider-ipc and presents it as a kax-adapter AgentAdapter."
+
+[dependencies]
+kax-process = { path = "../kax-process" }
+kax-protocol = { path = "../kax-protocol" }
+kax-adapter = { path = "../kax-adapter" }
+kax-provider-ipc = { path = "../kax-provider-ipc" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

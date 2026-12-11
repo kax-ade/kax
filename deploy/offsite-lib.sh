@@ -1,6 +1,6 @@
 # Shared by backup-offsite.sh and backup-fetch.sh. Sourced, not executed.
 
-# offsite_load_env FILE: export every CADRE_OFFSITE_* line of FILE that the environment does not
+# offsite_load_env FILE: export every KAX_OFFSITE_* line of FILE that the environment does not
 # already set. Parsed, not sourced: `.env` is compose's file, and sourcing it would execute
 # whatever a value happens to contain and export every secret in it into this script's
 # children. Read the way compose reads it, for the parts that matter: a value wrapped in one
@@ -11,7 +11,7 @@ offsite_load_env() {
   [ -f "$file" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
-    case "$line" in CADRE_OFFSITE_*=*) ;; *) continue;; esac
+    case "$line" in KAX_OFFSITE_*=*) ;; *) continue;; esac
     key="${line%%=*}"
     value="${line#*=}"
     case "$key" in *[!A-Z0-9_]*) continue;; esac
@@ -30,12 +30,12 @@ offsite_load_env() {
 }
 
 # offsite_abspath PATH: PATH made absolute against the directory the script was *invoked* from
-# (CADRE_OFFSITE_CALLER_PWD), since both scripts cd into deploy/ before they read their
+# (KAX_OFFSITE_CALLER_PWD), since both scripts cd into deploy/ before they read their
 # arguments. An empty PATH stays empty.
 offsite_abspath() {
   case "$1" in
     ''|/*) printf '%s' "$1" ;;
-    *) printf '%s/%s' "${CADRE_OFFSITE_CALLER_PWD:-$PWD}" "$1" ;;
+    *) printf '%s/%s' "${KAX_OFFSITE_CALLER_PWD:-$PWD}" "$1" ;;
   esac
 }
 
@@ -59,11 +59,11 @@ offsite_aws() {
     -e AWS_EC2_METADATA_DISABLED=true
     -e AWS_REQUEST_CHECKSUM_CALCULATION=when_required
     -e AWS_RESPONSE_CHECKSUM_VALIDATION=when_required)
-  if [ -n "${CADRE_OFFSITE_DOCKER_NETWORK:-}" ]; then args+=(--network "$CADRE_OFFSITE_DOCKER_NETWORK"); fi
+  if [ -n "${KAX_OFFSITE_DOCKER_NETWORK:-}" ]; then args+=(--network "$KAX_OFFSITE_DOCKER_NETWORK"); fi
   args+=("$AWS_IMAGE")
-  if [ -n "${CADRE_OFFSITE_S3_ENDPOINT:-}" ]; then args+=(--endpoint-url "$CADRE_OFFSITE_S3_ENDPOINT"); fi
-  AWS_ACCESS_KEY_ID="${CADRE_OFFSITE_S3_ACCESS_KEY_ID:-}" \
-  AWS_SECRET_ACCESS_KEY="${CADRE_OFFSITE_S3_SECRET_ACCESS_KEY:-}" \
-  AWS_DEFAULT_REGION="${CADRE_OFFSITE_S3_REGION:-us-east-1}" \
+  if [ -n "${KAX_OFFSITE_S3_ENDPOINT:-}" ]; then args+=(--endpoint-url "$KAX_OFFSITE_S3_ENDPOINT"); fi
+  AWS_ACCESS_KEY_ID="${KAX_OFFSITE_S3_ACCESS_KEY_ID:-}" \
+  AWS_SECRET_ACCESS_KEY="${KAX_OFFSITE_S3_SECRET_ACCESS_KEY:-}" \
+  AWS_DEFAULT_REGION="${KAX_OFFSITE_S3_REGION:-us-east-1}" \
   MSYS_NO_PATHCONV=1 docker "${args[@]}" "$@"
 }

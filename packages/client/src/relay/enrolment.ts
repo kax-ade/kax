@@ -23,9 +23,9 @@
  * implementations, so callers pass nothing.
  */
 
-import type { DeviceKind, RecoveryStatusResponse } from "@cadre/protocol";
-import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
-import { relayAuthenticate, withKeyBindingProof } from "@cadre/transport/client";
+import type { DeviceKind, RecoveryStatusResponse } from "@kax/protocol";
+import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@kax/crypto";
+import { relayAuthenticate, withKeyBindingProof } from "@kax/transport/client";
 import { issueDeviceCert } from "../crypto/device-cert.js";
 import {
   buildProvisioning as realBuildProvisioning,
@@ -118,7 +118,7 @@ export interface EnrolmentDeps {
 
 /**
  * The `DeviceKind` a GUI target registers as. Read from the runtime platform, not from the
- * `CADRE_TARGET` define: the phone entry is built in every mode and picks its platform itself, so
+ * `KAX_TARGET` define: the phone entry is built in every mode and picks its platform itself, so
  * the define does not say whether this page is a desktop window, a browser tab or the phone app.
  */
 export function deviceKindFor(platformKind: string): DeviceKind {
@@ -383,7 +383,7 @@ export async function approveDevice(
 /** What a sign-in says when the relay would have it replace a root this device already holds. */
 export const ROOT_ALREADY_HELD =
   "This server reports that your account has no recovery key yet, but this device already holds one " +
-  "for it. CADRE will not replace it with a new key, because anything sealed to the existing key " +
+  "for it. KAX will not replace it with a new key, because anything sealed to the existing key " +
   "would become unreadable. Export your recovery key from Account settings before changing anything, " +
   "and ask the server's operator why its recovery record is missing.";
 
@@ -546,7 +546,7 @@ export async function enrolDevice(
  * # Why this exists as well as the code (#649, #755)
  *
  * The code is a wrap of this same key, held by the relay, and it is the only formal way back into an
- * account whose devices are gone. The key file is the other half of `cadre accounts
+ * account whose devices are gone. The key file is the other half of `kax accounts
  * export-recovery-key`: it is what a user holds *without* the relay, which matters when the account
  * is gone from the relay's side or the relay is unreachable, and it is the replacement #649 requires
  * before the plaintext `accounts.bak-*` copies on disk may be pruned. The file a user actually has

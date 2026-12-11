@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@kax/protocol";
 import { joinHistory } from "./joinHistory.js";
 
 /**

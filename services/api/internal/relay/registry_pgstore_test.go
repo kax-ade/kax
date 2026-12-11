@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // The write side, against a real Postgres.
@@ -18,7 +18,7 @@ import (
 // is the question TestOnlyOneWriterWinsARace exists for.
 //
 // Skipped, not failed, with no DATABASE_URL, and every database these create is a throwaway named
-// `cadre_api_test_*`. See internal/dbtest.
+// `kax_api_test_*`. See internal/dbtest.
 
 // newRegistryStore builds a throwaway database with one machine and returns the write side.
 func newRegistryStore(t *testing.T, name string) (*PostgresRegistryStore, *PostgresStore, string, context.Context) {

@@ -7,8 +7,8 @@
  */
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
-import { PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import type { MachinePluginStateMsg } from "@kax/protocol";
+import { PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, type PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
   PLUGIN_FRAME_REBUILD_BUDGET,
@@ -92,8 +92,8 @@ function packageSource(): PluginAssetSource & { reads: string[] } {
 
 describe("the pane's confirmation surface", () => {
   const request = {
-    nonce: "q", pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "i", sessionId: "s-1",
-    method: "cadre-plugin-bridge.openExternal", params: { url: "https://example.com/" },
+    nonce: "q", pluginId: "kax.example", contributionId: "kax.example.section", instanceId: "i", sessionId: "s-1",
+    method: "kax-plugin-bridge.openExternal", params: { url: "https://example.com/" },
   };
 
   afterEach(() => { resetPluginConfirm(); resetPluginHostRuntime(); });
@@ -107,14 +107,14 @@ describe("the pane's confirmation surface", () => {
     // With the bypass on, an address is still asked about: the question is open, not answered.
     const answer = confirmPluginCall({ ...request, effect: "gesture" }, new AbortController().signal);
     expect(answer).not.toBe(true);
-    expect(pluginConfirmPending()?.method).toBe("cadre-plugin-bridge.openExternal");
+    expect(pluginConfirmPending()?.method).toBe("kax-plugin-bridge.openExternal");
     pluginConfirmPending()!.finish(false);
     await expect(answer).resolves.toBe(false);
   });
 });
 
 describe("plugin editor serializer", () => {
-  const base = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
+  const base = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m-1", title: "2D Asset Studio" };
 
   it("round-trips a tab at every level it can be bound at", () => {
     for (const ref of [
@@ -138,25 +138,25 @@ describe("plugin editor serializer", () => {
   });
 
   it.each(["local", "workspace-1"])("restores a retired Help lobby in its original %s connection", contextId => {
-    const legacy = { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help", machineId: "m-1",
+    const legacy = { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.help", machineId: "m-1",
       title: "Zero 房间协助", contextId, workspacePath: "/old-project", sessionId: "old-session", scopeLabel: "Old project" };
     const restored = deserializePluginEditor(serializePluginEditor(legacy));
-    expect(restored).toEqual({ pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor",
+    expect(restored).toEqual({ pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor",
       machineId: "m-1", contextId, title: "Gear Zero Assistant" });
     expect(deserializePluginEditor(serializePluginEditor(restored!))).toEqual(restored);
   });
 
-  it("renames a tab persisted before the cadre.* rename, so it still matches its plugin", () => {
+  it("renames a tab persisted before the kax.* rename, so it still matches its plugin", () => {
     // Truly flat, as a build before the rename wrote it -- not a namespaced id relabelled "legacy".
     const flat = { pluginId: "asset-studio", contributionId: "asset-studio.editor", machineId: "m-1", title: "Asset Studio" };
     expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual(
-      { ...flat, pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor" });
+      { ...flat, pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor" });
   });
 
   it("sends a flat, pre-rename Help lobby tab to the Help package", () => {
     const flat = { pluginId: "gear-zero-sync", contributionId: "gear-zero-sync.help", machineId: "m-1", title: "Zero 房间协助", contextId: "local" };
-    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual({ pluginId: "cadre.gear-zero-help",
-      contributionId: "cadre.gear-zero-help.editor", machineId: "m-1", contextId: "local", title: "Gear Zero Assistant" });
+    expect(deserializePluginEditor(JSON.stringify({ v: 1, ref: flat }))).toEqual({ pluginId: "kax.gear-zero-help",
+      contributionId: "kax.gear-zero-help.editor", machineId: "m-1", contextId: "local", title: "Gear Zero Assistant" });
   });
 
   it("persists a panel view's input beside the anchors, and refuses one the bridge would not accept", () => {
@@ -176,10 +176,10 @@ describe("plugin editor serializer", () => {
 
   // The titles come from the bundled manifests, so there is nothing to refresh without plugins/.
   it.skipIf(!BUNDLED_PLUGINS_PRESENT).each([
-    ["cadre.gear-zero-sync", "cadre.gear-zero-sync.editor", "Gear Zero Sync"],
-    ["cadre.gear-zero-assets", "cadre.gear-zero-assets.editor", "Asset Library"],
-    ["cadre.gear-zero-help", "cadre.gear-zero-help.editor", "Gear Zero Assistant"],
-    ["cadre.gear-zero-help", "cadre.gear-zero-help.delivery", "Gear Zero Assistant · Delivery"],
+    ["kax.gear-zero-sync", "kax.gear-zero-sync.editor", "Gear Zero Sync"],
+    ["kax.gear-zero-assets", "kax.gear-zero-assets.editor", "Asset Library"],
+    ["kax.gear-zero-help", "kax.gear-zero-help.editor", "Gear Zero Assistant"],
+    ["kax.gear-zero-help", "kax.gear-zero-help.delivery", "Gear Zero Assistant · Delivery"],
   ])("refreshes the restored %s / %s title without changing its binding", (pluginId, contributionId, title) => {
     const ref = { pluginId, contributionId, title: "旧中文名称", machineId: "m-1",
       contextId: "local", workspacePath: "/game", sessionId: "s-1", scopeLabel: "Mac · /game" };
@@ -188,20 +188,20 @@ describe("plugin editor serializer", () => {
 });
 
 describe("plugin pane resource URI", () => {
-  it("is exactly cadre-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>", () => {
-    const uri = pluginPaneResource({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" });
-    expect(uri.toString()).toBe("cadre-plugin:/cadre.asset-studio/cadre.asset-studio.editor/s-1");
+  it("is exactly kax-plugin:/<plugin-id>/<contribution-id>/<encoded-session-id>", () => {
+    const uri = pluginPaneResource({ pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", sessionId: "s-1" });
+    expect(uri.toString()).toBe("kax-plugin:/kax.asset-studio/kax.asset-studio.editor/s-1");
   });
 
   it("round-trips through toString()/parse()", () => {
-    const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId: "s-1" };
+    const ref = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m-1", sessionId: "s-1" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
 
   it("round-trips a session id needing escaping on the wire", () => {
     for (const sessionId of ["a b", "a#b", "a?b", "a%b", "sesión"]) {
-      const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId };
+      const ref = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m-1", sessionId };
       const uri = pluginPaneResource(ref);
       expect(pluginPaneRefFromResource(URI.parse(uri.toString())), sessionId).toEqual(ref);
     }
@@ -214,17 +214,17 @@ describe("plugin pane resource URI", () => {
    * than letting a future edit silently start truncating such an id at its first slash.
    */
   it("takes a session id containing a separator as everything after the second slash", () => {
-    const ref = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", sessionId: "a/b" };
+    const ref = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m-1", sessionId: "a/b" };
     const uri = pluginPaneResource(ref);
     expect(pluginPaneRefFromResource(URI.parse(uri.toString()))).toEqual(ref);
   });
 
   it("is equal exactly when the (plugin, contribution, session) triple is equal", () => {
     const refs = [
-      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" },
-      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", sessionId: "s-2" },
-      { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.other", sessionId: "s-1" },
-      { pluginId: "other-plugin", contributionId: "cadre.asset-studio.editor", sessionId: "s-1" },
+      { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", sessionId: "s-1" },
+      { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", sessionId: "s-2" },
+      { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.other", sessionId: "s-1" },
+      { pluginId: "other-plugin", contributionId: "kax.asset-studio.editor", sessionId: "s-1" },
     ];
     for (const a of refs) {
       for (const b of refs) {
@@ -235,7 +235,7 @@ describe("plugin pane resource URI", () => {
   });
 
   it("claims only its own scheme", () => {
-    expect(pluginPaneRefFromResource(URI.parse("cadre-session:/s-1"))).toBeUndefined();
+    expect(pluginPaneRefFromResource(URI.parse("kax-session:/s-1"))).toBeUndefined();
     expect(pluginPaneRefFromResource(URI.parse("file:///asset-studio/asset-studio.editor/s-1"))).toBeUndefined();
   });
 
@@ -297,19 +297,19 @@ describe("PluginFrameController", () => {
   });
 
   const TARGET: PluginFrameTarget = {
-    pluginId: "cadre.asset-studio",
-    contributionId: "cadre.asset-studio.editor",
+    pluginId: "kax.asset-studio",
+    contributionId: "kax.asset-studio.editor",
     sessionId: "s-1",
     machineId: "m-1",
   };
 
-  function assetStudio(enabled: boolean, contributionIds = ["cadre.asset-studio.editor"], permissions: MachinePluginStateMsg["manifest"]["permissions"] = ["network", "storage", "downloads"]): MachinePluginStateMsg {
+  function assetStudio(enabled: boolean, contributionIds = ["kax.asset-studio.editor"], permissions: MachinePluginStateMsg["manifest"]["permissions"] = ["network", "storage", "downloads"]): MachinePluginStateMsg {
     return {
       manifest: {
-        id: "cadre.asset-studio",
+        id: "kax.asset-studio",
         name: "Asset Studio",
         version: "0.1.0",
-        engines: { cadre: "*" },
+        engines: { kax: "*" },
         permissions,
         contributions: contributionIds.map((id) => ({
           kind: "editor" as const,
@@ -367,7 +367,7 @@ describe("PluginFrameController", () => {
         id: "other-plugin",
         name: "Something Newer",
         version: "9.0.0",
-        engines: { cadre: "*" },
+        engines: { kax: "*" },
         permissions: [],
         contributions: [{ kind: "service" as const, id: "other.service", name: "Newer", runtime: "daemon" as const, scope: { min: "project", max: "session" } }],
       },
@@ -490,7 +490,7 @@ describe("PluginFrameController", () => {
       setTimeout(() => resolve(undefined), 20);
     });
     // `init` spread first, so its own `type` cannot survive into the call it is lending identity to.
-    frame.port.postMessage({ ...frame.init, type: "cadre-plugin-bridge.call", nonce, ts: Date.now(), method, params });
+    frame.port.postMessage({ ...frame.init, type: "kax-plugin-bridge.call", nonce, ts: Date.now(), method, params });
     return reply;
   }
 
@@ -529,7 +529,7 @@ describe("PluginFrameController", () => {
     expect(controller.frame).toBe(frames()[0]);
     expect(frames()[0]!.getAttribute("sandbox")).toBe("allow-scripts allow-downloads");
     // Exactly the file the manifest names, from the machine the tab is bound to, once.
-    expect(source.reads).toEqual([`m-1 cadre.asset-studio ${ENTRY}`]);
+    expect(source.reads).toEqual([`m-1 kax.asset-studio ${ENTRY}`]);
     expect(rejected).toEqual([]);
     controller.dispose();
   });
@@ -560,12 +560,12 @@ describe("PluginFrameController", () => {
     // the frame's URL -- and not the package's document either, which the CSP would refuse to run.
     expect(iframe.srcdoc).toBe(LOADER_DOC);
     expect(iframe.getAttribute("src")).toBeNull();
-    expect(iframe.getAttribute("title")).toBe("cadre.asset-studio");
+    expect(iframe.getAttribute("title")).toBe("kax.asset-studio");
     expect(iframe.srcdoc).not.toContain(ENTRY);
     // The package's document reaches the loader as a message, on load, before any `init`.
     const loaded = await loadFrame(iframe);
     expect(loaded.document).toBe(PACKAGE_DOC);
-    expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    expect(iframe.dataset.kaxPluginDocument).toBe("loaded");
     controller.dispose();
   });
 
@@ -584,11 +584,11 @@ describe("PluginFrameController", () => {
     }) as typeof contentWindow.postMessage;
     expect(await documentHandedTo(iframe)).toBe(PACKAGE_DOC);
     expect(posted).toEqual([]); // The document went out before this spy; nothing else has.
-    expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+    expect(iframe.dataset.kaxPluginDocument).toBe("loading");
     loaderAnswers(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
     expect(posted).toHaveLength(1);
-    expect(posted[0]).toMatchObject({ type: "cadre-plugin-bridge.init", pluginId: "cadre.asset-studio" });
-    expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    expect(posted[0]).toMatchObject({ type: "kax-plugin-bridge.init", pluginId: "kax.asset-studio" });
+    expect(iframe.dataset.kaxPluginDocument).toBe("loaded");
     controller.dispose();
   });
 
@@ -596,14 +596,14 @@ describe("PluginFrameController", () => {
     // #1103 / spec §3.1: the input selects what the view shows and is the plugin's own string --
     // it is posted next to the identity fields, which it never replaces.
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     const { controller, frames } = mountInDocument();
     controller.setTarget({ ...TARGET, input: "commit:abc1234" });
     await settle();
     const first = await loadFrame(frames()[0]!);
-    expect(first.init).toMatchObject({ type: "cadre-plugin-bridge.init", input: "commit:abc1234", pluginId: TARGET.pluginId, sessionId: TARGET.sessionId });
+    expect(first.init).toMatchObject({ type: "kax-plugin-bridge.init", input: "commit:abc1234", pluginId: TARGET.pluginId, sessionId: TARGET.sessionId });
     // A call matches on the identity alone: the input is not part of what the bridge checks.
-    expect(await call(first, "n-in-1")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(await call(first, "n-in-1")).toMatchObject({ type: "kax-plugin-bridge.result" });
 
     controller.setTarget({ ...TARGET, input: "commit:def5678" });
     await settle();
@@ -629,7 +629,7 @@ describe("PluginFrameController", () => {
     const notice = host.querySelector('[role="alert"]');
     expect(notice?.textContent).toContain("the plugin's document failed to load");
     expect(notice?.textContent).not.toContain("/secret/path");
-    expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+    expect(iframe.dataset.kaxPluginDocument).toBe("loading");
     expect(controller.frame).toBe(iframe);
     controller.dispose();
   });
@@ -650,7 +650,7 @@ describe("PluginFrameController", () => {
   });
 
   it("grants allow-downloads only to a plugin whose manifest declares the downloads permission", async () => {
-    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.editor"], ["network", "storage"])]);
+    setMachinePlugins("m-1", [assetStudio(true, ["kax.asset-studio.editor"], ["network", "storage"])]);
     const { controller, frames } = mount();
     controller.setTarget(TARGET);
     await settle();
@@ -875,7 +875,7 @@ describe("PluginFrameController", () => {
     await settle();
     expect(frames()).toHaveLength(1);
 
-    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.other"])]);
+    setMachinePlugins("m-1", [assetStudio(true, ["kax.asset-studio.other"])]);
     expect(frames()).toHaveLength(0);
     expect(shown.at(-1)).toEqual({ kind: "gone", reason: "disabled" });
     expect(rejected).toEqual([]);
@@ -981,7 +981,7 @@ describe("PluginFrameController", () => {
   */
   it("asks the runtime seam per call, so a role change lands without the tab being rebuilt", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -993,7 +993,7 @@ describe("PluginFrameController", () => {
     const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-observer")).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
     // Asked about this tab's machine and session, not about the pane in general.
@@ -1004,7 +1004,7 @@ describe("PluginFrameController", () => {
     canWrite = true;
     const iframe = controller.frame;
     expect(await call(frame, "n-collaborator")).toMatchObject({
-      type: "cadre-plugin-bridge.result",
+      type: "kax-plugin-bridge.result",
       result: { ok: true },
     });
     expect(controller.frame).toBe(iframe);
@@ -1014,7 +1014,7 @@ describe("PluginFrameController", () => {
 
   it("refuses a mutating call when no runtime is installed at all", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -1027,7 +1027,7 @@ describe("PluginFrameController", () => {
     const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-no-runtime")).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
     controller.dispose();
@@ -1047,7 +1047,7 @@ describe("PluginFrameController", () => {
     // ordinary shape for a bundled package. It is refused the family while its own methods work,
     // which is the case the rule exists for.
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     installRuntime(() => true);
     const { controller } = mountInDocument();
     controller.setTarget(TARGET);
@@ -1055,11 +1055,11 @@ describe("PluginFrameController", () => {
     const frame = await loadFrame(controller.frame!);
 
     expect(await call(frame, "n-data", "plugin.data.sessions.list")).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
     });
     // Its own method is untouched: the gate is the data family's, not the plugin's.
-    expect(await call(frame, "n-own")).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    expect(await call(frame, "n-own")).toMatchObject({ type: "kax-plugin-bridge.result", result: { ok: true } });
     controller.dispose();
   });
 
@@ -1068,7 +1068,7 @@ describe("PluginFrameController", () => {
     // write that changes the declaration therefore lands on the next call under the *same* frame —
     // which is what makes this a rule about the manifest rather than about the frame's lifetime.
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     // A family on the seam, so the case that declares the permission reaches a result rather than
     // stopping at "no handler registered" — the gate is before the lookup, so the two are distinct
     // and a passing case has to show which one it got.
@@ -1080,21 +1080,21 @@ describe("PluginFrameController", () => {
     expect(await call(frame, "n-before", "plugin.data.sessions.list")).toMatchObject({ message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED });
 
     // The same frame, after the machine reports a manifest that declares one.
-    setMachinePlugins("m-1", [assetStudio(true, ["cadre.asset-studio.editor"], ["network", "data:git"])]);
+    setMachinePlugins("m-1", [assetStudio(true, ["kax.asset-studio.editor"], ["network", "data:git"])]);
     await settle();
-    expect(await call(frame, "n-after", "plugin.data.sessions.list")).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
+    expect(await call(frame, "n-after", "plugin.data.sessions.list")).toMatchObject({ type: "kax-plugin-bridge.result", result: "from the host" });
     controller.dispose();
   });
 
   it("revokes the channel it granted when the roster disables the plugin, and again on clear", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
     await settle();
     const first = await loadFrame(controller.frame!);
-    expect(await call(first, "n-live")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(await call(first, "n-live")).toMatchObject({ type: "kax-plugin-bridge.result" });
 
     // Disabled: the authority goes first (the bridge is disposed and its port closed), and the frame
     // leaves the DOM with it. A call on the port the running document still holds is answered by
@@ -1108,7 +1108,7 @@ describe("PluginFrameController", () => {
     controller.setTarget(TARGET);
     await settle();
     const second = await loadFrame(controller.frame!);
-    expect(await call(second, "n-live-again")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(await call(second, "n-live-again")).toMatchObject({ type: "kax-plugin-bridge.result" });
     controller.clear();
     expect(controller.frame).toBeUndefined();
     expect(host.childElementCount).toBe(0);
@@ -1125,18 +1125,18 @@ describe("PluginFrameController", () => {
   */
   it("rebuilds the frame when its document reloads, so a re-parented pane is not dead for good", async () => {
     setMachinePlugins("m-1", [assetStudio(true)]);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => ({ ok: true }) });
     installRuntime(() => true);
     const { controller, host } = mountInDocument();
     controller.setTarget(TARGET);
     await settle();
     const original = controller.frame!;
     const first = await loadFrame(original);
-    expect(await call(first, "n-before")).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(await call(first, "n-before")).toMatchObject({ type: "kax-plugin-bridge.result" });
 
     // The re-parent: the same element fires `load` again for a document nobody here asked for.
     original.dispatchEvent(new Event("load"));
-    expect(original.dataset.cadrePluginDocument).toBe("revoked");
+    expect(original.dataset.kaxPluginDocument).toBe("revoked");
     expect(original.isConnected).toBe(false);
 
     // A new element in the same host, at once -- the document read for this tab is kept, so the
@@ -1152,7 +1152,7 @@ describe("PluginFrameController", () => {
     expect(await call(first, "n-after-reload")).toBeUndefined();
     const second = await secondLoading;
     expect(second.init.instanceId).not.toBe(first.init.instanceId);
-    expect(await call(second, "n-rebuilt")).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    expect(await call(second, "n-rebuilt")).toMatchObject({ type: "kax-plugin-bridge.result", result: { ok: true } });
     controller.dispose();
   });
 
@@ -1175,7 +1175,7 @@ describe("PluginFrameController", () => {
     await loadFrame(last);
     last.dispatchEvent(new Event("load"));
     expect(controller.frame).toBe(last);
-    expect(last.dataset.cadrePluginDocument).toBe("revoked");
+    expect(last.dataset.kaxPluginDocument).toBe("revoked");
     expect(host.childElementCount).toBe(1);
     controller.dispose();
   });
@@ -1192,7 +1192,7 @@ describe("PluginFrameController", () => {
       const iframe = controller.frame!;
       const loaded = await loadFrame(iframe);
       const native = { version: 1, blocks: [{ kind: "section", id: "data", title: "Data" }] };
-      expect(await call(loaded, `native-${index}`, PLUGIN_PANEL_RENDER, native)).toMatchObject({ type: "cadre-plugin-bridge.result" });
+      expect(await call(loaded, `native-${index}`, PLUGIN_PANEL_RENDER, native)).toMatchObject({ type: "kax-plugin-bridge.result" });
       expect(render.mock.calls.at(-1)?.[0]).toEqual(native);
       iframe.dispatchEvent(new Event("load"));
       expect(render.mock.calls.at(-1)?.[0]).toBeUndefined();
@@ -1228,7 +1228,7 @@ describe("PluginFrameController", () => {
     const iframe = controller.frame!;
     const loaded = await loadFrame(iframe);
     expect(await call(loaded, "resize-1", PLUGIN_PANEL_RESIZE, { height: 280 })).toMatchObject({
-      type: "cadre-plugin-bridge.result",
+      type: "kax-plugin-bridge.result",
       result: { height: 280 },
     });
     expect(resize).toHaveBeenLastCalledWith(280);
@@ -1303,8 +1303,8 @@ describe("PluginFrameController against the plugin frame loader", () => {
   });
 
   const TARGET: PluginFrameTarget = {
-    pluginId: "cadre.asset-studio",
-    contributionId: "cadre.asset-studio.editor",
+    pluginId: "kax.asset-studio",
+    contributionId: "kax.asset-studio.editor",
     sessionId: "s-1",
     machineId: "m-1",
   };
@@ -1312,12 +1312,12 @@ describe("PluginFrameController against the plugin frame loader", () => {
   function assetStudio(enabled: boolean): MachinePluginStateMsg {
     return {
       manifest: {
-        id: "cadre.asset-studio",
+        id: "kax.asset-studio",
         name: "Asset Studio",
         version: "0.1.0",
-        engines: { cadre: "*" },
+        engines: { kax: "*" },
         permissions: ["network", "storage"],
-        contributions: [{ kind: "editor" as const, id: "cadre.asset-studio.editor", title: "Asset Studio", entry: ENTRY, scope: { min: "project", max: "session" } }],
+        contributions: [{ kind: "editor" as const, id: "kax.asset-studio.editor", title: "Asset Studio", entry: ENTRY, scope: { min: "project", max: "session" } }],
       },
       enabled,
     };
@@ -1422,7 +1422,7 @@ describe("PluginFrameController against the plugin frame loader", () => {
           id: "other-plugin",
           name: "Something Newer",
           version: "9.0.0",
-          engines: { cadre: "*" },
+          engines: { kax: "*" },
           permissions: [],
           contributions: [{ kind: "service" as const, id: "other.service", name: "Newer", runtime: "daemon" as const, scope: { min: "project", max: "session" } }],
         },
@@ -1450,7 +1450,7 @@ describe("frameKindOf", () => {
 
   const roster = (contribution: Record<string, unknown>): MachinePluginStateMsg => ({
     manifest: {
-      id: "acme.native", name: "Native", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
+      id: "acme.native", name: "Native", version: "1.0.0", engines: { kax: "*" }, permissions: [],
       contributions: [{ id: "acme.native.c", title: "C", entry: "frame/c.html", scope: { min: "app", max: "session" }, ...contribution }],
     },
     enabled: true,

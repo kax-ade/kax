@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike } from "@cadre/assistant-ui-base";
+import { AssistantRuntimeProvider, MessagePrimitive, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessageLike } from "@kax/assistant-ui-base";
 import { createContext, useContext, type PropsWithChildren, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { useSmooth } from "../../../../assistant-ui-base/src/utils/smooth/useSmooth.js";

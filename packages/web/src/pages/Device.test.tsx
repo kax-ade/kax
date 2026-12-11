@@ -7,7 +7,7 @@ import { Verify } from "./Verify.js";
 
 /**
  * `/verify` and `/device`, the two pages a person arrives at from somewhere else -- a mailed link,
- * a `cadre login` prompt -- and therefore never sees the app's own navigation.
+ * a `kax login` prompt -- and therefore never sees the app's own navigation.
  *
  * Both are one round trip and a sentence, so what is worth pinning is which sentence: the relay's
  * wire values (`invalid or expired token`, `invalid request`) are the ones most likely to reach a
@@ -96,7 +96,7 @@ describe("the device page", () => {
   it("says it is approving in a neutral colour, then the outcome in green", async () => {
     let release: (response: Response) => void = () => undefined;
     stubFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     render(<Device userCode="ABCD-1234" navigate={vi.fn()} />);
     const region = screen.getByRole("status");
 
@@ -111,7 +111,7 @@ describe("the device page", () => {
   it("approves the code and tells the user they can go back", async () => {
     const calls = stubFetch(() => json({ ok: true }));
 
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     render(<Device userCode="ABCD-1234" navigate={vi.fn()} />);
     // Mounted, empty, before anything happens: a status region that arrives with its text is
     // commonly not announced.
@@ -128,7 +128,7 @@ describe("the device page", () => {
     // Access tokens live five minutes and this page keeps no refresh token, so a 401 here means
     // "sign in again", not "approval failed".
     stubFetch(() => json({ error: "unauthorized" }, 401));
-    localStorage.setItem("cadre.relay.token", "expired-token");
+    localStorage.setItem("kax.relay.token", "expired-token");
     const navigate = vi.fn();
     render(<Device userCode="ABCD-1234" navigate={navigate} />);
 
@@ -137,12 +137,12 @@ describe("the device page", () => {
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith(`/login?next=${encodeURIComponent("/device?user_code=ABCD-1234")}`),
     );
-    expect(localStorage.getItem("cadre.relay.token")).toBeNull();
+    expect(localStorage.getItem("kax.relay.token")).toBeNull();
   });
 
   it("says an unknown or already-used code is no longer valid", async () => {
     stubFetch(() => json({ error: "invalid request" }, 400));
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     render(<Device userCode="STALE-0000" navigate={vi.fn()} />);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
@@ -153,7 +153,7 @@ describe("the device page", () => {
 
   it("does not offer to approve when there is no code in the URL", () => {
     stubFetch(() => json({ ok: true }));
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     render(<Device userCode="" navigate={vi.fn()} />);
 
     expect(screen.getByText(/This link has no device code/)).toBeTruthy();

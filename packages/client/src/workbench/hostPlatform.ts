@@ -9,7 +9,7 @@
  * unaffected.
  */
 
-import type { MachineInfo, PathStyle } from "@cadre/protocol";
+import type { MachineInfo, PathStyle } from "@kax/protocol";
 
 /**
  * Which path semantics **this browser's** machine uses.
@@ -43,7 +43,7 @@ export type MachinePathStyles = (machineId: string) => PathStyle | undefined;
  * A lookup over the roster the store holds.
  *
  * **Keyed case-insensitively**, because the ids it is asked about have often been through a
- * `cadre://` authority, and `URI.toString()` lower-cases those (see `fsProvider.toAuthority`). A
+ * `kax://` authority, and `URI.toString()` lower-cases those (see `fsProvider.toAuthority`). A
  * roster keyed by the advertised spelling would then miss on every machine whose id has an
  * upper-case letter, and a miss reads as "this machine never said" - the answer that puts the
  * client back to guessing.

@@ -40,7 +40,7 @@ describe("quick setup presentation", () => {
   });
   it.each(["deferred", "completed"] as const)("retains cached %s progress when the machine settings read fails", async (state) => {
     const progress = { version: 1 as const, state, lastPage: "node" as const, vendor: "codex" as const };
-    localStorage.setItem("cadre.settings", JSON.stringify({ quickSetup: progress }));
+    localStorage.setItem("kax.settings", JSON.stringify({ quickSetup: progress }));
     const resolved = await resolveSettings({ ...emptyConfigStore, external: true, read: async () => { throw new Error("unavailable"); } });
     expect(resolved.settings.quickSetup).toEqual(progress);
     expect(resolved.problem).toBe("unavailable");

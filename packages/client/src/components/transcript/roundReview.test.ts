@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { sessionEdits } from "../../diff/fileEdits.js";
 import { joinRoundReviewEvents, mergeRoundReviewEvents } from "./roundReview.js";
 import { editsOfEvents, editsOfIndexedReviewEvents, editsOfRoundEvents } from "../diff/useSessionEdits.js";

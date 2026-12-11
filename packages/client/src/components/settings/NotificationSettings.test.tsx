@@ -28,7 +28,7 @@ describe("NotificationSettings", () => {
   it("offers the three modes, with background chosen out of the box", () => {
     const store = mount();
     expect(store.getState().notificationMode).toBe("background");
-    expect((screen.getByRole("radio", { name: /When CADRE is in the background/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: /When KAX is in the background/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByRole("radio", { name: /Never/ })).toBeDefined();
     expect(screen.getByRole("radio", { name: /Always/ })).toBeDefined();
   });
@@ -43,7 +43,7 @@ describe("NotificationSettings", () => {
     await user.click(screen.getByRole("radio", { name: /Always/ }));
     expect(store.getState().notificationMode).toBe("always");
     expect(requestPermission).toHaveBeenCalledTimes(1);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().notificationMode).toBe("always");
   });
 
@@ -65,7 +65,7 @@ describe("NotificationSettings", () => {
     await user.click(trigger);
     await user.click(await screen.findByRole("option", { name: "Never" }));
     expect(store.getState().stallMinutes).toBe(0);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().stallMinutes).toBe(0);
   });
 
@@ -89,7 +89,7 @@ describe("NotificationSettings", () => {
     expect(box.checked).toBe(true);
     await userEvent.setup().click(box);
     expect(store.getState().notifyBackgroundTasks).toBe(false);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(createSessionStore({ settings: saved }).getState().notifyBackgroundTasks).toBe(false);
     // A document that predates the switch, or holds something else, leaves it on.
     for (const value of [undefined, "no", 0, null]) {

@@ -15,7 +15,7 @@ import { gotoScenario } from "./_ready";
 
 test("the About box shows the disclaimer, and the bundled third-party notices on request", async ({ page }) => {
   await gotoScenario(page, "settings-about");
-  await expect(page.getByText("CADRE is an independent project and is not affiliated with", { exact: false })).toBeVisible();
+  await expect(page.getByText("KAX is an independent project and is not affiliated with", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Show third-party notices" }).click();
   const notices = page.getByLabel("third-party notices");
   await expect(notices).toBeVisible();

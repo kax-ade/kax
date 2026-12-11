@@ -25,7 +25,7 @@
 import type { BuddyEditor, BuddySnapshot } from "./buddyLayout.js";
 
 /** The placeholder's editor type id. `describe()` reads it to set {@link BuddyEditor.placeholder}. */
-export const PREVIEW_PLACEHOLDER_TYPE_ID = "cadre.previewPlaceholder";
+export const PREVIEW_PLACEHOLDER_TYPE_ID = "kax.previewPlaceholder";
 
 /**
  * The placeholder's resource - **identity, not storage**, the same rule `SESSION_SCHEME` states.
@@ -34,7 +34,7 @@ export const PREVIEW_PLACEHOLDER_TYPE_ID = "cadre.previewPlaceholder";
  * file system provider serves so that a stray attempt to resolve it fails loudly instead of
  * quietly opening some file.
  */
-export const PREVIEW_PLACEHOLDER_RESOURCE = "cadre-preview:/empty";
+export const PREVIEW_PLACEHOLDER_RESOURCE = "kax-preview:/empty";
 
 /**
  * What a press should do.

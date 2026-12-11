@@ -1,1 +1,1 @@
-import "@cadre/core-plugin/browser";
+import "@kax/core-plugin/browser";

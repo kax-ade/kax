@@ -1,4 +1,4 @@
-import { OUT_OF_BAND_SEQ, type BranchPoint, type BranchSide, type SessionEventMsg } from "@cadre/protocol";
+import { OUT_OF_BAND_SEQ, type BranchPoint, type BranchSide, type SessionEventMsg } from "@kax/protocol";
 
 /**
  * Where a clicked message sits, in the terms `session.branch` names it by (#1027).
@@ -40,11 +40,11 @@ export function branchPointFor(
 /**
  * `${sessionId}:${seq}:${partIndex}` read back, or `undefined` for an id `makeId` did not mint.
  *
- * `cadre-time:${sessionId}:${seq}` too: a time divider is emitted just ahead of the event at `seq`,
+ * `kax-time:${sessionId}:${seq}` too: a time divider is emitted just ahead of the event at `seq`,
  * and an agent run that opens with one keeps the divider's id, so it names that event.
  */
 export function parseMessageId(messageId: string): { seq: number; partIndex: number } | undefined {
-  if (messageId.startsWith("cadre-time:")) {
+  if (messageId.startsWith("kax-time:")) {
     const seq = Number(messageId.slice(messageId.lastIndexOf(":") + 1));
     return Number.isInteger(seq) ? { seq, partIndex: 0 } : undefined;
   }

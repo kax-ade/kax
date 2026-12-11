@@ -213,7 +213,7 @@ describe("the start frame, through the host and the real SDK, to the process it 
    * `hostEnv` is the host process's own environment — what a daemon would have handed it.
    */
   async function startAgainstFake(params, hostEnv = process.env) {
-    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    scratch = mkdtempSync(join(tmpdir(), "kax-claude-host-"));
     const recordPath = join(scratch, "launch.json");
     running = startHost(hostEnv);
     await running.next((h) => h.method === "ready");
@@ -221,7 +221,7 @@ describe("the start frame, through the host and the real SDK, to the process it 
       request(1, METHOD.START, {
         executable: FAKE_CLAUDE,
         ...params,
-        env: { ...params.env, CADRE_FAKE_CLAUDE_RECORD: recordPath },
+        env: { ...params.env, KAX_FAKE_CLAUDE_RECORD: recordPath },
       }),
     );
     const reply = await running.next((h) => h.id === 1, 30_000);
@@ -240,10 +240,10 @@ describe("the start frame, through the host and the real SDK, to the process it 
   });
 
   it("delivers exact inline PNG bytes through the host and real SDK to the fake CLI", { timeout: 60_000 }, async () => {
-    const inputDir = mkdtempSync(join(tmpdir(), "cadre-image-input-"));
+    const inputDir = mkdtempSync(join(tmpdir(), "kax-image-input-"));
     try {
       const input = join(inputDir, "input.json");
-      const { reply } = await startAgainstFake({ env: { CADRE_FAKE_CLAUDE_INPUT: input } });
+      const { reply } = await startAgainstFake({ env: { KAX_FAKE_CLAUDE_INPUT: input } });
       expect(reply.error).toBeUndefined();
       const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=";
       running.send(request(2, METHOD.INPUT, { text: "Judge this capture", uuid: "capture-turn", images: [png] }));
@@ -331,7 +331,7 @@ describe("the start frame, through the host and the real SDK, to the process it 
 
   /*
     **No-approval mode reaches `claude` as its own bypass (#1417).** The reporter's transcript said
-    `permissionMode: default` on every line, because CADRE's gate answered each request itself and
+    `permissionMode: default` on every line, because KAX's gate answered each request itself and
     every tool call left two rows in the chat. Read off the argv, so the SDK's own translation of the
     option is part of what is checked.
   */
@@ -342,7 +342,7 @@ describe("the start frame, through the host and the real SDK, to the process it 
     const argv = launch.argv.join(" ");
     expect(argv).toMatch(/--permission-mode[ =]bypassPermissions/);
     expect(launch.argv).toContain("--allow-dangerously-skip-permissions");
-    // The Rust side reads this to know the vendor, not CADRE's gate, is answering.
+    // The Rust side reads this to know the vendor, not KAX's gate, is answering.
     expect(reply.result.permissionMode).toBe("bypassPermissions");
   });
 
@@ -374,14 +374,14 @@ describe("the start frame, through the host and the real SDK, to the process it 
    * subtype cannot be made to forget it, so the far end is a fake that refuses on purpose.
    */
   it("reports a control the CLI refuses as unsupported, naming no failure", { timeout: 60_000 }, async () => {
-    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    scratch = mkdtempSync(join(tmpdir(), "kax-claude-host-"));
     running = startHost();
     await running.next((h) => h.method === "ready");
     running.send(
       request(1, METHOD.START, {
         executable: FAKE_CLAUDE,
         // `set_model` is the subtype the SDK sends for `setModel`; see `session.mjs`'s `control`.
-        env: { CADRE_FAKE_CLAUDE_REJECT: "set_model" },
+        env: { KAX_FAKE_CLAUDE_REJECT: "set_model" },
       }),
     );
     const started = await running.next((h) => h.id === 1, 30_000);
@@ -403,13 +403,13 @@ describe("the start frame, through the host and the real SDK, to the process it 
       a rejection that is *not* the vendor's "unsupported" wording must stay an error, or a broken
       host would be reported to the operator as a build that cannot do something.
     */
-    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    scratch = mkdtempSync(join(tmpdir(), "kax-claude-host-"));
     running = startHost();
     await running.next((h) => h.method === "ready");
     running.send(
       request(1, METHOD.START, {
         executable: FAKE_CLAUDE,
-        env: { CADRE_FAKE_CLAUDE_REJECT: "set_permission_mode", CADRE_FAKE_CLAUDE_REJECT_WITH: "permission mode is locked" },
+        env: { KAX_FAKE_CLAUDE_REJECT: "set_permission_mode", KAX_FAKE_CLAUDE_REJECT_WITH: "permission mode is locked" },
       }),
     );
     const started = await running.next((h) => h.id === 1, 30_000);
@@ -421,10 +421,10 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(reply.result).toBeUndefined();
   });
 
-  it("stamps the spawned claude as CADRE's over an inherited entrypoint, keeping the host's environment", { timeout: 60_000 }, async () => {
+  it("stamps the spawned claude as KAX's over an inherited entrypoint, keeping the host's environment", { timeout: 60_000 }, async () => {
     /*
       Three properties of one environment. The entrypoint is what `mirror/spawn_source.rs` reads to
-      tell CADRE's sessions from somebody else's SDK program — the SDK on its own would stamp
+      tell KAX's sessions from somebody else's SDK program — the SDK on its own would stamp
       `sdk-ts`, which that table files as automation. The host is started with an inherited `cli`,
       which is what a daemon launched from a Claude Code shell carries. And the only per-spawn
       variable is the record path, while the SDK treats a supplied `env` as the *whole*
@@ -433,11 +433,11 @@ describe("the start frame, through the host and the real SDK, to the process it 
     */
     const { reply, launch } = await startAgainstFake(
       {},
-      { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", CADRE_FAKE_CLAUDE_MARKER: "inherited" },
+      { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli", KAX_FAKE_CLAUDE_MARKER: "inherited" },
     );
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     expect(launch.env.CLAUDE_CODE_ENTRYPOINT).toBe("sdk-rs");
-    expect(launch.env.CADRE_FAKE_CLAUDE_MARKER).toBe("inherited");
+    expect(launch.env.KAX_FAKE_CLAUDE_MARKER).toBe("inherited");
     expect(launch.env.PATH).toBe(process.env.PATH);
   });
 
@@ -455,14 +455,14 @@ describe("the start frame, through the host and the real SDK, to the process it 
    * question's `updatedInput` was once lost, leaving the model a question answered with nothing.
    */
   async function answerAtTheCli(ask, decision) {
-    scratch = mkdtempSync(join(tmpdir(), "cadre-claude-host-"));
+    scratch = mkdtempSync(join(tmpdir(), "kax-claude-host-"));
     const answerPath = join(scratch, "answer.json");
     running = startHost();
     await running.next((h) => h.method === "ready");
     running.send(
       request(1, METHOD.START, {
         executable: FAKE_CLAUDE,
-        env: { CADRE_FAKE_CLAUDE_ASK: JSON.stringify(ask), CADRE_FAKE_CLAUDE_ANSWER: answerPath },
+        env: { KAX_FAKE_CLAUDE_ASK: JSON.stringify(ask), KAX_FAKE_CLAUDE_ANSWER: answerPath },
       }),
     );
     const reply = await running.next((h) => h.id === 1, 30_000);

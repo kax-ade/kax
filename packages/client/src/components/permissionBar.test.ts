@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 import { permissionBarState } from "./permissionBar.js";
 

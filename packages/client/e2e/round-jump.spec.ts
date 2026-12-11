@@ -6,7 +6,7 @@ import { expectVisibleRoundDots, roundVisibility } from "./_round-visibility.js"
 declare global {
   interface Window {
     /** Installed by `session-rounds-windowed*`. See the scenario's `installStreamHook`. */
-    __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
+    __kaxStreamEvent?: (event: { kind: string; data: unknown }) => void;
   }
 }
 
@@ -134,7 +134,7 @@ async function shellScroll(page: Page): Promise<number> {
 /**
  * Push `count` agent events into the live scenario's session, and prove they arrived.
  *
- * `window.__cadreStreamEvent` is the scenario's `applyEvent` — the same call the transport makes — so
+ * `window.__kaxStreamEvent` is the scenario's `applyEvent` — the same call the transport makes — so
  * this drives the converter, the window and the runtime's commit rather than mutating the DOM.
  * **The presence check and the marker wait are the point of the helper**: the hook is optional by
  * type, so a scenario that stopped installing it would make every test that uses it pass against a
@@ -144,11 +144,11 @@ async function shellScroll(page: Page): Promise<number> {
  * screen.
  */
 async function sendStreamEvents(page: Page, count: number, unique: string): Promise<void> {
-  const hook = await page.evaluate(() => typeof window.__cadreStreamEvent);
-  expect(hook, "the scenario did not install __cadreStreamEvent").toBe("function");
+  const hook = await page.evaluate(() => typeof window.__kaxStreamEvent);
+  expect(hook, "the scenario did not install __kaxStreamEvent").toBe("function");
   for (let i = 0; i < count; i += 1) {
     await page.evaluate(
-      ([n, tag]) => window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text: `${tag} ${n}. ` } }),
+      ([n, tag]) => window.__kaxStreamEvent?.({ kind: "assistant_text", data: { text: `${tag} ${n}. ` } }),
       [i, unique] as const,
     );
     // Waited for on screen, one at a time, so the text is known to have reached the transcript.
@@ -316,7 +316,7 @@ test.describe("round nav jumps", () => {
    * **Driven through the store**, and that is the point of the hook rather than a convenience:
    * appending a node to the scroll box would test the scroll box, and what is under test is whether
    * a *transcript update* — through the converter, through the window, through the runtime's own
-   * commit — still leaves the reader at the end. `window.__cadreStreamEvent` is `applyEvent`, which
+   * commit — still leaves the reader at the end. `window.__kaxStreamEvent` is `applyEvent`, which
    * is what the transport calls.
    */
   test("keeps following new output after a press, on a live round", async ({ page }) => {

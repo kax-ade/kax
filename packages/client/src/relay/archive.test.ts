@@ -179,14 +179,14 @@ describe("relay archive REST", () => {
         "http://relay.test",
         "tok-1",
         "s-1",
-        { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/cadre" },
+        { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/kax" },
         fetchImpl,
       ),
     ).resolves.toEqual({ newSessionId: "s-new", archiveId: "a-1" });
     expect(request).toEqual({
       auth: "Bearer tok-1",
       method: "POST",
-      body: { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/cadre" },
+      body: { targetMachineId: "m-2", newSessionId: "s-new", cwd: "C:/work/kax" },
     });
   });
 

@@ -15,8 +15,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
-import { eventsToMessages, type CadrePluginOrigin } from "./convert.js";
+import type { SessionEventMsg } from "@kax/protocol";
+import { eventsToMessages, type KaxPluginOrigin } from "./convert.js";
 
 function userMessage(data: Record<string, unknown>, seq = 0): SessionEventMsg {
   return {
@@ -36,13 +36,13 @@ function customOf(events: readonly SessionEventMsg[]): Record<string, unknown> {
   return (user as { metadata: { custom: Record<string, unknown> } }).metadata.custom;
 }
 
-const PLUGIN = { pluginId: "cadre.example", contributionId: "cadre.example.view", name: "Example" };
+const PLUGIN = { pluginId: "kax.example", contributionId: "kax.example.view", name: "Example" };
 
 describe("a plugin's turn, as the transcript sees it", () => {
   it("carries the identity and the class", () => {
     const custom = customOf([userMessage({ origin: "plugin", pluginOrigin: PLUGIN })]);
     expect(custom["automationOrigin"]).toBe("plugin");
-    expect(custom["pluginOrigin"]).toEqual(PLUGIN satisfies CadrePluginOrigin);
+    expect(custom["pluginOrigin"]).toEqual(PLUGIN satisfies KaxPluginOrigin);
   });
 
   it("tells an image turn apart by its stamp, not by the paths in its text", () => {
@@ -55,9 +55,9 @@ describe("a plugin's turn, as the transcript sees it", () => {
       the attachment paths in the text to decide would attribute a person's own pasted picture to a
       plugin. This pins the discriminator to the metadata in both directions.
     */
-    const paths = "\n\n/workspace/game/.cadre/attachments/20261001-hero.png";
+    const paths = "\n\n/workspace/game/.kax/attachments/20261001-hero.png";
     const pluginTurn = customOf([userMessage({ origin: "plugin", pluginOrigin: PLUGIN, text: `Improve this sprite${paths}` })]);
-    expect(pluginTurn["pluginOrigin"]).toEqual(PLUGIN satisfies CadrePluginOrigin);
+    expect(pluginTurn["pluginOrigin"]).toEqual(PLUGIN satisfies KaxPluginOrigin);
     // The same words and the same paths, with no stamp: a person's turn, and it must carry nothing.
     const personTurn = customOf([userMessage({ text: `Improve this sprite${paths}` })]);
     expect(personTurn["automationOrigin"]).toBeUndefined();
@@ -83,18 +83,18 @@ describe("a plugin's turn, as the transcript sees it", () => {
   it("drops a malformed identity field by field rather than wholesale", () => {
     // A usable id with an unusable name is still an attributable turn: the id is the half that
     // matters, and throwing the whole shape away over a bad `name` would lose it.
-    const custom = customOf([userMessage({ origin: "plugin", pluginOrigin: { pluginId: "cadre.x", name: 7 } })]);
-    expect(custom["pluginOrigin"]).toEqual({ pluginId: "cadre.x" });
+    const custom = customOf([userMessage({ origin: "plugin", pluginOrigin: { pluginId: "kax.x", name: 7 } })]);
+    expect(custom["pluginOrigin"]).toEqual({ pluginId: "kax.x" });
   });
 
   it("bounds the name a manifest chose for itself", () => {
     // A plugin's display name is the plugin's own claim and is bounded nowhere else. One hostile
     // manifest must not be able to make a single transcript row thousands of characters tall.
-    const custom = customOf([userMessage({ origin: "plugin", pluginOrigin: { pluginId: "cadre.x", name: "n".repeat(5000) } })]);
-    expect((custom["pluginOrigin"] as CadrePluginOrigin).name).toHaveLength(100);
+    const custom = customOf([userMessage({ origin: "plugin", pluginOrigin: { pluginId: "kax.x", name: "n".repeat(5000) } })]);
+    expect((custom["pluginOrigin"] as KaxPluginOrigin).name).toHaveLength(100);
   });
 
-  it("carries CADRE's own automation classes", () => {
+  it("carries KAX's own automation classes", () => {
     // The neighbours of `plugin` in the open enum, and the reason the field is generic: a loop's
     // turn and a plugin's are the same problem — machine-composed, and not to be drawn as a person's.
     expect(customOf([userMessage({ origin: "loop_fire" })])["automationOrigin"]).toBe("loop_fire");

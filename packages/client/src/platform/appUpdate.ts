@@ -7,7 +7,7 @@
  * is why `capabilities/default.json` grants no `updater:` permission and the plugin's own commands
  * stay unreachable.
  *
- * **Nothing here touches the daemon.** Installing an app update leaves `cadred` running and
+ * **Nothing here touches the daemon.** Installing an app update leaves `kaxd` running and
  * therefore leaves every agent session alive; the price is that the machine is left in deliberate
  * version skew afterwards, which `daemonVersionSkew` surfaces and the user clears when it suits
  * them. See `docs/superpowers/specs/2026-08-29-client-auto-update-design.md`.
@@ -41,7 +41,7 @@ export type AppUpdateStatus =
     };
 
 /** What the host emits while an update downloads. Mirrors `UpdateProgress` in `update.rs`. */
-export const UPDATE_PROGRESS_EVENT = "cadre://update-progress";
+export const UPDATE_PROGRESS_EVENT = "kax://update-progress";
 
 /**
  * One progress report. `total` is `null` when the server sent no `Content-Length`. `installing`
@@ -80,7 +80,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
   if (!hasTauriBridge()) return { state: "disabled" };
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke<AppUpdateStatus>("cadre_update_check");
+    return await invoke<AppUpdateStatus>("kax_update_check");
   } catch (error: unknown) {
     return { state: "failed", reason: error instanceof Error ? error.message : String(error) };
   }
@@ -120,7 +120,7 @@ export async function installAppUpdate(
     onProgress({ phase: payload.phase, downloaded: payload.downloaded, total: payload.total });
   });
   try {
-    return await invoke<InstallOutcome>("cadre_update_install", { attempt });
+    return await invoke<InstallOutcome>("kax_update_install", { attempt });
   } catch (error: unknown) {
     // `invoke` rejects with the command's `Err` string, not an `Error`; normalise so the banner has
     // a message to show either way.
@@ -139,7 +139,7 @@ export async function cancelAppUpdate(): Promise<boolean> {
   const attempt = currentAttempt;
   if (!hasTauriBridge() || attempt === null) return false;
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<boolean>("cadre_update_cancel", { attempt });
+  return invoke<boolean>("kax_update_cancel", { attempt });
 }
 
 /**

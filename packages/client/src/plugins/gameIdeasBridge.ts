@@ -1,7 +1,7 @@
 import {
   EDITOR_ID, PLUGIN_ID, MAX_IMAGE_BYTES, MAX_MESSAGES, MAX_REFERENCES, applySuggestion, assistantReply, assistantReplyReserve, assistantRequest,
   emptyIdea, handoverFiles, handoverPrompt, identifier, patchIdea, record, referenceName, text, type Idea,
-} from "@cadre/game-ideas-plugin/model";
+} from "@kax/game-ideas-plugin/model";
 import type { GameIdeasSupport } from "./bundled/api.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginBridgeCallContext, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { IndexedIdeasRepository, MAX_IDEA_ERROR_CHARS, type IdeasRepository, type StoredIdea } from "./gameIdeasStore.js";
@@ -13,7 +13,7 @@ const binary = (value: unknown) => pluginBridgeBinaryResult(new TextEncoder().en
 /** Held in the host origin across windows; browser teardown releases abandoned operations. */
 export async function withIdeaLock<T>(key: string, operation: () => Promise<T>, busy?: () => T): Promise<T> {
   if (!navigator.locks) throw new Error("This browser cannot coordinate idea operations between windows. Reopen Game Ideas in a supported browser.");
-  return navigator.locks.request(`cadre.game-ideas:${key}`, { ifAvailable: true }, async lock => {
+  return navigator.locks.request(`kax.game-ideas:${key}`, { ifAvailable: true }, async lock => {
     if (!lock) { if (busy) return busy(); throw new Error("This idea already has an operation running in another window."); }
     return operation();
   });

@@ -27,7 +27,7 @@ import {
 const MODULE = new URL("./plugin-package-lock.mjs", import.meta.url).href;
 
 function tempLock(name) {
-  const dir = mkdtempSync(join(tmpdir(), `cadre-lock-${name}-`));
+  const dir = mkdtempSync(join(tmpdir(), `kax-lock-${name}-`));
   return { dir, lock: join(dir, "x.lock") };
 }
 
@@ -200,5 +200,5 @@ test("the lock path is a function of the checkout alone, and lives outside plugi
   assert.notEqual(lockPath, pluginPackagesLockPath(join("other", "checkout", "plugins")));
   // It is a plain sibling file, named so a reader can tell what it is, not a path *inside* the
   // submodule (which would be the checkout's own `plugins/` directory, whose contents git tracks).
-  assert.equal(basename(lockPath), ".cadre-plugin-packages.lock");
+  assert.equal(basename(lockPath), ".kax-plugin-packages.lock");
 });

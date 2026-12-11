@@ -8,9 +8,9 @@
  * machine in it and surfaces a downgrade warning. Moving private -> trusted requires explicit
  * re-enrolment.
  */
-import type { WorkspaceTrustMode } from "@cadre/protocol";
+import type { WorkspaceTrustMode } from "@kax/protocol";
 
-const STORAGE_KEY = "cadre.workspaceTrustPins.v1";
+const STORAGE_KEY = "kax.workspaceTrustPins.v1";
 
 type Pins = Record<string, Record<string, "private">>;
 

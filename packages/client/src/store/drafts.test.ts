@@ -15,9 +15,9 @@ import {
 
 describe("putDraft", () => {
   it("creates a draft and merges later patches into it", () => {
-    let drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/cadre" });
+    let drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/kax" });
     drafts = putDraft(drafts, "m-1", { vendor: "claude" });
-    expect(drafts["m-1"]).toEqual({ machineId: "m-1", path: "C:/work/cadre", vendor: "claude" });
+    expect(drafts["m-1"]).toEqual({ machineId: "m-1", path: "C:/work/kax", vendor: "claude" });
   });
 
   /**
@@ -193,7 +193,7 @@ describe("draftTextOverflows", () => {
  */
 describe("draftIsDurable", () => {
   it("keeps a draft once a folder is chosen", () => {
-    expect(draftIsDurable({ machineId: "m-1", path: "C:/work/cadre" })).toBe(true);
+    expect(draftIsDurable({ machineId: "m-1", path: "C:/work/kax" })).toBe(true);
     expect(draftIsDurable({ machineId: "m-1" })).toBe(false);
   });
 
@@ -219,14 +219,14 @@ describe("draftIsDurable", () => {
 
 describe("durableDrafts", () => {
   it("keeps the ones with a folder and drops the rest", () => {
-    let drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/cadre", text: "keep me" });
+    let drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/kax", text: "keep me" });
     drafts = putDraft(drafts, "m-2", { text: "typed, but nowhere to run" });
     drafts = putDraft(drafts, "m-3", { path: "/home/me/api" });
     expect(Object.keys(durableDrafts(drafts))).toEqual(["m-1", "m-3"]);
   });
 
   it("leaves the kept entries exactly as they were", () => {
-    const drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/cadre", vendor: "codex" });
+    const drafts = putDraft(emptyDrafts(), "m-1", { path: "C:/work/kax", vendor: "codex" });
     expect(durableDrafts(drafts)["m-1"]).toEqual(drafts["m-1"]);
   });
 

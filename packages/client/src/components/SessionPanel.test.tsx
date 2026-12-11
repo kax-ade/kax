@@ -1,15 +1,15 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { PTY_GATED } from "../test-support/pty-gate.js";
 import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import type { ProjectInfo, SessionSummary, SlashCommand } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, SlashCommand } from "@kax/protocol";
 import { SessionPanel } from "./SessionPanel.js";
-import { CADRE_COMMANDS } from "./transcript/slashCommands.js";
+import { KAX_COMMANDS } from "./transcript/slashCommands.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore as createStore, settingsFromDocument } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { emptyContext } from "../store/context.js";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { resetPluginRegistry, setMachinePlugins } from "../workbench/pluginRegistry.js";
 
@@ -403,7 +403,7 @@ describe("SessionPanel", () => {
     });
 
     /**
-     * Stopping a process outside CADRE takes seconds, so the locked composer says it is working with
+     * Stopping a process outside KAX takes seconds, so the locked composer says it is working with
      * a spinner - and says so in every pane, because the stop in flight is the store's, not this
      * pane's click.
      */
@@ -468,7 +468,7 @@ describe("SessionPanel", () => {
     });
 
     /**
-     * Found but not identified: the line says *appears*, the dialog says CADRE will stop nothing,
+     * Found but not identified: the line says *appears*, the dialog says KAX will stop nothing,
      * and the confirm is the bare verb - a label that named a process would promise one.
      */
     it("promises nothing for a process it cannot name", () => {
@@ -651,7 +651,7 @@ describe("SessionPanel", () => {
    *
    * The mirrored transcript records no author -- the vendor files carry none -- so before the roster
    * carried an owner this said "Another person", which asserted a stranger from a flag that only
-   * meant "not established as yours". Only the owner can reach that host's keyboard (CADRE sharing
+   * meant "not established as yours". Only the owner can reach that host's keyboard (KAX sharing
    * is relay-level: a grantee gets `fs.*` and session access, never a shell), so the owner is the
    * answer, and it is a name rather than a description.
    */
@@ -735,7 +735,7 @@ describe("SessionPanel", () => {
 
   /**
    * **Local mode: every human turn is "You".** No relay means no other people, so a turn nobody
-   * attributed - a mirror, or a chat CADRE has since taken over (tracked), whose earlier turns the
+   * attributed - a mirror, or a chat KAX has since taken over (tracked), whose earlier turns the
    * vendor recorded with no author - is the reader's. It used to read "Human" on a tracked one.
    */
   it("calls every human turn You in local mode, a tracked chat's unattributed turns included", () => {
@@ -766,7 +766,7 @@ describe("SessionPanel", () => {
    * `dead` conversation to `Next::Awaken`, resumes it in place at the same id, and then delivers the
    * text. So the pane was refusing the one command the daemon would have honoured -- and every
    * mirrored transcript reaches this state five minutes after anyone last typed in it
-   * (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is why the report was about *many* sessions.
+   * (`kax-daemon-support`'s `DEFAULT_IDLE`), which is why the report was about *many* sessions.
    */
   it("takes input on a stopped session, because the daemon resumes it on send", async () => {
     const store = createSessionStore();
@@ -787,7 +787,7 @@ describe("SessionPanel", () => {
 
   /**
    * Stopped Antigravity (`gemini`) conversations resume in place over ACP (`session/resume` /
-   * `session/load`), whether CADRE spawned them or discovered them from disk, so the composer stays
+   * `session/load`), whether KAX spawned them or discovered them from disk, so the composer stays
    * writable and never shows the old "cannot restart" refusal.
    */
   it.each([
@@ -863,7 +863,7 @@ describe("SessionPanel", () => {
 
     /**
      * **A live mirror's newest round is treated as running, not merely as not-cancelled.** Fixing
-     * only the word left a person watching their terminal session in CADRE with the round folded to
+     * only the word left a person watching their terminal session in KAX with the round folded to
      * its last tool call and a stopwatch reading "cooked for 8m 6s" that never moved. The transcript's
      * silence is not evidence the round ended; the process going away is (the next test).
      */
@@ -884,7 +884,7 @@ describe("SessionPanel", () => {
     });
 
     it("does not let edges from before a terminal resume speak for the round in flight", () => {
-      // CADRE ran this conversation once, so it has edges; a person then resumed it in a terminal,
+      // KAX ran this conversation once, so it has edges; a person then resumed it in a terminal,
       // and everything since is mirrored. Only the newest round's silence is the question.
       const store = createSessionStore();
       seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
@@ -1050,7 +1050,7 @@ describe("SessionPanel", () => {
       event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
     });
     render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
-    expect(screen.getByText(/Something outside CADRE is running this session/)).toBeDefined();
+    expect(screen.getByText(/Something outside KAX is running this session/)).toBeDefined();
     expect(screen.queryByText(/decision no longer applicable/)).toBeNull();
   });
 
@@ -1101,7 +1101,7 @@ describe("the chat | terminal | diff switch", () => {
   const PROJECT: ProjectInfo = {
     projectId: "p-1",
     machineId: "local",
-    name: "cadre",
+    name: "kax",
     path: "/x",
     vcs: {
       kind: "git",
@@ -1385,7 +1385,7 @@ describe("saying why there is no terminal", () => {
     expect(screen.getAllByRole("button", { name: /take over/i })).toHaveLength(1);
     const region = screen.getByRole("button", { name: "Take over" });
     fireEvent.click(region);
-    // The pid, not a category. CADRE knows which process it is about to stop, so it says so - and
+    // The pid, not a category. KAX knows which process it is about to stop, so it says so - and
     // it says where it is working, which is how a reader finds the window.
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
@@ -1398,7 +1398,7 @@ describe("saying why there is no terminal", () => {
   });
 
   /**
-   * The sentence that prompted this whole distinction: a signal CADRE found but cannot attribute
+   * The sentence that prompted this whole distinction: a signal KAX found but cannot attribute
    * must not be described as one it can. It says *appears*, and it does not promise to stop anything.
    *
    * And it says it in the catalog's words. `occupant.detail` is the daemon's own English, written
@@ -1484,9 +1484,9 @@ describe("saying why there is no terminal", () => {
    * dead and therefore awakenable), so the switch offered `Terminal` exactly as it does for Claude.
    * There is no Codex PTY adapter, so the daemon refuses — into the **chat** transcript, which is
    * the tab the reader has just left. What is on screen is a terminal pane waiting for a terminal
-   * that is never coming, which reads as a bug in CADRE rather than a boundary of it.
+   * that is never coming, which reads as a bug in KAX rather than a boundary of it.
    */
-  it("does not offer a terminal for a vendor CADRE has no terminal adapter for", () => {
+  it("does not offer a terminal for a vendor KAX has no terminal adapter for", () => {
     const store = createSessionStore(); seed(store, "dead", { vendor: "codex", mode: undefined });
     panel(store, noop());
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
@@ -1495,9 +1495,9 @@ describe("saying why there is no terminal", () => {
   /**
    * **The sentence D9 rewrote, asserted for both vendors because it is no longer about the vendor.**
    *
-   * It read "Codex cannot run in a terminal: CADRE has no terminal adapter for it … a known limitation
-   * of CADRE", which was true of Codex and, the moment `pty` was gated for every vendor, was shown to
-   * Claude readers as well - where "CADRE has no terminal adapter" is simply wrong. The adapter exists,
+   * It read "Codex cannot run in a terminal: KAX has no terminal adapter for it … a known limitation
+   * of KAX", which was true of Codex and, the moment `pty` was gated for every vendor, was shown to
+   * Claude readers as well - where "KAX has no terminal adapter" is simply wrong. The adapter exists,
    * compiles and is tested; it is held back for Preview because its approval hook can fail open.
    *
    * What the copy still has to do is unchanged, which is why the assertions keep their shape: name a
@@ -1525,7 +1525,7 @@ describe("saying why there is no terminal", () => {
       expect(text).toMatch(/not available in this release/i);
       expect(text).toMatch(/chat binding/i);
       expect(text).toMatch(/same on every machine running this build/i);
-      expect(text).not.toMatch(/CADRE has no terminal adapter/i);
+      expect(text).not.toMatch(/KAX has no terminal adapter/i);
       unmount();
     }
   });
@@ -1564,7 +1564,7 @@ describe("saying why there is no terminal", () => {
    * ...and only the **product-wide** reason is said alongside the occupancy, which is the other half of
    * that decision.
    *
-   * Appending a machine diagnosis instead reads as a contradiction: "something outside CADRE is running
+   * Appending a machine diagnosis instead reads as a contradiction: "something outside KAX is running
    * this session (pid 4821)" beside "this machine cannot run Claude at all, so there is nothing to
    * attach a terminal to" asserts that the vendor is both running and unrunnable. The state is
    * reachable rather than hypothetical - a daemon whose `PATH` does not find the executable the user's
@@ -1645,7 +1645,7 @@ describe("saying why there is no terminal", () => {
     expect(said).toMatch(/This machine can run Claude, but not in a terminal/i);
     expect(said).toMatch(/node-pty/);
     expect(said).toMatch(/Another machine may still offer one/i);
-    expect(said).not.toMatch(/known limitation of CADRE/i);
+    expect(said).not.toMatch(/known limitation of KAX/i);
   });
 
   /**
@@ -1657,7 +1657,7 @@ describe("saying why there is no terminal", () => {
    * what separates the two, and `unavailable` carries the daemon's own words about it.
    */
   it("names the missing CLI, not node-pty and not the Preview gate, when the machine cannot launch the vendor at all", () => {
-    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set KAX_CLAUDE_PATH.";
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     store.getState().setMachines([{
       machineId: "local", name: "This machine", online: true, lastSeenAt: "",
@@ -1677,7 +1677,7 @@ describe("saying why there is no terminal", () => {
     expect(badge).toMatch(/nothing to attach a terminal to/i);
     expect(badge).toContain(said);
     expect(badge).not.toMatch(/node-pty/);
-    expect(badge).not.toMatch(/known limitation of CADRE/i);
+    expect(badge).not.toMatch(/known limitation of KAX/i);
     expect(badge).not.toMatch(/not available in this release/i);
   });
 
@@ -2129,7 +2129,7 @@ describe("a session the daemon no longer lists", () => {
 
     it("marks the composer, and only the composer, as the pane's focus target", () => {
       const container = panel();
-      const targets = container.querySelectorAll("[data-cadre-composer]");
+      const targets = container.querySelectorAll("[data-kax-composer]");
       expect(targets).toHaveLength(1);
       expect(targets[0]).toBe(screen.getByPlaceholderText("Type a message..."));
     });
@@ -2301,15 +2301,15 @@ describe("attaching a file to a session", () => {
     const sent = String(vi.mocked(controller.sendInput).mock.calls[0]?.[1]);
     const [typed, path] = sent.split("\n\n");
     expect(typed).toBe("why is this red");
-    expect(path).toMatch(/^\/x\/\.cadre\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
+    expect(path).toMatch(/^\/x\/\.kax\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
 
     // The directory first, then its `.gitignore`, then the file the message names - all on the
     // machine the session runs on. Asserted as a whole list, because the claim worth making is
     // that nothing else was written anywhere else.
-    expect(controller.makeDir).toHaveBeenCalledWith("local", "/x/.cadre/attachments");
+    expect(controller.makeDir).toHaveBeenCalledWith("local", "/x/.kax/attachments");
     const writes = vi.mocked(controller.writeFile).mock.calls;
     expect(writes.map((call) => [call[0], call[1]])).toEqual([
-      ["local", "/x/.cadre/attachments/.gitignore"],
+      ["local", "/x/.kax/attachments/.gitignore"],
       ["local", path],
     ]);
     // Decoded rather than matched by type: `expect.any(Uint8Array)` compares constructors across
@@ -2481,7 +2481,7 @@ describe("SessionPanel - agent activity", () => {
 
   /*
     One Git section, the plugin's. The card used to carry a built-in copy as well (#1063) and the two
-    drew side by side; git is the `cadre.git-panel` plugin's section now, so the panel neither draws
+    drew side by side; git is the `kax.git-panel` plugin's section now, so the panel neither draws
     a built-in one nor asks the daemon for the session's git on the card's behalf - the plugin's
     frame reads that itself, through the bridge.
   */
@@ -2588,7 +2588,7 @@ describe("SessionPanel - agent activity", () => {
 });
 
 /**
- * Sending a line that begins with a CADRE command.
+ * Sending a line that begins with a KAX command.
  *
  * The dispatch lives at the composer's one send seam rather than in the `/` menu, because a reader
  * can type the whole line by hand and never open a menu. So these drive the field directly — no
@@ -2596,7 +2596,7 @@ describe("SessionPanel - agent activity", () => {
  */
 describe("SessionPanel: the / commands", () => {
   /**
-   * Advertised as an ordinary claude session does: everything CADRE implements, unrefused.
+   * Advertised as an ordinary claude session does: everything KAX implements, unrefused.
    *
    * Written through `setCommands` rather than `applyEvent`, because that is the path the real
    * ingest takes — `session.commands` is read in `controller.ts` and written here, exactly as
@@ -2604,7 +2604,7 @@ describe("SessionPanel: the / commands", () => {
    */
   function advertise(
     store: ReturnType<typeof createSessionStore>,
-    commands: readonly SlashCommand[] = CADRE_COMMANDS.map((name) => ({ name, source: "cadre" })),
+    commands: readonly SlashCommand[] = KAX_COMMANDS.map((name) => ({ name, source: "kax" })),
   ) {
     store.getState().setCommands("s-1", commands);
   }
@@ -2628,7 +2628,7 @@ describe("SessionPanel: the / commands", () => {
 
   it("keeps a newer composer error when compaction acknowledges late", async () => {
     const controller = mount();
-    let resolve: (value: import("@cadre/protocol").SessionContextResultMsg) => void = () => {};
+    let resolve: (value: import("@kax/protocol").SessionContextResultMsg) => void = () => {};
     vi.mocked(controller.contextControl).mockReturnValue(new Promise((done) => { resolve = done; }));
     type("/compact");
     await waitFor(() => expect(controller.contextControl).toHaveBeenCalledWith("s-1", "compact"));
@@ -2723,7 +2723,7 @@ describe("SessionPanel: the / commands", () => {
 
   it("passes a vendor command to the agent unchanged", async () => {
     const controller = mount([
-      ...CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const })),
+      ...KAX_COMMANDS.map((name) => ({ name, source: "kax" as const })),
       { name: "cost", source: "vendor" },
     ]);
     type("/cost");
@@ -2741,7 +2741,7 @@ describe("SessionPanel: the / commands", () => {
    * and gave the reason; this is the same answer for somebody who typed the line by hand.
    */
   it("reports a refused command rather than acting on it", async () => {
-    const controller = mount([{ name: "model", source: "cadre", refusal: "vendorLacksCapability" }]);
+    const controller = mount([{ name: "model", source: "kax", refusal: "vendorLacksCapability" }]);
     type("/model glm-5.3");
     await waitFor(() => expect(screen.getByText("/model is not available here.")).toBeDefined());
     expect(controller.setModel).not.toHaveBeenCalled();
@@ -2749,11 +2749,11 @@ describe("SessionPanel: the / commands", () => {
   });
 
   /**
-   * A newer daemon advertising a CADRE command this build cannot run. Sending it as text would leak
+   * A newer daemon advertising a KAX command this build cannot run. Sending it as text would leak
    * it to the agent, which is the shadowing failure arriving by version skew.
    */
-  it("refuses a cadre command it does not know, rather than forwarding it", async () => {
-    const controller = mount([{ name: "teleport", source: "cadre" }]);
+  it("refuses a kax command it does not know, rather than forwarding it", async () => {
+    const controller = mount([{ name: "teleport", source: "kax" }]);
     type("/teleport now");
     await waitFor(() => expect(screen.getByText(/does not know \/teleport/)).toBeDefined());
     expect(controller.sendInput).not.toHaveBeenCalled();
@@ -2910,7 +2910,7 @@ describe("Blender save evidence scoping", () => {
     });
     setMachinePlugins("m-remote", [{
       enabled: true,
-      manifest: { id: "cadre.3d-previewer", name: "3D Asset Studio", version: "0.8.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+      manifest: { id: "kax.3d-previewer", name: "3D Asset Studio", version: "0.8.0", engines: { kax: "*" }, permissions: [], contributions: [] },
     }]);
     const call = vi.fn(async () => ({ ok: false, error: { code: "LOCAL_MAC_REQUIRED", message: "Fixed Blender tools currently require a local Mac connection" } }));
     const dispose = setPluginHostRuntime({

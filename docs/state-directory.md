@@ -1,7 +1,7 @@
-# What `~/.cadre` holds, and how to protect it
+# What `~/.kax` holds, and how to protect it
 
-Everything CADRE keeps on a machine lives in one directory: `~/.cadre`
-(`%USERPROFILE%\.cadre` on Windows), or `$CADRE_CONFIG_DIR` if you set it. This page lists
+Everything KAX keeps on a machine lives in one directory: `~/.kax`
+(`%USERPROFILE%\.kax` on Windows), or `$KAX_CONFIG_DIR` if you set it. This page lists
 what is in there, what the daemon does to protect it, and — just as important — what it
 does **not** protect against.
 
@@ -16,21 +16,21 @@ transcripts, bindings, provider settings) are plain JSON, SQLite, or JSONL under
 | path | what it is | secret? |
 |---|---|---|
 | `accounts/<id>.json` | each signed-in account: identity keypair (`secretKey`), root key (`usk`), recovery keypair (`recoverySecretKey`), `refreshToken` | **yes, the most sensitive files here** |
-| `accounts.bak-<timestamp>/` | copies of `accounts/`, if you or a script ever made one. CADRE does not create these, and keeps only the newest (see below) | **yes: they hold a full `usk`** |
+| `accounts.bak-<timestamp>/` | copies of `accounts/`, if you or a script ever made one. KAX does not create these, and keeps only the newest (see below) | **yes: they hold a full `usk`** |
 | `user.json` | the older single-identity file, kept for migration | **yes** (`secretKey`) |
 | `bindings/<id>.json` | one per relay this machine is enrolled with: that machine binding's `secretKey` | **yes** |
 | `providers.json` | provider API tokens you entered in the app | **yes** |
 | `provider-accounts/` | isolated Claude/Codex login homes, account labels and immutable session pins; vendor-owned credential files may live here (Claude on macOS may instead use a directory-scoped Keychain entry) | **yes** |
 | `<plugin>.secrets.json` | a plugin's secret settings, such as an API key | **yes** |
 | `daemon.lock` | the running daemon's pid, port and loopback token | **yes, while it runs** |
-| `cadre.db` | SQLite: session bindings, conversation rows, session titles and metadata | private |
+| `kax.db` | SQLite: session bindings, conversation rows, session titles and metadata | private |
 | `transcripts/` | copies of session transcripts, as plaintext JSONL | private |
-| `state.json`, `worktrees/` | registered projects, and the sidecar git worktrees CADRE creates for them | your code |
+| `state.json`, `worktrees/` | registered projects, and the sidecar git worktrees KAX creates for them | your code |
 | `config.json`, `plugins.json`, `<plugin>.json`, `gui/`, `logs/`, `fence.json` | settings, logs and bookkeeping | no |
 
 The `recoverySecretKey` sits in the same file as the key it recovers. That is a known
-weakness, tracked in [#616](https://github.com/AlayaGear/gear-cadre/issues/616) and
-[#649](https://github.com/AlayaGear/gear-cadre/issues/649). It stays on disk by default
+weakness, tracked in [#616](https://github.com/kax-ade/kax/issues/616) and
+[#649](https://github.com/kax-ade/kax/issues/649). It stays on disk by default
 for now: whether it should is deferred until after the alpha, now that there is a way to
 keep your own copy (next section). Until then, treat `accounts/` as the one thing that must
 never leave the machine unencrypted.
@@ -42,7 +42,7 @@ account when every device is gone. Save it once, somewhere that is not this mach
 
 - **Desktop app:** Settings → Account → **Export recovery key**. It asks you to confirm
   that you understand what the file is, then where to save it.
-- **Terminal:** `cadre account export-recovery-key --out <file>`. Add `--relay <url>` and
+- **Terminal:** `kax account export-recovery-key --out <file>`. Add `--relay <url>` and
   `--user <id>` if you are signed in to more than one account. It refuses to overwrite an
   existing file unless you pass `--force`.
 
@@ -58,12 +58,12 @@ that too. The key goes only into the file: nothing is sent to the relay.
 To use it, sign in on the new device. When it asks for your recovery code, choose **Use a
 recovery key instead** and paste the whole file, or only its `Recovery key:` line. If no copy of
 your recovery key survives anywhere, see the [Account Recovery & Case C Runbook](./runbooks/account-recovery.md)
-for recovery triage and rung-4 account reset (`cadre account reset --confirm-reset`).
+for recovery triage and rung-4 account reset (`kax account reset --confirm-reset`).
 
 ## What the daemon does about it
 
 On **every** start, not only the first, the daemon hardens the directory
-([#755](https://github.com/AlayaGear/gear-cadre/issues/755)):
+([#755](https://github.com/kax-ade/kax/issues/755)):
 
 - **Unix (macOS, Linux):** the directory is `0700`, and every file and folder inside it
   has its group and other permission bits removed, so a `0644` file becomes `0600`. This
@@ -71,7 +71,7 @@ On **every** start, not only the first, the daemon hardens the directory
   left alone, because those are your checkouts. Symbolic links are never followed.
 - **Windows:** the directory gets an explicit access-control list that grants only your
   account and `SYSTEM`, with inheritance from `%USERPROFILE%` turned off, and everything
-  inside that inherits its permissions gets the new ones. `icacls %USERPROFILE%\.cadre`
+  inside that inherits its permissions gets the new ones. `icacls %USERPROFILE%\.kax`
   should show exactly those two entries. Two differences from Unix:
   - `worktrees/` is included, because inheritance cannot skip a subtree. The first start
     after upgrading walks the whole tree once, which can take a while if the checkouts are
@@ -94,35 +94,35 @@ On **every** start, not only the first, the daemon hardens the directory
 
 Both directories are covered, not just the state dir: with `--state-dir` the daemon's own
 state moves but `accounts/`, `user.json`, `bindings/` and `fence.json` stay in
-`~/.cadre`, so both are hardened. The walk skips `worktrees/` on Unix, never follows
+`~/.kax`, so both are hardened. The walk skips `worktrees/` on Unix, never follows
 symbolic links, and refuses outright if the directory is your home directory or a filesystem
 root.
 
-What it changed is written to `logs/daemon.log` — `cadre daemon logs` prints it — as lines
-like `tightened /home/you/.cadre/cadre.db from 644 to 600`, `applied an owner-only
+What it changed is written to `logs/daemon.log` — `kax daemon logs` prints it — as lines
+like `tightened /home/you/.kax/kax.db from 644 to 600`, `applied an owner-only
 access-control list to …`, `removed a temp file left by an exited process: …` or
 `removed the older account backup …`.
-`cadre up` shows them on stderr as well, because it holds the terminal. A failure to harden
+`kax up` shows them on stderr as well, because it holds the terminal. A failure to harden
 never stops the daemon from starting: it is logged as `state dir hardening: …` and the
 daemon comes up anyway.
 
 ## OS credential vault custody
 
-When writing `accounts/<id>.json` (through the desktop app, CLI, or daemon), CADRE moves the four
+When writing `accounts/<id>.json` (through the desktop app, CLI, or daemon), KAX moves the four
 secret fields (`secretKey`, `usk`, `recoverySecretKey`, `refreshToken`) out of the JSON file and
 into the OS credential vault (`#996 §2`):
 
-- **macOS:** stored in the user's Keychain under service `dev.cadre.account` (fed over stdin to
+- **macOS:** stored in the user's Keychain under service `dev.kax.account` (fed over stdin to
   `security -i`, never passed on process `argv`). The on-disk JSON carries `"secretCustody": "keychain"`
   and empty/absent secret fields.
 - **Linux:** stored in freedesktop Secret Service via `secret-tool` (fed over stdin). On headless
-  Linux machines with no Secret Service daemon, `CADRE_CREDENTIAL_VAULT=auto` (the default) falls
+  Linux machines with no Secret Service daemon, `KAX_CREDENTIAL_VAULT=auto` (the default) falls
   back transparently to `0600` file storage and logs a notice.
 - **Windows:** encrypted with per-user Windows DPAPI (`CurrentUser` scope, fed over stdin) and
   stored as `"secretCustody": "dpapi:<base64>"`.
 
-Set `CADRE_CREDENTIAL_VAULT=keychain` to fail closed rather than falling back to plaintext on disk,
-or `CADRE_CREDENTIAL_VAULT=file` for headless automation. Existing plaintext account records remain
+Set `KAX_CREDENTIAL_VAULT=keychain` to fail closed rather than falling back to plaintext on disk,
+or `KAX_CREDENTIAL_VAULT=file` for headless automation. Existing plaintext account records remain
 readable and migrate into the vault on their next account save (for example, login, token refresh,
 or recovery key update; normal reads do not rewrite the file). Hardware-backed non-exportable keys
 (TPM 2.0 / Secure Enclave) are the next custody tier above software OS vaults and are tracked as
@@ -132,14 +132,14 @@ a future hardware-backed key provider.
 
 - **Other people with an account on the machine** are what the permissions stop. This is the
   only adversary they address.
-- **Unsandboxed processes running as your OS user.** On product launches (`CADRE_SANDBOX=on`),
-  `cadre-process::sandbox` launches agent children inside an OS sandbox (Anthropic Sandbox Runtime
-  on macOS/Linux; AppContainer + WFP + ConPTY on Windows) that places `~/.cadre` in `deny_read`,
-  preventing a sandboxed agent from reading `daemon.lock` or `accounts/`. When `CADRE_SANDBOX=off`
+- **Unsandboxed processes running as your OS user.** On product launches (`KAX_SANDBOX=on`),
+  `kax-process::sandbox` launches agent children inside an OS sandbox (Anthropic Sandbox Runtime
+  on macOS/Linux; AppContainer + WFP + ConPTY on Windows) that places `~/.kax` in `deny_read`,
+  preventing a sandboxed agent from reading `daemon.lock` or `accounts/`. When `KAX_SANDBOX=off`
   (explicit diagnostic escape hatch) or for any other unsandboxed process running as your user,
-  file permissions cannot distinguish it from you — it can read `~/.cadre` and access the same
-  software OS keychain/DPAPI context. The daemon still refuses `~/.cadre` over its own `fs.*` API
-  and writes a `CLAUDE.md`/`AGENTS.md` notice inside `~/.cadre`.
+  file permissions cannot distinguish it from you — it can read `~/.kax` and access the same
+  software OS keychain/DPAPI context. The daemon still refuses `~/.kax` over its own `fs.*` API
+  and writes a `CLAUDE.md`/`AGENTS.md` notice inside `~/.kax`.
 - **Anyone holding the disk.** Full-disk encryption (FileVault, BitLocker, LUKS) is still required
   to protect transcripts, SQLite metadata, bindings, and any headless fallback files on a lost or
   stolen machine.
@@ -151,7 +151,7 @@ a future hardware-backed key provider.
   Windows, LUKS on Linux. It is the only thing that covers a lost or stolen machine.
 - **Treat backups of your home directory as containing your keys.** Time Machine, File
   History, OneDrive/Dropbox sync, VM snapshots: each of these carries a copy of
-  `accounts/`. Encrypt them, or exclude `~/.cadre/accounts` and `~/.cadre/accounts.bak-*`
+  `accounts/`. Encrypt them, or exclude `~/.kax/accounts` and `~/.kax/accounts.bak-*`
   if you would rather lose the keys than risk the copies.
 - **Export the recovery key instead of keeping `accounts.bak-*` folders.** Each one is a
   full copy of your root key; the daemon keeps only the newest, plus any older one holding a

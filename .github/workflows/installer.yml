@@ -12,7 +12,7 @@ name: Installer
 # `build.rs` not noticing an empty `dist-engine` (#24), and `resource_dir()` handing Node a path it
 # could not open (#8). Every one of them is now covered by `cargo test` and by `paths.rs`'s drift
 # guards, which run on every PR in `ci.yml` in seconds - and so is the same family of break for the
-# native `cadre` sidecar that has replaced the engine as what the app runs (`bundle.externalBin`
+# native `kax` sidecar that has replaced the engine as what the app runs (`bundle.externalBin`
 # naming nothing, `build.rs` not noticing the zero-byte placeholder a dev build leaves behind). What
 # is left for a full bundle to catch is the bundler and the installer generation themselves, and
 # those change when someone edits `tauri.conf.json`, the sidecar packer, or this file - not when
@@ -60,7 +60,7 @@ permissions:
 # fetch, not an outside contributor's clone: fail loudly rather than build and test without the
 # bundled plugins (#740, scripts/check-plugins-submodule.mjs).
 env:
-  CADRE_REQUIRE_PLUGINS: '1'
+  KAX_REQUIRE_PLUGINS: '1'
 
 jobs:
   # Windows only, and that is a limitation rather than a decision.
@@ -115,7 +115,7 @@ jobs:
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       # Node 22, the `engines.node` floor, exactly as `ci.yml` does. The app itself no longer needs
-      # it - `cadre_exec` runs the native binary and nothing else - but pnpm, the workspace build and
+      # it - `kax_exec` runs the native binary and nothing else - but pnpm, the workspace build and
       # the Tauri CLI all do.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -135,7 +135,7 @@ jobs:
       # A separate cache entry from `ci.yml`'s `rust` job by construction: rust-cache keys on the job
       # id as well as on the lockfile, and this one builds the release profile rather than dev+test.
       #
-      # Both workspaces, because this job now builds both: `crates` supplies the `cadre` binary the
+      # Both workspaces, because this job now builds both: `crates` supplies the `kax` binary the
       # app runs, and its release profile (`lto = true`, `codegen-units = 1`) is not what `ci.yml`'s
       # `crates` job compiles, so that job's cache entry holds nothing this one can use.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -150,12 +150,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # The whole workspace first. `tauri build`'s `beforeBuildCommand` rebuilds the client bundle,
-      # which cannot resolve `@cadre/protocol` and friends until their `dist` exists.
+      # which cannot resolve `@kax/protocol` and friends until their `dist` exists.
       - name: Build workspace
         run: pnpm build
 
       # The executable the app actually drives. It is bundled as a Tauri sidecar
-      # (`bundle.externalBin`) and installed beside `cadre-desktop.exe`, so it has to exist before
+      # (`bundle.externalBin`) and installed beside `kax-desktop.exe`, so it has to exist before
       # the shell is linked: `build.rs` fails a release build outright when the sidecar is missing or
       # is the zero-byte placeholder a dev build leaves behind.
       #
@@ -167,9 +167,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --manifest-path crates/Cargo.toml -p cadre-cli --release --locked
+          cargo build --manifest-path crates/Cargo.toml -p kax-cli --release --locked
           if [ -f plugins/Cargo.toml ]; then
-            cargo build --manifest-path plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --release --locked
+            cargo build --manifest-path plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --release --locked
           fi
 
       # The relay this distribution offers on the first step of sign-in, from the one file that
@@ -184,15 +184,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -E '^CADRE_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a "$GITHUB_ENV"
+          grep -E '^KAX_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a "$GITHUB_ENV"
 
       # Exercise the NSIS installer that the public release ships. WiX's MSI validation needs
       # Windows Installer services unavailable to this runner's NetworkService account.
-      # `build.rs` fails a release build outright if the `cadre` sidecar is missing or is the
+      # `build.rs` fails a release build outright if the `kax` sidecar is missing or is the
       # zero-byte placeholder, so an installer that would ship nothing for the app to run cannot get
       # past this step.
       - name: Build installer
-        run: pnpm --filter @cadre/client tauri build --bundles nsis
+        run: pnpm --filter @kax/client tauri build --bundles nsis
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: exercise the default `currentUser` location, including repeat installs on the
@@ -200,7 +200,7 @@ jobs:
       # cannot make a skipped or incomplete installation pass.
       #
       # `-PassThru` so the exit code is checked: without it an installer that fails after laying
-      # some files down still leaves a `cadre-desktop.exe` for `Test-Path` to find, and the step
+      # some files down still leaves a `kax-desktop.exe` for `Test-Path` to find, and the step
       # passes on a broken install.
       - name: Install it
         shell: pwsh
@@ -208,12 +208,12 @@ jobs:
           $setup = Get-ChildItem packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe |
             Select-Object -First 1
           if (-not $setup) { throw 'no NSIS installer was produced' }
-          $app = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre-desktop.exe'
+          $app = Join-Path $env:LOCALAPPDATA 'Kax\kax-desktop.exe'
           Write-Host "installing $($setup.FullName)"
           $run = Start-Process -FilePath $setup.FullName -ArgumentList '/S','/NCRC' -Wait -NoNewWindow -PassThru
           if ($run.ExitCode -ne 0) { throw "the installer exited $($run.ExitCode)" }
           if (-not (Test-Path $app)) { throw "the installer succeeded but produced no app at $app" }
-          "CADRE_PACKAGED_APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "KAX_PACKAGED_APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # After the install, not before: "installed total" is the headline number and it does not exist
       # until something is installed. Written to the job summary so it is visible on the run rather
@@ -226,8 +226,8 @@ jobs:
           node packages/client/scripts/installer-size.mjs
 
       # The one claim `cargo test` cannot make, because it is about the *bundler*: that a sidecar
-      # declared as `binaries/cadre-<triple>.exe` really is installed beside `cadre-desktop.exe` as
-      # plain `cadre.exe`, which is the first place `resolve_native_cli` looks. Everything upstream
+      # declared as `binaries/kax-<triple>.exe` really is installed beside `kax-desktop.exe` as
+      # plain `kax.exe`, which is the first place `resolve_native_cli` looks. Everything upstream
       # of that - the config naming it, the packer filling it, the resolver finding it - is covered
       # by `paths.rs`'s drift guards on every PR; the strip-and-place step belongs to Tauri and only
       # a real install exercises it.
@@ -236,12 +236,12 @@ jobs:
       # not the same assertion. No Node involved: that is the point of the port.
       #
       # This is now the *whole* of what CI can check about the installed app without a window. The
-      # engine that used to be verified beside it - `engine/cadre.js`, run under the runner's own
+      # engine that used to be verified beside it - `engine/kax.js`, run under the runner's own
       # Node - is deleted, and with it the fallback that made a broken sidecar survivable, so this
       # step carries the weight both used to share.
       #
-      # `pnpm --filter @cadre/client test:packaged` - the other half, which drives the real window
-      # for CSP, codicons, fonts, workers and `cadre_exec` - is **not** run here, and that is a
+      # `pnpm --filter @kax/client test:packaged` - the other half, which drives the real window
+      # for CSP, codicons, fonts, workers and `kax_exec` - is **not** run here, and that is a
       # measured limitation rather than an oversight. It attaches through WebView2's
       # remote-debugging endpoint, requested with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`. On this
       # developer's machine the runtime appends that to the arguments wry already sets and the
@@ -257,11 +257,11 @@ jobs:
       - name: Verify the installed CLI
         shell: pwsh
         run: |
-          $cli = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre.exe'
+          $cli = Join-Path $env:LOCALAPPDATA 'Kax\kax.exe'
           if (-not (Test-Path $cli)) {
             throw "the installer shipped no native CLI at $cli - bundle.externalBin is not landing it beside the app, which is where paths.rs looks"
           }
-          $builtCli = Join-Path $env:GITHUB_WORKSPACE 'crates/target/release/cadre.exe'
+          $builtCli = Join-Path $env:GITHUB_WORKSPACE 'crates/target/release/kax.exe'
           $expectedVersion = & $builtCli --version
           if ($LASTEXITCODE -ne 0) { throw 'the built CLI could not report its version' }
           $installedVersion = & $cli --version
@@ -271,7 +271,7 @@ jobs:
           }
           Write-Host "running $cli"
           $out = & $cli daemon status --json 2>&1
-          # The exit code as well as the body: `cadre daemon status` reports a failure through both,
+          # The exit code as well as the body: `kax daemon status` reports a failure through both,
           # so a CLI that printed a plausible-looking object and then died would otherwise pass.
           if ($LASTEXITCODE -ne 0) {
             throw "the packaged CLI exited $LASTEXITCODE; it printed:`n$out"
@@ -288,7 +288,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gear-cadre-windows-unsigned
+          name: kax-windows-unsigned
           path: packages/client/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 14

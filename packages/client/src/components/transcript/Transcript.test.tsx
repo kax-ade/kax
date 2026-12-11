@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import {
   EMPTY_TAIL,
   announcedSpeaker,
@@ -354,7 +354,7 @@ describe("transcript rendering", () => {
    * Every `data-*` part needs a renderer or it renders as literally nothing, so this asserts one
    * per converter part type rather than trusting the map.
    *
-   * Four part types now where there were eleven: seven aside types collapsed into `cadre-log`,
+   * Four part types now where there were eleven: seven aside types collapsed into `kax-log`,
    * which is what made a single severity filter possible at all - a reader cannot be asked to opt
    * out of eight part types one at a time.
    */
@@ -379,7 +379,7 @@ describe("transcript rendering", () => {
     // card. What this test is for - that the part is *registered* - is held by the absence of the
     // `DataFallback` row, which is what an unregistered part would draw instead.
     expect(screen.queryByTestId("plan-part")).toBeNull();
-    expect(container.textContent).not.toContain("[cadre-plan]");
+    expect(container.textContent).not.toContain("[kax-plan]");
     expect(screen.queryByText("Thinking")).toBeNull();
     expect(screen.getByText("Switched model to opus")).toBeDefined();
   });
@@ -542,7 +542,7 @@ describe("transcript rendering", () => {
       expect(screen.queryByTestId("plan-part")).toBeNull();
       expect(container.querySelector("[data-machinery-row='plan']")).toBeNull();
       // Not a fallback row either: the part is registered and renders `null`.
-      expect(container.textContent).not.toContain("[cadre-plan]");
+      expect(container.textContent).not.toContain("[kax-plan]");
       // And no checklist leaked into the scrollback in its place.
       expect(screen.queryByText(/read the spec/)).toBeNull();
       expect(screen.queryByText(/\[plan\]/)).toBeNull();
@@ -905,7 +905,7 @@ describe("transcript rendering", () => {
 
   /**
    * The machine's owner is an inference about the *host*; a stamped author is a fact about the
-   * *message*. So a turn CADRE attributed keeps its author even where the owner is known and
+   * *message*. So a turn KAX attributed keeps its author even where the owner is known and
    * differs - which is every turn typed through the desktop on somebody else's shared machine.
    */
   it("lets a stamped author outrank the machine's owner", () => {
@@ -1015,7 +1015,7 @@ describe("transcript rendering", () => {
   it("labels a failed tool result as an error rather than as ok", () => {
     const { container } = mount([
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
-      evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
+      evt(1, "tool_result", { toolCallId: "t-1", output: "KAX refused the call", isError: true }),
     ]);
     // The failure text has its own space outside the truncated target.
     const header = callHeader(container, "Bash");
@@ -1028,7 +1028,7 @@ describe("transcript rendering", () => {
     expect(screen.queryByText("succeeded")).toBeNull();
 
     fireEvent.click(header);
-    expect(screen.getByText("CADRE refused the call")).toBeDefined();
+    expect(screen.getByText("KAX refused the call")).toBeDefined();
   });
 });
 
@@ -1103,7 +1103,7 @@ describe("transcript composer", () => {
    * somewhere in the document.
    *
    * It deliberately does not pin the exact phrasing. The previous assertion matched `/read-only/i`
-   * against copy that read "Read-only mirror - this session was started outside CADRE", and so was
+   * against copy that read "Read-only mirror - this session was started outside KAX", and so was
    * holding in place both the deleted `mirror` concept and the origin-based justification that
    * `SessionState` replaced.
    */
@@ -1208,7 +1208,7 @@ describe("transcript composer attachments", () => {
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     const sent = String(onSend.mock.calls[0]?.[0]);
-    expect(sent).toMatch(/^what is wrong here\n\n\/w\/proj\/\.cadre\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
+    expect(sent).toMatch(/^what is wrong here\n\n\/w\/proj\/\.kax\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
     expect(writes).toContain(sent.split("\n\n")[1]);
   });
 
@@ -1219,7 +1219,7 @@ describe("transcript composer attachments", () => {
     await waitFor(() => expect(screen.getByText("shot.png")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(onSend).toHaveBeenCalled());
-    expect(String(onSend.mock.calls[0]?.[0])).toMatch(/^\/w\/proj\/\.cadre\/attachments\//);
+    expect(String(onSend.mock.calls[0]?.[0])).toMatch(/^\/w\/proj\/\.kax\/attachments\//);
   });
 
   /**
@@ -1713,7 +1713,7 @@ describe("#893 notices and attribution", () => {
     const { container } = mount([
       evt(0, "status", {
         phase: "fs_writes_disabled",
-        reason: "It is your home directory, which is too broad for CADRE to write files in.",
+        reason: "It is your home directory, which is too broad for KAX to write files in.",
       }),
     ]);
     await waitFor(() => expect(container.textContent).toContain("File writes are disabled for this working directory"));

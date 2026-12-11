@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { BinaryFrameHeaderMsg } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg } from "@kax/protocol";
 import {
   BINARY_FRAME_MAGIC, BINARY_FRAME_PREFIX_BYTES, MAX_HEADER_BYTES,
   base64Decode, base64Encode, decodeBinaryFrame, encodeBinaryFrame, fromBinaryEnvelope,

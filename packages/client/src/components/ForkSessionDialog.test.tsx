@@ -6,10 +6,10 @@ import {
   convertSecretKey,
   generateSigningKeyPair,
   generateSymmetricKey,
-} from "@cadre/crypto";
-import type { ArchiveContentsResponse } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { ArchiveContentsResponse } from "@kax/protocol";
 import { describe, expect, it, vi } from "vitest";
-import type { MachineKeyPinStore } from "@cadre/transport/client";
+import type { MachineKeyPinStore } from "@kax/transport/client";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -123,7 +123,7 @@ describe("ForkSessionDialog", () => {
       <AppProvider value={{ store, controller: noop() }}>
         <ForkSessionDialog
           sessionId="s-1"
-          cwd="C:/work/cadre"
+          cwd="C:/work/kax"
           targetMachines={[{ machineId: "m-target", name: "Target", publicKey: targetKey.publicKey, online: true }]}
           newSessionId={() => "s-new"}
           onClose={vi.fn()}
@@ -160,7 +160,7 @@ describe("ForkSessionDialog", () => {
     expect(JSON.parse(String(forkPost?.[1]?.body))).toEqual({
       targetMachineId: "m-target",
       newSessionId: "s-new",
-      cwd: "C:/work/cadre",
+      cwd: "C:/work/kax",
     });
     expect(await screen.findByText(/fork requested/i)).toBeDefined();
   });

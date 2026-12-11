@@ -28,7 +28,7 @@ export const mobile = {
     showMore: "显示更多",
   },
   install: {
-    title: "安装 Cadre",
+    title: "安装 Kax",
     iosHint: "点击“分享”，然后选择“添加到主屏幕”。",
     androidHint: "安装应用，获得全屏对话体验。",
     install: "安装",

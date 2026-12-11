@@ -25,7 +25,7 @@
  * the servers afresh. See `McpPanel` for how the two are chosen apart.
  *
  * Add, remove and sign-in are still missing, and still for the original reason: each is a write to
- * a vendor's config file or a request no vendor exposes to CADRE.
+ * a vendor's config file or a request no vendor exposes to KAX.
  */
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
@@ -98,7 +98,7 @@ export function registerMcpPane(): Promise<McpPaneApi> {
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-mcp-pane", "");
+        host.setAttribute("data-kax-mcp-pane", "");
         parent.appendChild(host);
         this.host = host;
         portals.set(this, addPortal(host, <McpPanel />));
@@ -178,7 +178,7 @@ export function registerMcpPane(): Promise<McpPaneApi> {
       if (disposed) for (const entry of late) entry.dispose();
       else registrations.push(...late);
     })().catch((error: unknown) => {
-      console.warn("[cadre] the MCP pane's command did not register", error);
+      console.warn("[kax] the MCP pane's command did not register", error);
     });
 
     return {

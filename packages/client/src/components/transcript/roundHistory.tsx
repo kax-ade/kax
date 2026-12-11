@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@kax/protocol";
 import { OPENING_CANONICAL_HEAD_START_MS, type Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText, type RoundStub, type RoundSummary } from "./rounds.js";

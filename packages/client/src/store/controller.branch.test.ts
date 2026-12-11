@@ -207,7 +207,7 @@ describe("controller branchSession (#1027)", () => {
     const exported = sent().find((c: any) => c.type === "session.branchExport");
     expect(exported).toMatchObject({ machineId: "m-1", sessionId: "s-src", vendor: "claude" });
     expect(sent().some((c: any) => c.type === "session.branch")).toBe(false);
-    const seed = { text: "<cadre-branched-conversation>…", turns: 3, omittedTurns: 0, truncated: false, sourceVendor: "claude" };
+    const seed = { text: "<kax-branched-conversation>…", turns: 3, omittedTurns: 0, truncated: false, sourceVendor: "claude" };
     engine.emit({ type: "session.branchExport.result", machineId: "m-1", requestId: exported.requestId, sessionId: "s-src", seed });
     await flush();
     const branch = sent().find((c: any) => c.type === "session.branch");

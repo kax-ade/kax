@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/accountexport"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // seedExportWorld gives the signed-in account (self) and a second person (other) a full set of
@@ -111,7 +111,7 @@ func TestExportingYourAccountReturnsYourDataAndNobodyElses(t *testing.T) {
 	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
-	if got := recorder.Header().Get("Content-Disposition"); !strings.HasPrefix(got, `attachment; filename="cadre-account-export-`) {
+	if got := recorder.Header().Get("Content-Disposition"); !strings.HasPrefix(got, `attachment; filename="kax-account-export-`) {
 		t.Errorf("Content-Disposition = %q", got)
 	}
 	raw := recorder.Body.String()

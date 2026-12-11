@@ -25,23 +25,23 @@ describe("selectAvailableThemes", () => {
 
   it("adds the installed plugins' themes after the built-ins and the user's own, and drops them when the plugin is uninstalled", () => {
     const store = createSessionStore();
-    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
+    store.getState().seedInstalledPlugins(["kax.zero-theme"]);
     const user = { ...BUILTIN_THEMES[0]!, id: "my-theme", name: "Mine" };
     store.getState().setUserThemes([user]);
 
     expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toEqual([
       ...BUILTIN_THEMES.map((t) => t.id),
       "my-theme",
-      "cadre-zero-theme-zero",
+      "kax-zero-theme-zero",
     ]);
 
-    store.getState().setPluginInstalled("cadre.zero-theme", false);
+    store.getState().setPluginInstalled("kax.zero-theme", false);
     expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toEqual([...BUILTIN_THEMES.map((t) => t.id), "my-theme"]);
   });
 
   it("returns the same array across store updates that touch neither source", () => {
     const store = createSessionStore();
-    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
+    store.getState().seedInstalledPlugins(["kax.zero-theme"]);
     const before = selectAvailableThemes(store.getState());
     store.getState().setThemeMode("dark");
     store.getState().setLocale("zh-CN");
@@ -58,7 +58,7 @@ describe("selectAvailableThemes", () => {
   it("keeps each store's array stable even when another store asks in between", () => {
     const a = createSessionStore();
     const b = createSessionStore();
-    a.getState().seedInstalledPlugins(["cadre.zero-theme"]);
+    a.getState().seedInstalledPlugins(["kax.zero-theme"]);
     // A recorded empty answer, not a seed: a fresh seed would install zero-theme by default (#752).
     b.setState({ installedPlugins: [] });
 
@@ -67,8 +67,8 @@ describe("selectAvailableThemes", () => {
     expect(selectAvailableThemes(a.getState())).toBe(firstA);
     expect(selectAvailableThemes(b.getState())).toBe(firstB);
     expect(firstA).not.toBe(firstB);
-    expect(firstA.map((t) => t.id)).toContain("cadre-zero-theme-zero");
-    expect(firstB.map((t) => t.id)).not.toContain("cadre-zero-theme-zero");
+    expect(firstA.map((t) => t.id)).toContain("kax-zero-theme-zero");
+    expect(firstB.map((t) => t.id)).not.toContain("kax-zero-theme-zero");
   });
 
   it("needs no machine and no roster: a theme is the app's, not a daemon's", () => {
@@ -85,43 +85,43 @@ describe("selectAvailableThemes", () => {
     }], SERVER.serverId);
     // Enabled on a machine somewhere is not installed here.
     expect(selectAvailableThemes(store.getState())).toEqual(BUILTIN_THEMES);
-    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
-    expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toContain("cadre-zero-theme-zero");
+    store.getState().seedInstalledPlugins(["kax.zero-theme"]);
+    expect(selectAvailableThemes(store.getState()).map((t) => t.id)).toContain("kax-zero-theme-zero");
   });
 });
 
 describe("selectActiveTheme", () => {
   it("names the chosen theme, keeps the last one while the set is unrecorded, and falls back once it is", () => {
     const store = createSessionStore();
-    store.getState().setThemeId("cadre-zero-theme-zero");
+    store.getState().setThemeId("kax-zero-theme-zero");
     // Never recorded: not an answer, so nothing is repainted yet.
     expect(selectActiveTheme(store.getState())).toBeUndefined();
-    store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
-    expect(selectActiveTheme(store.getState())?.id).toBe("cadre-zero-theme-zero");
-    store.getState().setPluginInstalled("cadre.zero-theme", false);
+    store.getState().seedInstalledPlugins(["kax.zero-theme"]);
+    expect(selectActiveTheme(store.getState())?.id).toBe("kax-zero-theme-zero");
+    store.getState().setPluginInstalled("kax.zero-theme", false);
     expect(selectActiveTheme(store.getState())?.id).toBe(BUILTIN_THEMES[0]!.id);
-    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
+    expect(store.getState().themeId).toBe("kax-zero-theme-zero");
   });
 });
 
 it("keeps local plugin themes available inside a shared workspace with a colliding remote id", () => {
   const store = createSessionStore();
-  store.getState().seedInstalledPlugins(["cadre.zero-theme"]);
+  store.getState().seedInstalledPlugins(["kax.zero-theme"]);
   store.getState().addServer(SERVER);
   store.getState().ensureContextForServer(SERVER);
   store.getState().setActiveScope({ contextId: SERVER.serverId });
   store.getState().setMachines([{ machineId: "m-1", name: "Remote", online: true, capabilities: [], lastSeenAt: "2026-09-07T00:00:00Z", plugins: [] }]);
-  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("cadre-zero-theme-zero");
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("kax-zero-theme-zero");
   expect(store.getState().active.contextId).toBe(SERVER.serverId);
 });
 
 
 it("disables and re-enables an installed app theme without a daemon", () => {
   const store = createSessionStore();
-  store.getState().setPluginInstalled("cadre.zero-theme", true);
-  store.getState().setAppPluginEnabled("cadre.zero-theme", false);
-  expect(store.getState().installedPlugins).toContain("cadre.zero-theme");
-  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).not.toContain("cadre-zero-theme-zero");
-  store.getState().setAppPluginEnabled("cadre.zero-theme", true);
-  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("cadre-zero-theme-zero");
+  store.getState().setPluginInstalled("kax.zero-theme", true);
+  store.getState().setAppPluginEnabled("kax.zero-theme", false);
+  expect(store.getState().installedPlugins).toContain("kax.zero-theme");
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).not.toContain("kax-zero-theme-zero");
+  store.getState().setAppPluginEnabled("kax.zero-theme", true);
+  expect(selectAvailableThemes(store.getState()).map((theme) => theme.id)).toContain("kax-zero-theme-zero");
 });

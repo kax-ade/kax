@@ -75,7 +75,7 @@ describe("installAppUpdate", () => {
       return { state: "cancelled" };
     }) as never);
     await expect(installAppUpdate((progress) => seen.push(progress))).resolves.toEqual({ state: "cancelled" });
-    expect(invoke).toHaveBeenCalledWith("cadre_update_install", { attempt: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(invoke).toHaveBeenCalledWith("kax_update_install", { attempt: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(seen).toEqual([
       { phase: "downloading", downloaded: 10, total: 40 },
       { phase: "downloading", downloaded: 20, total: null },
@@ -96,14 +96,14 @@ describe("installAppUpdate", () => {
     const calls: [string, unknown][] = [];
     invoke.mockImplementation(((command: string, args: unknown) => {
       calls.push([command, args]);
-      if (command === "cadre_update_cancel") return Promise.resolve(true);
+      if (command === "kax_update_cancel") return Promise.resolve(true);
       return new Promise((resolve) => { settle = resolve; });
     }) as never);
     const pending = installAppUpdate();
-    await vi.waitFor(() => expect(calls.map(([command]) => command)).toContain("cadre_update_install"));
+    await vi.waitFor(() => expect(calls.map(([command]) => command)).toContain("kax_update_install"));
     await expect(cancelAppUpdate()).resolves.toBe(true);
-    const installArgs = calls.find(([command]) => command === "cadre_update_install")?.[1];
-    const cancelArgs = calls.find(([command]) => command === "cadre_update_cancel")?.[1];
+    const installArgs = calls.find(([command]) => command === "kax_update_install")?.[1];
+    const cancelArgs = calls.find(([command]) => command === "kax_update_cancel")?.[1];
     expect(cancelArgs).toEqual({ attempt: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(cancelArgs).toEqual(installArgs);
     settle({ state: "cancelled" });

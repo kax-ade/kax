@@ -270,7 +270,7 @@ const HEADER_ROW = "block w-full px-1 text-xs font-normal text-muted-foreground"
  *
  * **No entry for `unknown`, deliberately**, which is why these are `Partial` records rather than
  * total ones: that outcome means the session reported an end this build has no word for, and the
- * honest rendering of it is no word at all. See {@link CadreRoundOutcome}.
+ * honest rendering of it is no word at all. See {@link KaxRoundOutcome}.
  */
 const OUTCOME_KEY = {
   done: "session.round.outcomeDone",
@@ -387,7 +387,7 @@ function brokenOutcome(round: Round, running: boolean, settled: boolean): string
  * prompt closed it), so the caller clears the flag for at most the last one.
  *
  * Inferred here rather than in `rounds.ts`, and deliberately not written into
- * {@link CadreRoundSpan.outcome}: that field is *what the session reported*, and a renderer's
+ * {@link KaxRoundSpan.outcome}: that field is *what the session reported*, and a renderer's
  * deduction has no business being stored beside it where an archive reader would take it for one.
  *
  * The wire always wins. A round that reported `end_turn` right after a tool call, with nothing to

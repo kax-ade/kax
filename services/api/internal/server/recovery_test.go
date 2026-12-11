@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/recovery"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -44,13 +44,13 @@ here exclude revoked devices and the tests below pin that at each site.
 */
 
 const (
-	testIssuer      = "cadre-api"
-	testUserAud     = "cadre-relay"
-	testMachineAud  = "cadre-relay-uplink"
+	testIssuer      = "kax-api"
+	testUserAud     = "kax-relay"
+	testMachineAud  = "kax-relay-uplink"
 	unauthorizedBdy = `{"error":"unauthorized"}`
 )
 
-// apiSchema is the schema `cadre-api` owns in these tests, and the one the lifecycle outbox lives
+// apiSchema is the schema `kax-api` owns in these tests, and the one the lifecycle outbox lives
 // in. Named rather than repeated, because the Store and the pool must agree.
 const apiSchema = "api"
 
@@ -92,7 +92,7 @@ func newHarness(t *testing.T, name string, configureWrites bool) *recoveryHarnes
 		t.Fatalf("Migrate: %v", err)
 	}
 
-	seed := sha256.Sum256([]byte("cadre-api recovery route test seed v1"))
+	seed := sha256.Sum256([]byte("kax-api recovery route test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)
@@ -785,7 +785,7 @@ func TestTheUnservedRoutesWriteNothing(t *testing.T) {
 // The recovery routes are opt-in. A deployment with no database configured must still serve
 // health and the key set rather than panic at wire-up or 500 on every recovery path.
 func TestRecoveryRoutesAreAbsentWhenNotConfigured(t *testing.T) {
-	seed := sha256.Sum256([]byte("cadre-api recovery absent seed v1"))
+	seed := sha256.Sum256([]byte("kax-api recovery absent seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)

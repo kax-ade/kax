@@ -1,11 +1,11 @@
-//! `cadre_exec` (bundled-daemon design §10.2): run the engine's own CLI, attached, with a timeout.
+//! `kax_exec` (bundled-daemon design §10.2): run the engine's own CLI, attached, with a timeout.
 //!
 //! **All the logic lives in TypeScript.** Every verb in §7.9 is short-lived and speaks `--json`, so
 //! one command covers all of them and this file stays a process runner with an allowlist. §10.2 calls
 //! that deliberate: if the Rust engine port (spec #3) ever wins, this file and
 //! `spawn.ts`/`engine.ts` are the only deletions.
 //!
-//! Note what this does **not** do: it never starts a daemon itself. `cadre daemon start` is the
+//! Note what this does **not** do: it never starts a daemon itself. `kax daemon start` is the
 //! short-lived attached process that performs the detached spawn and exits (§7.4, D5), so the daemon
 //! is never a child of the GUI and outlives it (D3).
 
@@ -60,8 +60,7 @@ pub fn record_sandbox_log(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
-    writeln!(file, "=== {timestamp} cadre sandbox {} ===", args[1])
-        .map_err(|err| err.to_string())?;
+    writeln!(file, "=== {timestamp} kax sandbox {} ===", args[1]).map_err(|err| err.to_string())?;
     if !result.stdout.is_empty() {
         file.write_all(result.stdout.as_bytes())
             .map_err(|err| err.to_string())?;
@@ -107,16 +106,15 @@ pub fn record_sandbox_error(state_dir: &Path, args: &[String], error: &str) -> R
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
-    writeln!(file, "=== {timestamp} cadre sandbox {} ===", args[1])
-        .map_err(|err| err.to_string())?;
+    writeln!(file, "=== {timestamp} kax sandbox {} ===", args[1]).map_err(|err| err.to_string())?;
     writeln!(file, "[desktop error] {error}").map_err(|err| err.to_string())?;
     Ok(())
 }
 
 /// Run `node <engine> <args…>` and collect its output.
 ///
-/// `env_overrides` carries `CADRE_ENGINE` (§13.1: the resolved dev-or-bundled entry). The rest of the
-/// environment is **inherited**, which is what makes `CADRE_CONFIG_DIR=… pnpm tauri dev` give a fully
+/// `env_overrides` carries `KAX_ENGINE` (§13.1: the resolved dev-or-bundled entry). The rest of the
+/// environment is **inherited**, which is what makes `KAX_CONFIG_DIR=… pnpm tauri dev` give a fully
 /// isolated state dir — the same mechanism the tests use.
 pub fn run_engine(
     exe: &Path,
@@ -131,7 +129,7 @@ pub fn run_engine(
 ///
 /// # Why anything needs stdin here
 ///
-/// `cadre accounts upsert` takes an account as JSON on stdin rather than as an argument, because the
+/// `kax accounts upsert` takes an account as JSON on stdin rather than as an argument, because the
 /// payload carries a secret key, a `usk` and a recovery key, and a command line is readable by every
 /// other process on the machine (`ps`, `Get-CimInstance Win32_Process`). Passing it here is what
 /// keeps the credential off the process table.
@@ -184,7 +182,7 @@ pub fn run_engine_with_stdin(
     }
 
     // Drained on threads rather than after `wait()`: a child that fills a 64 KiB pipe buffer while
-    // the parent waits for exit deadlocks, and `cadre daemon logs --lines 200` is easily that large.
+    // the parent waits for exit deadlocks, and `kax daemon logs --lines 200` is easily that large.
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let stdout_reader = std::thread::spawn(move || read_all(&mut stdout_pipe));
@@ -258,7 +256,7 @@ mod tests {
     #[test]
     fn reports_a_missing_executable_as_an_error_rather_than_panicking() {
         let err = run_engine(
-            Path::new("definitely-not-an-executable-cadre-test"),
+            Path::new("definitely-not-an-executable-kax-test"),
             &[],
             &[],
             Duration::from_millis(500),
@@ -272,7 +270,7 @@ mod tests {
 
     #[test]
     fn records_sandbox_command_output_under_the_state_directory() {
-        let state = std::env::temp_dir().join(format!("cadre-exec-test-{}", std::process::id()));
+        let state = std::env::temp_dir().join(format!("kax-exec-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&state);
         std::fs::create_dir_all(&state).unwrap();
         record_sandbox_log(
@@ -287,7 +285,7 @@ mod tests {
         )
         .unwrap();
         let log = std::fs::read_to_string(state.join("logs").join("sandbox.log")).unwrap();
-        assert!(log.contains("cadre sandbox setup"));
+        assert!(log.contains("kax sandbox setup"));
         assert!(log.contains("Installed."));
         record_sandbox_error(
             &state,

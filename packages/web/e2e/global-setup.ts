@@ -1,6 +1,6 @@
 /**
  * The two things every group in the e2e suite needs and that are expensive enough to do once: a
- * fresh Postgres database, and a `cadre-api` binary built from this checkout.
+ * fresh Postgres database, and a `kax-api` binary built from this checkout.
  *
  * # It fails without Postgres; it does not skip
  *
@@ -18,7 +18,7 @@
  *
  * # The binary, built or supplied
  *
- * `CADRE_API_BIN` skips the build. Same recency rule as `CADRE_TEST_BINARY` in the client
+ * `KAX_API_BIN` skips the build. Same recency rule as `KAX_TEST_BINARY` in the client
  * (CLAUDE.md): a binary built before the last edit to `services/api` makes this suite test a server
  * that no longer exists, and nothing here can tell. Unset it when in doubt; the build is seconds.
  */
@@ -39,20 +39,20 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const adminUrl = process.env.DATABASE_URL;
   if (!adminUrl) {
     throw new Error(
-      "DATABASE_URL is unset. The web e2e drives a real cadre-api, which needs Postgres.\n" +
+      "DATABASE_URL is unset. The web e2e drives a real kax-api, which needs Postgres.\n" +
         "Point DATABASE_URL at a server this suite may CREATE DATABASE on (CONTRIBUTING.md, " +
         "'Database-backed tests'); the suite creates and drops its own database and writes nothing " +
         "to the one named.",
     );
   }
 
-  let binary = process.env.CADRE_API_BIN;
+  let binary = process.env.KAX_API_BIN;
   if (!binary) {
-    binary = join(mkdtempSync(join(tmpdir(), "cadre-web-e2e-")), process.platform === "win32" ? "cadre-api.exe" : "cadre-api");
-    await promisify(execFile)("go", ["build", "-o", binary, "./cmd/cadre-api"], { cwd: API_MODULE });
+    binary = join(mkdtempSync(join(tmpdir(), "kax-web-e2e-")), process.platform === "win32" ? "kax-api.exe" : "kax-api");
+    await promisify(execFile)("go", ["build", "-o", binary, "./cmd/kax-api"], { cwd: API_MODULE });
   }
 
-  const name = `cadre_web_e2e_${randomBytes(6).toString("hex")}`;
+  const name = `kax_web_e2e_${randomBytes(6).toString("hex")}`;
   const admin = postgres(adminUrl, { max: 1, onnotice: () => undefined });
   // An identifier, not a value, so it cannot be a bind parameter. It is built from hex above and
   // never from input, which is what makes the unsafe() call safe.
@@ -60,11 +60,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
   const target = new URL(adminUrl);
   target.pathname = `/${name}`;
-  process.env.CADRE_WEB_E2E_DSN = target.toString();
-  process.env.CADRE_WEB_E2E_API_BIN = binary;
+  process.env.KAX_WEB_E2E_DSN = target.toString();
+  process.env.KAX_WEB_E2E_API_BIN = binary;
 
   return async () => {
-    // `WITH (FORCE)` because a cadre-api killed by a failed test may still hold a connection for a
+    // `WITH (FORCE)` because a kax-api killed by a failed test may still hold a connection for a
     // moment, and a DROP that fails on that leaves a database behind on every red run.
     await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end({ timeout: 5 });

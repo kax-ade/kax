@@ -1,5 +1,5 @@
 /**
- * Two people in one conversation, against a **real `cadred`** in its own process.
+ * Two people in one conversation, against a **real `kaxd`** in its own process.
  *
  * The daemon used to be constructed here; it is now the Rust binary, driven through the same socket
  * the app uses (see `test-support/rust-daemon.ts`). What is under test is unchanged: presence
@@ -15,12 +15,12 @@
  * snapshot rather than after — the same two events in two different orders on two sockets. The
  * daemon delivered outside its state lock, so two concurrent attaches interleaved their per-socket
  * sends; `presence` carries no sequence number and the store keeps the last one, so the roster
- * stayed wrong and this wait timed out. Fixed in `cadre-daemon` (one ordered outbox drained by one
+ * stayed wrong and this wait timed out. Fixed in `kax-daemon` (one ordered outbox drained by one
  * thread at a time), with a forced-interleaving regression test in
- * `crates/cadre-daemon/tests/roles.rs`.
+ * `crates/kax-daemon/tests/roles.rs`.
  *
  * What the investigation **ruled out**, so the next reader does not re-run it: the harness already
- * isolates every daemon (`--port 0`, its own state dir, its own home, `CADRE_CONFIG_DIR` cleared),
+ * isolates every daemon (`--port 0`, its own state dir, its own home, `KAX_CONFIG_DIR` cleared),
  * so a second daemon on the machine cannot collide with one of these — and a concurrently running
  * daemon from another session was in fact present throughout. Load alone was ruled out by
  * measurement too: 40 full-suite runs (20 of them against 24 busy cores) passed this case in

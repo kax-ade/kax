@@ -5,20 +5,20 @@
 # but **no daemon**: it pulls nothing and starts nothing.
 #
 #   deploy/archive-guard.test.sh
-#   CADRE_COMPOSE_BIN=/path/to/docker-compose deploy/archive-guard.test.sh   # standalone binary
+#   KAX_COMPOSE_BIN=/path/to/docker-compose deploy/archive-guard.test.sh   # standalone binary
 #
 # Run this separately from `pnpm test:deploy`. A missing Compose CLI fails the test.
 #
 # The cases are the configurations an operator can reach from a .env:
 #
-#   S3_*   CADRE_S3  GARAGE_*  COMPOSE_PROFILES  expected
+#   S3_*   KAX_S3  GARAGE_*  COMPOSE_PROFILES  expected
 #   unset  unset     unset     unset             starts without garage (the default)
 #   any    unset     any       any               refused by x-archive-guard, naming the variable
 #   set    true      missing   s3                refused by x-garage-guard, naming the secret
-#   set    true      set       no `s3`           refused: cadre-relay needs the disabled garage-init
+#   set    true      set       no `s3`           refused: kax-relay needs the disabled garage-init
 #   set    true      set       s3                starts with garage + garage-init, relay waits
 #
-# plus: an older .env (S3_* set, a stale profile, no CADRE_S3) is refused; the unedited .env.example passes; the
+# plus: an older .env (S3_* set, a stale profile, no KAX_S3) is refused; the unedited .env.example passes; the
 # dev and drill overrides still leave garage out by default.
 
 set -uo pipefail
@@ -26,13 +26,13 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here" || exit 1
 
-if [ -n "${CADRE_COMPOSE_BIN:-}" ]; then
-  compose_cmd=("$CADRE_COMPOSE_BIN")
+if [ -n "${KAX_COMPOSE_BIN:-}" ]; then
+  compose_cmd=("$KAX_COMPOSE_BIN")
 else
   compose_cmd=(docker compose)
 fi
 "${compose_cmd[@]}" version >/dev/null 2>&1 \
-  || { echo "archive-guard.test.sh: no compose CLI (tried: ${compose_cmd[*]}); set CADRE_COMPOSE_BIN" >&2; exit 1; }
+  || { echo "archive-guard.test.sh: no compose CLI (tried: ${compose_cmd[*]}); set KAX_COMPOSE_BIN" >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -58,7 +58,7 @@ render() {
     ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} \
     ${DOCKER_CONTEXT:+DOCKER_CONTEXT="$DOCKER_CONTEXT"} \
     "$@" \
-    "${compose_cmd[@]}" --env-file "${ENV_FILE:-$work/base.env}" -p cadre-guard-test $files config \
+    "${compose_cmd[@]}" --env-file "${ENV_FILE:-$work/base.env}" -p kax-guard-test $files config \
     > "$work/out" 2> "$work/err"
   echo $? > "$work/status"
 }
@@ -85,7 +85,7 @@ services_cmd() {  # services_cmd [VAR=value...]
     ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} \
     ${DOCKER_CONTEXT:+DOCKER_CONTEXT="$DOCKER_CONTEXT"} \
     "$@" \
-    "${compose_cmd[@]}" --env-file "${ENV_FILE:-$work/base.env}" -p cadre-guard-test -f docker-compose.yml \
+    "${compose_cmd[@]}" --env-file "${ENV_FILE:-$work/base.env}" -p kax-guard-test -f docker-compose.yml \
     config --services 2>/dev/null
 }
 services_lists_garage() { local list; list="$(services_cmd "$@")" && printf '%s\n' "$list" | grep -qx garage; }
@@ -124,87 +124,87 @@ if ! ok; then
 fi
 check "config --services omits garage by default" services_omits_garage
 check "and does not include garage or garage-init" no_garage
-check "and cadre-relay's edge to garage-init is not required" edge_required cadre-relay false
+check "and kax-relay's edge to garage-init is not required" edge_required kax-relay false
 check "the default does not ask for Garage's secrets" ok
 
 # --- 2. S3 configured, switch absent ----------------------------------------------------
 for var in S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_BUCKET; do
   render "upgrade-$var" "$base" "$var=configured-value"
-  check "$var alone, without CADRE_S3, is refused" refused
-  check "naming $var and the switch" err_has "$var is set, so archive storage is on, but CADRE_S3 is not"
+  check "$var alone, without KAX_S3, is refused" refused
+  check "naming $var and the switch" err_has "$var is set, so archive storage is on, but KAX_S3 is not"
 done
-# The profile alone does not satisfy the guard either: CADRE_S3 is what it asks for.
-render profile-only "$base" S3_BUCKET=cadre-archives COMPOSE_PROFILES=s3 "${secrets[@]}"
-check "S3 with the profile but without CADRE_S3 is still refused" refused
-check "by the guard, naming S3_BUCKET" err_has "S3_BUCKET is set, so archive storage is on, but CADRE_S3 is not"
+# The profile alone does not satisfy the guard either: KAX_S3 is what it asks for.
+render profile-only "$base" S3_BUCKET=kax-archives COMPOSE_PROFILES=s3 "${secrets[@]}"
+check "S3 with the profile but without KAX_S3 is still refused" refused
+check "by the guard, naming S3_BUCKET" err_has "S3_BUCKET is set, so archive storage is on, but KAX_S3 is not"
 # The guard reads the env file as well as the shell.
-printf 'S3_BUCKET=cadre-archives\n' >> "$work/base.env"
+printf 'S3_BUCKET=kax-archives\n' >> "$work/base.env"
 render from-file "$base"
-check "S3_BUCKET in the env file, without CADRE_S3, is refused" refused
+check "S3_BUCKET in the env file, without KAX_S3, is refused" refused
 check "naming the variable from the file" err_has "S3_BUCKET is set"
 printf 'REDIS_PASSWORD=0123456789abcdef0123456789abcdef\n' > "$work/base.env"
 
-# --- 3. An .env from an older layout: S3_* set, a stale profile, no CADRE_S3 -------------------
-# The shape an upgraded deployment's .env has when it predates CADRE_S3: its archive settings are
+# --- 3. An .env from an older layout: S3_* set, a stale profile, no KAX_S3 -------------------
+# The shape an upgraded deployment's .env has when it predates KAX_S3: its archive settings are
 # there, the flag is not. It must refuse like any other half-enabled configuration, never start
 # the relay pointed at a store that is not running.
-render stale-layout "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
-  S3_BUCKET=cadre-archives COMPOSE_PROFILES=objects
-check "an .env with S3_* and an unknown profile but no CADRE_S3 is refused" refused
-check "by the archive guard, naming what to add" err_has "but CADRE_S3 is not"
+render stale-layout "$base" S3_ACCESS_KEY_ID=kax-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=kax-archives COMPOSE_PROFILES=objects
+check "an .env with S3_* and an unknown profile but no KAX_S3 is refused" refused
+check "by the archive guard, naming what to add" err_has "but KAX_S3 is not"
 
 # --- 4. Switch on, secrets missing --------------------------------------------------------
-render no-rpc-secret "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
-  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
+render no-rpc-secret "$base" S3_ACCESS_KEY_ID=kax-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=s3 \
   GARAGE_ADMIN_TOKEN=an-admin-token-that-is-at-least-32-chars
-check "CADRE_S3=true without GARAGE_RPC_SECRET is refused" refused
+check "KAX_S3=true without GARAGE_RPC_SECRET is refused" refused
 check "naming GARAGE_RPC_SECRET and how to make one" err_has "GARAGE_RPC_SECRET is required: openssl rand -hex 32"
-render no-admin-token "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
-  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 \
+render no-admin-token "$base" S3_ACCESS_KEY_ID=kax-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=s3 \
   GARAGE_RPC_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-check "CADRE_S3=true without GARAGE_ADMIN_TOKEN is refused" refused
+check "KAX_S3=true without GARAGE_ADMIN_TOKEN is refused" refused
 check "naming GARAGE_ADMIN_TOKEN" err_has "GARAGE_ADMIN_TOKEN is required"
-# CADRE_S3=false is "the bundled store is off", said out loud. It must not demand Garage's secrets
+# KAX_S3=false is "the bundled store is off", said out loud. It must not demand Garage's secrets
 # (compose cannot compare values, so the guard is keyed on an S3 key being set as well).
-render explicitly-off "$base" CADRE_S3=false
-check "CADRE_S3=false alone renders, asking for no Garage secret" ok
+render explicitly-off "$base" KAX_S3=false
+check "KAX_S3=false alone renders, asking for no Garage secret" ok
 check "and brings up no garage" no_garage
 
 # --- 5. Switch on, profile off ----------------------------------------------------------
-render switch-no-profile "$base" S3_BUCKET=cadre-archives CADRE_S3=true "${secrets[@]}"
-check "CADRE_S3=true without the s3 profile is refused" refused
-check "because cadre-relay then requires garage-init" err_has 'depends on undefined service "garage-init"'
-render switch-other-profile "$base" S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=turn "${secrets[@]}"
+render switch-no-profile "$base" S3_BUCKET=kax-archives KAX_S3=true "${secrets[@]}"
+check "KAX_S3=true without the s3 profile is refused" refused
+check "because kax-relay then requires garage-init" err_has 'depends on undefined service "garage-init"'
+render switch-other-profile "$base" S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=turn "${secrets[@]}"
 check "a different profile does not count" refused
 check "and is refused as the missing dependency" err_has 'depends on undefined service "garage-init"'
 # `--profile` on the command line *replaces* COMPOSE_PROFILES rather than adding to it, which
 # is why deploy/README.md says to join profiles with a comma in .env.
-render cli-profile-replaces "$base --profile proxy" S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 "${secrets[@]}"
+render cli-profile-replaces "$base --profile proxy" S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=s3 "${secrets[@]}"
 check "--profile on the command line drops COMPOSE_PROFILES=s3 (documented trap)" err_has 'depends on undefined service "garage-init"'
-render comma-joined "$base" S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=proxy,s3 "${secrets[@]}"
+render comma-joined "$base" S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=proxy,s3 "${secrets[@]}"
 check "COMPOSE_PROFILES=proxy,s3 keeps garage" has_garage
 
 # --- 6. Fully enabled -------------------------------------------------------------------
-render enabled "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
-  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3 "${secrets[@]}"
-check "S3 + CADRE_S3=true + COMPOSE_PROFILES=s3 + secrets renders" ok
+render enabled "$base" S3_ACCESS_KEY_ID=kax-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=s3 "${secrets[@]}"
+check "S3 + KAX_S3=true + COMPOSE_PROFILES=s3 + secrets renders" ok
 check "and includes garage and garage-init" has_garage
-check "and cadre-relay's edge to garage-init is required" edge_required cadre-relay true
-check "and cadre-relay waits for garage-init to finish, not just start" condition_is cadre-relay service_completed_successfully
-check "and points cadre-relay at garage:3900" grep -qF 'S3_ENDPOINT: http://garage:3900' "$work/out"
+check "and kax-relay's edge to garage-init is required" edge_required kax-relay true
+check "and kax-relay waits for garage-init to finish, not just start" condition_is kax-relay service_completed_successfully
+check "and points kax-relay at garage:3900" grep -qF 'S3_ENDPOINT: http://garage:3900' "$work/out"
 check "and garage publishes no port" bash -c "! awk '/^  garage:\$/{g=1;next} /^  [a-z]/{g=0} g' '$work/out' | grep -q '^    ports:'"
-render enabled-registry "$base" S3_ACCESS_KEY_ID=cadre-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
-  S3_BUCKET=cadre-archives CADRE_S3=true COMPOSE_PROFILES=s3,registry "${secrets[@]}"
+render enabled-registry "$base" S3_ACCESS_KEY_ID=kax-archive-key S3_SECRET_ACCESS_KEY=s3-secret-0123456789 \
+  S3_BUCKET=kax-archives KAX_S3=true COMPOSE_PROFILES=s3,registry "${secrets[@]}"
 check "with the registry profile too, it renders" ok
-check "and cadre-registry waits for garage-init as well" edge_required cadre-registry true
+check "and kax-registry waits for garage-init as well" edge_required kax-registry true
 # The same, all from the env file: deploy/README.md tells operators to put COMPOSE_PROFILES in
 # .env rather than pass --profile, so the file has to activate the profile, not only interpolate.
-{ printf 'S3_ACCESS_KEY_ID=cadre-archive-key\nS3_SECRET_ACCESS_KEY=s3-secret-0123456789\nS3_BUCKET=cadre-archives\n'
-  printf 'COMPOSE_PROFILES=s3\nCADRE_S3=true\n'; printf '%s\n' "${secrets[@]}"; } >> "$work/base.env"
+{ printf 'S3_ACCESS_KEY_ID=kax-archive-key\nS3_SECRET_ACCESS_KEY=s3-secret-0123456789\nS3_BUCKET=kax-archives\n'
+  printf 'COMPOSE_PROFILES=s3\nKAX_S3=true\n'; printf '%s\n' "${secrets[@]}"; } >> "$work/base.env"
 render enabled-from-file "$base"
 check "enabled entirely from the env file renders" ok
 check "and the env file's COMPOSE_PROFILES activates garage" has_garage
-check "and the env file's CADRE_S3 makes the edge required" edge_required cadre-relay true
+check "and the env file's KAX_S3 makes the edge required" edge_required kax-relay true
 check "and config --services lists garage, as backup.sh will see it" services_lists_garage
 printf 'REDIS_PASSWORD=0123456789abcdef0123456789abcdef\n' > "$work/base.env"
 

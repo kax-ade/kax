@@ -12,10 +12,10 @@ test("spot comment captures real fixture pixels, stops before annotation, saves 
   await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await frame.getByRole("button", { name: "Comment on a spot", exact: true }).click();
   const stop = page.getByRole("dialog", { name: "Stop this game to comment?" }); await expect(stop).toBeVisible();
-  expect(await page.evaluate(() => window.__cadreGamePreviewFixture!.calls.some(c => c.method === "run.stop"))).toBe(false);
+  expect(await page.evaluate(() => window.__kaxGamePreviewFixture!.calls.some(c => c.method === "run.stop"))).toBe(false);
   await stop.getByRole("button", { name: "Capture and stop", exact: true }).click();
   await expect(frame.locator(".spot-editor")).toBeVisible();
-  expect(await page.evaluate(() => window.__cadreGamePreviewFixture!.calls.some(c => c.method === "run.stop"))).toBe(true);
+  expect(await page.evaluate(() => window.__kaxGamePreviewFixture!.calls.some(c => c.method === "run.stop"))).toBe(true);
   await expect(frame.getByAltText("Still to annotate")).toHaveJSProperty("naturalWidth", 800);
   const image = frame.getByAltText("Still to annotate"), box = await image.boundingBox(); if (!box) throw new Error("Missing evidence content bounds");
   await image.click({ position: { x: box.width / 2, y: box.height / 2 } });
@@ -33,18 +33,18 @@ test("spot comment captures real fixture pixels, stops before annotation, saves 
   await expect(stage.getByText("Move this player away from the ledge.", { exact: false })).toBeVisible();
   await stage.getByRole("button", { name: "Stage for review", exact: true }).click();
   const prepare = page.getByRole("dialog", { name: "Prepare this unsent evidence draft?" }); await expect(prepare).toBeVisible();
-  await expect(prepare.locator("pre")).toContainText(/\.cadre[\\/]attachments/);
+  await expect(prepare.locator("pre")).toContainText(/\.kax[\\/]attachments/);
   await prepare.evaluate(element => { element.scrollTop = 0; });
   await page.screenshot({ path: "screenshots/spot-evidence-host-review.png", animations: "disabled" });
   await prepare.getByRole("button", { name: "Prepare unsent draft", exact: true }).click();
   await expect(frame.locator(".spot-status")).toContainText("Unsent draft prepared");
-  const composer = page.locator("[data-cadre-composer-root] textarea"); await expect(composer).toHaveValue(/Move this player away from the ledge/);
-  expect(await page.evaluate(() => window.__cadreSpotEvidenceFixture!.staged.filter(row => row.path.endsWith(".png")).length)).toBe(1);
-  expect(await page.evaluate(() => window.__cadreScenario!.sent.filter(command => ["session.input", "session.spawn"].includes(command.type)))).toEqual([]);
+  const composer = page.locator("[data-kax-composer-root] textarea"); await expect(composer).toHaveValue(/Move this player away from the ledge/);
+  expect(await page.evaluate(() => window.__kaxSpotEvidenceFixture!.staged.filter(row => row.path.endsWith(".png")).length)).toBe(1);
+  expect(await page.evaluate(() => window.__kaxScenario!.sent.filter(command => ["session.input", "session.spawn"].includes(command.type)))).toEqual([]);
   await composer.fill(`  ${await composer.inputValue()}\n`);
   await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Send message", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter(command => command.type === "session.input").length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter(command => command.type === "session.input").length)).toBe(1);
   await frame.getByRole("button", { name: "Pending drafts", exact: true }).click();
   await expect(frame.locator(".spot-outbox li")).toContainText("closed");
   await expect(frame.getByRole("textbox", { name: "Retained unsent text to inspect or copy" })).toHaveValue(/^ {2}My request:[\s\S]*\n$/);
@@ -78,7 +78,7 @@ test("model comments retain rendered pixels and label resource association unver
 
 test("file image comments reopen retained pixels and revoke on local profile loss", async ({ page }) => {
   await gotoScenario(page, "buddy-spot-evidence");
-  await page.evaluate(() => window.__cadreSpotEvidenceFixture!.openImage());
+  await page.evaluate(() => window.__kaxSpotEvidenceFixture!.openImage());
   const pane = page.locator("[data-image-pane]"); await expect(pane.locator("[data-image-pane-img]")).toBeVisible();
   await pane.getByRole("button", { name: "Comment on a spot", exact: true }).click();
   await expect(pane.getByAltText("Still to annotate")).toHaveJSProperty("naturalWidth", 48);
@@ -94,7 +94,7 @@ test("file image comments reopen retained pixels and revoke on local profile los
   await expect(pane.getByAltText("Still to annotate")).toHaveJSProperty("naturalWidth", 48);
   await expect(pane.getByRole("textbox", { name: "Your comment" })).toHaveValue("Make this stripe lighter.");
   await page.screenshot({ path: "screenshots/spot-evidence-image.png", animations: "disabled" });
-  await page.evaluate(() => localStorage.removeItem("cadre.evidence.local-profile.v1"));
+  await page.evaluate(() => localStorage.removeItem("kax.evidence.local-profile.v1"));
   await expect(pane.getByRole("button", { name: "Comment on a spot", exact: true })).toBeDisabled();
   await expect(pane.locator(".spot-status")).toContainText("unavailable");
 });
@@ -107,7 +107,7 @@ test("sample history uses actual thumbnails and comparisons keep two retained ca
   await frame.getByRole("button", { name: "Play", exact: true }).click();
   await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await frame.getByRole("checkbox", { name: "Keep recent frames" }).check();
-  await expect.poll(() => page.evaluate(() => window.__cadreGamePreviewFixture!.nativeCalls.filter(call => call.method === "attach").length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__kaxGamePreviewFixture!.nativeCalls.filter(call => call.method === "attach").length)).toBe(1);
   // Recording is sampled by the host timer, never synthesized on scrub.
   await page.waitForTimeout(1200);
   await frame.getByRole("button", { name: "Comment on a spot", exact: true }).click();
@@ -190,8 +190,8 @@ test("sampled comment sheet survives save, reopen and unsent draft preparation",
   await expect(prepare.locator("figcaption").nth(1)).toContainText("Sampled contact sheet");
   await prepare.getByRole("button", { name: "Prepare unsent draft", exact: true }).click();
   await expect(frame.locator(".spot-status")).toContainText("Unsent draft prepared");
-  await expect(page.locator("[data-cadre-composer-root] textarea")).toHaveValue(/This effect should last longer/);
-  expect(await page.evaluate(() => window.__cadreSpotEvidenceFixture!.staged.filter(row => /\.(png|jpg|jpeg)$/.test(row.path)).length)).toBe(2);
-  expect(await page.evaluate(() => window.__cadreScenario!.sent.filter(command => ["session.input", "session.spawn"].includes(command.type)))).toEqual([]);
+  await expect(page.locator("[data-kax-composer-root] textarea")).toHaveValue(/This effect should last longer/);
+  expect(await page.evaluate(() => window.__kaxSpotEvidenceFixture!.staged.filter(row => /\.(png|jpg|jpeg)$/.test(row.path)).length)).toBe(2);
+  expect(await page.evaluate(() => window.__kaxScenario!.sent.filter(command => ["session.input", "session.spawn"].includes(command.type)))).toEqual([]);
   expect(errors).toEqual([]);
 });

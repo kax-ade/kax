@@ -2,10 +2,10 @@ import { z } from "./zod.js";
 import { SessionId, Timestamp } from "./primitives.js";
 
 /**
- * # The portable CADRE transcript
+ * # The portable KAX transcript
  *
  * What an encrypted archive carries **beside** the vendor's own transcript: the reconstructed,
- * visible history as CADRE's normalized events, sealed on the machine under the same per-archive
+ * visible history as KAX's normalized events, sealed on the machine under the same per-archive
  * session key as the raw chunks. A browser renders it without a vendor-specific parser, so an
  * archive stays readable after the provider that wrote it is gone — or for a provider whose raw
  * format no browser reader understands at all. See
@@ -22,7 +22,7 @@ import { SessionId, Timestamp } from "./primitives.js";
  * ## Versioning
  *
  * **This document is version 1, and a daemon no longer writes it.** Version 2 is an ATIF trajectory
- * carrying the same events and the same envelope facts under `extra.cadre` (`atif.ts`). Readers
+ * carrying the same events and the same envelope facts under `extra.kax` (`atif.ts`). Readers
  * read both, because archives sealed before version 2 keep this one.
  *
  * - `format` names the document; a reader refuses anything else.
@@ -40,7 +40,7 @@ import { SessionId, Timestamp } from "./primitives.js";
  * heard of. One unknown event must not make the whole archive unreadable, so a reader validates
  * events one at a time and renders an unknown one as a bounded generic record naming the provider.
  */
-export const PORTABLE_TRANSCRIPT_FORMAT = "cadre.portable-transcript";
+export const PORTABLE_TRANSCRIPT_FORMAT = "kax.portable-transcript";
 /** The major version this build writes and reads. */
 export const PORTABLE_TRANSCRIPT_VERSION = 1;
 

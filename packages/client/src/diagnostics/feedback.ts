@@ -13,13 +13,13 @@ export interface FeedbackPicture {
 /** No context is read implicitly. Only the caller's selected text enters this report. */
 export function feedbackText(title: string, description: string, diagnostics?: string, homeDir?: string): string {
   return redactDiagnostics([
-    "CADRE feedback", "", title.trim(), "", description.trim(),
+    "KAX feedback", "", title.trim(), "", description.trim(),
     ...(diagnostics === undefined ? [] : ["", "--- Diagnostics ---", diagnostics]),
   ].join("\n"), homeDir);
 }
 
 export function feedbackBytes(text: string, picture: FeedbackPicture | null): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ format: "cadre-feedback/v1", text, screenshot: picture }, null, 2));
+  return new TextEncoder().encode(JSON.stringify({ format: "kax-feedback/v1", text, screenshot: picture }, null, 2));
 }
 
 /** Read raster dimensions before asking a decoder to allocate the full image. */

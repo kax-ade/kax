@@ -9,7 +9,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { QueueEntry } from "@cadre/protocol";
+import type { QueueEntry } from "@kax/protocol";
 import { QueueStrip } from "./QueueStrip.js";
 import { tooltipLabel } from "../../test-support/tooltipLabel.js";
 
@@ -37,19 +37,19 @@ function strip(entries: readonly QueueEntry[]) {
 
 describe("a queued plugin message", () => {
   it("is drawn as plugin-composed, with the same wording the transcript uses", () => {
-    strip([entry({ pluginOrigin: { pluginId: "cadre.example", name: "Example Plugin" } })]);
+    strip([entry({ pluginOrigin: { pluginId: "kax.example", name: "Example Plugin" } })]);
 
     // The same string the transcript renders for the same claim, so a reader sees one attribution
     // rather than two spellings of it.
     const attribution = screen.getByText("Reported by the plugin Example Plugin");
     expect(attribution).toBeDefined();
     // And the id is on the tooltip, which is the half a reader can check against their own list.
-    expect(tooltipLabel(attribution)).toBe("cadre.example");
+    expect(tooltipLabel(attribution)).toBe("kax.example");
   });
 
   it("falls back to the id when the manifest gave no name", () => {
-    strip([entry({ pluginOrigin: { pluginId: "cadre.anonymous" } })]);
-    expect(screen.getByText("Reported by the plugin cadre.anonymous")).toBeDefined();
+    strip([entry({ pluginOrigin: { pluginId: "kax.anonymous" } })]);
+    expect(screen.getByText("Reported by the plugin kax.anonymous")).toBeDefined();
   });
 
   /** A person's message says nothing, which is the field's absence being load-bearing. */
@@ -63,7 +63,7 @@ describe("a queued plugin message", () => {
   it("labels only the entry that carries an origin", () => {
     strip([
       entry({ id: "q1", text: "mine" }),
-      entry({ id: "q2", userId: "u-2", name: "Bob", text: "its", pluginOrigin: { pluginId: "cadre.example" } }),
+      entry({ id: "q2", userId: "u-2", name: "Bob", text: "its", pluginOrigin: { pluginId: "kax.example" } }),
     ]);
     expect(screen.getAllByText(/Reported by/)).toHaveLength(1);
   });

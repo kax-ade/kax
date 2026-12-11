@@ -42,7 +42,7 @@ test.beforeAll(() => {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     // The stored preference, read by `loadSettings()` during module evaluation.
-    localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
     // And the host language, which is what `locale: "system"` resolves against.
     //
     // Both are needed, and finding that out is the reason this spec exists. Seeding only the

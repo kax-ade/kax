@@ -22,7 +22,7 @@ import { WindowControls } from "./WindowControls.js";
  * Layers rather than nodes inside VS Code's strips because the column also holds things that cover
  * the strips - a workspace page, the engine notices - and window controls that vanish under the
  * Settings page are not window controls. The strips (and the page header) make room instead: the
- * layers measure themselves into `--cadre-chrome-left` / `--cadre-chrome-right` on the column, and
+ * layers measure themselves into `--kax-chrome-left` / `--kax-chrome-right` on the column, and
  * `workbench/windowChromeSlots.ts` puts boxes of those widths where they would otherwise cover
  * something, together with the drag spacers.
  */
@@ -43,8 +43,8 @@ export function EditorChromeLayers({ column }: { column: RefObject<HTMLElement |
     const host = (left.current ?? right.current)?.parentElement;
     if (!host) return;
     const measure = () => {
-      host.style.setProperty("--cadre-chrome-left", `${left.current?.offsetWidth ?? 0}px`);
-      host.style.setProperty("--cadre-chrome-right", `${right.current?.offsetWidth ?? 0}px`);
+      host.style.setProperty("--kax-chrome-left", `${left.current?.offsetWidth ?? 0}px`);
+      host.style.setProperty("--kax-chrome-right", `${right.current?.offsetWidth ?? 0}px`);
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
@@ -52,8 +52,8 @@ export function EditorChromeLayers({ column }: { column: RefObject<HTMLElement |
     if (right.current) observer?.observe(right.current);
     return () => {
       observer?.disconnect();
-      host.style.removeProperty("--cadre-chrome-left");
-      host.style.removeProperty("--cadre-chrome-right");
+      host.style.removeProperty("--kax-chrome-left");
+      host.style.removeProperty("--kax-chrome-right");
     };
   }, [showLeft, showRight]);
 

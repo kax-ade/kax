@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@kax/protocol";
 import { describe, expect, it } from "vitest";
 import { compareVersions, enginesAdmit, updatesFor } from "./pluginUpdates.js";
 
@@ -10,13 +10,13 @@ function installed(options: {
   version: string;
   source?: "bundled" | "registry" | "url" | "path";
 }): MachinePluginStateMsg {
-  const id = options.id ?? "cadre.asset-studio";
+  const id = options.id ?? "kax.asset-studio";
   return {
     manifest: {
       id,
       name: "Asset Studio",
       version: options.version,
-      engines: { cadre: "*" },
+      engines: { kax: "*" },
       permissions: [],
       contributions: [],
     },
@@ -32,14 +32,14 @@ function installed(options: {
   };
 }
 
-function entry(options: { id?: string; version: string; cadre?: string }): PluginCatalogEntryMsg {
+function entry(options: { id?: string; version: string; kax?: string }): PluginCatalogEntryMsg {
   return {
-    id: options.id ?? "cadre.asset-studio",
-    publisher: "cadre",
+    id: options.id ?? "kax.asset-studio",
+    publisher: "kax",
     displayName: "Asset Studio",
     latest: {
       version: options.version,
-      engines: { cadre: options.cadre ?? "*" },
+      engines: { kax: options.kax ?? "*" },
       publishedAt: "2026-09-08T00:00:00Z",
     },
   };
@@ -116,7 +116,7 @@ describe("enginesAdmit", () => {
   });
 
   /**
-   * The daemon's own rule (`crates/cadred/src/plugins/packages.rs::engine_admits`): a range is a
+   * The daemon's own rule (`crates/kaxd/src/plugins/packages.rs::engine_admits`): a range is a
    * compatibility floor, so the daemon's **release** version is what is matched. Without this a
    * tagged beta build would satisfy no range at all — not even `*` — and every plugin would vanish
    * from it the moment the tag went on.
@@ -154,7 +154,7 @@ describe("enginesAdmit", () => {
     expect(enginesAdmit(">=9.0.0", undefined)).toBe(true);
     expect(updatesFor(
       [installed({ version: "1.0.0", source: "registry" })],
-      [entry({ version: "2.0.0", cadre: ">=9.0.0" })],
+      [entry({ version: "2.0.0", kax: ">=9.0.0" })],
       undefined,
     ).map((update) => update.to)).toEqual(["2.0.0"]);
   });
@@ -164,13 +164,13 @@ describe("updatesFor", () => {
   it("offers a newer registry version", () => {
     const updates = updatesFor([installed({ version: "1.0.9", source: "registry" })], [entry({ version: "1.0.10" })], DAEMON);
     expect(updates).toHaveLength(1);
-    expect(updates[0]).toMatchObject({ pluginId: "cadre.asset-studio", from: "1.0.9", to: "1.0.10" });
+    expect(updates[0]).toMatchObject({ pluginId: "kax.asset-studio", from: "1.0.9", to: "1.0.10" });
   });
 
   it("is not an update when the newer version's engines exclude this daemon", () => {
     expect(updatesFor(
       [installed({ version: "1.0.0", source: "registry" })],
-      [entry({ version: "2.0.0", cadre: ">=9.0.0" })],
+      [entry({ version: "2.0.0", kax: ">=9.0.0" })],
       DAEMON,
     )).toEqual([]);
   });
@@ -195,7 +195,7 @@ describe("updatesFor", () => {
     expect(updatesFor([installed({ version: "1.0.0", source: "bundled" })], [entry({ version: "2.0.0" })], DAEMON)).toHaveLength(1);
   });
 
-  it.each(["cadre.claude", "cadre.codex", "cadre.gemini"])("does not offer an external replacement for %s", (id) => {
+  it.each(["kax.claude", "kax.codex", "kax.gemini"])("does not offer an external replacement for %s", (id) => {
     const plugin = installed({ version: "1.0.0", source: "bundled" });
     expect(updatesFor([{ ...plugin, manifest: { ...plugin.manifest, id } }], [entry({ id, version: "2.0.0" })], DAEMON)).toEqual([]);
   });
@@ -233,7 +233,7 @@ describe("updatesFor", () => {
   it("ignores catalog rows for plugins this machine does not have", () => {
     expect(updatesFor(
       [installed({ version: "1.0.0", source: "registry" })],
-      [entry({ id: "cadre.ui-studio", version: "3.0.0" })],
+      [entry({ id: "kax.ui-studio", version: "3.0.0" })],
       DAEMON,
     )).toEqual([]);
   });
@@ -254,12 +254,12 @@ describe("updatesFor", () => {
   it("reports one entry per plugin, in catalog order", () => {
     const updates = updatesFor(
       [
-        installed({ id: "cadre.a", version: "1.0.0", source: "registry" }),
-        installed({ id: "cadre.b", version: "1.0.0", source: "registry" }),
+        installed({ id: "kax.a", version: "1.0.0", source: "registry" }),
+        installed({ id: "kax.b", version: "1.0.0", source: "registry" }),
       ],
-      [entry({ id: "cadre.b", version: "1.1.0" }), entry({ id: "cadre.a", version: "1.1.0" })],
+      [entry({ id: "kax.b", version: "1.1.0" }), entry({ id: "kax.a", version: "1.1.0" })],
       DAEMON,
     );
-    expect(updates.map((update) => update.pluginId)).toEqual(["cadre.b", "cadre.a"]);
+    expect(updates.map((update) => update.pluginId)).toEqual(["kax.b", "kax.a"]);
   });
 });

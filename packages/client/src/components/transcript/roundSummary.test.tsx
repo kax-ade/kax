@@ -1,6 +1,6 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg } from "@kax/protocol";
 
 import { TOOLTIP_SHOW_DELAY_MS } from "../ui/tooltip.js";
 import { indexedRoundSummary } from "./roundHistory.js";

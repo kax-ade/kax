@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/schema"
 )
 
 // DefaultReadLimit bounds one Read call.
@@ -38,7 +38,7 @@ type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Store reads and writes the lifecycle tables in the schema `cadre-api` owns.
+// Store reads and writes the lifecycle tables in the schema `kax-api` owns.
 //
 // The schema name is interpolated into every statement because an identifier cannot be a bind
 // parameter, which is the entire injection defence -- the same arrangement, and the same
@@ -381,9 +381,9 @@ func (s *Store) LatestReleased(ctx context.Context, q Querier) (Position, error)
 //
 // The cost is head-of-line blocking, and it is **cluster-wide, not outbox-wide**. Measured on
 // PostgreSQL 17.10 on 2026-08-15 rather than assumed: with one session in database
-// `cadre_api_test_xmin_a` holding an open transaction that had inserted a row,
+// `kax_api_test_xmin_a` holding an open transaction that had inserted a row,
 // `pg_snapshot_xmin(pg_current_snapshot())` read from a *different* database
-// `cadre_api_test_xmin_b` on the same instance reported that transaction's id (53814) and only
+// `kax_api_test_xmin_b` on the same instance reported that transaction's id (53814) and only
 // advanced (53815) once it committed. So any long-running write transaction anywhere on the
 // instance -- an analytics query, an idle-in-transaction psql session, a migration, the relay,
 // another service's test -- withholds committed events for as long as it lives. This package's
@@ -393,7 +393,7 @@ func (s *Store) LatestReleased(ctx context.Context, q Querier) (Position, error)
 //
 //   - It fails *safe*. A stalled consumer keeps the floor it already has, so revocations
 //     already delivered stay in force; new ones are late rather than lost. The primary defence
-//     against a revoked principal is that `cadre-api` refuses to mint it a new token at all
+//     against a revoked principal is that `kax-api` refuses to mint it a new token at all
 //     (it reads authorization_epoch directly, not the stream); the floor covers the ~300s
 //     window of already-issued tokens (§4.3 point 4).
 //   - The alternative that removes it entirely is to make sequence order equal commit order,

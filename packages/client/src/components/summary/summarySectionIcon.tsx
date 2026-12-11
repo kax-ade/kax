@@ -14,7 +14,7 @@
 import { Puzzle } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import type { PluginIconMsg } from "@cadre/protocol";
+import type { PluginIconMsg } from "@kax/protocol";
 import { pluginGlyph } from "../pluginIcon.js";
 
 export function PluginSectionIcon({ icon }: { icon?: unknown }): ReactNode {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { SlashCommand } from "@cadre/protocol";
+import type { SlashCommand } from "@kax/protocol";
 import { findSlashQuery, matchCommands, matchSlashRows, replaceSlashQuery, replaceSlashRow } from "./slashQuery.js";
 
-const cmd = (name: string, source: "cadre" | "vendor" = "cadre") => ({ name, source }) as const;
+const cmd = (name: string, source: "kax" | "vendor" = "kax") => ({ name, source }) as const;
 /** A run on the name stage: what every `findSlashQuery` case before the argument stage existed asserted. */
 const name = (query: string) => ({ start: 0, query, stage: "name", command: undefined });
 

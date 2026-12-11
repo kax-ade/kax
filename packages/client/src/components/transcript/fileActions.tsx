@@ -1,7 +1,7 @@
 /**
  * The floating toolbar on a file named in a conversation (#1378, #1379, #1386).
  *
- * A click on a file link still does what it always did — open it in Cadre. This is the *other*
+ * A click on a file link still does what it always did — open it in Kax. This is the *other*
  * ways to open it, drawn over the link on hover or focus: show it in the file manager, open it with
  * the program the OS associates with it, copy its path. The same toolbar sits on a video
  * tile whose bytes came from a file, which is what "the artifact" means in those issues.
@@ -103,7 +103,7 @@ export function isExecutableRefusal(error: unknown): boolean {
 export interface FileLinkContextTarget {
   readonly path: string;
   readonly native: NativeFileActions | undefined;
-  readonly openInCadre: () => void;
+  readonly openInKax: () => void;
   readonly onFailure: (message: string | undefined) => void;
   readonly onConfirmRun: () => void;
 }
@@ -125,7 +125,7 @@ export function fileLinkContextActions(
 ): { path: string; groups: ContentAction[][] } | undefined {
   const target = fileLinkTargets.get(event);
   if (!target) return undefined;
-  const { path, native, openInCadre, onFailure, onConfirmRun } = target;
+  const { path, native, openInKax, onFailure, onConfirmRun } = target;
   const blocked = native?.unavailable;
   const report = (error: unknown) =>
     onFailure(
@@ -136,10 +136,10 @@ export function fileLinkContextActions(
 
   const primary: ContentAction[] = [
     {
-      label: t("session.transcript.fileActionOpenInCadre"),
+      label: t("session.transcript.fileActionOpenInKax"),
       icon: PanelRight,
-      actionId: "cadre",
-      run: () => openInCadre(),
+      actionId: "kax",
+      run: () => openInKax(),
     },
   ];
   if (native !== undefined) {
@@ -209,7 +209,7 @@ export function FileRunConfirmDialog({
   const name = baseName(path);
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent data-cadre-file-run-confirm={path}>
+      <DialogContent data-kax-file-run-confirm={path}>
         <DialogHeader>
           <DialogTitle>{t("session.transcript.fileRunTitle", { name })}</DialogTitle>
           <DialogDescription>{t("session.transcript.fileRunBody", { name })}</DialogDescription>
@@ -234,7 +234,7 @@ export function FileRunConfirmDialog({
           <Button
             type="button"
             variant="destructive"
-            data-cadre-file-run-accept=""
+            data-kax-file-run-accept=""
             onClick={() => {
               onClose();
               onRun();
@@ -258,19 +258,19 @@ const ACTION = cn(
  * The buttons. Positioning is the caller's (`className`): a link floats it above the words, a tile
  * pins it to a corner.
  *
- * `openInCadre` is optional because a tile already has its own "open" (the lightbox, the side
+ * `openInKax` is optional because a tile already has its own "open" (the lightbox, the side
  * panel), and a second button that does the same thing is noise.
  */
 export function FileActionsToolbar({
   path,
   native,
-  openInCadre,
+  openInKax,
   onFailure,
   className,
 }: {
   path: string;
   native: NativeFileActions | undefined;
-  openInCadre?: (() => void) | undefined;
+  openInKax?: (() => void) | undefined;
   /** A sentence to show the reader, or `undefined` to clear the last one. */
   onFailure?: ((message: string | undefined) => void) | undefined;
   className?: string;
@@ -322,20 +322,20 @@ export function FileActionsToolbar({
       <span
         role="toolbar"
         aria-label={t("session.transcript.fileActions", { name })}
-        data-cadre-file-actions={path}
+        data-kax-file-actions={path}
         className={cn(
           "items-center gap-0.5 rounded-md border border-border bg-popover p-0.5 text-popover-foreground shadow-md",
           className,
         )}
       >
-        {openInCadre ? (
-          <Tooltip label={t("session.transcript.fileActionOpenInCadre")}>
+        {openInKax ? (
+          <Tooltip label={t("session.transcript.fileActionOpenInKax")}>
             <button
               type="button"
-              data-cadre-file-action="cadre"
+              data-kax-file-action="kax"
               className={ACTION}
-              aria-label={t("session.transcript.fileActionOpenInCadre")}
-              onClick={openInCadre}
+              aria-label={t("session.transcript.fileActionOpenInKax")}
+              onClick={openInKax}
             >
               <PanelRight aria-hidden />
             </button>
@@ -346,7 +346,7 @@ export function FileActionsToolbar({
             <Tooltip label={revealLabel}>
               <button
                 type="button"
-                data-cadre-file-action="reveal"
+                data-kax-file-action="reveal"
                 className={ACTION}
                 aria-label={t("session.transcript.fileActionReveal")}
                 aria-description={blocked}
@@ -361,7 +361,7 @@ export function FileActionsToolbar({
             <Tooltip label={openLabel}>
               <button
                 type="button"
-                data-cadre-file-action="open"
+                data-kax-file-action="open"
                 className={ACTION}
                 aria-label={t("session.transcript.fileActionOpenDefault")}
                 aria-description={blocked}
@@ -376,7 +376,7 @@ export function FileActionsToolbar({
         <Tooltip label={copyLabel}>
           <button
             type="button"
-            data-cadre-file-action="copy"
+            data-kax-file-action="copy"
             className={ACTION}
             aria-label={copyLabel}
             onClick={copy}

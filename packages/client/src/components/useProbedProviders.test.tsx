@@ -11,7 +11,7 @@
 
 import { render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineProvider, ProviderProbe, Vendor } from "@cadre/protocol";
+import type { MachineProvider, ProviderProbe, Vendor } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";

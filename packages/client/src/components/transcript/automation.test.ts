@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { automationOf, cadenceKey, isControllable, isTerminal } from "./automation.js";
 
 function event(kind: string, data: unknown, seq = 0): SessionEventMsg {
@@ -17,7 +17,7 @@ function loopEvent(over: Record<string, unknown> = {}, seq = 0): SessionEventMsg
     "loop",
     {
       status: "active",
-      source: "cadre",
+      source: "kax",
       schedule: { mode: "interval", everySeconds: 300 },
       prompt: "check CI",
       fires: 0,
@@ -37,7 +37,7 @@ describe("automationOf", () => {
     const { loop } = automationOf([loopEvent({ setBy: "alice", maxFires: 10 })]);
     expect(loop).toMatchObject({
       status: "active",
-      source: "cadre",
+      source: "kax",
       mode: "interval",
       everySeconds: 300,
       prompt: "check CI",
@@ -187,8 +187,8 @@ describe("cadenceKey", () => {
 });
 
 describe("isControllable", () => {
-  it("is true only for CADRE's own engine", () => {
-    expect(isControllable(automationOf([loopEvent({ source: "cadre" })]).loop!)).toBe(true);
+  it("is true only for KAX's own engine", () => {
+    expect(isControllable(automationOf([loopEvent({ source: "kax" })]).loop!)).toBe(true);
     expect(isControllable(automationOf([loopEvent({ source: "vendor" })]).loop!)).toBe(false);
   });
 

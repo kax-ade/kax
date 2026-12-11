@@ -336,11 +336,11 @@ describe("normalizeCodexRollout", () => {
   });
 
   it("reports an unclassified record once, and keeps it raw only under rawUnknownLines", () => {
-    const parsed = { type: "cadre_unknown_record", payload: { type: "wat" } };
+    const parsed = { type: "kax_unknown_record", payload: { type: "wat" } };
     const line = JSON.stringify(parsed);
     const seen: string[] = [];
     expect(normalizeCodexRollout(line, { onUnknown: (t) => seen.push(t) })).toEqual([]);
-    expect(seen).toEqual(["cadre_unknown_record"]);
+    expect(seen).toEqual(["kax_unknown_record"]);
     expect(normalizeCodexRollout(line, { onUnknown: () => {}, rawUnknownLines: true })).toEqual([
       { kind: "transcript_line", data: { raw: line, parsed } },
     ]);

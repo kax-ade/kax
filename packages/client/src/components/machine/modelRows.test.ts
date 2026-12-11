@@ -1,4 +1,4 @@
-import type { MachineModel } from "@cadre/protocol";
+import type { MachineModel } from "@kax/protocol";
 import { describe, expect, it } from "vitest";
 import { modelRows, shownModelId } from "./ProvidersSection.js";
 
@@ -10,7 +10,7 @@ import { modelRows, shownModelId } from "./ProvidersSection.js";
  *
  * **The claude list below is what claude 2.1.280 returned on 2026-10-14**, `resolvedModel` included,
  * because a fixture of invented ids would make a blind union look perfectly fine — which is the
- * exact defect this rule exists to prevent. CADRE keeps no model table: every row is the vendor's.
+ * exact defect this rule exists to prevent. KAX keeps no model table: every row is the vendor's.
  */
 
 function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">): MachineModel {

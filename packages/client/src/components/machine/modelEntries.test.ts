@@ -1,4 +1,4 @@
-import type { MachineModel, MachineModelHarvest } from "@cadre/protocol";
+import type { MachineModel, MachineModelHarvest } from "@kax/protocol";
 import { describe, expect, it } from "vitest";
 import { bestModelLabel, modelEntries, modelRows } from "./ProvidersSection.js";
 
@@ -57,7 +57,7 @@ describe("modelEntries", () => {
   });
 
   /**
-   * **The CLI's own word for what an alias runs beats CADRE's table.** A live claude 2.1.280 reports
+   * **The CLI's own word for what an alias runs beats KAX's table.** A live claude 2.1.280 reports
    * `opus[1m]` as `claude-opus-5-5[1m]`; the table once said `claude-opus-4-8`, which filed the CLI's
    * Opus under a stale "Opus 4.8" row and left the endpoint's `claude-opus-5-5` an Upstream-only row
    * that switching Upstream off removed. A model the table has never heard of proves it is the
@@ -84,7 +84,7 @@ describe("modelEntries", () => {
 
   /**
    * An older daemon stamps no origin and no `resolvedModel`: its list was only ever the command
-   * line's, and an alias it sent is filed as the string it is — CADRE has no table to guess with.
+   * line's, and an alias it sent is filed as the string it is — KAX has no table to guess with.
    */
   it("reads an older daemon's vendor list as the CLI's, as before", () => {
     const list = modelEntries("claude", modelRows([model({ vendor: "claude", id: "opus", label: "Opus" })], "claude", OK), {});
@@ -101,7 +101,7 @@ describe("modelEntries", () => {
     const afterFailure = tags([model({ vendor: "claude", id: "claude-sonnet-5", origin: "endpoint" })], failed);
     expect(afterFailure.get("claude-sonnet-5")).toEqual(["upstream"]);
 
-    // The endpoint answered and the CLI did not: the `default` row CADRE adds names no source.
+    // The endpoint answered and the CLI did not: the `default` row KAX adds names no source.
     const endpointOnly = tags([
       model({ vendor: "claude", id: "default", label: "Default" }),
       model({ vendor: "claude", id: "claude-fable-5-1", origin: "endpoint" }),
@@ -146,7 +146,7 @@ describe("modelEntries", () => {
   });
 
   it("names a row by the best name any source gives it", () => {
-    // The CLI's own name; the endpoint lists ids, not names, and CADRE has none of its own to add.
+    // The CLI's own name; the endpoint lists ids, not names, and KAX has none of its own to add.
     expect(find(entries(["claude-sonnet-5"]), "claude-sonnet-5")?.label).toBe("Sonnet");
     // A name a person gave wins over everything a source reported.
     expect(find(entries(), "my-proxy-model")?.label).toBe("My proxy");

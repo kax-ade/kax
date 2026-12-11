@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachinePluginStateMsg, NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { runEnvironmentChecks, type EnvironmentCheckInput } from "./environmentChecks.js";
 import { godotCheckInput, godotPlugins } from "./godotCheckInput.js";
 
@@ -60,13 +60,13 @@ describe("the Godot check (#1384)", () => {
 });
 
 describe("godotCheckInput", () => {
-  const ui = plugin("cadre.ui-studio", "UI Studio", true, [{ key: "godotPath", kind: "text" }]);
-  const play = plugin("cadre.godot-play", "Godot Play", true, [{ key: "godotPath", kind: "text" }]);
-  const off = plugin("cadre.gear-zero-sync", "Zero Sync", false, [{ key: "godotPath", kind: "text" }]);
-  const other = plugin("cadre.asset-studio", "Asset Studio", true, [{ key: "apiKey", kind: "secret" }]);
+  const ui = plugin("kax.ui-studio", "UI Studio", true, [{ key: "godotPath", kind: "text" }]);
+  const play = plugin("kax.godot-play", "Godot Play", true, [{ key: "godotPath", kind: "text" }]);
+  const off = plugin("kax.gear-zero-sync", "Zero Sync", false, [{ key: "godotPath", kind: "text" }]);
+  const other = plugin("kax.asset-studio", "Asset Studio", true, [{ key: "apiKey", kind: "secret" }]);
 
   it("counts only enabled plugins declaring a godotPath text setting", () => {
-    expect(godotPlugins([ui, off, other, play]).map((p) => p.manifest.id)).toEqual(["cadre.ui-studio", "cadre.godot-play"]);
+    expect(godotPlugins([ui, off, other, play]).map((p) => p.manifest.id)).toEqual(["kax.ui-studio", "kax.godot-play"]);
   });
 
   it("names only the plugins with no path set, and takes the daemon's detection", () => {

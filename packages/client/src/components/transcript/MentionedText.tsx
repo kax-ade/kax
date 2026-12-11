@@ -7,7 +7,7 @@
  */
 
 import { useMemo } from "react";
-import type { MentionRef } from "@cadre/protocol";
+import type { MentionRef } from "@kax/protocol";
 import { useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";

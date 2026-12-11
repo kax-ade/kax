@@ -1,9 +1,9 @@
 import {
   ATIF_SCHEMA_VERSION_PREFIX,
-  AtifCadreAsset,
-  type AtifCadreAttachment,
-  AtifCadreEvent,
-  AtifCadreRoot,
+  AtifKaxAsset,
+  type AtifKaxAttachment,
+  AtifKaxEvent,
+  AtifKaxRoot,
   AtifStep,
   EventKind,
   PORTABLE_TRANSCRIPT_ATIF_VERSION,
@@ -11,19 +11,19 @@ import {
   PORTABLE_TRANSCRIPT_VERSION,
   PortableTranscript,
   PortableTranscriptEvent,
-} from "@cadre/protocol";
-import type { NormalizedEvent } from "@cadre/adapter/normalize";
+} from "@kax/protocol";
+import type { NormalizedEvent } from "@kax/adapter/normalize";
 import { z } from "../zod.js";
 
 /**
- * Reading the **portable CADRE transcript** an archive carries beside the vendor's raw one.
+ * Reading the **portable KAX transcript** an archive carries beside the vendor's raw one.
  *
  * Two versions exist, and both are read:
  *
  * - **version 2**, what a daemon writes now: an ATIF trajectory (`packages/protocol/src/atif.ts`)
- *   whose `extra.cadre` objects carry the events, with the parts ATIF has members for *lifted* into
+ *   whose `extra.kax` objects carry the events, with the parts ATIF has members for *lifted* into
  *   those members. Reading it is putting the lifted parts back.
- * - **version 1**, what archives sealed before carry: the `cadre.portable-transcript` document of
+ * - **version 1**, what archives sealed before carry: the `kax.portable-transcript` document of
  *   `packages/protocol/src/portable-history.ts`, a flat list of events.
  *
  * Either way the projection is already the reconstructed thread, so this does no vendor parsing at
@@ -98,26 +98,26 @@ const AtifEnvelope = z.object({
   schema_version: z.string(),
   steps: z.array(z.unknown()),
   extra: z.object({
-    cadre: AtifCadreRoot.omit({ evidence: true, assets: true }).extend({
+    kax: AtifKaxRoot.omit({ evidence: true, assets: true }).extend({
       assets: z.record(z.string(), z.unknown()).optional(),
     }),
   }),
 });
 
-/** The quoted token an in-band image's base64 was replaced by (`crates/cadre-adapter/src/media.rs`). */
+/** The quoted token an in-band image's base64 was replaced by (`crates/kax-adapter/src/media.rs`). */
 function assetToken(sha256: string): string {
-  return `"cadre-asset:sha256:${sha256}"`;
+  return `"kax-asset:sha256:${sha256}"`;
 }
 
 /** The bundle's blobs, each checked when it is first asked for: one bad asset costs that image. */
-type AssetLookup = (sha256: string | undefined) => AtifCadreAsset | undefined;
+type AssetLookup = (sha256: string | undefined) => AtifKaxAsset | undefined;
 
 function assetLookup(assets: Record<string, unknown> | undefined): AssetLookup {
-  const checked = new Map<string, AtifCadreAsset | undefined>();
+  const checked = new Map<string, AtifKaxAsset | undefined>();
   return (sha256) => {
     if (sha256 === undefined || assets === undefined || !Object.hasOwn(assets, sha256)) return undefined;
     if (!checked.has(sha256)) {
-      const asset = AtifCadreAsset.safeParse(assets[sha256]);
+      const asset = AtifKaxAsset.safeParse(assets[sha256]);
       checked.set(sha256, asset.success ? asset.data : undefined);
     }
     return checked.get(sha256);
@@ -179,7 +179,7 @@ function readVersion1(parsed: unknown): PortableTranscriptRead {
   }
   const envelope = Envelope.safeParse(parsed);
   if (!envelope.success || envelope.data.format !== PORTABLE_TRANSCRIPT_FORMAT) {
-    throw new PortableTranscriptError("not-a-projection", "the document is not a portable CADRE transcript");
+    throw new PortableTranscriptError("not-a-projection", "the document is not a portable KAX transcript");
   }
   const doc = envelope.data;
   const events: ProjectedEvent[] = [];
@@ -206,7 +206,7 @@ function readAtif(parsed: object, text: string): PortableTranscriptRead {
   if (typeof schemaVersion === "string" && !schemaVersion.startsWith(ATIF_SCHEMA_VERSION_PREFIX)) {
     throw new PortableTranscriptError("newer-version", `${schemaVersion} is not an ATIF version this build reads`);
   }
-  const version = (parsed as { extra?: { cadre?: { version?: unknown } } }).extra?.cadre?.version;
+  const version = (parsed as { extra?: { kax?: { version?: unknown } } }).extra?.kax?.version;
   if (typeof version === "number" && version > PORTABLE_TRANSCRIPT_ATIF_VERSION) {
     throw new PortableTranscriptError(
       "newer-version",
@@ -214,11 +214,11 @@ function readAtif(parsed: object, text: string): PortableTranscriptRead {
     );
   }
   const envelope = AtifEnvelope.safeParse(parsed);
-  if (!envelope.success || envelope.data.extra.cadre.format !== PORTABLE_TRANSCRIPT_FORMAT) {
-    // An ATIF trajectory some other producer wrote is not a CADRE projection.
-    throw new PortableTranscriptError("not-a-projection", "the document is not a portable CADRE transcript");
+  if (!envelope.success || envelope.data.extra.kax.format !== PORTABLE_TRANSCRIPT_FORMAT) {
+    // An ATIF trajectory some other producer wrote is not a KAX projection.
+    throw new PortableTranscriptError("not-a-projection", "the document is not a portable KAX transcript");
   }
-  const root = envelope.data.extra.cadre;
+  const root = envelope.data.extra.kax;
   const media: Media = { assets: assetLookup(root.assets), tally: { missing: 0, restored: 0 } };
   const events: ProjectedEvent[] = [];
   for (const raw of envelope.data.steps) {
@@ -259,14 +259,14 @@ interface Media {
 function stepEvents(step: AtifStep, raw: unknown, media: Media): ProjectedEvent[] {
   const rawCalls = (raw as { tool_calls?: unknown }).tool_calls;
   const out: ProjectedEvent[] = [];
-  const take = (records: unknown[] | undefined, restore: (data: Record<string, unknown>, record: AtifCadreEvent) => void) => {
+  const take = (records: unknown[] | undefined, restore: (data: Record<string, unknown>, record: AtifKaxEvent) => void) => {
     for (const raw of records ?? []) {
-      const record = AtifCadreEvent.safeParse(raw);
+      const record = AtifKaxEvent.safeParse(raw);
       if (!record.success) continue;
       out.push(restored(record.data, restore, media));
     }
   };
-  take(step.extra?.cadre?.events, (data, record) => {
+  take(step.extra?.kax?.events, (data, record) => {
     const lift = record.lift;
     if (lift?.key === undefined) return;
     if (lift.to === "message") {
@@ -280,7 +280,7 @@ function stepEvents(step: AtifStep, raw: unknown, media: Media): ProjectedEvent[
     const rawArguments = Array.isArray(rawCalls)
       ? (rawCalls[index] as { arguments?: unknown } | undefined)?.arguments
       : undefined;
-    take(call.extra?.cadre?.events, (data, record) => {
+    take(call.extra?.kax?.events, (data, record) => {
       if (record.lift?.to !== "tool_call") return;
       data.toolCallId = call.tool_call_id;
       data.name = call.function_name;
@@ -288,7 +288,7 @@ function stepEvents(step: AtifStep, raw: unknown, media: Media): ProjectedEvent[
     });
   }
   for (const result of step.observation?.results ?? []) {
-    take(result.extra?.cadre?.events, (data, record) => {
+    take(result.extra?.kax?.events, (data, record) => {
       if (record.lift?.to !== "observation") return;
       if (result.source_call_id !== undefined) data.toolCallId = result.source_call_id;
       if (record.lift.key === undefined || result.content === undefined) return;
@@ -306,8 +306,8 @@ function stepEvents(step: AtifStep, raw: unknown, media: Media): ProjectedEvent[
  * else is returned as it stands.
  */
 function restored(
-  record: AtifCadreEvent,
-  restore: (data: Record<string, unknown>, record: AtifCadreEvent) => void,
+  record: AtifKaxEvent,
+  restore: (data: Record<string, unknown>, record: AtifKaxEvent) => void,
   media: Media,
 ): ProjectedEvent {
   let data = record.data;
@@ -328,7 +328,7 @@ function restored(
  * draws, when the bytes did not make it into the bundle. Every other attachment is listed in
  * `data.attachments` with its bytes or the reason it has none.
  */
-function attachMedia(data: Record<string, unknown>, attachments: AtifCadreAttachment[], media: Media): void {
+function attachMedia(data: Record<string, unknown>, attachments: AtifKaxAttachment[], media: Media): void {
   const listed: PortableAttachment[] = [];
   for (const attachment of attachments) {
     let asset = attachment.missing === undefined ? media.assets(attachment.asset) : undefined;

@@ -38,12 +38,12 @@ func TestConsoleTransportWritesTheRelaysLine(t *testing.T) {
 	err := transport.Send(context.Background(), Message{
 		To:      "a@b.co",
 		Subject: "Verify your email",
-		Text:    "https://cadre.example/verify?token=abc123",
+		Text:    "https://kax.example/verify?token=abc123",
 	})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	want := `[email:console] to=a@b.co subject="Verify your email" text="https://cadre.example/verify?token=abc123"`
+	want := `[email:console] to=a@b.co subject="Verify your email" text="https://kax.example/verify?token=abc123"`
 	if len(lines) != 1 || lines[0] != want {
 		t.Errorf("logged %q\n want %q", lines, want)
 	}
@@ -242,13 +242,13 @@ func pinned(t *testing.T, transport *SMTPTransport) *SMTPTransport {
 
 func TestSMTPTransportSendsAnRFC5322Message(t *testing.T) {
 	server := startFakeSMTP(t, nil, "")
-	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "CADRE <cadre@relay.example>"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "KAX <kax@relay.example>"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
 	pinned(t, transport)
 
-	link := "https://cadre.example/verify?token=abc123"
+	link := "https://kax.example/verify?token=abc123"
 	if err := transport.Send(context.Background(), Message{
 		To: "user@example.com", Subject: "Verify your email", Text: link,
 	}); err != nil {
@@ -256,10 +256,10 @@ func TestSMTPTransportSendsAnRFC5322Message(t *testing.T) {
 	}
 	commands, body := server.transcript(t)
 
-	// The envelope carries the *bare* address. `MAIL FROM:<CADRE <cadre@relay.example>>` is not a
+	// The envelope carries the *bare* address. `MAIL FROM:<KAX <kax@relay.example>>` is not a
 	// thing, and a server that took it would bounce the message later instead of refusing it now.
-	if !containsPrefix(commands, "MAIL FROM:<cadre@relay.example>") {
-		t.Errorf("no `MAIL FROM:<cadre@relay.example>` in the conversation: %q", commands)
+	if !containsPrefix(commands, "MAIL FROM:<kax@relay.example>") {
+		t.Errorf("no `MAIL FROM:<kax@relay.example>` in the conversation: %q", commands)
 	}
 	if !containsPrefix(commands, "RCPT TO:<user@example.com>") {
 		t.Errorf("no `RCPT TO:<user@example.com>` in the conversation: %q", commands)
@@ -268,7 +268,7 @@ func TestSMTPTransportSendsAnRFC5322Message(t *testing.T) {
 	// The header keeps the display name; the two are not the same field and this is the one place
 	// the difference is visible.
 	for _, header := range []string{
-		"From: CADRE <cadre@relay.example>\r\n",
+		"From: KAX <kax@relay.example>\r\n",
 		"To: user@example.com\r\n",
 		"Subject: Verify your email\r\n",
 		"Date: Sat, 15 Aug 2026 12:00:00 +0000\r\n",
@@ -302,7 +302,7 @@ func TestSMTPTransportSendsAnRFC5322Message(t *testing.T) {
 // The rendered bytes must not depend on map iteration order, or a wire-level assertion flakes and
 // a DKIM signature added by a proxy in front of this becomes unstable.
 func TestSMTPTransportRendersTheSameBytesEveryTime(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestSMTPTransportRendersTheSameBytesEveryTime(t *testing.T) {
 // A non-ASCII subject must be RFC 2047 encoded rather than written raw, which is an 8-bit header
 // and grounds for rejection.
 func TestSMTPTransportEncodesANonASCIISubject(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestSMTPTransportEncodesANonASCIISubject(t *testing.T) {
 
 // An HTML alternative, with the parts in the order a client reads preference from.
 func TestSMTPTransportSendsAMultipartAlternativeWhenHTMLIsSet(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestSMTPTransportWillNotSendCredentialsOverAnUnencryptedConnection(t *testi
 	address := server.listener.Addr().(*net.TCPAddr)
 	transport, err := NewSMTPTransport(SMTPConfig{
 		URL:  fmt.Sprintf("smtp://user:hunter2@%s:%d", "mail.test.invalid", address.Port),
-		From: "cadre@relay.example",
+		From: "kax@relay.example",
 	})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
@@ -415,7 +415,7 @@ func TestSMTPTransportWillNotSendCredentialsOverAnUnencryptedConnection(t *testi
 // refuses it at the terminating dot.
 func TestSMTPTransportReportsARejectedRecipient(t *testing.T) {
 	server := startFakeSMTP(t, nil, "RCPT TO")
-	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -450,7 +450,7 @@ func TestSMTPTransportGivesUpOnASilentServer(t *testing.T) {
 	}()
 
 	transport, err := NewSMTPTransport(SMTPConfig{
-		URL: "smtp://" + listener.Addr().String(), From: "cadre@relay.example", Timeout: 300 * time.Millisecond,
+		URL: "smtp://" + listener.Addr().String(), From: "kax@relay.example", Timeout: 300 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
@@ -468,7 +468,7 @@ func TestSMTPTransportGivesUpOnASilentServer(t *testing.T) {
 // The caller's context is the other bound, and it must win when it is the shorter one.
 func TestSMTPTransportHonoursACancelledContext(t *testing.T) {
 	server := startFakeSMTP(t, nil, "")
-	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -492,7 +492,7 @@ func TestSMTPTransportClosesAnOpenConnectionOnCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport, err := NewSMTPTransport(SMTPConfig{
-		URL: "smtp://" + listener.Addr().String(), From: "cadre@relay.example",
+		URL: "smtp://" + listener.Addr().String(), From: "kax@relay.example",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -588,7 +588,7 @@ func containsPrefix(lines []string, prefix string) bool {
 // rejects at RCPT and an operator then has to decode from an SMTP error. Nothing legitimate is
 // lost -- an address with a newline in it is not an address.
 func TestSMTPTransportRefusesARecipientCarryingALineBreak(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -616,7 +616,7 @@ func TestSMTPTransportRefusesARecipientCarryingALineBreak(t *testing.T) {
 //
 // The property asserted is therefore the one that matters either way: no injected header line.
 func TestSMTPTransportCannotBeMadeToWriteAnExtraHeaderThroughTheSubject(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -645,7 +645,7 @@ func TestSMTPTransportCannotBeMadeToWriteAnExtraHeaderThroughTheSubject(t *testi
 // The body is not a header and must not be refused for containing newlines -- a multi-line mail is
 // the ordinary case, and quoted-printable plus dot-stuffing is what makes it safe.
 func TestSMTPTransportAcceptsAMultiLineBody(t *testing.T) {
-	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: "smtp://mail.example:587", From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -676,7 +676,7 @@ func TestSMTPTransportAcceptsAMultiLineBody(t *testing.T) {
 // mail that is a user waiting for a link that was refused.
 func TestSMTPTransportReportsAMessageRefusedAtTheTerminatingDot(t *testing.T) {
 	server := startFakeSMTPServer(t, nil, "", true)
-	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("", ""), From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}
@@ -697,7 +697,7 @@ func TestSMTPTransportReportsAMessageRefusedAtTheTerminatingDot(t *testing.T) {
 // the EHLO.
 func TestSMTPTransportRefusesToSendWhenAuthIsConfiguredAndUnavailable(t *testing.T) {
 	server := startFakeSMTP(t, []string{"8BITMIME", "SIZE 10240000"}, "")
-	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("user", "hunter2"), From: "cadre@relay.example"})
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("user", "hunter2"), From: "kax@relay.example"})
 	if err != nil {
 		t.Fatalf("NewSMTPTransport: %v", err)
 	}

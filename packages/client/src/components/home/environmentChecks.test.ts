@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConfigEditMsg, EnvironmentIssueMsg, MachineProvider, NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { ConfigEditMsg, EnvironmentIssueMsg, MachineProvider, NodeRuntimeResolutionMsg } from "@kax/protocol";
 import {
   ENVIRONMENT_CHECKS,
   hasProblems,
@@ -115,7 +115,7 @@ describe("environment checks", () => {
     expect(findings[0]).toMatchObject({ id: "executable:claude", severity: "error", message: "executableRejected", detail: "exec format error" });
   });
 
-  it("note, without calling it a problem, an agent whose sign-in CADRE cannot see", () => {
+  it("note, without calling it a problem, an agent whose sign-in KAX cannot see", () => {
     const findings = runEnvironmentChecks(healthy({ providers: [provider("claude", { reference: { entries: [] } })] }));
     expect(findings).toEqual([expect.objectContaining({
       id: "credential:claude", severity: "info", fix: { kind: "copyCommand", vendor: "claude", command: "claude auth login" },

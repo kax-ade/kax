@@ -6,7 +6,7 @@
  * changes — see `docs/superpowers/specs/2026-09-08-plugin-packages-design.md` §3.3.
  *
  * Runs under two engines via `playwright.loader.config.ts`
- * (`pnpm --filter @cadre/client test:loader-proof`). The default chromium suite sweeps it up too,
+ * (`pnpm --filter @kax/client test:loader-proof`). The default chromium suite sweeps it up too,
  * because nothing in the main config's `testIgnore` excludes it — and that is safe because the
  * spec needs neither the dev server nor the daemon: the host page is served by `page.route` from
  * a made-up origin.
@@ -104,7 +104,7 @@ function sha256Source(scriptText: string): string {
   return `'sha256-${createHash("sha256").update(scriptText, "utf8").digest("base64")}'`;
 }
 
-const HOST_URL = "http://cadre-loader.test/host.html";
+const HOST_URL = "http://kax-loader.test/host.html";
 
 /**
  * What the loader reports back: the rendered text and the order once every module has run, or the

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // signingAlgorithm is the only algorithm this service signs and the only one it verifies.
@@ -34,8 +34,8 @@ type VerifierConfig struct {
 	// Keys is the key set to resolve `kid` against -- in production, the JWKS this service
 	// publishes, so what it serves and what it accepts cannot diverge.
 	//
-	// A KeySource rather than a *KeySet, so cadre-relay can pass a RemoteKeySet that refreshes
-	// from cadre-api while cadre-api keeps passing the in-process set it built from its own
+	// A KeySource rather than a *KeySet, so kax-relay can pass a RemoteKeySet that refreshes
+	// from kax-api while kax-api keeps passing the in-process set it built from its own
 	// signer. Every rule below applies identically to both; the interface decides only *where*
 	// a key comes from, never whether the token carrying it is acceptable.
 	Keys KeySource
@@ -384,7 +384,7 @@ func checkConfirmation(kind tokens.Kind, raw json.RawMessage) (string, error) {
 
 // checkAudience is §4.1's kind-keyed rule, stated as a pair.
 //
-// Membership alone is not enough: `aud: ["cadre-relay-uplink", "cadre-relay"]` would be a
+// Membership alone is not enough: `aud: ["kax-relay-uplink", "kax-relay"]` would be a
 // machine token that also satisfies every user-audience check, which is the user/machine
 // separation undone in a single claim. So the audience for this token's kind must be present
 // **and** the other kind's must be absent.

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
 )
 
 // The wire constants of `docs/relay-ws-protocol.md`. Each is the document's number, not a

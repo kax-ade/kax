@@ -11,7 +11,7 @@ import {
 
 const CLIENT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const LOADER_HTML = readFileSync(resolve(CLIENT_ROOT, "dist-plugin/plugin-frame-loader.html"), "utf8");
-const HOST_URL = "http://cadre-section-height.test/host.html";
+const HOST_URL = "http://kax-section-height.test/host.html";
 
 async function mountAutoHeightFrame(page: Page, documentHtml: string, initialHeight = 150) {
   await page.route("**/host.html", (route) =>

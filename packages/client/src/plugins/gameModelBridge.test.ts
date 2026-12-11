@@ -5,13 +5,13 @@ import type { PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from
 const {methods,call}=vi.hoisted(()=>({methods:new Map<string,PluginBridgeMethodRegistration>(),call:vi.fn(async()=>({ok:true,value:{}}))}));
 vi.mock("../workbench/pluginBridge.js",async original=>({...await original<typeof import("../workbench/pluginBridge.js")>(),registerMachinePluginBridgeMethod:(_plugin:string,_contribution:string,method:string,registration:PluginBridgeMethodRegistration)=>{methods.set(method,registration);return()=>methods.delete(method);}}));
 vi.mock("./hostRuntime.js",()=>({requirePluginHostRuntime:()=>({call})}));
-const identity:PluginMachineBridgeIdentity={pluginId:"cadre.3d-previewer",contributionId:"cadre.3d-previewer.editor",instanceId:"one",machineId:"m",workspacePath:"/game",contextId:"local"};
+const identity:PluginMachineBridgeIdentity={pluginId:"kax.3d-previewer",contributionId:"kax.3d-previewer.editor",instanceId:"one",machineId:"m",workspacePath:"/game",contextId:"local"};
 const context={canWrite:true,takeBlob:()=>undefined,registerCleanup:()=>()=>{}};
 let dispose:(()=>void)|undefined;
 afterEach(()=>{dispose?.();methods.clear();resetPluginRegistry();vi.clearAllMocks();});
-function setup(enabled=true){setMachinePlugins("m",[{enabled,manifest:{id:"cadre.game-design",name:"Game Design",version:"0.2.0",engines:{cadre:"*"},permissions:[],contributions:[]}}]);dispose=registerGameModelBridge();}
+function setup(enabled=true){setMachinePlugins("m",[{enabled,manifest:{id:"kax.game-design",name:"Game Design",version:"0.2.0",engines:{kax:"*"},permissions:[],contributions:[]}}]);dispose=registerGameModelBridge();}
 it("registers only fixed methods with write authority and host confirmation for mutations",()=>{setup();expect([...methods.keys()]).toEqual(["model.read","model.library","model.preview","model.apply","model.replace","model.rollback","model.fbx.source","model.fbx.import","model.fbx.history"]);for(const method of ["model.read","model.library","model.preview","model.fbx.source","model.fbx.history"])expect(methods.get(method)).toMatchObject({requiresWrite:false,effect:"read"});for(const method of ["model.apply","model.replace","model.rollback","model.fbx.import"])expect(methods.get(method)).toMatchObject({requiresWrite:true,effect:"confirm"});});
-it("forwards to the fixed installed file service with original machine/workspace/frame anchors",async()=>{setup();await methods.get("model.read")!.handler({path:"assets/hero.glb"},identity,context);expect(call).toHaveBeenCalledWith({...identity,pluginId:"cadre.game-design",contributionId:"cadre.game-design.assets"},"model.read",{path:"assets/hero.glb"});});
+it("forwards to the fixed installed file service with original machine/workspace/frame anchors",async()=>{setup();await methods.get("model.read")!.handler({path:"assets/hero.glb"},identity,context);expect(call).toHaveBeenCalledWith({...identity,pluginId:"kax.game-design",contributionId:"kax.game-design.assets"},"model.read",{path:"assets/hero.glb"});});
 it("refuses disabled file service and subfolder redirection",async()=>{setup(false);await expect(methods.get("model.apply")!.handler({},identity,context)).rejects.toThrow("Enable Game Design");setup();await expect(methods.get("model.apply")!.handler({game:"elsewhere"},identity,context)).rejects.toThrow("game itself");expect(call).not.toHaveBeenCalled();});
 
 it('verifies preview fingerprints in the trusted host and transfers large GLBs outside JSON limits',async()=>{
@@ -40,6 +40,6 @@ it('requires confirmed binary input for FBX import and derives size/hash from ac
  const bytes=Buffer.alloc(100000,9),params={path:'assets/person.fbx',size:1,sha256:'spoof',base64:'spoof'};
  await expect(methods.get('model.fbx.import')!.handler(params,identity,context)).rejects.toThrow(/Transfer/);
  await methods.get('model.fbx.import')!.handler(params,identity,{...context,bytes});
- expect(call).toHaveBeenCalledWith({...identity,pluginId:'cadre.game-design',contributionId:'cadre.game-design.assets'},'model.fbx.import',{...params,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')});
+ expect(call).toHaveBeenCalledWith({...identity,pluginId:'kax.game-design',contributionId:'kax.game-design.assets'},'model.fbx.import',{...params,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')});
  }finally{vi.unstubAllGlobals();}
 });

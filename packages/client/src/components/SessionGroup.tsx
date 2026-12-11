@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { Folder, FolderGit2, FolderMinus, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Settings, SquarePen, X } from "lucide-react";
 import { FilePathTooltip, Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
@@ -164,7 +164,7 @@ export const SessionGroup = memo(function SessionGroup({
   const pluginMachine = useSessionState(s => machine ? s.machines.get(machine.machineId) : undefined);
   const isLocal = useSessionState(s => s.active.contextId === "local" && selectLocalMachineId(s) === machine?.machineId);
   const assets = useMemo(
-    () => pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "cadre.gear-zero-assets"),
+    () => pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "kax.gear-zero-assets"),
     [pluginMachine?.plugins, installed],
   );
   const [pluginError, setPluginError] = useState<string>();
@@ -305,7 +305,7 @@ export const SessionGroup = memo(function SessionGroup({
       rows under it are a set and nothing said so: a screen reader met one long run of session
       buttons with headings scattered through it, and had to remember which heading it had last
       passed to know which project a row belonged to. `role="group"` with the project's name says
-      it once, on the container, which is also what lets a test address "the sessions under cadre"
+      it once, on the container, which is also what lets a test address "the sessions under kax"
       rather than guessing at DOM adjacency.
     */
     <div className="mb-1" role="group" aria-label={group.name}>

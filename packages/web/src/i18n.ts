@@ -5,7 +5,7 @@ import type { TFunction } from "i18next";
 /**
  * i18n for the sign-in pages, deliberately much smaller than the desktop client's.
  *
- * Three differences from `@cadre/client`, each because this is a browser page a user lands on once:
+ * Three differences from `@kax/client`, each because this is a browser page a user lands on once:
  *
  * - **No locale setting and no selector.** There is no settings UI here and nothing to persist to;
  *   a visitor arrives from a device-approval link, does one thing and leaves. The host language is
@@ -26,10 +26,10 @@ const en = {
   confirmDeletion: "Confirm with AlayaLab account",
   confirming: "Opening account confirmation...",
   confirmationRequired: "Confirm with your AlayaLab account before deleting this account.",
-  accountMismatch: "That AlayaLab account belongs to a different CADRE account. Confirm with the account you are deleting.",
+  accountMismatch: "That AlayaLab account belongs to a different KAX account. Confirm with the account you are deleting.",
  },
   app: {
-    title: "cadre",
+    title: "kax",
     tagline: "Sign in to approve devices or manage your relay account.",
     logIn: "Log in",
     register: "Register",
@@ -139,12 +139,12 @@ const en = {
     title: "Join workspace",
     missingCode: "This link has no invite code. Ask a workspace admin for a new invite link.",
     signInLede: "Sign in or create an account on this server to accept this workspace invite.",
-    readyLede: "Join this workspace on your account, or open the invite directly in the CADRE desktop app.",
-    appFallbackHint: "Already signed in on the CADRE desktop app? Open it there or copy the code and paste it under + → Join.",
+    readyLede: "Join this workspace on your account, or open the invite directly in the KAX desktop app.",
+    appFallbackHint: "Already signed in on the KAX desktop app? Open it there or copy the code and paste it under + → Join.",
     submit: "Join workspace",
     joining: "Joining...",
-    joined: "Joined {{name}} as {{role}}. Open the CADRE app to start working.",
-    openApp: "Open in CADRE app",
+    joined: "Joined {{name}} as {{role}}. Open the KAX app to start working.",
+    openApp: "Open in KAX app",
     copyCode: "Copy code",
     copied: "Copied",
     copyFailed: "Could not copy the invite code. Select and copy it above.",
@@ -208,11 +208,11 @@ const zhCN: typeof en = {
   confirmDeletion: "使用 AlayaLab 账号确认",
   confirming: "正在打开账号确认...",
   confirmationRequired: "删除此账号前，请使用你的 AlayaLab 账号确认。",
-  accountMismatch: "该 AlayaLab 账号属于另一个 CADRE 账号，请使用要删除的账号确认。",
+  accountMismatch: "该 AlayaLab 账号属于另一个 KAX 账号，请使用要删除的账号确认。",
  },
   app: {
     // Not translated: the product name is a proper noun.
-    title: "cadre",
+    title: "kax",
     tagline: "登录以批准设备或管理你的中继账户。",
     logIn: "登录",
     register: "注册",
@@ -313,12 +313,12 @@ const zhCN: typeof en = {
     title: "加入工作区",
     missingCode: "此链接缺少邀请码。请向工作区管理员获取新的邀请链接。",
     signInLede: "登录或在此服务器上创建账户以接受此工作区邀请。",
-    readyLede: "使用当前账户加入此工作区，或直接在 CADRE 桌面应用中打开邀请。",
-    appFallbackHint: "已在 CADRE 桌面应用中登录？可直接打开应用，或复制邀请码并粘贴到 + → 加入 中。",
+    readyLede: "使用当前账户加入此工作区，或直接在 KAX 桌面应用中打开邀请。",
+    appFallbackHint: "已在 KAX 桌面应用中登录？可直接打开应用，或复制邀请码并粘贴到 + → 加入 中。",
     submit: "加入工作区",
     joining: "正在加入...",
-    joined: "已以 {{role}} 身份加入 {{name}}。打开 CADRE 应用即可开始工作。",
-    openApp: "在 CADRE 应用中打开",
+    joined: "已以 {{role}} 身份加入 {{name}}。打开 KAX 应用即可开始工作。",
+    openApp: "在 KAX 应用中打开",
     copyCode: "复制邀请码",
     copied: "已复制",
     copyFailed: "无法复制邀请码，请直接选中上方邀请码复制。",

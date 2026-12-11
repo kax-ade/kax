@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { BranchSide } from "@cadre/protocol";
+import type { BranchSide } from "@kax/protocol";
 
 /**
  * What a message's Branch button asks for (#1027). The transcript knows the message; the pane that

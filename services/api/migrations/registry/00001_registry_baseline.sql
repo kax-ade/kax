@@ -1,9 +1,9 @@
 -- The plugin registry's baseline: the four tables of the plugin-packages design §4.2, plus the
 -- indexes §4.3's routes need.
 --
--- Every identifier here is **unqualified**, for the reason `cadre-api`'s migration 00001 states
+-- Every identifier here is **unqualified**, for the reason `kax-api`'s migration 00001 states
 -- at length: the connection applying these has `search_path` set to the single schema this
--- service owns (CADRE_REGISTRY_DB_SCHEMA, no default), so an unqualified CREATE lands there and
+-- service owns (KAX_REGISTRY_DB_SCHEMA, no default), so an unqualified CREATE lands there and
 -- cannot land in `public` -- the schema Prisma diffs. `internal/db/migratefs_test.go` asserts
 -- that directly for this set rather than trusting the convention.
 --
@@ -40,7 +40,7 @@ CREATE TABLE publisher (
   -- name, and a second key would let two rows claim one namespace.
   name TEXT PRIMARY KEY,
 
-  -- The `cadre-api` user id that claimed it, as verified from the bearer token. A text id from
+  -- The `kax-api` user id that claimed it, as verified from the bearer token. A text id from
   -- another schema, held as a plain value: see the header on why there is no foreign key into
   -- `public."User"`.
   owner_user_id TEXT NOT NULL,
@@ -54,11 +54,11 @@ CREATE TABLE publisher (
 
 -- Case-insensitive uniqueness, which the primary key does not give.
 --
--- `Cadre` beside `cadre` would be two accounts owning one namespace: a publisher name is the
+-- `Kax` beside `kax` would be two accounts owning one namespace: a publisher name is the
 -- prefix of every plugin id it owns, and `PluginId` (packages/protocol/src/plugins.ts:20) admits
 -- lower case only -- so both publishers' plugins would have to spell the prefix identically and
--- the ids would collide, with the second publisher's `Cadre.thing` unrepresentable and its
--- `cadre.thing` landing in the first's namespace.
+-- the ids would collide, with the second publisher's `Kax.thing` unrepresentable and its
+-- `kax.thing` landing in the first's namespace.
 --
 -- Enforced here rather than by lower-casing on the way in, because the two are not the same
 -- promise: normalising is something the claim route can forget, and this schema outlives any
@@ -218,12 +218,12 @@ CREATE TABLE plugin_version (
   -- field would make every additive protocol change a migration here.
   manifest JSONB NOT NULL,
 
-  -- `manifest.engines.cadre`, denormalised for the same reason display_name is: the update check
+  -- `manifest.engines.kax`, denormalised for the same reason display_name is: the update check
   -- filters on it across every candidate version, and reading the JSONB to do that defeats any
   -- index.
-  engines_cadre TEXT NOT NULL,
+  engines_kax TEXT NOT NULL,
 
-  -- The `cadre-api` user id that published it. Kept even after the publisher's ownership changes,
+  -- The `kax-api` user id that published it. Kept even after the publisher's ownership changes,
   -- because it is a record of who did the thing, not of who may do it now.
   published_by TEXT NOT NULL,
   published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -238,7 +238,7 @@ CREATE TABLE plugin_version (
   PRIMARY KEY (plugin_id, version),
 
   CONSTRAINT plugin_version_version_nonempty CHECK (version <> ''),
-  CONSTRAINT plugin_version_engines_nonempty CHECK (engines_cadre <> ''),
+  CONSTRAINT plugin_version_engines_nonempty CHECK (engines_kax <> ''),
   CONSTRAINT plugin_version_published_by_nonempty CHECK (published_by <> ''),
   CONSTRAINT plugin_version_manifest_is_object CHECK (jsonb_typeof(manifest) = 'object'),
 
@@ -285,8 +285,8 @@ CREATE TABLE plugin_asset (
   version   TEXT NOT NULL,
 
   -- `any` for a platform-independent package, or an `os-cpu` string. Not CHECK-enumerated, for
-  -- the reason `cadre-api`'s lifecycle_event.event_type records: the vocabulary grows with the
-  -- platforms CADRE builds for, and an enumerating CHECK would make adding one a migration that
+  -- the reason `kax-api`'s lifecycle_event.event_type records: the vocabulary grows with the
+  -- platforms KAX builds for, and an enumerating CHECK would make adding one a migration that
   -- must land before the code.
   platform TEXT NOT NULL,
 

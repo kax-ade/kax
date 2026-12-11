@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { MachinePluginState } from "@cadre/protocol";
+import { MachinePluginState } from "@kax/protocol";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
@@ -19,7 +19,7 @@ function mount(paths = ["/game"]) {
   store.getState().applyEvent({type:"project.list.result",projects:paths.map((path,index)=>({projectId:`p${index}`,machineId:"m1",name:"Game",path,health:"ok" as const,
     vcs:{kind:"none",refKind:"none" as const,capabilities:{isolation:"none" as const,branches:false,aheadBehind:false,merge:false,fileStatus:false,stage:false,needsConnection:false}}}))});
   store.getState().setMachinePlugins("m1",[plugin],true);
-  store.getState().setPluginInstalled("cadre.gear-zero-assets",true);
+  store.getState().setPluginInstalled("kax.gear-zero-assets",true);
   render(<AppProvider value={{store,controller:{} as Controller}}><SessionGroup
     group={{key:"game",entryKey:"game",kind:"project",name:"Game",folders:paths.map(path=>({path,name:path})),sessions:[],sessionCount:0,pinned:false}}
     machine={{machineId:"m1",name:"Mac",online:true,paths:[],sessions:[],known:true,seeded:false} satisfies HostGroup}

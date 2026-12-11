@@ -8,11 +8,11 @@
  * they cannot disagree about which rows are children.
  */
 
-import { SubagentData, type SessionEventMsg, type SessionSummary } from "@cadre/protocol";
+import { SubagentData, type SessionEventMsg, type SessionSummary } from "@kax/protocol";
 
 /**
  * The `data` key an adapter tags a **subagent's** events with — its id (a Codex child thread, a
- * Claude agent). Mirrors `SUBAGENT_ID_KEY` in `crates/cadre-protocol/src/lifecycle.rs`.
+ * Claude agent). Mirrors `SUBAGENT_ID_KEY` in `crates/kax-protocol/src/lifecycle.rs`.
  *
  * A live session's subagents stream on the parent's connection, so their commands and messages
  * arrive in the parent's event log. Tagged, they are the subagent's: the parent's transcript, its
@@ -31,7 +31,7 @@ export function subagentIdOf(event: SessionEventMsg): string | undefined {
 /**
  * The kinds a person answers. Tagged or not they stay the session's: whichever agent asked, the
  * session waits on the answer, so hiding one would leave a question nobody can see. The lifecycle
- * makes the same exception (`crates/cadre-protocol/src/lifecycle.rs`).
+ * makes the same exception (`crates/kax-protocol/src/lifecycle.rs`).
  */
 const ANSWERABLE_KINDS: ReadonlySet<string> = new Set([
   "permission_request",

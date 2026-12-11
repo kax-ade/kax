@@ -1,5 +1,5 @@
-import {parseProofReport,verifyProofReport,verifyProofFrame,type ProofReport,type ProofFrame} from "@cadre/game-build-plugin/proof-model";
-import { nativeRunId, parseNativeReport, verifyNativeReport, parseNativeRuns, type NativeObservation } from "@cadre/game-build-plugin/native-board";
+import {parseProofReport,verifyProofReport,verifyProofFrame,type ProofReport,type ProofFrame} from "@kax/game-build-plugin/proof-model";
+import { nativeRunId, parseNativeReport, verifyNativeReport, parseNativeRuns, type NativeObservation } from "@kax/game-build-plugin/native-board";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import type { PluginIdentity } from "./pluginClient.js";
 import type { SessionState } from "../store/store.js";
@@ -24,7 +24,7 @@ export async function observeNativeBuild(deps: NativeBuildReader, identity: Plug
   let invalidated = false;
   const current = () => {
     const state = deps.getState();
-    return identity.pluginId === "cadre.game-build" && identity.contributionId === "cadre.game-build.editor"
+    return identity.pluginId === "kax.game-build" && identity.contributionId === "kax.game-build.editor"
       && identity.contextId === "local" && state.active.contextId === "local" && state.connection === "connected"
       && selectLocalMachineId(state) === identity.machineId && selectViewerUserId(state) === owner
       && [...state.projects.values()].some(row => row.machineId === identity.machineId && row.path === project)
@@ -33,7 +33,7 @@ export async function observeNativeBuild(deps: NativeBuildReader, identity: Plug
   const assertCurrent = () => { if (invalidated || !current()) throw new Error("Native build observations require the same connected local owner and registered project. Reopen Builds after reconnecting."); };
   assertCurrent();
   const off = deps.watch(() => { if (!current()) invalidated = true; });
-  const target: PluginIdentity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.execution-service", contextId: "local", machineId: identity.machineId, workspacePath: project };
+  const target: PluginIdentity = { pluginId: "kax.game-build", contributionId: "kax.game-build.execution-service", contextId: "local", machineId: identity.machineId, workspacePath: project };
   try {
     assertCurrent();
     const runs = parseNativeRuns(nativeBuildValue(await deps.call(target, "run.list", {}))); assertCurrent();

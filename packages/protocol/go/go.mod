@@ -1,4 +1,4 @@
-module github.com/AlayaGear/gear-cadre/packages/protocol/go
+module github.com/kax-ade/kax/packages/protocol/go
 
 // A floor, not a pin. This module is stdlib plus one validator, and jsonschema/v6 itself
 // declares `go 1.21`, so 1.21 is the real floor and claiming a higher one would only make

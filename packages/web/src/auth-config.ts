@@ -49,7 +49,7 @@ export function useAuthConfig(): AuthConfig | null | undefined {
 
 /**
  * Whether this deployment verifies email, from `GET /auth/config` (`AuthConfigResponse` in
- * `@cadre/protocol`).
+ * `@kax/protocol`).
  *
  * A public deployment with no mail server runs with verification off (owner decision, 2026-09-26),
  * and then the flows that need mail -- address reclaim (#880) -- do nothing, so the pages must not

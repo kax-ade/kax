@@ -10,7 +10,7 @@
  * So the coupling is asserted directly instead: the vendor rule still exists and still resolves to
  * the palette accent, and `styles.css` still un-applies it for the card. If a monaco-vscode-api
  * upgrade drops or renames that rule, this fails and the override can go; if somebody deletes the
- * override or the `cadre-composer-card` hook, this fails and says why.
+ * override or the `kax-composer-card` hook, this fails and says why.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -44,7 +44,7 @@ describe("composer focus outline", () => {
   });
 
   it("is un-applied across workbench parts, including composer controls and toolbar hover", () => {
-    expect(COMPOSER_CARD.split(/\s+/)).toContain("cadre-composer-card");
+    expect(COMPOSER_CARD.split(/\s+/)).toContain("kax-composer-card");
     const css = ours();
     expect(css).toMatch(/html \.monaco-workbench-part textarea:focus[\s\S]*?outline:\s*none;/);
     expect(css).toMatch(/html \.monaco-workbench-part button:focus[\s\S]*?outline:\s*none;/);
@@ -72,7 +72,7 @@ describe("composer focus outline", () => {
 
   it("does not re-introduce focus outlines on Radix triggers or workbench pane buttons", () => {
     const css = ours();
-    expect(css).not.toMatch(/\.cadre-composer-card \[data-state\]:focus\s*\{[^}]*outline:\s*\d+px/);
+    expect(css).not.toMatch(/\.kax-composer-card \[data-state\]:focus\s*\{[^}]*outline:\s*\d+px/);
     expect(css).not.toMatch(/\[data-markdown-mode-button\]:focus[^{]*\{[^}]*outline:\s*\d+px/);
   });
 });

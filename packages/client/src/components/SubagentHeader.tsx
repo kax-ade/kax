@@ -367,7 +367,7 @@ export function askParentDraft(
   return `${line}\n\n`;
 }
 
-/** The id the vendor knows a child by, read off its CADRE session id. */
+/** The id the vendor knows a child by, read off its KAX session id. */
 export function vendorChildId(vendor: string | undefined, sessionId: string): string {
   return vendor === "claude" && sessionId.startsWith("agent-") ? sessionId.slice("agent-".length) : sessionId;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectInfo } from "@cadre/protocol";
+import type { ProjectInfo } from "@kax/protocol";
 import { carryPromotedName, folderKey, loadLocalProjectNames, projectName, renameLocalProject } from "./localProjects.js";
 
 /** Just the two fields a name lookup reads. */
@@ -18,13 +18,13 @@ describe("reading stored names", () => {
 
   it("keeps the names it can read and drops the ones it cannot", () => {
     expect(loadLocalProjectNames({
-      "local:p-root": "Cadre Platform",
+      "local:p-root": "Kax Platform",
       "m-1:p-x": "",
       "local:p-blank": "   ",
       "local:p-num": 12,
       "local:p-ok": "Notes",
     })).toEqual({
-      "local:p-root": "Cadre Platform",
+      "local:p-root": "Kax Platform",
       "local:p-ok": "Notes",
     });
   });
@@ -32,8 +32,8 @@ describe("reading stored names", () => {
 
 describe("naming a project", () => {
   it("reads the name by the machine and the root folder's daemon id", () => {
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform" };
-    expect(projectName(names, project("local", "p-root"))).toBe("Cadre Platform");
+    const names = { [folderKey("local", "p-root")]: "Kax Platform" };
+    expect(projectName(names, project("local", "p-root"))).toBe("Kax Platform");
     // The same id on another machine is another folder: it must not inherit the name.
     expect(projectName(names, project("m-2", "p-root"))).toBeUndefined();
     expect(projectName(names, project("local", "p-other"))).toBeUndefined();
@@ -45,8 +45,8 @@ describe("naming a project", () => {
   });
 
   it("writes a name for a folder that had none", () => {
-    expect(renameLocalProject({}, folderKey("local", "p-root"), "Cadre Platform"))
-      .toEqual({ "local:p-root": "Cadre Platform" });
+    expect(renameLocalProject({}, folderKey("local", "p-root"), "Kax Platform"))
+      .toEqual({ "local:p-root": "Kax Platform" });
   });
 
   it("leaves the other names alone and does not mutate the map it was given", () => {
@@ -81,20 +81,20 @@ describe("carrying a name across a promotion", () => {
     ({ machineId: "local", projectId, ...(parentProjectId === undefined ? {} : { parentProjectId }) });
 
   it("moves the name onto the folder the daemon promoted", () => {
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-root")]: "Kax Platform" };
     // The roster still holds the heir as filed under the departing root: that is what the arriving
     // `added` is read against, and it is what identifies this as a promotion rather than an add.
     const after = carryPromotedName(names, [row("p-child", "p-root")], { machineId: "local", projectId: "p-child" });
-    expect(after[folderKey("local", "p-child")]).toBe("Cadre Platform");
+    expect(after[folderKey("local", "p-child")]).toBe("Kax Platform");
   });
 
   it("works when the departing root has already left the roster", () => {
     // The daemon emits `Removed` for the root *before* the promoted folders, so by the time this runs
     // the parent's row is gone. The name is read from the child's own `parentProjectId`, which still
     // names the root -- requiring the parent to be present would miss every removal.
-    const names = { [folderKey("local", "p-gone")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-gone")]: "Kax Platform" };
     const after = carryPromotedName(names, [row("p-heir", "p-gone")], { machineId: "local", projectId: "p-heir" });
-    expect(after[folderKey("local", "p-heir")]).toBe("Cadre Platform");
+    expect(after[folderKey("local", "p-heir")]).toBe("Kax Platform");
   });
 
   it("carries nothing from a project that had no name", () => {
@@ -105,7 +105,7 @@ describe("carrying a name across a promotion", () => {
 
   it("does not move a name onto a folder that has one of its own", () => {
     // The heir was already named by the user in its own right, and that is the name it keeps.
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform", [folderKey("local", "p-child")]: "Backend" };
+    const names = { [folderKey("local", "p-root")]: "Kax Platform", [folderKey("local", "p-child")]: "Backend" };
     const after = carryPromotedName(names, [row("p-child", "p-root")], { machineId: "local", projectId: "p-child" });
     expect(after).toBe(names);
     expect(after[folderKey("local", "p-child")]).toBe("Backend");
@@ -115,9 +115,9 @@ describe("carrying a name across a promotion", () => {
     // A project's root can walk A -> B -> A. Once the name has moved off A, an entry left at A would
     // be read by the *next* promotion as "the heir is already named" and the carry would be skipped --
     // the project would lose its current name to its own history. So the carry drops what it took.
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-root")]: "Kax Platform" };
     const after = carryPromotedName(names, [row("p-child", "p-root")], { machineId: "local", projectId: "p-child" });
-    expect(after).toEqual({ [folderKey("local", "p-child")]: "Cadre Platform" });
+    expect(after).toEqual({ [folderKey("local", "p-child")]: "Kax Platform" });
   });
 
   it("carries the current name back when the root walks back to a folder it left", () => {
@@ -138,7 +138,7 @@ describe("carrying a name across a promotion", () => {
   it("leaves an ordinary re-add of a root alone", () => {
     // `add` is idempotent and a spawn performs one. A folder that is *already* a root comes back with
     // no parent, and the roster holds it that way too, so nothing about it says "promotion".
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-root")]: "Kax Platform" };
     const after = carryPromotedName(names, [row("p-root")], { machineId: "local", projectId: "p-root" });
     expect(after).toBe(names);
   });
@@ -148,7 +148,7 @@ describe("carrying a name across a promotion", () => {
     // `added` every time it is re-added, and the roster holds it as a child -- exactly the shape of a
     // promotion -- but the event still names its parent, so it has not been promoted and R's name
     // must not be carried onto it.
-    const names = { [folderKey("local", "p-r")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-r")]: "Kax Platform" };
     const after = carryPromotedName(
       names,
       [row("p-filed", "p-r")],
@@ -183,7 +183,7 @@ describe("carrying a name across a promotion", () => {
   });
 
   it("returns the same map when there is nothing to carry, so a no-op does not re-render", () => {
-    const names = { [folderKey("local", "p-root")]: "Cadre Platform" };
+    const names = { [folderKey("local", "p-root")]: "Kax Platform" };
     expect(carryPromotedName(names, [], { machineId: "local", projectId: "p-x" })).toBe(names);
   });
 });

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 type deadlineOrgBus struct {
@@ -42,7 +42,7 @@ func TestOrgPublisherDrainKeepsShutdownDeadline(t *testing.T) {
 	}
 }
 
-// The cross-binary cases: `cadre-api` publishes an org decision, `cadre-relay` applies it.
+// The cross-binary cases: `kax-api` publishes an org decision, `kax-relay` applies it.
 //
 // Every case here goes through a **real Redis**, because the thing under test is precisely the
 // boundary an in-process emitter cannot cross (spec §7). A fake bus would pass with the two halves
@@ -50,7 +50,7 @@ func TestOrgPublisherDrainKeepsShutdownDeadline(t *testing.T) {
 //
 // They skip when there is no Redis; requireRedis has the variable and the safety rule.
 
-// orgBusHarness is one relay node subscribed to the org channel plus the publisher `cadre-api`
+// orgBusHarness is one relay node subscribed to the org channel plus the publisher `kax-api`
 // would hold, both pointed at one throwaway key prefix.
 type orgBusHarness struct {
 	*harness
@@ -128,9 +128,9 @@ func (h *orgBusHarness) waitForSubscriber(t *testing.T, bus OrgBus) {
 	t.Fatal("the relay's org-bus subscriber never came up")
 }
 
-// 1. A share grant decided by `cadre-api` reaches the daemon's uplink on the other binary.
+// 1. A share grant decided by `kax-api` reaches the daemon's uplink on the other binary.
 //
-// This is the headline: today the sink is nil in cmd/cadre-api and the decision reaches nobody.
+// This is the headline: today the sink is nil in cmd/kax-api and the decision reaches nobody.
 func TestAShareGrantPublishedByTheApiReachesTheMachinesUplink(t *testing.T) {
 	h := newOrgBusHarness(t, nil, nil)
 
@@ -484,7 +484,7 @@ const errRedisUnreachable = constantError("relay: redis is unreachable")
 // Shared state rather than a message: "who is online" is a *set*, and a set rebuilt from
 // transitions is one lost message away from a ghost that never leaves. The relay writes
 // `online:<userId>` on the 0->1 transition of its own count and deletes it on 1->0, with a TTL that
-// reclaims a crashed node's entry; cadre-api reads exactly those keys and writes none of them.
+// reclaims a crashed node's entry; kax-api reads exactly those keys and writes none of them.
 func TestOnlineUsersAreReadFromTheSharedPresenceKeys(t *testing.T) {
 	url, prefix := requireRedis(t)
 	shared, err := NewRedis(context.Background(), RedisConfig{URL: url, Prefix: prefix, NodeID: "test-relay"})

@@ -10,7 +10,7 @@ import { selectLocalMachineId } from "./store/context.js";
 
 describe("Codex daemon restart through a real daemon", () => {
   it("runs the configured Codex program's supervisor and returns command failures", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "cadre-codex-daemon-"));
+    const directory = await mkdtemp(join(tmpdir(), "kax-codex-daemon-"));
     const executable = join(directory, process.platform === "win32" ? "codex.cmd" : "codex");
     const script = process.platform === "win32"
       ? '@echo off\r\nif "%~1"=="--version" (\r\n echo codex-cli 0.147.0\r\n exit /b 0\r\n)\r\necho %* > "%~f0.args"\r\nexit /b 0\r\n'

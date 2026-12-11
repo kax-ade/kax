@@ -10,7 +10,7 @@ import { LOCAL_CONTEXT_ID } from "./store.js";
  *
  * # Why anything needs to ask
  *
- * A machine's *default* name lives in that machine's own `~/.cadre/config.json`, so the only app
+ * A machine's *default* name lives in that machine's own `~/.kax/config.json`, so the only app
  * that can edit it is the one running on that box. Two surfaces turn on the distinction: Settings ›
  * Connection edits it and must therefore address this box, and Machine Settings offers a way *to*
  * that page — but only for this box, because sending somebody to their own settings to change a

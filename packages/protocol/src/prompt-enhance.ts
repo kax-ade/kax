@@ -20,7 +20,7 @@ import { openEnum, type OpenEnum } from "./open-enum.js";
  * # What it must never do
  *
  * Leave a chat behind. An enhancement is not a session: it takes no session id, emits no
- * `session.*` event, and the vendor's own persistence is switched off, so neither CADRE's list nor a
+ * `session.*` event, and the vendor's own persistence is switched off, so neither KAX's list nor a
  * later mirror of `~/.claude` / `~/.codex` can show it.
  */
 
@@ -38,7 +38,7 @@ export const PROMPT_ENHANCE_DRAFT_MAX = 20000;
 export const PROMPT_ENHANCE_WIRE_MAX = 200000;
 
 /**
- * One machine's prompt-enhancement settings, stored by its daemon in `~/.cadre/config.json`.
+ * One machine's prompt-enhancement settings, stored by its daemon in `~/.kax/config.json`.
  *
  * `vendor` + `model` pick the model: `model` is a vendor model id (`claude-sonnet-5`,
  * `gpt-5.6-luna`, …), the same ids the new-chat model picker offers, or a custom one. Absent `model`

@@ -4,14 +4,14 @@ import (
 	"crypto/sha256"
 	"strings"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
 )
 
 const (
-	EnvAuthMode          = "CADRE_API_AUTH_MODE"
-	EnvClerkIssuer       = "CADRE_CLERK_ISSUER"
-	EnvClerkClientID     = "CADRE_CLERK_CLIENT_ID"
-	EnvClerkClientSecret = "CADRE_CLERK_CLIENT_SECRET"
+	EnvAuthMode          = "KAX_API_AUTH_MODE"
+	EnvClerkIssuer       = "KAX_CLERK_ISSUER"
+	EnvClerkClientID     = "KAX_CLERK_CLIENT_ID"
+	EnvClerkClientSecret = "KAX_CLERK_CLIENT_SECRET"
 	AuthLocal            = "local"
 	AuthMixed            = "mixed"
 	AuthClerk            = "clerk"
@@ -59,6 +59,6 @@ func loadClerk(read func(string) string, seed []byte, webBaseURL string, fail fu
 	}
 	// Domain-separate cookie encryption from Ed25519 signing. All API replicas
 	// already share this seed, so callbacks need neither stickiness nor a new secret.
-	key := sha256.Sum256(append([]byte("cadre:clerk:cookie:v1:"), seed...))
+	key := sha256.Sum256(append([]byte("kax:clerk:cookie:v1:"), seed...))
 	return mode, &clerk.Config{Issuer: strings.TrimRight(issuer, "/"), ClientID: id, ClientSecret: secret, CookieKey: key[:]}
 }

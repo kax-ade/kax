@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 // glyph, so the pane and the card that made it read as one control set.
 import { ShieldQuestion } from "lucide-react";
 import { ProviderForkPicker } from "../branch/ProviderForkPicker.js";
-import { vendorCanSetModel, type SessionEventMsg } from "@cadre/protocol";
+import { vendorCanSetModel, type SessionEventMsg } from "@kax/protocol";
 import { joinHistory } from "./joinHistory.js";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { modelFamily, optionFamily } from "../modelFamily.js";
@@ -86,7 +86,7 @@ export function ComposerModelPicker({
    * continue to read the daemon's reported model.
    */
   openRequest?: number;
-  /** Native transcript metadata for an occupied session, which has no CADRE binding. */
+  /** Native transcript metadata for an occupied session, which has no KAX binding. */
   mirrorEvents?: readonly SessionEventMsg[];
 }) {
   const t = useT();

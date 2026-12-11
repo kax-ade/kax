@@ -1,4 +1,4 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 /**
  * The status a session is shown with, in the list and in its panel alike. **A conversation a live process holds reads `running`** (#998 §4, owner

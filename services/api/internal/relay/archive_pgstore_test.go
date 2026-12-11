@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // The archive store against a real Postgres.
@@ -29,7 +29,7 @@ import (
 //     property a retried rotation rests on and which READ COMMITTED does not give.
 //
 // Skipped, not failed, with no DATABASE_URL, and every database these create is a throwaway named
-// `cadre_api_test_*`. See internal/dbtest.
+// `kax_api_test_*`. See internal/dbtest.
 
 // newArchiveStore builds a throwaway database with one workspace, one user, one machine and one
 // session, and returns the archive store over it.
@@ -69,7 +69,7 @@ func seedArchive(t *testing.T, store *PostgresArchiveStore, ctx context.Context)
 	return row
 }
 
-func TestTheArchiveStoreReadsTheSettingsCadreAPIOwns(t *testing.T) {
+func TestTheArchiveStoreReadsTheSettingsKaxAPIOwns(t *testing.T) {
 	store, dsn, ctx := newArchiveStore(t, "archive_settings")
 
 	settings, err := store.FindWorkspaceArchiveSettings(ctx, "ws-1")

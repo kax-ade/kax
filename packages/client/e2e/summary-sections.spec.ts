@@ -56,7 +56,7 @@ test.describe.serial("the card's sections", () => {
     await page.locator(`${outputs} [data-testid='summary-section-toggle']`).click();
     await page.reload();
     await expect(page.locator(card)).toBeVisible();
-    const written = await page.evaluate(() => localStorage.getItem("cadre.settings") ?? "{}");
+    const written = await page.evaluate(() => localStorage.getItem("kax.settings") ?? "{}");
     expect(JSON.parse(written).summaryCardSections ?? {}).toEqual({});
   });
 });

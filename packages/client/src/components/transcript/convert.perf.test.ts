@@ -1,6 +1,6 @@
 import { Session } from "node:inspector/promises";
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 import { eventsToMessages } from "./convert.js";
 

@@ -64,7 +64,7 @@ type HealthProbes struct {
 
 	// OrgBus reports the cross-process carrier for `share`, `share.revoked` and `org` (see
 	// OrgEventSink). Nil omits the `orgbus` key entirely, which is what a test that only cares
-	// about JWKS gets; cmd/cadre-api always wires it, so on a real deployment the key is always
+	// about JWKS gets; cmd/kax-api always wires it, so on a real deployment the key is always
 	// present.
 	//
 	// **`disabled` degrades the report**, which is deliberately not how `disabled` reads for

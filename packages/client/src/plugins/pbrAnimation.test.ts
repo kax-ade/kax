@@ -6,7 +6,7 @@ import { patchUpstream } from "../../scripts/plugin-frame-upstream.mjs";
 
 // Execute the exact client and THREE engine shipped in the plugin tarball. Only the GPU,
 // environment and model I/O are substituted; tracks, bindings and AnimationMixer stay real.
-const requirePlugin = createRequire(createRequire(import.meta.url).resolve("@cadre/3d-previewer-plugin/browser"));
+const requirePlugin = createRequire(createRequire(import.meta.url).resolve("@kax/3d-previewer-plugin/browser"));
 const clientSource = readFileSync(requirePlugin.resolve("pbr-render/client"), "utf8");
 const engineSource = readFileSync(requirePlugin.resolve("pbr-render/assets/three.js"), "utf8");
 type Disposable = { dispose(): void };
@@ -75,11 +75,11 @@ function harness(format = "glb", animated = true, pending?: Promise<Model>) {
   };
   let client!: Client;
   browser.__ModuleLoader__ = { load: ({ factory }) => { client = factory(() => undefined); } };
-  new Function("window", patchUpstream("cadre.3d-previewer", clientSource))(browser);
+  new Function("window", patchUpstream("kax.3d-previewer", clientSource))(browser);
   const container = document.createElement("div") as Viewer;
   document.body.appendChild(container);
   viewers.push(container);
-  const ready = client.renderFence(container, { model: `/__cadre_pbr/model.${format}`, locale:"zh-CN" });
+  const ready = client.renderFence(container, { model: `/__kax_pbr/model.${format}`, locale:"zh-CN" });
   const select = (label: string, value: string) => {
     const control = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
     expect(control).not.toBeNull();
@@ -231,10 +231,10 @@ describe("vendored PBR animation playback", () => {
  * **A window-edge drag must cost one buffer reallocation per step, not two.** `renderer.setSize`
  * on an antialiased renderer at pixel ratio 2 reallocates a multisampled buffer of four times the
  * pane's pixels, so how often the vendored client calls it decides whether the desktop app follows
- * the mouse. The `0.1.0-cadre.1` client ran it synchronously from *both* a `window` resize listener
+ * the mouse. The `0.1.0-kax.1` client ran it synchronously from *both* a `window` resize listener
  * and a `ResizeObserver` on the container, with no check that the box had changed - measured on
  * the `buddy-3d-previewer-open` scenario as 3,175 ms of main thread blocked over a 40-step drag,
- * one task of 2,498 ms: the "app is not responsive while I resize it" report. `0.1.0-cadre.2` (#630)
+ * one task of 2,498 ms: the "app is not responsive while I resize it" report. `0.1.0-kax.2` (#630)
  * dedupes on the measured size, and the same probe reads the previewer pane at the cost of a split
  * with no previewer in it. These pin that, so the next tarball bump cannot bring the stall back
  * unnoticed. jsdom has no `ResizeObserver`; a stand-in records the callback so a test can deliver

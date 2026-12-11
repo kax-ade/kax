@@ -39,7 +39,7 @@
  *    a React render at all: it calls them through the bridge, once per `postMessage`.
  */
 
-import { pluginLevelOf, type PluginAnchors, type PluginScopeLevel } from "@cadre/protocol/plugin-anchors";
+import { pluginLevelOf, type PluginAnchors, type PluginScopeLevel } from "@kax/protocol/plugin-anchors";
 import { normalize } from "../fs/sandbox.js";
 import { liveActivity, liveSubagents, subagentsOf } from "../store/subagents.js";
 import { automationOf } from "../components/transcript/automation.js";
@@ -55,7 +55,7 @@ import type {
   Viewer,
   WorktreeInfo,
   WorktreeStatus,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
 const EMPTY_SESSIONS: readonly PluginSessionSummary[] = [];
@@ -644,7 +644,7 @@ export function pluginSessionPlan(source: PluginDataSource, anchors: PluginDataA
  */
 export interface PluginLoop {
   status: string;
-  /** `cadre` when CADRE's engine owns the loop; `vendor` (or anything else) is read-only. */
+  /** `kax` when KAX's engine owns the loop; `vendor` (or anything else) is read-only. */
   source: string;
   schedule: { mode: string; everySeconds?: number; delaySeconds?: number };
   prompt: string;

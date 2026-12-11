@@ -39,10 +39,10 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/AlayaGear/gear-cadre/services/api/migrations"
+	"github.com/kax-ade/kax/services/api/migrations"
 )
 
-// ownedSchema is the schema `cadre-api` owns: where migrations 00001 and 00002 land, and where
+// ownedSchema is the schema `kax-api` owns: where migrations 00001 and 00002 land, and where
 // goose keeps its version table. Every DB-backed test in this module opens `db.Config{Schema:
 // "api"}` -- writerTestSchema, apiSchema, testSchema and revocationSchema are all that literal.
 //

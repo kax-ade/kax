@@ -1,6 +1,6 @@
 config_version=5
 [application]
-config/name="CADRE OpenGL 2D Embed Evidence"
+config/name="KAX OpenGL 2D Embed Evidence"
 run/main_scene="res://main.tscn"
 [display]
 window/size/viewport_width=900

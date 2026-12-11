@@ -89,7 +89,7 @@ export function ProjectSettingsPage({ route }: { route: ProjectSettingsRoute }) 
   const title = t("project.panel.editTitle", { name: entry?.name ?? route.projectName });
   return (
     <Modal open title={title} onClose={closeWorkspaceDialog} finalFocus={() => route.opener?.isConnected ? route.opener : true}>
-      <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-cadre-project-settings={route.entryKey}>
+      <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-kax-project-settings={route.entryKey}>
         <div className="flex items-center justify-between border-b border-divider px-4 py-2">
           <span className="truncate text-sm font-semibold">{title}</span>
           <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeWorkspaceDialog}>
@@ -127,7 +127,7 @@ export function ProjectEditPanel({
   const people = useProjectPeople(entry.orgProject);
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
   return (
-    <div className="settings-frame flex h-full min-h-0 w-full min-w-0" data-cadre-project-panel="">
+    <div className="settings-frame flex h-full min-h-0 w-full min-w-0" data-kax-project-panel="">
       <nav aria-label={t("project.settings.navAria")} className="settings-rail h-full min-h-0 scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
         {/* The project's name heads the rail: it is the one place that says *which* project, and it is
             what a reader watches change when a rename lands. */}

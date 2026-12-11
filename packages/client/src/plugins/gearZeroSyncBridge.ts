@@ -1,9 +1,9 @@
-import { PLUGIN_ID, EDITOR_ID, METHODS } from "@cadre/gear-zero-sync-plugin/contract";
-import { PLUGIN_ID as HELP_PLUGIN_ID, EDITOR_ID as HELP_EDITOR_ID, DELIVERY_EDITOR_ID, METHODS as HELP_METHODS, DELIVERY_METHODS } from "@cadre/gear-zero-help-plugin/contract";
+import { PLUGIN_ID, EDITOR_ID, METHODS } from "@kax/gear-zero-sync-plugin/contract";
+import { PLUGIN_ID as HELP_PLUGIN_ID, EDITOR_ID as HELP_EDITOR_ID, DELIVERY_EDITOR_ID, METHODS as HELP_METHODS, DELIVERY_METHODS } from "@kax/gear-zero-help-plugin/contract";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { GearZeroSyncTasks, ackSyncFocus, focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
-import type { State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { State } from "@kax/gear-zero-sync-plugin/contract";
 import { encodeBase64 } from "../components/terminal/ptyStream.js";
 import { registerGearZeroArcadeBridge } from "./gearZeroArcadeBridge.js";
 import { saveStudioExport } from "../platform/studio-export.js";

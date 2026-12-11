@@ -1,4 +1,4 @@
-import type { PermissionMode, SessionEventMsg } from "@cadre/protocol";
+import type { PermissionMode, SessionEventMsg } from "@kax/protocol";
 import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 

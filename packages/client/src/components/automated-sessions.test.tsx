@@ -7,7 +7,7 @@ import { emptyCredentialStore } from "../store/credentials.js";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore, settingsFromDocument } from "../store/store.js";
@@ -33,8 +33,8 @@ const webPlatform: Platform = {
 const project: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -51,7 +51,7 @@ function session(sessionId: string, name: string, over: Partial<SessionSummary> 
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     projectId: "p-1",
     name,
     status: "ended",
@@ -113,7 +113,7 @@ describe("automated sessions in the list", () => {
     expect(screen.getByText("Review the sidebar diff")).toBeDefined();
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(store.getState().showAutomatedSessions).toBe(true);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    const saved = settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined);
     expect(saved.showAutomatedSessions).toBe(true);
   });
 
@@ -138,7 +138,7 @@ describe("automated sessions in the list", () => {
     expect(screen.queryByText("Restored agent run")).toBeNull();
   });
 
-  it("never hides a session CADRE tracks, even with an automated transcript", () => {
+  it("never hides a session KAX tracks, even with an automated transcript", () => {
     const store = seeded();
     store.getState().applyEvent({
       type: "session.list.result",
@@ -156,13 +156,13 @@ describe("automated sessions in the list", () => {
         session("g-cli", "Interactive Antigravity CLI", { vendor: "gemini", spawnSource: "gemini-cli" }),
         session("g-ide", "Interactive Antigravity IDE", { vendor: "gemini", spawnSource: "gemini-desktop" }),
         session("g-headless", "Agent agy -p run", { vendor: "gemini", spawnSource: "gemini-headless", automated: true }),
-        session("g-kept", "CADRE Gemini after restart", { vendor: "gemini", spawnSource: "gemini-headless", automated: false, tracked: false }),
+        session("g-kept", "KAX Gemini after restart", { vendor: "gemini", spawnSource: "gemini-headless", automated: false, tracked: false }),
       ],
     });
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
     expect(screen.getByText("Interactive Antigravity CLI")).toBeDefined();
     expect(screen.getByText("Interactive Antigravity IDE")).toBeDefined();
-    expect(screen.getByText("CADRE Gemini after restart")).toBeDefined();
+    expect(screen.getByText("KAX Gemini after restart")).toBeDefined();
     expect(screen.queryByText("Agent agy -p run")).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-# Rust workspace for the cadred port.
+# Rust workspace for the kaxd port.
 #
 # Deliberately *not* at the repo root: `packages/client/src-tauri` is a standalone crate
 # with its own lockfile, and a root manifest would either swallow it or fight it.
@@ -12,26 +12,26 @@
 # independently pick different majors of serde compile fine alone and refuse to compose.
 [workspace]
 resolver = "2"
-# `cadred` is listed literally because the glob does not reach it: the daemon binary's package name
-# has no hyphen (it is the process name `cadre up` starts, and renaming it to fit a glob would be
+# `kaxd` is listed literally because the glob does not reach it: the daemon binary's package name
+# has no hyphen (it is the process name `kax up` starts, and renaming it to fit a glob would be
 # the manifest dictating the product's vocabulary). One line, and the glob still covers every
 # library crate.
 #
-# `cadre-cli` is listed literally too, although the glob already covers it (cargo dedups).
+# `kax-cli` is listed literally too, although the glob already covers it (cargo dedups).
 # Dependabot's cargo updater does not expand the glob: it finds the literal members and whatever
-# they reach by path. `cadre-cli` is the one crate nothing depends on, so without this line every
+# they reach by path. `kax-cli` is the one crate nothing depends on, so without this line every
 # Dependabot PR for `/crates` dropped it (and `clap`) from Cargo.lock and failed `--locked` (#775).
 members = [
-    "cadre-*",
-    "cadred",
-    "cadre-cli",
-    "cadre-plugin-sdk",
-    "cadre-plugin-host",
+    "kax-*",
+    "kaxd",
+    "kax-cli",
+    "kax-plugin-sdk",
+    "kax-plugin-host",
 ]
 
 [workspace.package]
-# The product version, and the third place it is declared (#179). `cadre --version` and
-# `daemon.info` report it through `cadred::CADRE_VERSION` — `env!("CARGO_PKG_VERSION")` — so the
+# The product version, and the third place it is declared (#179). `kax --version` and
+# `daemon.info` report it through `kaxd::KAX_VERSION` — `env!("CARGO_PKG_VERSION")` — so the
 # `0.0.0` this used to hold was what every bug report quoted once `packages/cli` was deleted and
 # took the declaration the CLI read with it. Kept equal to
 # `packages/client/src-tauri/{tauri.conf.json,Cargo.toml}` by the drift guard in that crate's
@@ -53,20 +53,20 @@ async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 time = "0.3.55"
 
-# The argument parser, for `cadre-cli` and nowhere else. `cadred`'s manifest refused it for four
+# The argument parser, for `kax-cli` and nowhere else. `kaxd`'s manifest refused it for four
 # flags and made the refusal conditional on "the surface that justifies it"; the full verb surface
 # is that surface. Default features are off so the pin cannot quietly re-acquire `color`,
 # `suggestions` (`strsim`) or `wrap_help` (`terminal_size`) — see that crate's manifest.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
-# The filesystem watcher, pinned centrally because two crates now want it: `cadre-daemon-support`
+# The filesystem watcher, pinned centrally because two crates now want it: `kax-daemon-support`
 # (mirror discovery's vendor roots, and the worktree status watcher — its manifest explains why
-# `notify-debouncer-*` is deliberately absent) and `cadred` (`bindings/`, so a machine enrolled under
+# `notify-debouncer-*` is deliberately absent) and `kaxd` (`bindings/`, so a machine enrolled under
 # a running daemon gets its uplink without a restart). Same version and same features as the pin
-# `cadre-daemon-support` carried alone, so this is a move rather than a new build-graph edge.
+# `kax-daemon-support` carried alone, so this is a move rather than a new build-graph edge.
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 
-# Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
+# Crypto — chosen to match what `@kax/crypto` actually uses (tweetnacl + ed2curve +
 # hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
@@ -78,9 +78,9 @@ rand_core = "0.6"
 base64 = "0.22"
 subtle = "2"
 # `hash-wasm` is a bag of hashes and the pin above guessed at blake3/sha2; the *only* thing
-# `@cadre/crypto` actually calls from it is `argon2id` (the recovery-code KDF) plus `sha512`
+# `@kax/crypto` actually calls from it is `argon2id` (the recovery-code KDF) plus `sha512`
 # in one vector assertion. So Argon2 is not an addition to the wishlist — it is the
-# dependency the pin was missing. `blake3` stays pinned for other crates; cadre-crypto does
+# dependency the pin was missing. `blake3` stays pinned for other crates; kax-crypto does
 # not use it, because the TypeScript never did.
 argon2 = "0.6"
 # Mirrors `ed2curve.convertSecretKey`, which explicitly zeroes its 64-byte SHA-512 scratch
@@ -88,13 +88,13 @@ argon2 = "0.6"
 # so reproducing that hygiene needs a volatile wipe rather than good intentions.
 zeroize = "1"
 
-# TOML, for **reading** `~/.codex/config.toml` in `cadred::providers` and nothing else.
+# TOML, for **reading** `~/.codex/config.toml` in `kaxd::providers` and nothing else.
 #
 # `default-features = false` with `display` left off: that feature is the serializer, and
-# `cadred::providers` only reads vendor configuration. The one place CADRE writes a vendor file is
-# `cadred::environment` (#1380, owner decision 2026-10-22): one key, after the person confirmed the
+# `kaxd::providers` only reads vendor configuration. The one place KAX writes a vendor file is
+# `kaxd::environment` (#1380, owner decision 2026-10-22): one key, after the person confirmed the
 # change, with a backup beside the file first and an Undo. It writes through `toml_edit` (in
-# `cadred/Cargo.toml`), which keeps the file's comments and layout, never through a serializer that
+# `kaxd/Cargo.toml`), which keeps the file's comments and layout, never through a serializer that
 # would re-emit the whole file. `parse` + `serde` is what a `toml::from_str` into a `Deserialize`
 # struct needs.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

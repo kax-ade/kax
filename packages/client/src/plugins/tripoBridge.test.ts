@@ -6,7 +6,7 @@ import {registerTripoBridge,TRIPO_REVIEW,TRIPO_AUTHORIZE,TRIPO_COIN_REVIEW,TRIPO
 const {confirm}=vi.hoisted(()=>({confirm:vi.fn()}));
 vi.mock('./pluginConfirm.js',()=>({confirmPluginAction:confirm,TRIPO_CONFIRM_EFFECT:'plugin.confirm.effectTripoMembership'}));
 const id='11111111-1111-4111-8111-111111111111';
-const identity={pluginId:'cadre.tripo',contributionId:'cadre.tripo.editor',machineId:'mac',instanceId:'pane',sessionId:'chat',contextId:'local'};
+const identity={pluginId:'kax.tripo',contributionId:'kax.tripo.editor',machineId:'mac',instanceId:'pane',sessionId:'chat',contextId:'local'};
 const review={token:'f'.repeat(32),account:{accountId:'original-account',email:'owner@example.test',membership:'basic',credits:100},prompt:'a wooden bird',faces:5000,public:true,root:'/game',sessionId:'chat'};
 let nonce=0;
 function setup(){
@@ -14,7 +14,7 @@ function setup(){
  const runtime:PluginHostRuntime={call:vi.fn(async(_who,method)=>({ok:true,value:method===TRIPO_REVIEW?review:{id,accountId:'original-account',status:'working'}})),canWrite:()=>writable,sendInput:()=>false,upload:async()=>null,download:async()=>({filename:'',mime:'',bytes:new Uint8Array()})};
  setPluginHostRuntime(runtime);registerTripoBridge({isLocal:()=>local});
  const session=new PluginBridgeSession(identity,()=>writable);
- return {runtime,session,deny:()=>{writable=false;},remote:()=>{local=false;},handle:(method:string,params:unknown={})=>session.handle({type:'cadre-plugin-bridge.call',nonce:`tripo-${++nonce}`,ts:Date.now(),...identity,method,params} as PluginBridgeCallRequest)};
+ return {runtime,session,deny:()=>{writable=false;},remote:()=>{local=false;},handle:(method:string,params:unknown={})=>session.handle({type:'kax-plugin-bridge.call',nonce:`tripo-${++nonce}`,ts:Date.now(),...identity,method,params} as PluginBridgeCallRequest)};
 }
 beforeEach(()=>{vi.stubGlobal('crypto',webcrypto);confirm.mockResolvedValue(true);});
 afterEach(()=>{resetPluginBridgeMethods();resetPluginHostRuntime();vi.clearAllMocks();vi.unstubAllGlobals();});
@@ -34,7 +34,7 @@ it.each(['denied','permission','remote','teardown','runtime'])('refuses %s while
 it('shows data handling before a native email code is requested, without trusting frame confirmation',async()=>{
  const f=setup();confirm.mockResolvedValueOnce(false);await f.handle('host.auth.start',{email:'owner@example.test',confirmed:true});expect(f.runtime.call).not.toHaveBeenCalled();
  expect(confirm.mock.calls[0]![0].params.text).toContain('macOS Keychain');
- await f.handle('host.auth.start',{email:'owner@example.test'});expect(f.runtime.call).toHaveBeenCalledWith(identity,'cadre-plugin-bridge.tripo.auth.start',{email:'owner@example.test',confirmed:true});
+ await f.handle('host.auth.start',{email:'owner@example.test'});expect(f.runtime.call).toHaveBeenCalledWith(identity,'kax-plugin-bridge.tripo.auth.start',{email:'owner@example.test',confirmed:true});
 });
 it('reviews simplify and retexture model edit operations with source project disclosure',async()=>{
  const f=setup();

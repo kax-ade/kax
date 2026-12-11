@@ -1,4 +1,4 @@
-import type { IceServer, SignalBody, SignalMessage } from "@cadre/protocol";
+import type { IceServer, SignalBody, SignalMessage } from "@kax/protocol";
 import type { PeerFactory, PeerRole, RtcDataPeer, SignalingChannel } from "./types.js";
 
 export type ActiveDataPath = "direct" | "relay-turn" | "relay-socket";

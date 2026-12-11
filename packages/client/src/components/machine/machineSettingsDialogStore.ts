@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import type { MachineSettingsSection } from "./sections.js";
 
 /**

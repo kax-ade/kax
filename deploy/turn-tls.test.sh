@@ -62,15 +62,15 @@ issue() {  # issue <issuer> <content>
 # `exec`, so that when this runs in the background its PID *is* the entrypoint's, and a signal
 # sent to it is a signal to the entrypoint rather than to a wrapping subshell.
 run_entry() {
-  exec env PATH="$work/bin:$PATH" CADRE_TURN_DOMAIN="$domain_as_configured" \
+  exec env PATH="$work/bin:$PATH" KAX_TURN_DOMAIN="$domain_as_configured" \
     TURN_SECRET=0123456789abcdef0123456789abcdef \
-    CADRE_TURN_CERT_STORE="$work/store" CADRE_TURN_TLS_DIR="$work/tls" \
-    CADRE_TURN_CONF="$here/coturn/turnserver.conf" \
-    CADRE_TURN_CERT_POLL=1 "$@"
+    KAX_TURN_CERT_STORE="$work/store" KAX_TURN_TLS_DIR="$work/tls" \
+    KAX_TURN_CONF="$here/coturn/turnserver.conf" \
+    KAX_TURN_CERT_POLL=1 "$@"
 }
 
 # --- no certificate ever: gives up with the reason -------------------------------------------
-out="$(run_entry env CADRE_TURN_CERT_WAIT=2 bash "$entry" 2>&1)"
+out="$(run_entry env KAX_TURN_CERT_WAIT=2 bash "$entry" 2>&1)"
 status=$?
 check "with no certificate it exits non-zero" '[ "$status" -ne 0 ]'
 check "and says which name it was waiting for" 'printf "%s" "$out" | grep -q "$domain"'
@@ -78,7 +78,7 @@ check "and never started turnserver" '[ ! -e "$work/args" ]'
 
 # --- a certificate that arrives while it waits -----------------------------------------------
 ( sleep 1.5; issue local "cert-v1" ) &
-run_entry env CADRE_TURN_CERT_WAIT=30 bash "$entry" > "$work/log" 2>&1 &
+run_entry env KAX_TURN_CERT_WAIT=30 bash "$entry" > "$work/log" 2>&1 &
 epid=$!
 check "it starts turnserver once the certificate appears" 'eventually "[ -s \"$work/args\" ]" 10'
 check "with the TLS listener on 5349" 'grep -qx -- "--tls-listening-port=5349" "$work/args"'
@@ -110,7 +110,7 @@ check "and the entrypoint exits" 'eventually "! kill -0 $epid 2>/dev/null" 5'
 
 # --- turnserver dies: the entrypoint must exit too, promptly, so the container restarts ---------
 rm -f "$work/args" "$work/signals"
-run_entry env CADRE_TURN_CERT_WAIT=30 CADRE_TURN_CERT_POLL=3600 bash "$entry" > "$work/log2" 2>&1 &
+run_entry env KAX_TURN_CERT_WAIT=30 KAX_TURN_CERT_POLL=3600 bash "$entry" > "$work/log2" 2>&1 &
 epid=$!
 eventually '[ -s "$work/turnserver.pid" ] && [ -s "$work/args" ]' 10
 kill -KILL "$(cat "$work/turnserver.pid")"

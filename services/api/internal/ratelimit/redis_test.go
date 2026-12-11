@@ -20,7 +20,7 @@ import (
 
 // envTestRedisURL is the variable internal/relay's multi-node cases read, and CI sets it. Same
 // rule: only a *server* is named, and everything written lives under a fresh random prefix.
-const envTestRedisURL = "CADRE_RELAY_REDIS_URL"
+const envTestRedisURL = "KAX_RELAY_REDIS_URL"
 
 // requireRedis returns a client and a prefix no other test is using, or skips loudly.
 func requireRedis(t *testing.T) (*redis.Client, string) {
@@ -43,7 +43,7 @@ func requireRedis(t *testing.T) (*redis.Client, string) {
 	}
 	random := make([]byte, 6)
 	_, _ = rand.Read(random)
-	prefix := "cadre-test-ratelimit-" + hex.EncodeToString(random) + ":"
+	prefix := "kax-test-ratelimit-" + hex.EncodeToString(random) + ":"
 	t.Cleanup(func() {
 		ctx := context.Background()
 		keys, _ := client.Keys(ctx, prefix+"*").Result()
@@ -122,7 +122,7 @@ func TestASharedRefusalCarriesTheWindowsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestTheTwoServicesDoNotShareABucket: cadre-api and cadre-relay run different policies over the
+// TestTheTwoServicesDoNotShareABucket: kax-api and kax-relay run different policies over the
 // same addresses and one Redis. A shared key would let one service spend the other's budget.
 func TestTheTwoServicesDoNotShareABucket(t *testing.T) {
 	client, prefix := requireRedis(t)

@@ -22,13 +22,13 @@ mod macos {
 
     type Callback = Box<dyn Fn(NativeEvent) + Send + Sync>;
     extern "C" {
-        fn cadre_godot_view_create(
+        fn kax_godot_view_create(
             window: *mut c_void,
             callback: extern "C" fn(*mut c_void, i32, *const u8, usize, f64, f64),
             user: *mut c_void,
         ) -> *mut c_void;
-        fn cadre_godot_view_context(view: *mut c_void, context: u32);
-        fn cadre_godot_view_rect(
+        fn kax_godot_view_context(view: *mut c_void, context: u32);
+        fn kax_godot_view_rect(
             view: *mut c_void,
             x: f64,
             y: f64,
@@ -38,11 +38,11 @@ mod macos {
         );
         // Probe-only, like `NativeView::focus` below.
         #[allow(dead_code)]
-        fn cadre_godot_view_focus(view: *mut c_void);
-        fn cadre_godot_view_mouse(view: *mut c_void, mode: i32);
-        fn cadre_godot_view_cursor(view: *mut c_void, shape: i32);
-        fn cadre_godot_view_warp(view: *mut c_void, x: f64, y: f64);
-        fn cadre_godot_view_destroy(view: *mut c_void);
+        fn kax_godot_view_focus(view: *mut c_void);
+        fn kax_godot_view_mouse(view: *mut c_void, mode: i32);
+        fn kax_godot_view_cursor(view: *mut c_void, shape: i32);
+        fn kax_godot_view_warp(view: *mut c_void, x: f64, y: f64);
+        fn kax_godot_view_destroy(view: *mut c_void);
     }
 
     extern "C" fn receive(
@@ -93,7 +93,7 @@ mod macos {
         ) -> Result<Self, String> {
             let window = window.ns_window().map_err(|e| e.to_string())?;
             let callback = Box::into_raw(Box::new(Box::new(callback) as Callback));
-            let ptr = unsafe { cadre_godot_view_create(window, receive, callback.cast()) };
+            let ptr = unsafe { kax_godot_view_create(window, receive, callback.cast()) };
             if ptr.is_null() {
                 unsafe {
                     drop(Box::from_raw(callback));
@@ -107,32 +107,32 @@ mod macos {
             })
         }
         pub fn set_context(&self, context: u32) {
-            unsafe { cadre_godot_view_context(self.ptr, context) }
+            unsafe { kax_godot_view_context(self.ptr, context) }
         }
         pub fn set_rect(&self, x: f64, y: f64, width: f64, height: f64, visible: bool) {
-            unsafe { cadre_godot_view_rect(self.ptr, x, y, width, height, visible) }
+            unsafe { kax_godot_view_rect(self.ptr, x, y, width, height, visible) }
         }
         // Only `examples/godot_embed_probe.rs` calls this. The app never needs to: the view takes
         // first responder itself on a click (`native.m`), so it is dead in the binary but not in
         // the example that shares this module.
         #[allow(dead_code)]
         pub fn focus(&self) {
-            unsafe { cadre_godot_view_focus(self.ptr) }
+            unsafe { kax_godot_view_focus(self.ptr) }
         }
         pub fn set_mouse_mode(&self, mode: i32) {
-            unsafe { cadre_godot_view_mouse(self.ptr, mode) }
+            unsafe { kax_godot_view_mouse(self.ptr, mode) }
         }
         pub fn set_cursor_shape(&self, shape: i32) {
-            unsafe { cadre_godot_view_cursor(self.ptr, shape) }
+            unsafe { kax_godot_view_cursor(self.ptr, shape) }
         }
         pub fn warp_mouse(&self, x: f64, y: f64) {
-            unsafe { cadre_godot_view_warp(self.ptr, x, y) }
+            unsafe { kax_godot_view_warp(self.ptr, x, y) }
         }
     }
     impl Drop for NativeView {
         fn drop(&mut self) {
             unsafe {
-                cadre_godot_view_destroy(self.ptr);
+                kax_godot_view_destroy(self.ptr);
                 drop(Box::from_raw(self.callback));
             }
         }

@@ -24,10 +24,10 @@
  * `ready` or `error`, and a blocked or incompatible one is reported `unavailable` with the daemon's
  * own sentence rather than left out, so the owner can say why something is missing.
  */
-import type { MachinePluginStateMsg, PluginContributionExtensionMsg, PluginManifestMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginContributionExtensionMsg, PluginManifestMsg } from "@kax/protocol";
 import type { PluginBridgeCallRequest, PluginBridgeIdentity, PluginBridgeMethodRegistration } from "../workbench/pluginBridge.js";
 
-export const PLUGIN_EXTENSIONS_QUERY = "cadre-plugin-bridge.extensions.query";
+export const PLUGIN_EXTENSIONS_QUERY = "kax-plugin-bridge.extensions.query";
 /** Each contributor's answer is held to this many JSON bytes; one past it is reported as an error. */
 export const PLUGIN_EXTENSION_MAX_BYTES = 24 * 1024;
 export const PLUGIN_EXTENSION_TIMEOUT_MS = 20_000;

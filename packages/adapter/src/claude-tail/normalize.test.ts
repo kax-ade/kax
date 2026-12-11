@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { PrData } from "@cadre/protocol";
+import { PrData } from "@kax/protocol";
 import { normalizeClaudeTranscriptLine } from "./normalize.js";
 
 /**
@@ -587,8 +587,8 @@ describe("normalizeClaudeTranscriptLine", () => {
   describe("unclassified records", () => {
     it("drops an unknown record type and reports it", () => {
       const seen: string[] = [];
-      expect(normalizeClaudeTranscriptLine(line({ type: "cadre_unknown_record", x: 1 }), { onUnknown: (t) => seen.push(t) })).toEqual([]);
-      expect(seen).toEqual(["cadre_unknown_record"]);
+      expect(normalizeClaudeTranscriptLine(line({ type: "kax_unknown_record", x: 1 }), { onUnknown: (t) => seen.push(t) })).toEqual([]);
+      expect(seen).toEqual(["kax_unknown_record"]);
     });
 
     it("drops an unparseable line and reports it", () => {
@@ -603,7 +603,7 @@ describe("normalizeClaudeTranscriptLine", () => {
     });
 
     it("keeps the raw text only under rawUnknownLines", () => {
-      const parsed = { type: "cadre_unknown_record", x: 1 };
+      const parsed = { type: "kax_unknown_record", x: 1 };
       const raw = line(parsed);
       expect(normalizeClaudeTranscriptLine(raw, { ...silent, rawUnknownLines: true })).toEqual([
         { kind: "transcript_line", data: { raw, parsed } },
@@ -619,12 +619,12 @@ describe("normalizeClaudeTranscriptLine", () => {
         normalizeClaudeTranscriptLine(
           line({
             type: "assistant",
-            message: { role: "assistant", content: [{ type: "text", text: "hi" }, { type: "cadre_unknown_block" }] },
+            message: { role: "assistant", content: [{ type: "text", text: "hi" }, { type: "kax_unknown_block" }] },
           }),
           { onUnknown: (t) => seen.push(t) },
         ),
       ).toEqual([{ kind: "assistant_text", data: { text: "hi" } }]);
-      expect(seen).toEqual(["assistant/cadre_unknown_block"]);
+      expect(seen).toEqual(["assistant/kax_unknown_block"]);
     });
 
     it("drops a pasted image block silently (nothing a text transcript can show)", () => {

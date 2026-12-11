@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 /**
- * The live-PTY suite's own config — `pnpm --filter @cadre/client test:pty-live`.
+ * The live-PTY suite's own config — `pnpm --filter @kax/client test:pty-live`.
  *
  * `e2e/pty-live-sync.spec.ts` drives a **real `claude` under a real PTY** (issue #211), which means
  * it needs a credentialled CLI on the machine, a trusted project directory, and — for half of its
@@ -24,7 +24,7 @@ import { defineConfig } from "@playwright/test";
  * - **`trace: "on"`.** The run is manual and rare; a failure that has to be reproduced by spending
  *   API calls again is a failure worth keeping the trace for unconditionally.
  */
-const PORT = Number(process.env.CADRE_E2E_PORT ?? 3100);
+const PORT = Number(process.env.KAX_E2E_PORT ?? 3100);
 const ORIGIN = `http://localhost:${PORT}`;
 
 export default defineConfig({

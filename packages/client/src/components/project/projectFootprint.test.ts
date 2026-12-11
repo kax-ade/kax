@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectInfo } from "@cadre/protocol";
+import type { ProjectInfo } from "@kax/protocol";
 import type { ProjectEntry } from "../session-list.js";
 import { projectFootprint } from "./projectFootprint.js";
 
@@ -53,18 +53,18 @@ describe("projectFootprint", () => {
   it("adds the relay's checkouts the daemon side does not know, once each", () => {
     const entry: ProjectEntry = {
       key: "org:op-1",
-      name: "cadre",
+      name: "kax",
       kind: "registered",
       sessionCount: 0,
-      checkouts: [{ project: daemon("d-1", "m-1", "C:/work/cadre") }],
+      checkouts: [{ project: daemon("d-1", "m-1", "C:/work/kax") }],
       orgProject: {
         projectId: "op-1",
         workspaceId: "w-1",
-        name: "cadre",
+        name: "kax",
         createdAt,
         checkouts: [
-          { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "c:/work/cadre/", daemonProjectId: null, createdAt },
-          { checkoutId: "co-2", projectId: "op-1", machineId: "m-2", path: "D:/work/cadre", daemonProjectId: null, createdAt },
+          { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "c:/work/kax/", daemonProjectId: null, createdAt },
+          { checkoutId: "co-2", projectId: "op-1", machineId: "m-2", path: "D:/work/kax", daemonProjectId: null, createdAt },
         ],
       },
       health: "ok",
@@ -74,7 +74,7 @@ describe("projectFootprint", () => {
 
     expect(footprint.here).toHaveLength(1);
     expect(footprint.elsewhere).toEqual([
-      { machineId: "m-2", folders: [expect.objectContaining({ path: "D:/work/cadre", checkoutId: "co-2" })] },
+      { machineId: "m-2", folders: [expect.objectContaining({ path: "D:/work/kax", checkoutId: "co-2" })] },
     ]);
   });
 
@@ -82,10 +82,10 @@ describe("projectFootprint", () => {
   // about it, and a remove has to unregister that too -- not only drop the relay's row.
   it("keeps a checkout's daemon project id when the client has no record of it", () => {
     const entry: ProjectEntry = {
-      key: "org:op-1", name: "cadre", kind: "registered", sessionCount: 0, checkouts: [], health: "ok",
+      key: "org:op-1", name: "kax", kind: "registered", sessionCount: 0, checkouts: [], health: "ok",
       orgProject: {
-        projectId: "op-1", workspaceId: "w-1", name: "cadre", createdAt,
-        checkouts: [{ checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: "d-9", createdAt }],
+        projectId: "op-1", workspaceId: "w-1", name: "kax", createdAt,
+        checkouts: [{ checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/kax", daemonProjectId: "d-9", createdAt }],
       },
     };
 

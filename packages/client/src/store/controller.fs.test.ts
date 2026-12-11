@@ -97,7 +97,7 @@ describe("controller fs.* correlator", () => {
   });
 
   it("a correlated vcs refusal rejects only the add it names", async () => {
-    // The owner gate in `cadred` stamps the refused command's id onto the error, so a refusal for
+    // The owner gate in `kaxd` stamps the refused command's id onto the error, so a refusal for
     // one add must not cancel another that is still perfectly alive. Uncorrelated errors still clear
     // everything - there is nothing else to go on - which is the test above.
     const first = controller.addDaemonProject("m1", "/a");

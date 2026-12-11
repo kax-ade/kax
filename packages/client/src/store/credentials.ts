@@ -8,15 +8,15 @@ import { deriveServerId } from "./context.js";
  *
  * The desktop app used to keep the device secret key, the `usk`, the recovery keys and the refresh
  * token in one plaintext `localStorage` blob, while the CLI and the daemon kept their own accounts
- * under `~/.cadre`. One product, two credential stores, and they disagreed: signing out in the GUI
+ * under `~/.kax`. One product, two credential stores, and they disagreed: signing out in the GUI
  * dropped a `localStorage` row, revoked nothing on the relay, and left the machine fully
  * authenticated. The desktop target now reads and writes the machine store instead.
  *
- * The web target cannot. A browser tab has no `~/.cadre` and no Rust in the page, so `localStorage`
+ * The web target cannot. A browser tab has no `~/.kax` and no Rust in the page, so `localStorage`
  * is not a choice there but the only option — which is also why this interface exists rather than a
  * single implementation: the split is real and permanent, so it is named.
  *
- * What this does **not** buy, stated so it is not assumed: no encryption at rest. `~/.cadre` files
+ * What this does **not** buy, stated so it is not assumed: no encryption at rest. `~/.kax` files
  * get `0600` only where the OS has modes, and `write_private_json` skips that on Windows, so the
  * account JSON there is as readable to a process running as you as the LevelDB it replaced. The wins
  * are one store instead of two, and a sign-out that revokes.
@@ -77,7 +77,7 @@ export function hasTauriBridge(): boolean {
 export interface ResolvedCredentials {
   servers: JoinedServer[];
   /**
-   * `true` only when `~/.cadre` was read **successfully**. The store keys its own persistence off
+   * `true` only when `~/.kax` was read **successfully**. The store keys its own persistence off
    * this: it stops writing `servers` into `localStorage` only once something else is known to hold
    * them.
    */
@@ -87,11 +87,11 @@ export interface ResolvedCredentials {
 }
 
 /**
- * Decide where this launch's credentials come from, migrating `localStorage` into `~/.cadre` once.
+ * Decide where this launch's credentials come from, migrating `localStorage` into `~/.kax` once.
  *
  * # The failure mode is the design
  *
- * A packaged window has the IPC bridge but may still fail to read the store — the bundled `cadre`
+ * A packaged window has the IPC bridge but may still fail to read the store — the bundled `kax`
  * binary can be missing from a broken install, or a checkout may not have run `cargo build`. If that
  * is answered by throwing, the app starts signed out with credentials it can still see in
  * `localStorage`; if it is answered by redacting anyway, they are *destroyed*. So a failure falls back
@@ -133,7 +133,7 @@ export async function resolveCredentials(
 }
 
 /**
- * One account as `cadre accounts list --json` prints it — the machine store's shape.
+ * One account as `kax accounts list --json` prints it — the machine store's shape.
  *
  * `null` rather than `undefined` for the absent optionals, because it is Rust `Option<T>` through
  * `serde_json`. Every one is tolerated as either, so a field that later stops being emitted does not
@@ -211,7 +211,7 @@ export function accountFromServer(server: JoinedServer): Record<string, unknown>
 /**
  * The credential store the web target uses, and the desktop target falls back to.
  *
- * `external: false`, so `saveSettings` keeps writing `servers` into `cadre.settings` exactly as it
+ * `external: false`, so `saveSettings` keeps writing `servers` into `kax.settings` exactly as it
  * always has: `load` reads what the store already persisted, and `upsert`/`signOut` are satisfied by
  * that same write rather than duplicating it. Browser mode is therefore byte-identical to before this
  * interface existed, which is the point — it is the target with no alternative, so it is the target
@@ -237,7 +237,7 @@ export function createLocalCredentialStore(
 }
 
 /**
- * The desktop target's store: `~/.cadre`, reached through the three `cadre_credentials_*` commands.
+ * The desktop target's store: `~/.kax`, reached through the three `kax_credentials_*` commands.
  *
  * # The fallback is not a safety net, it is the dev path
  *
@@ -259,7 +259,7 @@ export function createTauriCredentialStore(
     async load() {
       if (!hasTauriBridge()) return fallback.load();
       const invoke = await invoker();
-      const body = await invoke<string>("cadre_credentials_list");
+      const body = await invoke<string>("kax_credentials_list");
       const parsed = JSON.parse(body) as MachineAccount[];
       // Every record, flag included. `resolveCredentials` needs the signed-out ones to avoid
       // resurrecting them; whoever wants identities filters.
@@ -271,14 +271,14 @@ export function createTauriCredentialStore(
     async upsert(server) {
       if (!hasTauriBridge()) return fallback.upsert(server);
       const invoke = await invoker();
-      await invoke<string>("cadre_credentials_upsert", {
+      await invoke<string>("kax_credentials_upsert", {
         accountJson: JSON.stringify(accountFromServer(server)),
       });
     },
     async signOut(relayUrl, userId) {
       if (!hasTauriBridge()) return fallback.signOut(relayUrl, userId);
       const invoke = await invoker();
-      await invoke<string>("cadre_credentials_sign_out", { relayUrl, userId });
+      await invoke<string>("kax_credentials_sign_out", { relayUrl, userId });
     },
   };
 }

@@ -166,7 +166,7 @@ describe("SessionSummary.state", () => {
     expect(legacy("human-started", "running").state).toBe("occupied");
     expect(legacy("human-started", "ended").state).toBe("dead");
     expect(legacy("app-managed", "running").state).toBe("alive");
-    // The case the old model got backwards: a corpse of a CADRE session read `app-managed` and
+    // The case the old model got backwards: a corpse of a KAX session read `app-managed` and
     // looked writable. It is `dead`.
     expect(legacy("app-managed", "ended").state).toBe("dead");
     // And `class` does not survive onto the parsed row - one source of truth, not two.
@@ -266,7 +266,7 @@ describe("presence verified flag (0c)", () => {
  * §3b's lifecycle vocabulary. Modelled on ACP v2's `state_update` and verified against
  * `schema/v2/schema.json` (blob `de043e9…`, repo HEAD `7b160ae…`) rather than from the design's
  * prose: v2 puts `stopReason` on the **idle** variant alone, and reserves `_`-prefixed values for
- * implementation-specific extensions — which is where CADRE's four causes live.
+ * implementation-specific extensions — which is where KAX's four causes live.
  */
 describe("state_update", () => {
   it("is a kind of its own rather than a status phase", () => {
@@ -299,7 +299,7 @@ describe("state_update", () => {
   /**
    * **The invariant the schema does not carry, asserted so the tolerance is a decision rather
    * than an accident.** An independent review noticed that the test above only parses valid
-   * examples, so nothing recorded what the schema does with the two shapes CADRE never emits: a
+   * examples, so nothing recorded what the schema does with the two shapes KAX never emits: a
    * reason on a state that is not a stop, and an idle without one. It accepts both.
    *
    * Left accepting them, deliberately. Rejecting would need a cross-field `.refine()`, and this
@@ -307,17 +307,17 @@ describe("state_update", () => {
    * the Rust and Go peers would not enforce it and the three languages would disagree about which
    * messages are legal, which is a worse defect than a field a reader can ignore. The obligation
    * is therefore enforced at the emitter, where one implementation can carry it:
-   * `crates/cadre-protocol/src/lifecycle.rs` never produces either shape, and
+   * `crates/kax-protocol/src/lifecycle.rs` never produces either shape, and
    * `every_idle_edge_carries_a_reason_and_no_other_edge_does` is the fence.
    */
-  it("tolerates the two shapes CADRE never emits, because a refinement would not reach every peer", () => {
+  it("tolerates the two shapes KAX never emits, because a refinement would not reach every peer", () => {
     expect(StateUpdateData.parse({ state: "running", stopReason: "end_turn" }))
       .toEqual({ state: "running", stopReason: "end_turn" });
     expect(StateUpdateData.parse({ state: "idle" })).toEqual({ state: "idle" });
   });
 
   /**
-   * The four CADRE-native reasons are `_`-prefixed and v2's five are not, which is exactly the
+   * The four KAX-native reasons are `_`-prefixed and v2's five are not, which is exactly the
    * split §3c asks for: our extensions cannot collide with a value ACP standardises later.
    */
   it("knows v2's five stop reasons and namespaces its own", () => {
@@ -338,11 +338,11 @@ describe("state_update", () => {
 describe("SessionCommands", () => {
   const base = { type: "session.commands" as const, sessionId: "s1" };
 
-  it("carries CADRE and vendor commands through the union", () => {
+  it("carries KAX and vendor commands through the union", () => {
     const msg = {
       ...base,
       commands: [
-        { name: "goal", source: "cadre" },
+        { name: "goal", source: "kax" },
         { name: "compact", source: "vendor", description: "Compact the context", argumentHint: "" },
       ],
     };
@@ -350,13 +350,13 @@ describe("SessionCommands", () => {
   });
 
   /**
-   * The two absences are the wire's shape decision (§5.1): a `cadre` command's label and hint come
+   * The two absences are the wire's shape decision (§5.1): a `kax` command's label and hint come
    * from the client's own catalogue, because a daemon-authored English sentence cannot be
    * translated into the zh-CN this app also ships.
    */
-  it("lets a cadre command carry no prose at all", () => {
-    expect(SlashCommand.parse({ name: "diff", source: "cadre" }))
-      .toEqual({ name: "diff", source: "cadre" });
+  it("lets a kax command carry no prose at all", () => {
+    expect(SlashCommand.parse({ name: "diff", source: "kax" }))
+      .toEqual({ name: "diff", source: "kax" });
   });
 
   /**
@@ -365,12 +365,12 @@ describe("SessionCommands", () => {
    */
   it("degrades an unknown refusal rather than throwing", () => {
     expect(openEnumMembers(SlashCommandRefusal)).toEqual(["vendorLacksCapability"]);
-    const parsed = SlashCommand.parse({ name: "model", source: "cadre", refusal: "somethingNewer" });
+    const parsed = SlashCommand.parse({ name: "model", source: "kax", refusal: "somethingNewer" });
     expect(parsed.refusal).toBe("somethingNewer");
   });
 
   it("requires a name and a known source", () => {
-    expect(SlashCommand.safeParse({ name: "", source: "cadre" }).success).toBe(false);
+    expect(SlashCommand.safeParse({ name: "", source: "kax" }).success).toBe(false);
     expect(SlashCommand.safeParse({ name: "goal", source: "plugin" }).success).toBe(false);
   });
 
@@ -387,7 +387,7 @@ describe("SessionCommands", () => {
       requestId: "r-1",
       vendor: "claude",
       cwd: "C:\\repo",
-      commands: [{ name: "goal", source: "cadre" }, { name: "compact", source: "vendor", description: "x" }],
+      commands: [{ name: "goal", source: "kax" }, { name: "compact", source: "vendor", description: "x" }],
     };
     expect(DaemonEvent.parse(answer)).toEqual(answer);
   });

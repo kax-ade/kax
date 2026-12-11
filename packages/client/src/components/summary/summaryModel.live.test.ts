@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { joinSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import { summarySubagents } from "./summaryModel.js";
 

@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { PluginInstallRequestMsg, PluginPermission } from "@cadre/protocol";
+import type { PluginInstallRequestMsg, PluginPermission } from "@kax/protocol";
 import { PluginInstallDialog } from "./PluginInstallDialog.js";
 
 /**
@@ -62,17 +62,17 @@ describe("PluginInstallDialog", () => {
   /**
    * A file is read, a URL is downloaded, and this dialog says which. Its whole job is to state
    * accurately what is about to happen, and one shared "download and unpack" sentence told a person
-   * picking a local file that CADRE was about to go to the network.
+   * picking a local file that KAX was about to go to the network.
    */
   it("says what it will actually do: read a local file, download a URL", () => {
     mount({ kind: "path", path: "/home/ann/hello-frame-1.0.0.tgz" });
-    expect(within(screen.getByRole("dialog")).getByText("CADRE will read and unpack it on Studio.")).toBeDefined();
+    expect(within(screen.getByRole("dialog")).getByText("KAX will read and unpack it on Studio.")).toBeDefined();
     expect(within(screen.getByRole("dialog")).queryByText(/download/)).toBeNull();
   });
 
   it("says it will download a URL", () => {
     mount({ kind: "url", url: "https://example.com/hello-frame-1.0.0.tgz" });
-    expect(within(screen.getByRole("dialog")).getByText("CADRE will download and unpack it on Studio.")).toBeDefined();
+    expect(within(screen.getByRole("dialog")).getByText("KAX will download and unpack it on Studio.")).toBeDefined();
   });
 
   /** No plugin name anywhere: there is no manifest before the install, and a file name is not one. */

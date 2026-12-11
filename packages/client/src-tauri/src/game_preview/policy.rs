@@ -123,7 +123,7 @@ impl ControlCommand {
 }
 #[cfg(any(target_os = "macos", windows))]
 pub fn controls_script(request: &serde_json::Value) -> String {
-    include_str!("controls.js").replace("__CADRE_CONTROL_REQUEST__", &request.to_string())
+    include_str!("controls.js").replace("__KAX_CONTROL_REQUEST__", &request.to_string())
 }
 pub fn next_control_sequence(own: &mut u32, last: u64) -> Result<u32, String> {
     let last = u32::try_from(last)
@@ -195,7 +195,7 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
         }
     }
     let json = serde_json::to_string(actions).map_err(|_| "Invalid game input")?;
-    Ok(include_str!("input.js").replace("__CADRE_ACTIONS__", &json))
+    Ok(include_str!("input.js").replace("__KAX_ACTIONS__", &json))
 }
 
 /// A bounded user-input tape captured by the native preview.  Timestamps are
@@ -292,7 +292,7 @@ impl InputRecording {
 
 pub fn recording_replay_script(recording: &InputRecording) -> Result<String, String> {
     let json = recording.checked_json()?.to_string();
-    Ok(include_str!("recording-replay.js").replace("__CADRE_RECORDING__", &json))
+    Ok(include_str!("recording-replay.js").replace("__KAX_RECORDING__", &json))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -449,7 +449,7 @@ mod tests {
         ]))
         .unwrap();
         let script = input_script(&valid).unwrap();
-        assert!(!script.contains("__CADRE_ACTIONS__"));
+        assert!(!script.contains("__KAX_ACTIONS__"));
         assert!(script.contains("ArrowLeft"));
         assert!(input_script(&[]).is_err());
         assert!(input_script(&(0..33).map(|_| InputAction::Reset {}).collect::<Vec<_>>()).is_err());
@@ -488,7 +488,7 @@ mod tests {
             ],
         };
         let script = recording_replay_script(&recording).unwrap();
-        assert!(!script.contains("__CADRE_RECORDING__"));
+        assert!(!script.contains("__KAX_RECORDING__"));
         assert!(script.contains("ArrowLeft"));
         for value in [
             InputRecording {

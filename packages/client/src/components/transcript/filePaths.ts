@@ -135,12 +135,12 @@ const HOME_PREFIX = /^~[/\\]+/u;
  *   appears 735 times, real when it was written and gone after the merge.
  *
  * A path whose last segment is not a known file is therefore **prose until something authoritative
- * says otherwise**. Extensionless files stay unlinked — `scripts/build`, `bin/cadre`, a directory —
+ * says otherwise**. Extensionless files stay unlinked — `scripts/build`, `bin/kax`, a directory —
  * and that is a false negative we take deliberately, because the only caller that can rule on one
  * is a tool call, and that caller does not come through here: `tool-line.ts` reads `file_path` out
  * of the vendor's own schema and hands it to {@link trustedFileRef}, which asks no questions. Note
  * the cost of the old rule is not only dead links — it is also that a *real* file,
- * `/work/cadre`, was underlined by the same grammar that underlined `/auth/login`, so the underline
+ * `/work/kax`, was underlined by the same grammar that underlined `/auth/login`, so the underline
  * told the reader nothing about which of the two would open.
  *
  * **A bare filename still counts** (`App.tsx`, `Cargo.toml`): whether it exists is not this
@@ -307,7 +307,7 @@ export function parseFileLinkUrl(url: string): string | undefined {
  *
  * A label that matches the target's own filename or trailing path segments (with optional matching
  * line/column) is an honest shortening — e.g. `[DiffBlock.tsx](file:///D:/repo/.../DiffBlock.tsx)`
- * or `[DiffBlock.tsx:10](packages/.../DiffBlock.tsx#L10)` — so CADRE keeps the clean filename
+ * or `[DiffBlock.tsx:10](packages/.../DiffBlock.tsx#L10)` — so KAX keeps the clean filename
  * inline and shows the full path on hover. Anything else (`[README.md](secrets/other.ts)` or
  * `[the local notes](./notes.md)`) is treated as concealing the destination and annotated inline.
  */

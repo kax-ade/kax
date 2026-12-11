@@ -39,7 +39,7 @@ describe("elapsedParts", () => {
 
   it("clamps a negative span to zero rather than printing a negative duration", () => {
     // Reachable: the stamps come from two clocks (a mirror's vendor stamp and the daemon's), and
-    // `CadreThinkingData` records the same hazard for the same reason.
+    // `KaxThinkingData` records the same hazard for the same reason.
     expect(elapsedParts(-5_000)).toEqual({ unit: "seconds", seconds: 0, minutes: 0, hours: 0 });
   });
 

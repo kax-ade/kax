@@ -9,7 +9,7 @@ for (const width of [390, 1280]) {
     await expect(notice).toBeVisible();
     const backdrop = page.locator("[data-occupied-composer-backdrop]");
     await expect(backdrop).toHaveCSS("backdrop-filter", "blur(1.5px)");
-    const cardBox = await page.locator(".cadre-composer-card").boundingBox();
+    const cardBox = await page.locator(".kax-composer-card").boundingBox();
     const blurBox = await backdrop.boundingBox();
     expect(blurBox!.height).toBeCloseTo(cardBox!.height, 0);
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
@@ -73,7 +73,7 @@ test("a long process notice wraps above the read-only toolbar on mobile", async 
   const notice = page.locator("[data-occupied-composer-notice]");
   const noticeBox = await notice.boundingBox();
   const settingsBox = await page.locator("[data-read-only-session-settings]").boundingBox();
-  const cardBox = await page.locator(".cadre-composer-card").boundingBox();
+  const cardBox = await page.locator(".kax-composer-card").boundingBox();
   expect(cardBox!.x).toBeGreaterThanOrEqual(0);
   expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(390);
   expect(noticeBox!.x + noticeBox!.width).toBeLessThanOrEqual(390);

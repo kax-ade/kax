@@ -41,7 +41,7 @@ describe("AppearanceSettings", () => {
     await user.click(screen.getByLabelText("agent reply language"));
     await user.click(await screen.findByRole("option", { name: "简体中文" }));
     expect(store.getState().replyLanguage).toBe("zh-CN");
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").replyLanguage).toBe("zh-CN");
+    expect(JSON.parse(localStorage.getItem("kax.settings") ?? "{}").replyLanguage).toBe("zh-CN");
     expect(createSessionStore().getState().replyLanguage).toBe("zh-CN");
   });
 

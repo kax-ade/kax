@@ -46,7 +46,7 @@ const FAILED_DISMISSED = "\u0000failed";
  *
  * # Why this half needs no confirmation
  *
- * Installing an app update costs the user nothing. `cadred` is spawned detached, so it is not this
+ * Installing an app update costs the user nothing. `kaxd` is spawned detached, so it is not this
  * process's child and survives the app being replaced — every running agent session is still there
  * afterwards. That is the entire reason the update is split in two: this half is free and can be
  * offered freely, while the half that would kill sessions lives in `DaemonUpdateNotice` behind a
@@ -72,7 +72,7 @@ const FAILED_DISMISSED = "\u0000failed";
  *
  * Opt-in, once. The first update offers "Always install at launch" beside "Install and restart";
  * until someone takes it, nothing installs unprompted. `autoInstallUpdates` records the answer in
- * `~/.cadre/gui` through the settings document, not in `localStorage`.
+ * `~/.kax/gui` through the settings document, not in `localStorage`.
  *
  * # Silence
  *

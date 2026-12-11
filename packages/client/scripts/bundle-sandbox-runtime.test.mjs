@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { bundleSandboxRuntime } from "./bundle-sandbox-runtime.mjs";
 
 test("the sandbox runtime runs from its own complete ESM resource directory", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "cadre-sandbox-resource-"));
+  const scratch = await mkdtemp(join(tmpdir(), "kax-sandbox-resource-"));
   try {
     await bundleSandboxRuntime(scratch);
     const manifest = JSON.parse(await readFile(join(scratch, "package.json"), "utf8"));

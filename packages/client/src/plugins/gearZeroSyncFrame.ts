@@ -1,1 +1,1 @@
-import "@cadre/gear-zero-sync-plugin/browser";
+import "@kax/gear-zero-sync-plugin/browser";

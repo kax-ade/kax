@@ -1,8 +1,8 @@
 {
-  "name": "@cadre/adapter",
+  "name": "@kax/adapter",
   "version": "0.0.0",
   "private": true,
-  "description": "Pure, browser-safe normalizers that turn Claude and Codex transcript JSONL into @cadre/protocol events, for the client's in-page archive reader. See DESIGN.md §4.2.",
+  "description": "Pure, browser-safe normalizers that turn Claude and Codex transcript JSONL into @kax/protocol events, for the client's in-page archive reader. See DESIGN.md §4.2.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/normalize.js",
@@ -19,7 +19,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cadre/protocol": "workspace:*"
+    "@kax/protocol": "workspace:*"
   },
   "devDependencies": {
     "tsup": "^9.0.0",

@@ -18,7 +18,7 @@ for (const width of [1280, 900, 720, 390]) test(`room assistance from machine lo
   await expect(view.locator("#messages")).toContainText("保留现在的角色造型");
   await expect(view.locator("#complete")).toBeDisabled();
   await iframe.screenshot({ path: `screenshots/gear-zero-help-${width}.png` });
-  await view.getByRole("button", { name: "下载并在 Cadre 打开", exact: true }).click();
+  await view.getByRole("button", { name: "下载并在 Kax 打开", exact: true }).click();
   await expect(view.locator("#project-path")).toHaveText("/games/zero-help");
   await expect(view.locator("#complete")).toBeDisabled();
   await page.evaluate(() => window.__gearZeroSyncFixture?.({ helpImportId: "delivered", phase: "ready" }, false));

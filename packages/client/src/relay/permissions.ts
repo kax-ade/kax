@@ -12,7 +12,7 @@
  * lattice, and a second implementation in the browser would disagree the moment either moved. The
  * read returns the resolved answer beside the settings that produced it for exactly that reason.
  */
-import { relayAuthenticate, type RelayCredentials, type RelayIdentity } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayCredentials, type RelayIdentity } from "@kax/transport/client";
 import type {
   MachineAccess,
   MachineInfo,
@@ -23,7 +23,7 @@ import type {
   SignedShareManifest,
   WorkspaceRole,
   WorkspaceTrustMode,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 import { NotOwnerError } from "./shares.js";
 

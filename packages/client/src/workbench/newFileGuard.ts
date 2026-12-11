@@ -14,7 +14,7 @@
  *
  * In an IDE whose sidebar is a file tree that affordance has a story. Here it has none: the right
  * column is a **file previewer** (`previewColumn.ts`), everything in it arrives by being opened
- * from somewhere else, and CADRE has nowhere to save an untitled buffer to. What a user got for
+ * from somewhere else, and KAX has nowhere to save an untitled buffer to. What a user got for
  * mis-aiming a double-click at the header was an `Untitled-1` tab they did not ask for - which
  * buddy mode then files as a reference editor, so it takes a column and comes back after a
  * restart. Reported as a bug, and it is one.

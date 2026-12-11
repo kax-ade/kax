@@ -1,4 +1,4 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 /**
  * Is this pane waiting for a transcript it has every reason to expect?
@@ -25,12 +25,12 @@ import type { SessionSummary } from "@cadre/protocol";
  *
  * There is no "this is a mirror" field to ask — `SessionClass` was retired precisely because it
  * recorded who *started* a conversation when every caller wanted to know who controls it now. What
- * replaced it answers this well enough: a conversation nothing of CADRE's is executing is `dead` or
+ * replaced it answers this well enough: a conversation nothing of KAX's is executing is `dead` or
  * `occupied`, and one of those with no events is one whose transcript is on disk and not here yet.
- * A conversation CADRE just spawned is `alive` and genuinely has nothing to show, so it is not
+ * A conversation KAX just spawned is `alive` and genuinely has nothing to show, so it is not
  * waiting for anything and must not claim to be.
  *
- * **The residual, stated rather than hidden:** a conversation CADRE spawned, that was never typed
+ * **The residual, stated rather than hidden:** a conversation KAX spawned, that was never typed
  * into, and that has since died reads `dead` with no events — and this calls it pending, so it
  * carries a loading line that will never resolve. It is a real hole and a narrow one (a session
  * spawned, abandoned before the first word, then reopened), and the alternative — treating "no
@@ -46,8 +46,8 @@ export function transcriptIsPending(
   if (eventCount > 0) return false;
   // The daemon has emitted events for it, and none has reached this pane yet.
   if ((summary.lastSeq ?? -1) >= 0) return true;
-  // Or nothing of CADRE's is executing it, which means its transcript is a file that exists and
+  // Or nothing of KAX's is executing it, which means its transcript is a file that exists and
   // this pane has not been given it yet. `alive` is the one state that means "there is genuinely
-  // nothing here", because CADRE started it and would have the events if there were any.
+  // nothing here", because KAX started it and would have the events if there were any.
   return summary.state === "dead" || summary.state === "occupied";
 }

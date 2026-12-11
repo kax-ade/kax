@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import type { ConfigStore } from "./configStore.js";
 import {
   createRelaySnapshotStore,
@@ -236,7 +236,7 @@ describe("relay snapshot store", () => {
     const config = fakeConfig(false);
     const store = createRelaySnapshotStore(config);
     await store.saveTranscript("srv1", "m1", "s1", { takenAt: 1, events: [fatEvent(1, 4)] });
-    // A browser tab's ~5 MiB is for all of CADRE's config; one conversation would eat it.
+    // A browser tab's ~5 MiB is for all of KAX's config; one conversation would eat it.
     expect(config.docs.size).toBe(0);
   });
 

@@ -30,7 +30,7 @@ import {
 
 const editorContribution = {
   kind: "editor",
-  id: "cadre.asset-studio.editor",
+  id: "kax.asset-studio.editor",
   title: "Asset Studio",
   entry: "frame/asset-studio.editor.html",
   scope: { min: "project", max: "session" },
@@ -39,7 +39,7 @@ const editorContribution = {
 const sectionContribution = {
   kind: "panelSection",
   panel: "summary",
-  id: "cadre.git.commits",
+  id: "kax.git.commits",
   title: "Commits",
   icon: { glyph: "sync", tone: "emerald" },
   sizeHint: "compact",
@@ -49,7 +49,7 @@ const sectionContribution = {
 
 const viewContribution = {
   kind: "panelView",
-  id: "cadre.git.commit",
+  id: "kax.git.commit",
   title: "Commit",
   scope: { min: "app", max: "session" },
   entry: "frame/git.commit.html",
@@ -57,7 +57,7 @@ const viewContribution = {
 
 const serviceContribution = {
   kind: "service",
-  id: "cadre.asset-studio.service",
+  id: "kax.asset-studio.service",
   name: "Asset Studio Service",
   scope: { min: "project", max: "session" },
   runtime: "daemon",
@@ -89,10 +89,10 @@ const themeContribution = {
 };
 
 const assetStudioManifest = {
-  id: "cadre.asset-studio",
+  id: "kax.asset-studio",
   name: "Asset Studio",
   version: "0.1.0",
-  engines: { cadre: ">=0.2.0" },
+  engines: { kax: ">=0.2.0" },
   permissions: ["network", "storage"] satisfies PluginPermission[],
   contributions: [editorContribution, serviceContribution],
 };
@@ -272,7 +272,7 @@ describe("plugin scope", () => {
       const parsed = PluginManifest.safeParse(raw);
       expect(parsed.success, `${dir}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
       if (parsed.success) {
-        expect(parsed.data.id, dir).toBe(`cadre.${dir}`);
+        expect(parsed.data.id, dir).toBe(`kax.${dir}`);
         expect(validatePluginManifest(parsed.data), dir).toEqual([]);
       }
     }
@@ -297,23 +297,23 @@ describe("PluginManifest", () => {
 
 describe("PluginManifest as a package manifest", () => {
   const base = {
-    id: "cadre.asset-studio",
+    id: "kax.asset-studio",
     name: "2D Asset Studio",
     version: "0.3.0",
-    engines: { cadre: ">=0.2.0" },
+    engines: { kax: ">=0.2.0" },
     permissions: [],
-    contributions: [{ kind: "editor", id: "cadre.asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
+    contributions: [{ kind: "editor", id: "kax.asset-studio.editor", title: "2D", entry: "frame/asset-studio.editor.html", scope: { min: "project", max: "session" } }],
   };
 
   it("accepts a flat id and a publisher.name id, and refuses anything else", () => {
     expect(PluginManifest.safeParse(base).success).toBe(true);
-    expect(PluginManifest.safeParse({ ...base, id: "cadre.asset-studio" }).success).toBe(true);
+    expect(PluginManifest.safeParse({ ...base, id: "kax.asset-studio" }).success).toBe(true);
     for (const id of ["Asset", "a b", "a..b", ".a", "a.", "a/b", "a.b.c", "-a"]) {
       expect(PluginManifest.safeParse({ ...base, id }).success, id).toBe(false);
     }
   });
 
-  it("requires a semver version and an engines.cadre range", () => {
+  it("requires a semver version and an engines.kax range", () => {
     expect(PluginManifest.safeParse({ ...base, version: "0.3" }).success).toBe(false);
     expect(PluginManifest.safeParse({ ...base, version: "1.0.0-beta.1" }).success).toBe(true);
     // The Rust `semver` crate the daemon compares with refuses a leading zero; so does this.
@@ -330,7 +330,7 @@ describe("PluginManifest as a package manifest", () => {
     }
     const { engines: _dropped, ...withoutEngines } = base;
     expect(PluginManifest.safeParse(withoutEngines).success).toBe(false);
-    expect(PluginManifest.safeParse({ ...base, engines: { cadre: "" } }).success).toBe(false);
+    expect(PluginManifest.safeParse({ ...base, engines: { kax: "" } }).success).toBe(false);
   });
 
   it("constrains entries to frame/ and service/ file names", () => {
@@ -368,16 +368,16 @@ describe("PluginManifest as a package manifest", () => {
     expect(service({ runtime: "node", entry: "../service.mjs", methods: [] }).success).toBe(false);
     expect(service({ runtime: "native" }).success).toBe(false);
     expect(service({ runtime: "native", entry: "service/service.mjs", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
-    expect(service({ runtime: "native", entry: "bin/cadre-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
-    expect(service({ runtime: "native", entry: "bin/cadre-demo", lifecycle: "eager", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
-    expect(service({ runtime: "node", entry: "bin/cadre-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
+    expect(service({ runtime: "native", entry: "bin/kax-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "native", entry: "bin/kax-demo", lifecycle: "eager", methods: [{ name: "status", access: "read" }] }).success).toBe(true);
+    expect(service({ runtime: "node", entry: "bin/kax-demo", methods: [{ name: "status", access: "read" }] }).success).toBe(false);
   });
 
   it("accepts Cordis-style provides, inject, and hooks declarations on manifests", () => {
     const parsed = PluginManifest.safeParse({
       ...base,
-      provides: [{ service: "cadre.asset-studio.canvas", version: "1.0.0", description: "Canvas service" }],
-      inject: [{ service: "cadre.fs.workspace", version: "^1.0.0" }, { service: "cadre.git-panel.status", version: "^1.0.0", optional: true }],
+      provides: [{ service: "kax.asset-studio.canvas", version: "1.0.0", description: "Canvas service" }],
+      inject: [{ service: "kax.fs.workspace", version: "^1.0.0" }, { service: "kax.git-panel.status", version: "^1.0.0", optional: true }],
       hooks: ["service.before", "session.event"],
     });
     expect(parsed.success).toBe(true);
@@ -409,7 +409,7 @@ describe("PluginManifest as a package manifest", () => {
 describe("the roster and the asset read", () => {
   it("MachinePluginState carries where a plugin came from and MachinePluginsResult lists broken directories", () => {
     const state = MachinePluginState.safeParse({
-      manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+      manifest: { id: "a", name: "A", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [] },
       enabled: false,
       installed: { version: "1.0.0", source: "bundled", installedAt: "2026-09-08T00:00:00Z", platform: "win32-x64" },
       shadowed: { version: "0.9.0" },
@@ -455,7 +455,7 @@ describe("the roster and the asset read", () => {
   it("reports only the icon file the daemon saw, and only the two root names", () => {
     const withIcon = (iconFile: unknown) =>
       MachinePluginState.safeParse({
-        manifest: { id: "a", name: "A", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+        manifest: { id: "a", name: "A", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [] },
         enabled: true,
         iconFile,
       }).success;
@@ -483,7 +483,7 @@ describe("machine.plugins.read / setEnabled / result", () => {
     const msg = {
       type: "machine.plugins.setEnabled",
       machineId: "m-1",
-      pluginId: "cadre.asset-studio",
+      pluginId: "kax.asset-studio",
       enabled: true,
     };
     expect(MachinePluginsSetEnabledCmd.parse(msg)).toEqual(msg);
@@ -508,8 +508,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1" },
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.service",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.service",
       method: "generate",
       requestId: "r-1",
     };
@@ -520,8 +520,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.call",
       context: { machineId: "m-1", sessionId: "s-1" },
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.editor",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.editor",
       method: "createAsset",
       params: { prompt: "a red sword" },
     };
@@ -532,8 +532,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.result",
       context: { machineId: "m-1" },
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.editor",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.editor",
       instanceId: "instance-1",
       requestId: "r-1",
       result: { url: "x" },
@@ -545,8 +545,8 @@ describe("plugin.call / result / error", () => {
     const msg = {
       type: "plugin.error",
       context: { machineId: "m-1" },
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.editor",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.editor",
       message: "unknown contribution",
     };
     expect(PluginError.parse(msg)).toEqual(msg);
@@ -587,9 +587,9 @@ describe("machine.plugins.install / uninstall", () => {
   it("uninstalls by plugin id or by directory, and rejects both together or neither", () => {
     const cmd = (rest: Record<string, unknown>) =>
       ({ type: "machine.plugins.uninstall", machineId: "m-1", requestId: "r-1", ...rest }) as MachinePluginsUninstallCmdMsg;
-    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio" }))).toEqual([]);
+    expect(validateUninstall(cmd({ pluginId: "kax.asset-studio" }))).toEqual([]);
     expect(validateUninstall(cmd({ directory: "asset-studio/1.0.0" }))).toEqual([]);
-    expect(validateUninstall(cmd({ pluginId: "cadre.asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
+    expect(validateUninstall(cmd({ pluginId: "kax.asset-studio", directory: "asset-studio/1.0.0" }))).toHaveLength(1);
     expect(validateUninstall(cmd({}))).toHaveLength(1);
   });
 });
@@ -608,7 +608,7 @@ describe("machine.plugins.install / uninstall", () => {
  * # What the removed fields were
  *
  * `PluginContributionPanelView`'s doc comment promised an opaque `input` a frame could carry and a
- * `cadre-plugin-bridge.open` message it could ask the host to open another instance with. Neither
+ * `kax-plugin-bridge.open` message it could ask the host to open another instance with. Neither
  * was ever built — there is no `input` on the arm nor on `PluginPaneRef`, and no `open` message
  * anywhere in the repo — so the promise came out of the comment (the arm's key set never had it).
  * `panelSection.frame` *was* on the arm: it validated, and `PluginSectionFrame` never read it, so
@@ -702,7 +702,7 @@ describe("agentProvider", () => {
     capabilities: {},
   });
   const manifest = (id: string, ...contributions: unknown[]) =>
-    PluginManifest.parse({ id, name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions });
+    PluginManifest.parse({ id, name: "P", version: "1.0.0", engines: { kax: ">=0.2.0" }, permissions: [], contributions });
   const contribution = (providerId: string, version = "^1.0.0") => ({
     kind: "agentProvider",
     id: "p.provider",
@@ -715,10 +715,10 @@ describe("agentProvider", () => {
     expect(PluginContribution.safeParse({ ...contribution("claude"), provider: { providerId: "claude" } }).success).toBe(false);
   });
 
-  it("lets only cadre.<id> declare a built-in provider", () => {
-    expect(validatePluginManifest(manifest("cadre.claude", contribution("claude")))).toEqual([]);
+  it("lets only kax.<id> declare a built-in provider", () => {
+    expect(validatePluginManifest(manifest("kax.claude", contribution("claude")))).toEqual([]);
     expect(validatePluginManifest(manifest("acme.claude", contribution("claude")))).toEqual([
-      "contributions[0] (p.provider): the built-in provider claude can only be declared by cadre.claude",
+      "contributions[0] (p.provider): the built-in provider claude can only be declared by kax.claude",
     ]);
   });
 
@@ -746,7 +746,7 @@ describe("agentProvider", () => {
 
     expect(
       validatePluginManifest(
-        withDriver("cadre.claude", "claude", { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "daemon", entry: "bin/nope" }),
+        withDriver("kax.claude", "claude", { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "daemon", entry: "bin/nope" }),
       ),
     ).toEqual(['contributions[0] (p.provider): daemon driver "claude" must not name a native entry']);
 
@@ -758,17 +758,17 @@ describe("agentProvider", () => {
   });
 
   it("refuses a second provider and a contract range that does not admit 1.0.0", () => {
-    expect(validatePluginManifest(manifest("cadre.codex", contribution("codex"), contribution("codex")))).toContain(
+    expect(validatePluginManifest(manifest("kax.codex", contribution("codex"), contribution("codex")))).toContain(
       "a package provides at most one agentProvider",
     );
     for (const range of ["^1.0.0", ">=1.0.0", " ^1.0.0 ", ">=0.9.0"]) {
-      expect(validatePluginManifest(manifest("cadre.codex", contribution("codex", range))), range).toEqual([]);
+      expect(validatePluginManifest(manifest("kax.codex", contribution("codex", range))), range).toEqual([]);
     }
     // A bare version is refused rather than read: npm reads `1.0.0` as exact, Rust's semver as `^`.
     // The daemon's `the_agent_provider_range_grammar_matches_the_typescript` holds the same list.
     for (const range of ["^2.0.0", "^1.0", "~1.0.0", "^0.9.0", "1.0.0", ">=1.1.0", "^ 1.0.0", ">= 1.0.0", "^+1.0.0", "^1.0.0.0", "^18446744073709551615.0.0", ">=0.1000000000000000.0", ">=0.18446744073709551616.0"]) {
-      expect(validatePluginManifest(manifest("cadre.codex", contribution("codex", range)))).toEqual([
-        `contributions[0] (p.provider): ${range} does not admit cadre.agentProvider 1.0.0`,
+      expect(validatePluginManifest(manifest("kax.codex", contribution("codex", range)))).toEqual([
+        `contributions[0] (p.provider): ${range} does not admit kax.agentProvider 1.0.0`,
       ]);
     }
   });
@@ -785,7 +785,7 @@ describe("agent tools on a service", () => {
     tools,
   });
   const manifest = (contribution: unknown) =>
-    PluginManifest.parse({ id: "acme.p", name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions: [contribution] });
+    PluginManifest.parse({ id: "acme.p", name: "P", version: "1.0.0", engines: { kax: ">=0.2.0" }, permissions: [], contributions: [contribution] });
 
   it("accepts tools on a daemon service, which states each tool's access itself", () => {
     expect(validatePluginManifest(manifest(service("daemon", [tool()])))).toEqual([]);
@@ -819,7 +819,7 @@ describe("agent tools on a service", () => {
 
 describe("agent skills and prompts", () => {
   const manifest = (extra: Record<string, unknown>) =>
-    PluginManifest.safeParse({ id: "acme.p", name: "P", version: "1.0.0", engines: { cadre: ">=0.2.0" }, permissions: [], contributions: [], ...extra });
+    PluginManifest.safeParse({ id: "acme.p", name: "P", version: "1.0.0", engines: { kax: ">=0.2.0" }, permissions: [], contributions: [], ...extra });
 
   it("accepts skills and prompts named by convention, with no path to escape the package by", () => {
     const parsed = manifest({

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Lightbulb } from "lucide-react";
-import { providerLabel } from "@cadre/protocol";
+import { providerLabel } from "@kax/protocol";
 import { useController } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { usePromptEnhancement } from "./usePromptEnhancement.js";

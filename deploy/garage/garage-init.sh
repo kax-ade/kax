@@ -1,7 +1,7 @@
 #!/bin/sh
 # Provision the bundled Garage (#997): the single-node layout, the stack's S3 key and its
 # buckets. Run by the `garage-init` one-shot in docker-compose.yml after `garage` is healthy;
-# cadre-relay and cadre-registry wait for it to exit 0.
+# kax-relay and kax-registry wait for it to exit 0.
 #
 # **Idempotent, and that is the contract.** It runs on every `docker compose up`, so every step
 # first reads what exists and changes only what is missing: a layout already applied is left
@@ -70,7 +70,7 @@ check_bucket() {
 }
 [ -z "${S3_BUCKET:-}" ] || check_bucket S3_BUCKET "$S3_BUCKET"
 [ -z "${S3_REGISTRY_BUCKET:-}" ] || check_bucket S3_REGISTRY_BUCKET "$S3_REGISTRY_BUCKET"
-# One bucket for both is wrong: cadre-archives holds end-to-end-encrypted transcript chunks under
+# One bucket for both is wrong: kax-archives holds end-to-end-encrypted transcript chunks under
 # a retention sweep, the registry's holds public artefacts nothing sweeps.
 if [ -n "${S3_BUCKET:-}" ] && [ "${S3_BUCKET:-}" = "${S3_REGISTRY_BUCKET:-}" ]; then
   die "S3_BUCKET and S3_REGISTRY_BUCKET name the same bucket (${S3_BUCKET}); refusing"
@@ -203,7 +203,7 @@ if [ -n "$KEY_ID" ]; then
     : > "$tmp/body"; : > "$tmp/compact"
   else
     expect 404
-    api POST /v2/ImportKey "{\"accessKeyId\":\"$KEY_ID\",\"secretAccessKey\":\"$(json_escape "$KEY_SECRET")\",\"name\":\"cadre\"}"
+    api POST /v2/ImportKey "{\"accessKeyId\":\"$KEY_ID\",\"secretAccessKey\":\"$(json_escape "$KEY_SECRET")\",\"name\":\"kax\"}"
     expect 200
     : > "$tmp/body"; : > "$tmp/compact"
     log "imported key $KEY_ID"

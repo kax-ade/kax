@@ -1,4 +1,4 @@
-import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 
 /**
  * Sessions belonging to one project on one machine. `projectId` is `null` for the trailing group of
@@ -47,7 +47,7 @@ export const NO_DIRECTORY_KEY = "cwd:";
  * The id the local machine row carries before the daemon states its own, and the id every client
  * built before it did sent on `project.add`.
  *
- * Not a sentinel: this is cadred's genuine name for itself while it is bound to no relay, so it is a
+ * Not a sentinel: this is kaxd's genuine name for itself while it is bound to no relay, so it is a
  * real id that real work on disk is stamped with. It matters after the fact because `project.add`
  * files a project under whatever the client claimed and nothing re-files it, and because a spawned
  * session carries the client's claim too. Readers that mean "this machine" in a local context have
@@ -110,8 +110,8 @@ export function projectIdForCwd(
   /**
    * The daemon's worktree listing, keyed by project id — **what makes a sibling checkout resolve.**
    *
-   * The prefix rule below is right and is not being relaxed: `/work/cadre-sidebar` genuinely is not
-   * *inside* `/work/cadre`, and treating it as though it were would also swallow `/work/cadre-fix`
+   * The prefix rule below is right and is not being relaxed: `/work/kax-sidebar` genuinely is not
+   * *inside* `/work/kax`, and treating it as though it were would also swallow `/work/kax-fix`
    * belonging to somebody else. What it misses is that the two are the same project for a reason
    * the path cannot express — one was cut from the other — and the daemon already says so. So the
    * worktree's own path is added as a root of its project rather than the prefix test being
@@ -160,7 +160,7 @@ export function projectRoots(
     let found: { id: string; length: number } | undefined;
     for (const { root, id } of roots) {
       if (only !== undefined && id !== only) continue;
-      // A prefix must end at a boundary: `/work/cadre-fix` is not inside `/work/cadre`.
+      // A prefix must end at a boundary: `/work/kax-fix` is not inside `/work/kax`.
       if (!root || (path !== root && !path.startsWith(`${root}/`))) continue;
       if (!found || root.length > found.length) found = { id, length: root.length };
     }

@@ -23,8 +23,8 @@ import type {
   DesignPageSuggestionV1,
   ProjectSummary,
   SceneSummary,
-} from "@cadre/ui-studio-plugin/browser";
-import { UI_STUDIO_PLUGIN_ID } from "@cadre/ui-studio-plugin/contract";
+} from "@kax/ui-studio-plugin/browser";
+import { UI_STUDIO_PLUGIN_ID } from "@kax/ui-studio-plugin/contract";
 import { registerUiStudioBridge } from "../plugins/uiStudioBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginIdentity } from "../plugins/pluginClient.js";
@@ -152,7 +152,7 @@ export function installUiStudioFixture(): () => void {
   const uninstall = setPluginHostRuntime(runtime);
   const unregister = registerUiStudioBridge();
 
-  window.__cadreUiStudioFixture = Object.freeze({
+  window.__kaxUiStudioFixture = Object.freeze({
     get calls(): readonly string[] {
       return [...calls];
     },
@@ -166,7 +166,7 @@ export function installUiStudioFixture(): () => void {
       uninstall();
       unregister();
       if (previous) setPluginHostRuntime(previous);
-      if (window.__cadreUiStudioFixture !== undefined) delete window.__cadreUiStudioFixture;
+      if (window.__kaxUiStudioFixture !== undefined) delete window.__kaxUiStudioFixture;
       installed = undefined;
     },
   };
@@ -180,6 +180,6 @@ export function resetUiStudioFixture(): void {
 
 declare global {
   interface Window {
-    __cadreUiStudioFixture?: { readonly calls: readonly string[] };
+    __kaxUiStudioFixture?: { readonly calls: readonly string[] };
   }
 }

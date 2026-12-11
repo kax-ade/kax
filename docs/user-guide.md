@@ -1,11 +1,11 @@
-# Using CADRE
+# Using KAX
 
 Previously opened desktop conversations reuse their saved round previews while history loads.
 Opening a conversation shows available history as soon as its fonts, layout and scroll position
 settle across two animation frames. There is no fixed minimum delay, including for saved previews.
 For a visible pane, settling is capped at the next animation frame after 250 ms once history is
 available so ongoing updates cannot keep it hidden. Background panes settle when shown.
-If the round index takes longer than about 1.5 seconds, CADRE shows any messages already received
+If the round index takes longer than about 1.5 seconds, KAX shows any messages already received
 while it keeps loading the index. If there is still nothing to show, the conversation offers
 **Retry** without waiting for the background request to time out.
 On first opening a Codex conversation, the desktop can show the latest available text from a
@@ -21,22 +21,22 @@ resizing update the highlighted range together.
 Long user messages initially show about 20 lines. Select **Show more** to read the full message
 or **Show less** to fold it again. Attachments remain visible either way.
 
-This guide assumes you have installed CADRE and followed the quick start in the
+This guide assumes you have installed KAX and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
 how to work with other people, and exactly what leaves your machine and what does not. Read that
-last part before you use CADRE for anything sensitive.
+last part before you use KAX for anything sensitive.
 
-New to CADRE? Start with [Connectivity](#1-connectivity) and [Sessions](#2-sessions). Sections 6
+New to KAX? Start with [Connectivity](#1-connectivity) and [Sessions](#2-sessions). Sections 6
 and 7 cover privacy and the limits of approval routing.
 
 ## 1. Connectivity
 
-CADRE works with or without a server, and the difference is worth understanding before anything
+KAX works with or without a server, and the difference is worth understanding before anything
 else.
 
 **Local only.** The app talks to the engine on the same machine over a loopback socket. No
 account, no server, no network. You can start chats, drive agents and watch transcripts. This is
-what the quick start's first three steps give you. If you never sign in, CADRE itself sends
+what the quick start's first three steps give you. If you never sign in, KAX itself sends
 nothing off the machine.
 
 **Remote workspaces are an experiment in the desktop app, and off by default.** Until you switch
@@ -59,11 +59,11 @@ connections; adding one without a name assigns a default name. Quick setup creat
 connection for each base provider without duplicating existing connections.
 
 Choose **OAuth / setup token login** to use the vendor CLI's existing login, or **Base URL +
-API key** to use credentials saved in CADRE's configuration on that machine. Stored keys are
+API key** to use credentials saved in KAX's configuration on that machine. Stored keys are
 never sent back to clients. The connection settings also keep the endpoint's model list.
 
 The Gemini provider runs through Antigravity CLI. Its saved base URL applies when Antigravity is
-already using Gemini API-key authentication. CADRE passes the saved URL and key to `agy acp`.
+already using Gemini API-key authentication. KAX passes the saved URL and key to `agy acp`.
 Antigravity keeps its selected authentication method, so a session using Google sign-in can still
 contact Google's service.
 
@@ -72,10 +72,10 @@ the same conversation. Switching to a different base provider still opens a fork
 
 ### On your phone
 
-CADRE ships the same phone chat layout in two ways: as a mobile browser PWA at `/mobile.html` on
+KAX ships the same phone chat layout in two ways: as a mobile browser PWA at `/mobile.html` on
 the address your relay serves the client from, and as a Capacitor 8 iOS/Android app in the
 repository (`packages/client/ios` and `packages/client/android`, built with
-`pnpm --filter @cadre/client cap:sync`). Both work like a chat app: the conversation fills the
+`pnpm --filter @kax/client cap:sync`). Both work like a chat app: the conversation fills the
 screen, and the button at the top left opens a sidebar holding the **workspace** (tap its name to
 switch, to sign in to another server, to approve a sign-in on another device, or to sign out of the
 one it names), the **machine** whose chats are listed, a **New chat** row, a search box and the
@@ -139,10 +139,10 @@ later; the step lists them rather than asking you to pick. Off, nothing is regis
 tick the folders to import, or import none and your local workspace stays empty. A folder auto
 register has added once is not added again, so a project you remove stays removed. You can change
 the switch later on this machine's page, under Projects.
-Before listing the folders, CADRE asks this machine about each one. Your home directory, a folder
+Before listing the folders, KAX asks this machine about each one. Your home directory, a folder
 above it, a drive root and a top-level system directory cannot be projects, so they are not offered:
 they appear under **Not offered** with the reason. A folder that no longer exists, a temporary
-folder, CADRE's own install folder, a system folder such as `C:\Windows\System32`, and a folder an
+folder, KAX's own install folder, a system folder such as `C:\Windows\System32`, and a folder an
 agent app made for a chat with no project (Codex's `Documents/Codex/<date>/...`) are listed at the
 bottom with a label saying which, and start unticked; Auto register skips them, and you can still
 tick one by hand. Auto register also waits for that check, so a folder it cannot get an answer about
@@ -155,7 +155,7 @@ and a hint beside the Path label;
 press Enter to apply a typed path. These layouts are
 shared with the original Settings sections.
 The agent list shows installation status and version, with a tick only after an authentication test
-passes. Installation and update links are in the selected agent's panel. CADRE recommends Claude
+passes. Installation and update links are in the selected agent's panel. KAX recommends Claude
 Code **2.1.332+** (the CLI paired with Claude Agent SDK 0.3.332) and Codex **0.173.0+** (the recorded
 app-server contract). Older known versions show an update recommendation and can still be configured.
 For experimental Gemini sessions, install Antigravity CLI and sign in by running `agy`.
@@ -185,36 +185,36 @@ fails keeps its warning, and remains unavailable for New chat until the test suc
 
 ### Agent process sandbox
 
-Desktop launches run agent-originated child processes inside CADRE's OS process sandbox by default.
+Desktop launches run agent-originated child processes inside KAX's OS process sandbox by default.
 The sandbox gives the agent's working folder and a temporary directory write access, blocks common
 credential locations such as `.ssh`, `.aws` and `.git-credentials`, and limits network access to
-the provider and package hosts CADRE needs. The restriction follows the whole child process tree,
+the provider and package hosts KAX needs. The restriction follows the whole child process tree,
 so a shell command that starts another program keeps the same boundary.
 
 On Windows, the first run needs one elevated setup step to provision the sandbox account and its
 network filter. The **Enable sandbox** button on the Windows **Daemon** page of Quick Setup opens
 the UAC prompt and checks the result when it completes. The button is shown again whenever setup
 is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
-agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
+agent. `KAX_SANDBOX=off` is reserved for local diagnostics and test doubles.
 
 Windows sandboxed agents use the SDK or ACP stdio adapters. PTY mode refuses to start because
 the runtime does not preserve terminal handles. Configured environment settings are forwarded
 without replacing the isolated account's profile or the sandbox's proxy settings. Provider API
 keys use runtime credential sentinels scoped to their provider endpoint, including a configured
 Anthropic or OpenAI base URL. Other configured keys/tokens require explicit destination hosts
-in `CADRE_SANDBOX_CREDENTIAL_HOSTS`, a JSON object such as
+in `KAX_SANDBOX_CREDENTIAL_HOSTS`, a JSON object such as
 `{"CUSTOM_API_KEY":["provider.example.com"]}`. Those hosts must also be permitted by
-`CADRE_SANDBOX_ALLOWED_DOMAINS` (comma-separated). This does not copy a provider login profile.
+`KAX_SANDBOX_ALLOWED_DOMAINS` (comma-separated). This does not copy a provider login profile.
 
 To remove the Windows sandbox, use **Uninstall sandbox** on the same Quick Setup page or run
-`cadre sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
+`kax sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
 shared sandbox account, its profile, group, registry setup, and network filters. This also affects
 Gear Zero and other apps using the same runtime. Runtime CA files in `%ProgramData%\sandbox-runtime`
-and `%LOCALAPPDATA%\sandbox-runtime` remain. Cadre keeps requiring the sandbox after removal;
+and `%LOCALAPPDATA%\sandbox-runtime` remain. Kax keeps requiring the sandbox after removal;
 use **Enable sandbox** before starting agents again. macOS and Linux have no provisioned sandbox
 account to uninstall.
 
-The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
+The process sandbox and KAX's `fs.*` authorization serve different callers. `fs.*` remains
 enabled because the desktop webview, browser clients, relay peers and plugins access files through
 the daemon, outside the agent child process. The daemon still checks every request against project
 roots, roles and protected roots; the OS sandbox adds a boundary around the agent itself.
@@ -227,7 +227,7 @@ session folders to import. Import is optional, and setup does not ask you to cre
 
 Either way, **the agent is still the agent**. Claude Code and Codex send your prompts, and the
 files they read, to Anthropic or OpenAI, exactly as they do when you run them in a terminal.
-CADRE's encryption protects what travels between CADRE peers and through the relay. It does not
+KAX's encryption protects what travels between KAX peers and through the relay. It does not
 change what the agent shares with its vendor.
 
 **Through a relay.** Signing in to a relay adds four things:
@@ -238,13 +238,13 @@ change what the agent shares with its vendor.
 - when that fails, the relay forwards the same encrypted frames instead.
 
 A relay is either the official one or one somebody hosts themselves
-([deploy/README.md](../deploy/README.md)). It is two small services: `cadre-api` for accounts,
-workspaces and the org model, and `cadre-relay` for machine and session registration, presence,
+([deploy/README.md](../deploy/README.md)). It is two small services: `kax-api` for accounts,
+workspaces and the org model, and `kax-relay` for machine and session registration, presence,
 and forwarding encrypted frames.
 
 ### The environment check
 
-This machine's page (the home page CADRE opens on) runs an **environment check** every time it
+This machine's page (the home page KAX opens on) runs an **environment check** every time it
 opens, so a setup problem shows up before a chat fails on it. It lists what it found, problems
 first, each with the engine's or the agent's own words beneath it and at most one button. An agent
 you simply have not installed is not reported while another one is installed.
@@ -252,25 +252,25 @@ you simply have not installed is not reported while another one is installed.
 | What it finds | The button |
 |---|---|
 | No usable Node.js, or a Node.js path you chose that no longer runs | **Open Node.js settings** |
-| A Claude/Codex/Gemini path you chose (or a `CADRE_*_PATH` variable) that points at nothing, or a program that will not run | **Open Agents settings** |
+| A Claude/Codex/Gemini path you chose (or a `KAX_*_PATH` variable) that points at nothing, or a program that will not run | **Open Agents settings** |
 | An agent that starts through npm's `.cmd` shim rather than a native executable (Windows) | **Open Agents settings** |
 | A program whose name and `--version` do not look like the agent | **Open Agents settings** |
 | An agent's own settings file (`~/.claude.json`, `~/.codex/config.toml`) that does not parse | **Open Agents settings** |
-| An installed agent whose sign-in CADRE cannot see (a note: an API key in your shell, or Codex on its default provider, is invisible to it) | **Copy** its sign-in command |
+| An installed agent whose sign-in KAX cannot see (a note: an API key in your shell, or Codex on its default provider, is invisible to it) | **Copy** its sign-in command |
 | A test message that failed, naming the endpoint when it came from a settings file (for example an `ANTHROPIC_BASE_URL` nothing answers on) | **Test again** |
 | No agent installed at all | **Install instructions** for Claude Code and Codex |
-| An agent older than the version CADRE was tested with | **Open Agents settings** (a note, not a problem) |
+| An agent older than the version KAX was tested with | **Open Agents settings** (a note, not a problem) |
 | Idle worktrees on this machine, with their size once they have been measured (a note) | **Review idle worktrees…**, which opens the [cleanup](#cleaning-up-idle-worktrees) |
 | A Godot plugin is on (UI Studio, Godot Play, Gear Zero), no Godot path is set, and no Godot was found — or several were found, naming the one in use (a note) | **Open the Plugin Store** |
 | An MCP server in `~/.claude.json` (yours or a project's) or `~/.codex/config.toml` whose address nothing answers on, or whose command is not installed | **Disable this server…** |
 | A key in `~/.codex/config.toml` that the installed Codex ignores (for example `features.rmcp_client`) | **Remove this setting…** |
 | Codex's `notify` set to a program that is not on this machine | **Remove this setting…** |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case), `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` pointing at an address nothing answers on — in the engine's environment, which every chat inherits, or in `~/.claude/settings.json` | **Check again**, or **Open Agents settings** for the settings file |
-| Models in Codex's own list that the endpoint it is set up with does not serve (its `/v1/models`) | **Hide in CADRE** |
+| Models in Codex's own list that the endpoint it is set up with does not serve (its `/v1/models`) | **Hide in KAX** |
 
 **Check again** reads the machine again. **Test again** sends that agent one real test message —
 the same test as the Agents settings page, which costs a small turn and records its verdict in
-CADRE's own state folder. While the engine is still running an agent's `--version` the page says it
+KAX's own state folder. While the engine is still running an agent's `--version` the page says it
 is checking, and reads again until it knows.
 
 The engine checks an address with a short connection attempt (two seconds, nothing sent), before any
@@ -279,12 +279,12 @@ the proxy is checked instead. Which Codex keys are unknown is the installed Code
 (`codex doctor`, or `codex features list` on a Codex without it), so it follows your Codex version.
 
 **Changing an agent's own config file.** **Disable this server…** and **Remove this setting…** are
-the only buttons that change a file that is not CADRE's. Each opens a confirmation showing the file,
+the only buttons that change a file that is not KAX's. Each opens a confirmation showing the file,
 the setting, and its value now and after; nothing changes until you press **Change it**. Then the
 engine:
 
-- writes a copy of the file beside it first, named `<file>.cadre-backup-<time>` (for example
-  `config.toml.cadre-backup-20261022T093000123Z`);
+- writes a copy of the file beside it first, named `<file>.kax-backup-<time>` (for example
+  `config.toml.kax-backup-20261022T093000123Z`);
 - changes only that setting — comments, blank lines and the order of everything else stay as they
   were — and refuses if the file has changed since the check so that the value is no longer the one
   you were shown;
@@ -299,16 +299,16 @@ only by you (on macOS and Linux it gets the file's own permissions, created priv
 The panel then shows what changed and where the backup is, with **Undo**. Undo puts the backup back
 whole when nothing has written the file since; when the agent has (Claude rewrites `~/.claude.json`
 while it runs), it restores only that one setting and keeps the rest — unless that setting itself was
-changed after CADRE's change, in which case it is left alone and the panel names the backup. Undo
+changed after KAX's change, in which case it is left alone and the panel names the backup. Undo
 works once, only for a change this engine made and recorded, and is refused if the backup was edited
-or the file is now a link to a different file. Backups are never deleted by CADRE. Over a shared
+or the file is now a link to a different file. Backups are never deleted by KAX. Over a shared
 machine, only the owner can run the check or make or undo a change.
 
-CADRE and the agent do not share a file lock, so an agent writing the same file in the instant
-between CADRE's last read and its write can lose that write; CADRE re-reads the file just before
+KAX and the agent do not share a file lock, so an agent writing the same file in the instant
+between KAX's last read and its write can lose that write; KAX re-reads the file just before
 replacing it and starts again if it changed, which leaves only that instant.
 
-**Hide in CADRE** hides those models from CADRE's model menus on this machine, the same as **Hide**
+**Hide in KAX** hides those models from KAX's model menus on this machine, the same as **Hide**
 on Machine settings › Providers › Models, where **Hidden** lists them for restoring. It does not edit
 Codex's files, so Codex itself is unchanged; **Undo** in the panel restores the hide list as it was.
 Proxy and base-URL variables are only reported: change them where you set them.
@@ -391,12 +391,12 @@ immediately; you can still move into the details to select text, or keep them op
 
 Right-click text to **Copy** it or **Select All** within the text you clicked, such as one
 message or code block. Text fields also offer **Paste** when editable. On an image, right-click to
-open it in a Cadre tab, copy the image itself, add it to the chat draft without sending, or
+open it in a Kax tab, copy the image itself, add it to the chat draft without sending, or
 download it. **Open in Explorer** is available for images backed by a file on the local desktop.
 
 ### The top of the list
 
-The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the
+The list's first row holds the Kax logo and, on Windows and Linux, the button that hides the
 sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
 **Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
@@ -444,7 +444,7 @@ In the desktop app, opening a conversation you have opened before shows the copy
 kept of it last time straight away, then brings it up to date as the machine answers, usually
 within a second. That copy is for reading only: permission prompts, questions from the agent, and
 **Branch in new chat** wait for the machine's own answer. The app keeps copies of about the 50 most
-recent conversations per connection, under `~/.cadre/gui`.
+recent conversations per connection, under `~/.kax/gui`.
 
 Mirrored Codex sessions are titled from the user request or saved task objective. Internal
 continuation instructions do not become the title; a name you choose yourself takes precedence.
@@ -492,17 +492,17 @@ navigation rail.
 Agents you run on a machine can see that machine's screen and use its mouse and keyboard — take
 screenshots, read windows, click, type and open apps — through
 [cua-driver](https://github.com/trycua/cua), an open-source (MIT) driver. Claude, Codex and Gemini
-all get the same tools. CADRE does not ship the driver: open **Computer use** in the machine's
+all get the same tools. KAX does not ship the driver: open **Computer use** in the machine's
 **Machine settings** dialog and click **Download cua-driver**. Nothing is downloaded until you
-click. The download is checked against a checksum built into CADRE before anything is installed.
+click. The download is checked against a checksum built into KAX before anything is installed.
 
 - **macOS** installs `CuaDriver.app` into `/Applications`, which is where the driver needs to be.
-  If you already installed it there yourself, CADRE uses that copy. Then click **Grant access**:
+  If you already installed it there yourself, KAX uses that copy. Then click **Grant access**:
   CuaDriver walks you through **Accessibility** and **Screen Recording** in System Settings.
-  The permissions belong to CuaDriver, not to CADRE, so they survive CADRE updates. New chats get
+  The permissions belong to CuaDriver, not to KAX, so they survive KAX updates. New chats get
   computer use only after you have clicked **Grant access** once, so starting a chat never opens a
   permission dialog by surprise.
-- **Windows** installs the driver into CADRE's own data folder. There is nothing to grant.
+- **Windows** installs the driver into KAX's own data folder. There is nothing to grant.
 
 Computer use is **on by default** once the driver is installed. The **Give agents computer use**
 switch turns it off for every chat started on that machine afterwards. Only the machine's owner can
@@ -517,8 +517,8 @@ that chat. While the agent is using the screen, a **Using this machine's screen*
 the chat, and the driver draws its own cursor on the screen it is driving. **Stop** ends the
 agent's turn.
 
-In Codex chats, CADRE's computer use replaces Codex's own built-in computer use, so there is one set
-of screen tools and one set of approval rules. A CADRE-installed driver has its anonymous usage
+In Codex chats, KAX's computer use replaces Codex's own built-in computer use, so there is one set
+of screen tools and one set of approval rules. A KAX-installed driver has its anonymous usage
 telemetry turned off.
 
 ### File status from version control
@@ -529,7 +529,7 @@ An ignored file's tab carries no letter: a checkout can ignore thousands of file
 leave them out. The colours are the theme's own. The state comes from the plugin for the
 checkout's version control: **Git** for a git checkout, **Perforce** for a Perforce workspace —
 Perforce counts files opened in any changelist, files changed on disk without `p4 edit`, and files
-waiting on a resolve. With the plugin turned off, a git checkout falls back to CADRE's built-in git
+waiting on a resolve. With the plugin turned off, a git checkout falls back to KAX's built-in git
 reader, and a Perforce workspace shows no file status.
 
 ### Letting the agent use your plugins
@@ -537,17 +537,17 @@ reader, and a Perforce workspace shows no file status.
 Plugins can give the agent in a chat tools of their own. For example, Claude or Codex can list your
 Godot scenes, check the pull requests for the chat's branch, or generate a sprite with Asset Studio.
 The agent finds these tools by itself once the plugin is turned on; in a chat they appear as tools
-from a server called `cadre`. A tool that only reads runs straight away. A tool that changes
+from a server called `kax`. A tool that only reads runs straight away. A tool that changes
 something, such as generating an image with a paid provider, asks you first in the chat, like any
 other approval; decline it and the agent is told you said no. Turning a plugin off takes its tools
 away from the agent's next request. Tools are available only in chats you started on your own
 machine, not in chats a collaborator started on it.
 
-The plugins that come with CADRE offer:
+The plugins that come with KAX offer:
 
 - **GitHub** and **GitLab**: the pull or merge requests for the chat's branch.
 - **Godot Play**: whether Godot is installed, the Godot projects in the chat's folder, and their
-  scenes. It also brings a skill, `cadre:godot-play-gameplay-brief`, to chats started after you turn
+  scenes. It also brings a skill, `kax:godot-play-gameplay-brief`, to chats started after you turn
   Godot Play on (it is off until you do): before the agent builds a new
   game, mechanic or other change to how a game plays, it shows you a short design brief -- the core
   loop, controls, how you win and lose, what the first build will include, and a sketch of the
@@ -561,7 +561,7 @@ The plugins that come with CADRE offer:
   and reverting a file this chat opened. It never submits.
 - **Unreal Project**: an Unreal Engine project's targets, modules and their dependencies (checked
   against the engine, so a missing or misspelt module is caught before a build), plugins and config.
-  It also brings a skill, `cadre:unreal-project-unreal-cpp`, with the rules Unreal C++ has to follow.
+  It also brings a skill, `kax:unreal-project-unreal-cpp`, with the rules Unreal C++ has to follow.
 - **Unreal Build**: building, cooking and packaging with UnrealBuildTool and RunUAT. These start in
   the background and ask first; the agent then polls them and reads their errors as file, line and
   message rather than as the raw log.
@@ -578,7 +578,7 @@ The plugins that come with CADRE offer:
 - **Unreal Insights**: an Unreal Insights trace turned into frame times and hitches, the slowest
   functions, and what got slower between two traces; it can also capture a trace of a level.
 - **Unreal Assets**: meshes, characters, animations, materials and levels exported to GLB or FBX by
-  the editor, into the project's `Saved/CadreExports`, where the 3D previewer finds them.
+  the editor, into the project's `Saved/KaxExports`, where the 3D previewer finds them.
 - **Unreal Live**: an Unreal editor that is already running, driven while you watch -- placing and
   changing actors, screenshots of the viewport, playing the level and reading what it logged. It
   starts the editor for you, or uses one you started with *Enable Remote Execution* turned on.
@@ -596,7 +596,7 @@ from the plugin's settings.
 
 Plugins can also teach the agent how to use those tools well, with **skills**. A skill is a short
 guide the agent reads when the task calls for it; you do not have to ask for it. Claude and Codex
-list a plugin's skills as `cadre:<plugin>-<name>` (2D Asset Studio's is `cadre:asset-studio-game-art`).
+list a plugin's skills as `kax:<plugin>-<name>` (2D Asset Studio's is `kax:asset-studio-game-art`).
 A chat picks up the skills of the plugins that were on when it started, and, like tools, only in
 chats you started on your own machine.
 
@@ -613,7 +613,7 @@ Enable **Game Library** in the Plugin Store and open it on a machine you own. Ch
 
 To adopt an existing game, choose or enter its folder and select **Inspect folder**. The picker/inspection write nothing. Review the selected game/build root, actual registered repository root, recognized immediate-child candidates, nested repositories and project configuration paths. Choose a child candidate if that is the game you want. A bounded scan explicitly reports incomplete large/deep/unreadable trees. Trust applies to the entire named game/repository/parent configuration scope, including changes by its authors. Trusted settings and hooks may execute when you later start an agent.
 
-**Add to library** exclusively creates an absent `.cadre-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
+**Add to library** exclusively creates an absent `.kax-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
 
 Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Move controls reorder matching visible games within their pin group. Rename creates a local display-name override. New cards follow the project manifest title; **Use game name** clears an override. Older library names remain overrides until reset. Project covers also appear here. A local cover wins until the project cover ID changes; **Reset cover** returns to the project cover. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content. A developed game can replace its original starter files while retaining the same manifest identity.
 
@@ -621,15 +621,15 @@ Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title
 
 ### Game Design in project files
 
-Enable **Game Design** and open it from a project or chat's plugin picker. A game needs `.cadre-game.json`; create or adopt it in Game Library first. If the registered repository contains the game, enter its relative **Game subfolder** and choose **Open folder**. Leave it blank when the workspace is the game.
+Enable **Game Design** and open it from a project or chat's plugin picker. A game needs `.kax-game.json`; create or adopt it in Game Library first. If the registered repository contains the game, enter its relative **Game subfolder** and choose **Open folder**. Leave it blank when the workspace is the game.
 
 **Notes** edits existing level-two chapters and offers suggested ones. **Save chapter** updates that chapter, retaining preamble, unknown chapters, Rules and unrelated newer edits. A changed or duplicate chapter refuses to save. Refresh keeps your draft and original baseline; compare the latest saved text, then discard or explicitly keep your draft against that baseline before saving again. Opening another folder asks before discarding drafts. Reopening reads the saved files.
 
 **Name & direction** saves the game title, localized names (`en = Name`, one per line), genre, art direction and comma-separated target languages to the manifest. Leaderboard plans have localized names, unique IDs, score order, run/total aggregation and finite bounds. Languages describe targets; translations and live leaderboard services are separate. **Values** edits actual `data/values.json`, using quick controls for scalar values or full JSON. Saving an absent file creates it explicitly. Whether a running game uses the new values depends on its own code.
 
-**Reference board** saves covers and visual references as real images under `references/cadre-design/`, linked from the manifest. Choose an image, then **Save selected image**; cancellation writes nothing. Edit captions, reorder or remove references without deleting image files. Removed images and interrupted attachments appear under retained images for explicit reuse. New uploads accept static PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 million pixels; the board holds 24 references. Library cards resolve the same project title and cover while retaining explicit local overrides.
+**Reference board** saves covers and visual references as real images under `references/kax-design/`, linked from the manifest. Choose an image, then **Save selected image**; cancellation writes nothing. Edit captions, reorder or remove references without deleting image files. Removed images and interrupted attachments appear under retained images for explicit reuse. New uploads accept static PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 million pixels; the board holds 24 references. Library cards resolve the same project title and cover while retaining explicit local overrides.
 
-The read-only `cadre_game_design__read_design` agent tool reads the actual notes, values, design and image paths. Agents can also read them normally. Saving starts no inference and does not change project instructions, README, build/engine configuration or Git settings. Each source is read separately; the result is not a multi-file transaction. Values and metadata saves refuse stale fingerprints, duplicate JSON keys and unsafe integers instead of dropping or rounding unknown data.
+The read-only `kax_game_design__read_design` agent tool reads the actual notes, values, design and image paths. Agents can also read them normally. Saving starts no inference and does not change project instructions, README, build/engine configuration or Git settings. Each source is read separately; the result is not a multi-file transaction. Values and metadata saves refuse stale fingerprints, duplicate JSON keys and unsafe integers instead of dropping or rounding unknown data.
 
 ### Game Assets: requirements and file evidence
 
@@ -707,7 +707,7 @@ scale are refused. Preview and **Apply imported actions** use the same explicit 
 binding and keeps both files. A separate asset has no binding to roll back. If binding restoration
 succeeded but its receipt write failed, refresh the original and choose **Reconcile rollback receipt**.
 Prepared receipts require manual inspection. After interruption, inspect
-`.cadre/model-action-versions.json` and the actual thing binding before retrying. Output, receipt
+`.kax/model-action-versions.json` and the actual thing binding before retrying. Output, receipt
 and catalogue writes are individually checked; they are not a multi-file transaction.
 
 Models and preview outputs are limited to 4 MiB, with up to 24 selected actions, 64 resulting clips
@@ -728,7 +728,7 @@ runs locally without an account, native installation or network fallback.
 Inspect the humanoid's skin, texture appearance and scale. **Import separate GLB** asks for host
 confirmation and creates `assets/imported/models/<SHA-256>.glb`; it preserves the FBX and catalogue.
 Then choose **Open imported GLB for offline actions**. Returning to the source offers verified
-retained imports, including after restarting the app. Receipts in `.cadre/fbx-imports/` record checked
+retained imports, including after restarting the app. Receipts in `.kax/fbx-imports/` record checked
 source/output associations; browser-supplied output is independently validated, but this does not
 prove that its contents were derived from that source. A receipt failure can leave a separate asset
 for manual inspection. The service retains at most 128 receipt-directory entries and shows eight
@@ -748,7 +748,7 @@ need preparation in another tool. Existing GLB/glTF viewing remains available.
 
 On a local Mac connection as the workspace owner, enable **3D Asset Studio** and **Game Design**,
 open the game root, and select a self-contained static GLB in `assets/` or `public/assets/`.
-Expand **Local Blender mesh tools**. Use Blender 4.2–5.x, installed from blender.org or through the private installer below; Cadre
+Expand **Local Blender mesh tools**. Use Blender 4.2–5.x, installed from blender.org or through the private installer below; Kax
 checks `/Applications/Blender.app/Contents/MacOS/Blender` by default. Enter another absolute
 Blender executable path if needed. **Check Blender** asks for host confirmation before running
 its version probe. The optional private installer is described below.
@@ -775,7 +775,7 @@ the separate host confirmation. The host verifies its SHA-256, then uses Game De
 checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
 the existing PBR viewer. When the inspected model is worn by an editable non-Final thing, you can
 instead choose an exact thing and **Import and bind Blender result**. Binding is a separate,
-explicit action: Cadre checks the inspected model, its version, the thing list version and the
+explicit action: Kax checks the inspected model, its version, the thing list version and the
 imported asset version before replacing that thing. If any of those revisions changed, binding is
 refused safely; a failed bind keeps the imported asset for inspection. Final things, animations,
 skins, morph targets, arbitrary scripts and automatic code-reference changes remain unsupported.
@@ -817,15 +817,15 @@ occurs.
 
 The always-present **Blender program** section can **Find installed Blender** without running candidates. It checks the remembered path plus the system and your user Applications folders; custom installs can be entered manually. On a local Mac desktop connection, **Choose Blender application** opens a native dialog for an app or its executable. Choosing only fills the displayed path; cancel keeps it. Browser/remote clients retain manual entry. **Use this Blender path** only fills the input. **Check and remember Blender** separately confirms the displayed executable, runs a bounded version check, and remembers it for this daemon across windows and restarts. Changed or missing programs are labeled; the version shown is the last observed check, and every job checks the exact requested program again. A failed/canceled check keeps the previous choice. **Forget remembered Blender** separately confirms forgetting only the path; apps, retained editors and game files stay. Another panel changing the choice requires Find and a fresh confirmation. This remains owner-local macOS.
 
-On an Apple Silicon Mac with a local owner connection, **Install official Blender 5.2.1 privately** offers a separate confirmation for the fixed official download, SHA-256, size and daemon-private destination. Cadre downloads exactly 346,264,899 bytes over HTTPS, verifies the pinned digest, mounts the image read-only, copies and checks the app, then detaches before publishing its private path. Reserve up to about 1.3 GiB for image and app, with a 2 GiB expanded-copy ceiling. Installation fills the input; **Check and remember Blender** remains a separate confirmation. It does not open the editor, write game files or change a previous remembered path.
+On an Apple Silicon Mac with a local owner connection, **Install official Blender 5.2.1 privately** offers a separate confirmation for the fixed official download, SHA-256, size and daemon-private destination. Kax downloads exactly 346,264,899 bytes over HTTPS, verifies the pinned digest, mounts the image read-only, copies and checks the app, then detaches before publishing its private path. Reserve up to about 1.3 GiB for image and app, with a 2 GiB expanded-copy ceiling. Installation fills the input; **Check and remember Blender** remains a separate confirmation. It does not open the editor, write game files or change a previous remembered path.
 
-**Cancel Blender installation** waits for owned-mount cleanup. Closing the originating tab, losing its local write scope, disconnecting or disabling the plugin revokes ongoing work. Native cancellation received after the private installation commits cannot undo it; refresh the information before retrying a lost reply. Every attempted install consumes its confirmation revision. Progress is scoped to the originating operation. An interrupted or uncertain mount retains private staging and blocks another install pending owner inspection; Cadre does not replay it. At most two immutable private installations are retained, including orphan candidates; no automatic removal is provided. Other platforms and remote clients retain manual entry and **Official Blender downloads**. Update client, daemon and 3D Asset Studio together.
+**Cancel Blender installation** waits for owned-mount cleanup. Closing the originating tab, losing its local write scope, disconnecting or disabling the plugin revokes ongoing work. Native cancellation received after the private installation commits cannot undo it; refresh the information before retrying a lost reply. Every attempted install consumes its confirmation revision. Progress is scoped to the originating operation. An interrupted or uncertain mount retains private staging and blocks another install pending owner inspection; Kax does not replay it. At most two immutable private installations are retained, including orphan candidates; no automatic removal is provided. Other platforms and remote clients retain manual entry and **Official Blender downloads**. Update client, daemon and 3D Asset Studio together.
 
 In **Local Blender mesh tools**, choose a non-Final **Game thing for Blender editing** and
-**Open retained model in Blender**. Accept the host confirmation. Cadre creates a private
+**Open retained model in Blender**. Accept the host confirmation. Kax creates a private
 uncompressed `.blend` once and reopens that same editing file thereafter, preserving your edits.
 Keep **Compress** disabled when saving it; compressed saves remain on disk for direct recovery
-but Cadre cannot observe or export them until you save uncompressed again.
+but Kax cannot observe or export them until you save uncompressed again.
 The Blender window runs with your OS access; its automatic Python execution and normal save backups are disabled for this window. Save
 there, then review the saved card in 3D Asset Studio. The open panel checks for cards; **Refresh
 Blender saved cards** refreshes explicitly. A changed-file digest must settle across two watcher
@@ -844,7 +844,7 @@ choose a chat on your behalf.
 
 In a chat, **Review current retained document** separately confirms an export. Check and remember
 your Blender program in the studio first. The card distinguishes the observed save digest from
-the current document and the digest captured for review: Cadre does not archive historical
+the current document and the digest captured for review: Kax does not archive historical
 `.blend` byte snapshot with its exact size and SHA-256, so review exports the selected save even
 after the live document moves on. Cards written by older daemons may have no snapshot; they remain
 readable and dismissible, while an older card without bytes is refused rather than exported under a
@@ -862,7 +862,7 @@ acknowledgement keeps the review pinned; if the host was lost, restart the daemo
 retained recovery before closing. Missing result receipts can be explicitly inspected and
 closed; damaged metadata still requires owner recovery.
 
-Cadre retains up to 256 observations per editor and eight open reviews per editor, subject to
+Kax retains up to 256 observations per editor and eight open reviews per editor, subject to
 the existing shared result limits. It evicts superseded, dismissed or explicitly closed
 observations first and displays how many older observations are no longer retained. Open export
 and recovery correlations remain pinned. Watch expiration leaves documents and metadata in
@@ -875,14 +875,14 @@ static-model limits apply to evaluated geometry, including saved mesh modifiers.
 the active scene. Convert curves/text to meshes, apply geometry nodes, and make instances real
 before saving. Pack external image resources in Blender and make linked objects local before
 saving; export refuses unpacked resources. Inspect the report, then **Put saved Blender edits back into game**
-and confirm the original thing/model/save/result and things-catalogue version. Cadre imports an
+and confirm the original thing/model/save/result and things-catalogue version. Kax imports an
 immutable asset, then checks the exact non-Final thing and complete catalogue before binding.
 Previous versions remain available through **Retained model versions** and checked rollback.
 A catalogue conflict keeps the imported asset and reports that binding needs inspection. No
 save automatically changes a game, and code references are kept.
 
 Editor files live in the daemon's private state outside the game, so uploads, exports and game
-checkpoints never include them. Sixteen editor slots are available, with a 64 MiB create/read limit per document. Larger saves remain on disk for direct owner recovery; Cadre refuses to read them. Editors are not evicted automatically. Close Blender before **Forget private Blender editor**. **Review
+checkpoints never include them. Sixteen editor slots are available, with a 64 MiB create/read limit per document. Larger saves remain on disk for direct owner recovery; Kax refuses to read them. Editors are not evicted automatically. Close Blender before **Forget private Blender editor**. **Review
 retained editor storage** lists minimal custody IDs, including damaged/interrupted or old-workspace
 editors; **Forget private stored editor** separately confirms deletion of only recognized private
 files. Unexpected backup files require owner inspection. Source models and imported assets stay.
@@ -902,7 +902,7 @@ Enable **Game Ideas** in the Plugin Store on an online machine you can write to,
 
 The assistant uses the machine's enabled Claude model under **Prompt enhancement**. It receives text and selected reference captions only, so it cannot see the images. Review a proposed brief and choose **Apply suggested brief** to adopt it. A changed design refuses old proposals. PNG, JPEG and WebP references can be marked in use or put aside; only those in use travel to the game.
 
-Fill all brief fields and run **Check design** for seven design points and the top risk. The check shows its provider/model. Editing the engine, brief or selected references makes it stale. **Make it a game** requires a current check and asks you for a parent folder. It creates a fresh game folder containing a minimal starter, `NOTES.md`, `.cadre-game.json`, a frozen conversation/check archive and the original selected images. Existing folders and unsent chats are kept. If writing fails, its partial folder is retained and the idea shows its path. If the creation reply is lost, the idea reports that the folder may exist; inspect that path before retrying.
+Fill all brief fields and run **Check design** for seven design points and the top risk. The check shows its provider/model. Editing the engine, brief or selected references makes it stale. **Make it a game** requires a current check and asks you for a parent folder. It creates a fresh game folder containing a minimal starter, `NOTES.md`, `.kax-game.json`, a frozen conversation/check archive and the original selected images. Existing folders and unsent chats are kept. If writing fails, its partial folder is retained and the idea shows its path. If the creation reply is lost, the idea reports that the folder may exist; inspect that path before retrying.
 
 Failed assistance keeps the sent question. **Retry idea reply** answers that question without adding it again, including the final conversation turn. Starting assistance reserves storage for the reply; another window cannot consume that space with brief edits while it runs. If there is insufficient room, assistance refuses before using provider credits. Retrying an interrupted handover preserves all earlier incomplete folder paths in the idea.
 
@@ -945,7 +945,7 @@ repositories. Choose a title/request, Claude or Codex and optional model, the or
 ceiling, a smaller wrap reserve, 1–8 parallel workers and goal/duration completion. Enter 1–8 check
 programs with explicit argument arrays and timeouts. Select automatic landing only if you want the
 daemon to fast-forward the exact checked integration onto the unchanged accepted branch. Accept
-the frozen settings and confirm in Cadre's interface. Accepted runs continue after the tab closes.
+the frozen settings and confirm in Kax's interface. Accepted runs continue after the tab closes.
 These are ordinary native sessions with your local account's process access and approvals.
 
 A real lead plans in its own worktree and proposes required outcomes, work parts and disjoint
@@ -1019,7 +1019,7 @@ requires an actually attached matching player; saved receipt metadata alone is i
 
 In **Run Game Build**, select exact native target/build captures, enter an explicit Claude model
 and judging instructions, and request a quote. Review the full frozen prompt, provider configuration
-and image hashes, then accept the single appraisal. Cadre's own confirmation shows both exact
+and image hashes, then accept the single appraisal. Kax's own confirmation shows both exact
 images and the complete prompt before sending one paid tool-free Claude image turn. This
 confirmation is required even when standing confirmations are disabled. Changing the provider,
 images, quote or daemon invalidates acceptance. Codex image judging is unsupported. Cancel requests
@@ -1060,14 +1060,14 @@ atomically on import. Deleting a snapshot deletes its report.
 button in the chat header opens a right-panel tab at that chat's working directory. Use the
 Plugin Store to install the plugin and enable it on the machine you want to browse. Without
 the plugin, desktop pickers for this machine use the operating system dialog; remote machines
-and browser clients keep CADRE's simpler directory tree.
+and browser clients keep KAX's simpler directory tree.
 
 The Store shows local and registry plugins in one list, with each plugin appearing once.
 **Official** and **Installed** are tags and independent filters: combine either or both with one
 contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
 selected, the list includes every plugin returned by your registry. A newer compatible registry
 release offers **Update** on the existing row, including for bundled packages. Built-in providers
-update with CADRE; sideloaded packages stay under your control.
+update with KAX; sideloaded packages stay under your control.
 
 Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
 uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
@@ -1080,7 +1080,7 @@ restores your saved choice.
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
-project's chats. If the project has several folders on the machine, CADRE asks which one to use.
+project's chats. If the project has several folders on the machine, KAX asks which one to use.
 The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
 open for a project, or when the selected project has no folder on this machine.
 When a native plugin tab is reopened to show a different item, it displays the new selection.
@@ -1100,7 +1100,7 @@ For saved Tripo drafts (`tripo.text`, local `tripo.image`, four-view local `trip
 
 After completion, **Copy verified result … to shelf** asks the host to download and verify exact bytes, copy them into `references/imported/`, and record an immutable Toolbox snapshot. The provider original stays intact. Copying never attaches a game thing or writes a shipping asset; **Import this version** remains a separate action. The destination is retained before writing. An interrupted copy may be incomplete; inspect its path before recording manually. If a late conflict prevents the snapshot, the destination remains visible for recovery. Results over 4 MiB and sidecar models remain in provider history for separate handling.
 
-To keep a result, enter its workspace-relative media path, inspect the file, choose a result identity and optionally link a previous version or saved request. **Record immutable result snapshot** asks before copying exact bytes into the game's `.cadre/toolbox/results/`; it preserves the source and records SHA-256. Reference snapshots stay outside shipping assets. Supported extensions are PNG/JPEG/WebP, self-contained GLB, MP4/WebM and MP3/WAV/OGG/M4A. GLTF/FBX and GLB external sidecars are refused; snapshots do not convert or prove media/runtime validity. Each snapshot is at most 4 MiB; a game holds at most 64 requests, 64 results and 64 MiB of snapshots. Saved entries display eight at a time; target labels shorten long names and retain exact IDs. Copy retained recovery paths shown after a late conflict before leaving the tab.
+To keep a result, enter its workspace-relative media path, inspect the file, choose a result identity and optionally link a previous version or saved request. **Record immutable result snapshot** asks before copying exact bytes into the game's `.kax/toolbox/results/`; it preserves the source and records SHA-256. Reference snapshots stay outside shipping assets. Supported extensions are PNG/JPEG/WebP, self-contained GLB, MP4/WebM and MP3/WAV/OGG/M4A. GLTF/FBX and GLB external sidecars are refused; snapshots do not convert or prove media/runtime validity. Each snapshot is at most 4 MiB; a game holds at most 64 requests, 64 results and 64 MiB of snapshots. Saved entries display eight at a time; target labels shorten long names and retain exact IDs. Copy retained recovery paths shown after a late conflict before leaving the tab.
 
 The shelf shows snapshot availability separately from original-source changes. **Import this version** confirms before creating a new unique `assets/imported/` file. Optionally choose a compatible thing; replacing a Final declaration requires acknowledgement and the whole things file must still match the loaded fingerprint. Old versions and originals remain intact. Import updates file declarations only: verify the engine actually consumes them. The agent's `read_toolbox` and `read_toolbox_request` tools read saved metadata/full drafts without executing work.
 
@@ -1123,7 +1123,7 @@ Images must be no larger than 20 MiB or 4096 pixels per side; videos no larger t
 ### Generating images in 2D Asset Studio
 
 2D Asset Studio's **Image provider** sends your request to an image service such as OpenAI, which
-bills your own account for every image; CADRE does not charge for it. To set it up:
+bills your own account for every image; KAX does not charge for it. To set it up:
 
 1. Create a key with the service (for OpenAI: platform.openai.com → API keys) and add billing credit
    there. OpenAI can ask you to verify your organization before its GPT Image models appear.
@@ -1142,7 +1142,7 @@ sign-in needed (the built-in placeholder). A saved key is only reported as worki
 key** has asked the service; the panel checks automatically when it opens.
 
 **Your 即梦 (Jimeng) website login cannot be used**, and neither can any other account you are
-logged in to in a browser. CADRE signs in to a provider only with that provider's official API key
+logged in to in a browser. KAX signs in to a provider only with that provider's official API key
 or official sign-in. It never reads browser cookies or website sessions. None of the supported image
 providers offers an official app sign-in for its image API, so each one uses an API key.
 
@@ -1151,12 +1151,12 @@ real-name verification (实名认证). Then, in the console, open 火山方舟 (
 key, and enable a Seedream image model under 开通管理. New accounts get a small free trial quota.
 API use is billed to the Volcengine account, separately from 即梦 website points or membership.
 2D Asset Studio cannot use a Volcengine key yet. Volcengine's image API generates images much like
-OpenAI's, but it has no image-edit endpoint and takes different options, and CADRE has not added or
+OpenAI's, but it has no image-edit endpoint and takes different options, and KAX has not added or
 tested support for it. A key or API base URL pointed at Volcengine or 即梦 is reported as not supported, and the key
 is not sent.
 
 Once the key works, **Image model** lists only the GPT Image models that key can call, best first, each with
-its version, what it is for, and its price per image. The price comes from a table CADRE keeps (the
+its version, what it is for, and its price per image. The price comes from a table KAX keeps (the
 services do not report prices), dated in the panel; a model missing from it shows "price unknown".
 
 Every paid generation shows its **estimated cost** first and asks before it starts. To skip the
@@ -1170,29 +1170,29 @@ ask in the chat instead, without an estimate.
 ### Turning an agent off
 
 Claude, Codex and Gemini are plugins: open the **Plugin Store** and choose the **Agent** filter to
-see them. Each is built into CADRE and turned on for every machine, and each can be turned off with
+see them. Each is built into KAX and turned on for every machine, and each can be turned off with
 **Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
 or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
 in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
-CADRE stops its running agents and makes their conversations read-only while keeping their CADRE
+KAX stops its running agents and makes their conversations read-only while keeping their KAX
 transcripts readable. It pauses that provider's transcript discovery and live mirror tailers, and
-does not offer the provider in model or new-chat selection. Programs started outside CADRE keep
+does not offer the provider in model or new-chat selection. Programs started outside KAX keep
 running independently. The agent's machine-settings page shows one disabled-plugin line and an
 **Enable** button. Turn the plugin back on to resume chats and mirroring; nothing needs restarting.
 These three cannot be
-installed over from a file or the registry, because they update with CADRE itself.
+installed over from a file or the registry, because they update with KAX itself.
 
 ### Updating an agent
 
 Open **Machine settings > Providers**, choose the agent, and press its **Update** button. Before
-anything changes, a window shows the command CADRE will run (`claude update`, `codex update`, or
+anything changes, a window shows the command KAX will run (`claude update`, `codex update`, or
 `agy update`, using the executable the page shows) and lists the detected processes for that agent
 with their version, working folder, and process ID. That includes
-ones CADRE did not start, such as a session in a terminal or an editor. The window also names each
-CADRE chat the update will stop. Press **Close and update** to go ahead, or **Cancel** to leave
+ones KAX did not start, such as a session in a terminal or an editor. The window also names each
+KAX chat the update will stop. Press **Close and update** to go ahead, or **Cancel** to leave
 everything running.
 
-CADRE then stops its own chats with that agent, closes every listed process and runs the update.
+KAX then stops its own chats with that agent, closes every listed process and runs the update.
 The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost, and a reply that was in progress is cancelled. Each
 chat stays in the list. Claude and Codex can resume their conversations on the new version.
 An Antigravity session that has stopped requires a new chat. Only the machine's owner can update
@@ -1202,9 +1202,9 @@ its agents. For a remote machine, use its **Machine settings > Providers**.
 
 Open **Machine settings > Providers > Codex** and choose **Restart Codex app-server
 daemon**, then confirm. For a remote machine, open its own **Machine settings > Providers > Codex**; only its
-owner can restart the daemon. CADRE runs the selected Codex executable's managed-daemon restart
+owner can restart the daemon. KAX runs the selected Codex executable's managed-daemon restart
 command. Connected Codex apps disconnect briefly and active work on that daemon may be interrupted;
-CADRE's own writable sessions use separate app-server processes. The panel reports completion or
+KAX's own writable sessions use separate app-server processes. The panel reports completion or
 the CLI's error, including when an older CLI does not support managed daemons. A timeout means
 completion is unknown and the daemon may still be restarting.
 
@@ -1250,23 +1250,23 @@ during a reply is refused for the same reason as leaving **Full access** (below)
 A Claude chat started in **Full access** runs in Claude's own no-approval mode, so no approval
 request is made and the chat shows only the tool calls and their results. Questions the agent asks you still appear. A
 Claude chat switched to **Full access** after it started, or one whose machine runs the engine as
-root (where Claude refuses its own no-approval mode), still asks behind the scenes and CADRE
+root (where Claude refuses its own no-approval mode), still asks behind the scenes and KAX
 approves each request in the name of whoever turned approvals off. Those automatic approvals are
 kept out of the chat at the default detail level; set **Settings > Appearance > Transcript
 detail** to **Debug** to see each one.
 
 A Codex chat in **Full access** runs Codex's own equivalent: approval policy `never` with the
 `danger-full-access` sandbox, so Codex asks nobody and removes its own restrictions, including on
-network access and `git commit`. Desktop launches still apply CADRE's outer process sandbox.
+network access and `git commit`. Desktop launches still apply KAX's outer process sandbox.
 Codex can change its own mode only when a new reply starts, so in a running chat:
 
 - **Switching to Full access during a reply** takes Codex's own mode from the next reply. Until
-  then CADRE approves what the current reply asks for, as above.
+  then KAX approves what the current reply asks for, as above.
 - **Switching back to Ask for approval during a reply is refused**, with a message in the chat, because the
   running reply keeps the sandbox it started with. Wait for it to finish or press **Stop**, then
   choose **Ask for approval** again. The same applies while a Codex subagent is still working.
 - **Switching back to Ask for approval between replies** restores, from the next reply, the sandbox the chat
-  had in **Ask for approval**: Codex's `workspace-write`, never full access. If CADRE cannot read
+  had in **Ask for approval**: Codex's `workspace-write`, never full access. If KAX cannot read
   your Codex configuration's sandbox settings, it uses `read-only`, which asks before any write (see
   [§7](#7-when-you-are-not-actually-asked-what-approvals-cover)). Subagents started while
   approvals were off are unloaded first, so they come back under the same rule when next used.
@@ -1276,27 +1276,27 @@ greyed out and says why. It is the strict way to have the agent propose before i
 same pill in a running chat's composer switches the chat into it or out of it.
 
 The provider has to be installed on the machine you are starting the session **on**. If it is not,
-the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
+the picker says **Not usable on this machine**. **Configure providers…** takes you to where KAX
 finds each CLI, and the setup tutorial tells you whether it is installed, configured,
 and answering a test message.
 
 ### Separate provider login accounts
 
 The local CLI keeps several Claude or Codex logins in separate private homes. These are coding
-provider accounts, separate from the relay accounts managed by `cadre accounts`. Create one,
+provider accounts, separate from the relay accounts managed by `kax accounts`. Create one,
 complete the vendor's own login, then select it explicitly:
 
 ```sh
-cadre provider-accounts create claude Work
-cadre provider-accounts login claude <the-printed-account-id>
-cadre provider-accounts select claude <the-printed-account-id>
-cadre provider-accounts list
+kax provider-accounts create claude Work
+kax provider-accounts login claude <the-printed-account-id>
+kax provider-accounts select claude <the-printed-account-id>
+kax provider-accounts list
 ```
 
 Use `codex` instead of `claude` for a Codex login. Login opens the vendor's interactive flow on
-this machine; CADRE does not copy an existing login or receive its tokens. Your usual CLI home
-and configuration are left alone. The commands use `CADRE_CONFIG_DIR`, or an explicit
-`provider-accounts --state-dir <path>`, to choose the same CADRE state directory as the engine.
+this machine; KAX does not copy an existing login or receive its tokens. Your usual CLI home
+and configuration are left alone. The commands use `KAX_CONFIG_DIR`, or an explicit
+`provider-accounts --state-dir <path>`, to choose the same KAX state directory as the engine.
 
 Managed-account chats and provider tests currently require the standalone CLI engine without the
 process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
@@ -1313,20 +1313,20 @@ may launch or restart managed accounts. Collaborators keep their existing input 
 shared chats, but cannot start or restart a protected account. The owner-only provider **Test**
 action and owner-started prompt enhancement use the selected login without local plugin tools.
 
-After a managed account has been used, CADRE refuses another manual login into that home; create
-a new account for another identity. If CADRE is interrupted during login, that account stays
+After a managed account has been used, KAX refuses another manual login into that home; create
+a new account for another identity. If KAX is interrupted during login, that account stays
 reserved because the vendor login may still be running: retire it and create another account.
 Other accounts and running chats remain available while the vendor login is open.
 The vendor continues refreshing its own tokens. You can run
-`cadre provider-accounts retire claude <id>` to remove an account from future selection.
+`kax provider-accounts retire claude <id>` to remove an account from future selection.
 **Retirement retains its credentials and history so existing chats can resume. It is not logout
 or credential erasure.** As with ordinary CLI logins, the OS account owner can modify its own
-files outside CADRE, and anyone you allow to control an agent can direct its tools.
+files outside KAX, and anyone you allow to control an agent can direct its tools.
 
 Managed accounts cannot be combined with binding-specific credential, endpoint, home or CLI
 argument overrides. Claude uses its own config directory; Codex uses its own `CODEX_HOME` and
-file credential storage. If policy prevents that storage or a pinned home is missing, CADRE
-reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
+file credential storage. If policy prevents that storage or a pinned home is missing, KAX
+reports the failure rather than switching accounts. Keep `provider-accounts/` with your KAX
 state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
 
 In **Machine settings › Providers › Claude/Codex › Coding-provider accounts**, the machine owner
@@ -1336,7 +1336,7 @@ login and first-use seal status appear beside each account. These private contro
 are not shared with collaborators or observers.
 
 Each account can show its last native quota measurement, usage windows and reported reset times.
-Readings older than five minutes are marked stale. **Refresh quota** asks a running CADRE session
+Readings older than five minutes are marked stale. **Refresh quota** asks a running KAX session
 pinned to that account; it never starts a paid turn or reads credentials. If no matching session
 is running or its provider cannot report quota, the controls show the reason and preserve the
 last reading. A reset time is the provider's report, not confirmation of replenished quota.
@@ -1567,7 +1567,7 @@ opens the parent chat with a message already drafted in its composer, addressed 
 name and id and naming the tool the agent uses to reach it (`SendMessage` for Claude, `send_input`
 for Codex). Write what you want the subagent to hear after it and press Send - nothing is sent until
 you do. The action is greyed out, with the reason on hover and for screen readers, when the parent
-chat has ended, when another program outside CADRE is running it, or when you are an observer there.
+chat has ended, when another program outside KAX is running it, or when you are an observer there.
 Subagents never appear as chats of their own in the sidebar; their state lives in the **Summary**
 card, and in the row below.
 
@@ -1579,16 +1579,16 @@ its subagents.
 #### Session-to-session communication
 
 An owner-started session on this machine can reach another session on the same daemon through
-CADRE's built-in `cadre` MCP server (and clients can manage grants directly through
+KAX's built-in `kax` MCP server (and clients can manage grants directly through
 `session.peer.grant`, `session.peer.revoke`, and `session.peer.send`):
 
-- **`cadre_session__list`** (read-only) lists other non-subagent sessions in the same binding, each
+- **`kax_session__list`** (read-only) lists other non-subagent sessions in the same binding, each
   session's current peer access grant (`read`, `write`, or none), and the calling session's hop
   depth.
-- **`cadre_session__fork`** (default, non-mutating **fork mode**) asks your approval in the calling
+- **`kax_session__fork`** (default, non-mutating **fork mode**) asks your approval in the calling
   chat, then forks the target session with the requested follow-up prompt without mutating the
   original session. The forked child starts with **zero** peer grants and inherits `hop + 1`.
-- **`cadre_session__message`** (**write mode**) injects a message directly into a live non-terminal
+- **`kax_session__message`** (**write mode**) injects a message directly into a live non-terminal
   target session with daemon-stamped `session:<callerId>` attribution (`fromSessionId` and `hop`).
   Write mode is unconditionally refused unless you explicitly granted `write` access for that
   caller→target pair first, and still asks your approval in the calling chat before sending.
@@ -1631,9 +1631,9 @@ existing chat. Each file is limited to 32 MiB. The card shows a local player, th
 and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
 sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
 
-Send saves the original bytes under `.cadre/attachments` in the chat's working folder on its
+Send saves the original bytes under `.kax/attachments` in the chat's working folder on its
 machine, then includes that path, the original filename and size in the prompt. The original file
-on your computer is unchanged. CADRE sends a file reference, with no native video input or
+on your computer is unchanged. KAX sends a file reference, with no native video input or
 extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
 tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
 the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
@@ -1647,7 +1647,7 @@ When an answer shows several images one after another, with only blank lines or 
 between them, they sit side by side and wrap onto the next line when the chat is too narrow. A video
 among them keeps its own player. Click an image to see it larger over the app. Use the arrow keys to move
 between the images in that row (or the turn's thumbnails), and Esc or a click outside to close.
-Choose **Open in new tab** on an image or in the larger view to keep it open in a Cadre tab.
+Choose **Open in new tab** on an image or in the larger view to keep it open in a Kax tab.
 The larger view places its toolbar below the desktop window controls.
 
 An image stored on the machine is read from that machine with your own access. If your role on a
@@ -1669,11 +1669,11 @@ candidate that climbs above the filesystem root is skipped. Paths written right 
 text, such as `见games/a.gif里`, are found too. Windows paths work
 with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), and the backslashes
 are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in a
-Cadre tab, and any other file opens in Cadre's editor.
+Kax tab, and any other file opens in Kax's editor.
 
 Hover a path, or tab to it, and a small toolbar appears above it with four buttons:
 
-- **Open in Cadre** does the same as clicking the path.
+- **Open in Kax** does the same as clicking the path.
 - **Show in folder** opens Explorer (Windows), Finder (macOS) or your file manager with the file
   selected.
 - **Open with default app** opens the file in the program your system uses for it.
@@ -1689,7 +1689,7 @@ buttons are greyed out and their tooltip says why. In a browser they are not sho
 
 Opening a program, script, installer or shortcut (`.exe`, `.bat`, `.cmd`, `.ps1`, `.sh`, `.app`,
 `.command`, `.js`, `.vbs`, `.msi`, `.lnk` and similar, or a file marked executable) with its
-default app runs it. Cadre asks first. Choose **Run it** to go ahead, or **Show in folder instead**.
+default app runs it. Kax asks first. Choose **Run it** to go ahead, or **Show in folder instead**.
 
 An animated GIF plays in the chat with controls like a video's: play and pause, a seek bar that
 steps one frame at a time with the arrow keys, a loop button, and a button that opens it larger.
@@ -1746,14 +1746,14 @@ the controls tells you what will happen:
 
 The new chat's header says **Branched from** and names the chat it came from; click it to go back.
 
-To switch a CADRE-managed chat to another provider, open its model and effort popup, click the
+To switch a KAX-managed chat to another provider, open its model and effort popup, click the
 provider and model button, choose a provider, then choose its model. Confirming the warning opens
 a **fork draft**. No destination agent or provider session starts until the first message is sent.
 The draft stays subscribed to the original chat, including new replies and history, until Send.
 Closing an unsent draft discards it without affecting the original. Mirrored sessions cannot change
-model or provider; take over the conversation first if you need to manage it in CADRE.
+model or provider; take over the conversation first if you need to manage it in KAX.
 
-On Send, CADRE stops the original agent, reads its latest history, and creates the new provider
+On Send, KAX stops the original agent, reads its latest history, and creates the new provider
 session in the same folder with the chosen model. The original is marked **Suspended**, with the
 reason **provider switched**, and its composer is locked. Click the locked composer and confirm
 **Resume chat** to unlock it; its provider restarts on the next prompt. The two chats then have
@@ -1776,7 +1776,7 @@ you can start chats, but not onto that machine itself.
 
 ### Keeping the working machine awake
 
-While a CADRE-managed agent turn or a managed plugin service call is running, the engine requests that its own machine avoid
+While a KAX-managed agent turn or a managed plugin service call is running, the engine requests that its own machine avoid
 automatic idle sleep. The request belongs to the engine, so it also covers remote work when
 the desktop app or browser disconnects. It does not keep the screen on. Several working chats
 and plugin calls share one request; it is released within about a second after the last work finishes, fails,
@@ -1786,7 +1786,7 @@ shutdown or process death releases the OS request too.
 macOS uses a native idle-sleep assertion; Windows uses a system power request. Linux needs
 `libsystemd.so.0`, logind and permission to block idle/sleep without an authentication
 prompt. The daemon owns logind's inhibitor file descriptor directly; it starts no helper process. If unavailable, work continues and the engine log reports **keep-awake unavailable**;
-it retries at most once a minute during the same active turn. Read `cadre daemon logs` to
+it retries at most once a minute during the same active turn. Read `kax daemon logs` to
 check failures. This is a best-effort OS request: explicit sleep, closing a laptop lid, critical
 battery actions, administrator policy and shutdown can still suspend or end the work.
 
@@ -1805,7 +1805,7 @@ or repeating the work. Unreal Build shows a warning while a run is active if sle
 disabled, unavailable, expired or no longer reporting. Older engines can still run these plugins
 without sleep prevention. Check the existing run before retrying a run whose status is uncertain.
 
-To opt out, set `CADRE_KEEP_AWAKE=0` in the engine process environment and restart the engine.
+To opt out, set `KAX_KEEP_AWAKE=0` in the engine process environment and restart the engine.
 New plugin runners inherit this choice; existing detached runners keep the choice they started
 with. An idle chat, a scheduled loop waiting for its next turn, a mirrored external session or an
 open terminal does not hold the machine awake. Arbitrary external plugin jobs need explicit
@@ -1850,7 +1850,7 @@ Discarding a recovery does not resume the original: use **Resume chat** on
 its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
 A failed file restore may already have completed some selected paths. Retrying its saved
 operation resumes the same selection, preserving completed paths even if you subsequently
-edit them. Displaced originals remain beside their files as hidden `.cadre-rewind-*` backups;
+edit them. Displaced originals remain beside their files as hidden `.kax-rewind-*` backups;
 interrupted staging files use the same prefix. They are never automatically removed, including
 when a conversation recovery is discarded. Keep these backups until you have verified the
 result; removing them can make an unfinished restore impossible to retry. Resuming a chat
@@ -1865,10 +1865,10 @@ withdrawn by its owner. Update an older engine if the preview never answers. See
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned
 agents), the chat shows the call that started it, not the subagent's own commands and replies:
-those belong to the subagent, and CADRE keeps them apart so they never read as the main agent's.
-CADRE tracks each subagent's status, token count, tool calls and running time as it works.
+those belong to the subagent, and KAX keeps them apart so they never read as the main agent's.
+KAX tracks each subagent's status, token count, tool calls and running time as it works.
 
-**Stop** stops the whole session, subagents included, background ones too. CADRE can also stop
+**Stop** stops the whole session, subagents included, background ones too. KAX can also stop
 one subagent on its own, move a foreground Claude subagent to the background, or send direct input
 to an open subagent whose provider supports it, for anyone who may write to the parent session.
 Observers cannot do any of these.
@@ -1882,11 +1882,11 @@ machine's owner can turn them on, and the change applies to sessions started aft
 
 | | |
 | --- | --- |
-| **CADRE-started** | CADRE launched the agent, so it can send messages to it and answer its permission prompts. You can have several at once. |
-| **Mirrored** | You started the agent yourself, in a terminal or in the vendor's own desktop app, and CADRE is reading its transcript. **Read-only** until you take it over. |
+| **KAX-started** | KAX launched the agent, so it can send messages to it and answer its permission prompts. You can have several at once. |
+| **Mirrored** | You started the agent yourself, in a terminal or in the vendor's own desktop app, and KAX is reading its transcript. **Read-only** until you take it over. |
 
-Mirroring is controlled by **Mirror sessions started outside CADRE**, under **Settings → This
-machine → Engine**. It is on by default, and it applies from the next engine start. CADRE reads:
+Mirroring is controlled by **Mirror sessions started outside KAX**, under **Settings → This
+machine → Engine**. It is on by default, and it applies from the next engine start. KAX reads:
 
 - Claude Code transcripts under `~/.claude/projects`;
 - Codex CLI and Codex Desktop transcripts under `~/.codex/sessions`;
@@ -1895,21 +1895,21 @@ machine → Engine**. It is on by default, and it applies from the next engine s
 A mirrored conversation shows as **running** for as long as a live Claude or Codex process holds it,
 however quiet it is, and as **ended** only once nothing holds it and it has been quiet for five
 minutes; see
-[known limitations](./known-limitations.md#conversations-started-outside-cadre-when-they-show-as-running).
+[known limitations](./known-limitations.md#conversations-started-outside-kax-when-they-show-as-running).
 
 #### Sessions started by scripts and agents
 
 A machine that runs `claude -p`, Agent SDK jobs or `codex exec` (an agent reviewing code, a CI
-script) writes a transcript for every run, and CADRE would mirror each one. So those are **hidden by
-default**: CADRE reads which program started each conversation from the transcript itself, and
+script) writes a transcript for every run, and KAX would mirror each one. So those are **hidden by
+default**: KAX reads which program started each conversation from the transcript itself, and
 leaves the non-interactive ones out of the session list, search results and the **Import projects**
 list. Open **Switch machine → Workspace settings → Chat list** and turn on
 **Show sessions started by scripts and agents** to see
-them. Sessions CADRE started, sessions you take over, and sessions CADRE cannot classify remain
+them. Sessions KAX started, sessions you take over, and sessions KAX cannot classify remain
 listed. Hiding automated sessions does not close their open tabs.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
-or *Started in CADRE by Ann*), when it began, and when it was last active. The last-active time
+or *Started in KAX by Ann*), when it began, and when it was last active. The last-active time
 updates as a mirrored conversation continues, even when its transcript is not open. Opening a
 mirror does not count reading old records as new activity. Move into the panel to select and copy
 its title, folder path, or other details. With keyboard focus on the session row,
@@ -1924,35 +1924,35 @@ on the card — pin, edit, and reconnect or sign in when a checkout cannot be re
 project's **⋯** menu, which is the way to reach them from the keyboard.
 
 A mirrored session appears in the list with a line over a disabled composer:
-*"Another program outside CADRE is running this conversation (…) — click to take over."*
+*"Another program outside KAX is running this conversation (…) — click to take over."*
 
 ### Taking over a mirrored session
 
 The locked composer keeps the reported provider, model, reasoning effort and approval mode visible
 in its toolbar. Model, effort and approval controls are visibly disabled while another
 program owns the conversation. Provider switching is also unavailable for mirrors, including
-resting mirrors that CADRE has not taken over. The
+resting mirrors that KAX has not taken over. The
 model comes from the vendor's transcript. Claude's native approval mode and Codex's approval policy
 are shown when recorded, including while the relay is unreachable.
 An unfamiliar native mode is labeled unknown rather than mapped to a different approval policy. The
 notice shows the process name followed by its executable version when available, then its process ID.
 The locked chatbox keeps its blurred appearance, with the notice and read-only settings readable above it.
 
-Click that line to take over. CADRE asks you to confirm, because **taking over ends the program
+Click that line to take over. KAX asks you to confirm, because **taking over ends the program
 that is running the conversation**, such as your own `claude` in a terminal. It asks that program to
-finish what it is writing and exit, then continues the conversation as a session CADRE owns. From
-then on you can type into it and approve its tool calls from anywhere. While CADRE waits for the
+finish what it is writing and exit, then continues the conversation as a session KAX owns. From
+then on you can type into it and approve its tool calls from anywhere. While KAX waits for the
 program to stop, the locked composer shows a spinner, and the session will not start a second stop
 until the first one has finished, from this window or any other.
 
-If the program cannot be asked, or will not exit, CADRE leaves it running and the line changes to
+If the program cannot be asked, or will not exit, KAX leaves it running and the line changes to
 *"… did not stop when asked - click to force stop it."* On Windows this is what always happens,
 because Windows offers no way to ask a program to exit gracefully. Clicking it asks you again, and
 warns you first: **force stopping ends the program immediately**, without letting it finish, so a
 reply, tool call or file it was in the middle of is cut off and the conversation's last entry may be
-lost. Confirm, and CADRE ends the program and continues the conversation here.
+lost. Confirm, and KAX ends the program and continues the conversation here.
 
-When CADRE cannot tell which program holds the conversation, it will not stop anything, not even by
+When KAX cannot tell which program holds the conversation, it will not stop anything, not even by
 force: close the conversation there first, then take over. The same applies when one program is
 running other conversations as well, such as the Codex desktop app.
 
@@ -1969,9 +1969,9 @@ receive any missing core plugins once on upgrade. A later Disable choice is pres
 restarts. The optional studio plugins start off.
 **Tasks** shows the agent's plan, with the current task highlighted and finished tasks struck through.
 **Subagents** shows the children the chat started, their status and duration, and opens their chats
-when selected. **Outputs** lists files the chat produced. For mirrored Codex chats CADRE uses the
+when selected. **Outputs** lists files the chat produced. For mirrored Codex chats KAX uses the
 title saved by Codex when available. When the chat's folder is a Git repository and the **Git** plugin is on (it comes
-with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
+with KAX and is on by default; turn it off in the Store and the card has no git), the card has a
 **Git** section. It uses the same controls and theme as the rest
 of the card: a collapsible Git header, a branch summary, and aligned, collapsible headings for
 commits, changes and pull requests. Hover a section heading or focus its toggle to reveal the
@@ -1990,7 +1990,7 @@ while new results load. The row actions become available once the new data arriv
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.
 - **Pull requests** (or **Merge requests** for a GitLab remote) - added by the **GitHub** and
-  **GitLab** plugins, which extend Git. Both ship with CADRE; GitHub is turned on wherever Git
+  **GitLab** plugins, which extend Git. Both ship with KAX; GitHub is turned on wherever Git
   already was. Turning a forge plugin off stops it asking the forge -- rows that were only open on
   the branch disappear -- while pull requests this chat itself opened stay listed from the chat's
   own record, and the rest of the Git section is unaffected. A self-hosted GitHub Enterprise or GitLab host is added under the plugin's
@@ -2015,7 +2015,7 @@ Background commands, the files and images the agent wrote, and the MCP servers i
 Click a subagent, a command or a file to open it in the right-hand panel; click a server to open
 the MCP servers panel.
 
-**The goals come from the whole chat, not just what is on screen.** When you open a chat, CADRE
+**The goals come from the whole chat, not just what is on screen.** When you open a chat, KAX
 reads its older history in the background, so a plan the agent set long before the last few hundred
 lines still shows up without you scrolling to the top. While that reading runs, the card's toggle in
 the chat header carries a small pulsing dot, and the **Core** section says *"Reading this session's
@@ -2087,9 +2087,9 @@ is sent as the next turn.
 
 ### Which models a menu offers
 
-The model menus list what each agent's own CLI reports, read when CADRE starts and whenever you
+The model menus list what each agent's own CLI reports, read when KAX starts and whenever you
 press **Refresh** on a machine's **Models** list, plus what your provider endpoint lists and any
-model ids you add. CADRE keeps no list of its own, so a new model appears as soon as the installed
+model ids you add. KAX keeps no list of its own, so a new model appears as soon as the installed
 CLI offers it. **Default** is always offered: it starts the agent with whatever model it is
 configured for.
 
@@ -2101,9 +2101,9 @@ only when none of its sources is shown.
 A proxy that serves many vendors' models, such as one that routes Claude, GPT, Gemini and DeepSeek
 on one endpoint, lists all of them for every agent, because a proxy that translates between vendors
 can run any of them. The menu puts each agent's own models first, then other vendors' models under
-headings such as **OpenAI models** and **Gemini models**, then **Other models** for ids CADRE does not
+headings such as **OpenAI models** and **Gemini models**, then **Other models** for ids KAX does not
 recognise. On the machine's **Models** list, a row naming another vendor's model carries a badge
-such as **OpenAI** or **Other**. CADRE reads the vendor from the id alone (`claude-…`, `sonnet`,
+such as **OpenAI** or **Other**. KAX reads the vendor from the id alone (`claude-…`, `sonnet`,
 `opus` and `haiku` are Claude; `gpt-…`, `o3` and `codex-…` are OpenAI; `gemini-…` is Gemini).
 
 To stop offering a model your endpoint lists, press **Hide** on its row in the machine's **Models**
@@ -2140,13 +2140,13 @@ change it.
 conversation cannot drop a level once one was set, so there **Default** sets the model's own default
 level, which the panel names.
 
-The level you pick in a chat also becomes what that provider's next new chat starts at. CADRE
+The level you pick in a chat also becomes what that provider's next new chat starts at. KAX
 remembers it on this computer.
 
 ### Reply language and long conversations
 
 **Settings > Appearance > Agent reply language** pins the language agents answer in. It is
-**Not set** out of the box; choose a language, or **Same as the app** to follow CADRE's own
+**Not set** out of the box; choose a language, or **Same as the app** to follow KAX's own
 language. Once set, every message you send carries a one-line reminder of it, in Claude and Codex
 chats alike, so a long conversation does not drift into another language part-way through — a
 rule given once at the start, even in a project's `CLAUDE.md`, can stop being followed in a very
@@ -2157,8 +2157,8 @@ can still say so in its `CLAUDE.md` or `AGENTS.md`.
 When a conversation fills more than 60% of the model's context window, a note above the message
 box says so and offers **New chat**, which opens a new chat in the same folder on the same machine.
 **Dismiss** hides it until the conversation grows by another tenth of the window. Claude and Codex
-chats that CADRE runs report how full their context is after each turn; a chat that has not
-finished a turn since CADRE started it, and a read-only mirror of a session started elsewhere,
+chats that KAX runs report how full their context is after each turn; a chat that has not
+finished a turn since KAX started it, and a read-only mirror of a session started elsewhere,
 show no note.
 
 The same reading is shown on the model line under the message box, as a ring and a figure such as
@@ -2168,7 +2168,7 @@ disappears after you switch model or the conversation is compacted, until the ne
 again.
 
 The gauge button beside that reading opens **Context and provider limits**. **Compact now**
-summarizes the running agent's context while keeping CADRE's transcript. It is available only
+summarizes the running agent's context while keeping KAX's transcript. It is available only
 at rest and when the running adapter supports it: Codex uses its thread compaction RPC; Claude
 must advertise its native compact command. Typing `/compact` in the composer uses the same
 control. A request acknowledgement is not a completed compaction; the agent reports the outcome
@@ -2177,7 +2177,7 @@ in the transcript. Unsupported agents and read-only sessions cannot be compacted
 **Refresh limits** asks this session's provider for its subscription windows, including 5-hour
 and weekly limits when reported. These are provider measurements, separate from context tokens
 and estimated API costs. Missing usage or reset times are labelled unknown. A reading older than
-one minute, past a reported reset, or retained after a failed refresh is labelled stale; CADRE
+one minute, past a reported reset, or retained after a failed refresh is labelled stale; KAX
 never assumes a reset restored the quota. Some API/proxy sign-ins report no plan limits. No
 account is changed or switched by refreshing.
 
@@ -2224,7 +2224,7 @@ in the field when you press **Create**, it is added too.
 
 On desktop, browsing for a file or folder on this computer opens the system picker (File Explorer
 on Windows or Finder on macOS) at the system's default location. Browsing another machine, or
-using Cadre from a browser, still uses Cadre's in-app picker. Picking a path does not bypass the
+using Kax from a browser, still uses Kax's in-app picker. Picking a path does not bypass the
 daemon's access checks.
 
 - In the **local workspace**, a project's folders are all on one machine. The first folder in the
@@ -2241,7 +2241,7 @@ With **Auto register** on (the setup's Import sessions step, or the switch under
 machine's page; on for a new install), every folder a local
 session ran in becomes a project by itself once setup has been offered. With it off, your **local
 workspace** starts with no projects, and the **Projects** page says so. A conversation
-CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
+KAX finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. The sidebar does not show a project-specific empty message when there is no project on
 the selected machine. If a local chat disappears from the engine's session list after reconnecting,
 its tab shows **Close chat** instead of keeping the old composer open.
@@ -2251,7 +2251,7 @@ Unsent drafts do not appear in the session list, even when started from a projec
 In the draft, use **Choose project** to choose or add a project. **Choose folder** appears once
 a project is selected and lets you choose or add a folder on the selected machine. Use the **×**
 beside either selection to clear it for this draft. Clearing the project also clears the folder.
-Cadre defaults
+Kax defaults
 the next new chat to the last project and folder it successfully started in for that workspace
 and machine. Canceling a draft doesn't change that default. The model control uses the same
 provider, model and effort picker as a running chat. Sending starts in the selected
@@ -2269,9 +2269,9 @@ it is, so importing again adds nothing. Import projects is for your **local work
 shared workspace keeps its own projects, and the page imports nothing into one. A folder that is a project may publish its conversations to a
 workspace the machine is shared with, which is why you may want Auto register off on a shared
 machine: then none is added until you ask. A chat you start in
-CADRE registers its folder as a project, so it is always listed.
+KAX registers its folder as a project, so it is always listed.
 
-If you used CADRE before this change, your local workspace keeps listing every folder a conversation
+If you used KAX before this change, your local workspace keeps listing every folder a conversation
 had run in before you updated, including older ones the engine finds after it starts. Each is listed
 as a project of its own in the sidebar. A folder whose
 first conversation comes after the update is not added until you import it or add it.
@@ -2334,7 +2334,7 @@ from this machine, along with the project's name. Either way, no file is touched
 To group folders in the local workspace, you can also open a project's **⋯** menu and choose **Add
 folder…**: pick a folder sessions have run in, a folder that is in another project, or **Browse…**
 for any other. A folder is in one project at a time, so adding it moves it. A project whose only
-folder moved away disappears. A project that still has other folders keeps them, and CADRE asks
+folder moved away disappears. A project that still has other folders keeps them, and KAX asks
 before taking a folder out of one.
 
 A session in a **git worktree** — `<repo>/.claude/worktrees/<name>`, or one made with
@@ -2347,7 +2347,7 @@ into the chat's **⋯** menu.
 
 ### Managing a repository's worktrees
 
-A worktree is a second checkout of a repository on its own branch. CADRE surfaces merge, review, and
+A worktree is a second checkout of a repository on its own branch. KAX surfaces merge, review, and
 discard actions in the chats that use worktrees. Project settings does not manage worktrees.
 You can review unused checkouts from the machine's home page.
 
@@ -2357,7 +2357,7 @@ checkout with it.
 
 #### Cleaning up idle worktrees
 
-A worktree whose work is finished is marked **idle — can be discarded**. CADRE marks it only when
+A worktree whose work is finished is marked **idle — can be discarded**. KAX marks it only when
 all of these are true:
 
 - no chat and no terminal is running in it (chats that ran there have ended);
@@ -2365,7 +2365,7 @@ all of these are true:
   `plugins/` checkout counts;
 - every commit on its branch (and on any ref private to that worktree) is also on the repository's
   default branch or on a remote-tracking branch, and every commit in its submodules is on a
-  remote-tracking branch — "on a remote" as of the last fetch, since CADRE does not ask the remote;
+  remote-tracking branch — "on a remote" as of the last fetch, since KAX does not ask the remote;
 - no file is hidden from git's change check (`assume-unchanged` or `skip-worktree`, which includes
   a sparse checkout), and no submodule that is not checked out still has its repository inside the
   worktree.
@@ -2384,7 +2384,7 @@ Each worktree is **checked again just before it is removed** (the window between
 removal is a fraction of a second, not zero). One that has gained a file, a commit or
 a running chat since the list opened is skipped, and the reason is shown on its row. A worktree with
 submodules can be removed this way even though plain `git worktree remove` refuses one, because
-CADRE has just checked that nothing in the submodules would be lost.
+KAX has just checked that nothing in the submodules would be lost.
 
 Changing worktrees needs the machine's owner or collaborator role on the active relay binding.
 Anyone who can read the project can see the list. On a shared machine, the actions are not shown
@@ -2404,7 +2404,7 @@ package-manager command, complete build script and chosen output folder/entry.
 It requires a `package.json` build script, an installed package manager and the
 project’s dependencies. Lockfiles select pnpm, yarn, bun, then npm. Review the
 script before approving: it runs with your owner access, can change files and
-use the network, and has no OS sandbox. Cadre offers no dependency-install step,
+use the network, and has no OS sandbox. Kax offers no dependency-install step,
 but scripts and package managers can download or install code themselves.
 Approval expires after one minute and applies once; changed manifest, lockfiles
 or executable require another review. Other source files and dependencies can
@@ -2431,11 +2431,11 @@ captures again, and starts the new revision. **Stop**, closing the tab, hiding t
 tab/document, disabling the plugin or losing its connection stops the run; Play
 captures again when you return. Host menus briefly hide the game surface.
 
-**Read game state** displays optional `window.cadreGame` v1 output, labelled
+**Read game state** displays optional `window.kaxGame` v1 output, labelled
 untrusted. Ordinary canvas games can play without that contract. Load completion,
 a drawn canvas and a game's own `ready` value do not establish a successful
 playtest. **Capture game** takes only this game's native view, with a 2,048-pixel
-axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
+axis and 4 MiB PNG limit. It never captures the desktop or surrounding Kax UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
@@ -2451,7 +2451,7 @@ the preview. Its timestamps are retained for context, while replay makes no
 timing, determinism, score or game-state claim.
 
 After the native game attaches, **Read controls** inspects the optional
-`window.cadreGame.controls` v1 descriptor. Supported games expose simulation
+`window.kaxGame.controls` v1 descriptor. Supported games expose simulation
 pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
 affect only the cooperative simulation; arbitrary timers, audio, network and
 other game code may continue. The plugin bundles an original runtime and small
@@ -2530,14 +2530,14 @@ There are three ways to bring people into a workspace:
      `/join` page asks the visitor to sign in or register first (revealing nothing about the
      workspace beforehand), then offers to open the desktop app or redeem the link directly in the
      browser. It can also be pasted into the desktop app's **Join** tab.
-   - A `cadre://join?code=…&relay=…` link is text to **paste** into **Join a server** or **Add a
+   - A `kax://join?code=…&relay=…` link is text to **paste** into **Join a server** or **Add a
      workspace → Join** in the desktop app. See
      [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
 2. **Direct invitations by email.** In **Workspace settings… → Invite**, invite a teammate by email
    with a chosen role. They see pending invitations under **Invitations** and can accept or decline
    without exchanging a code.
 3. **Public workspaces and join requests (opt-in).** When the relay enables public workspaces
-   (`CADRE_API_ALLOW_PUBLIC_WORKSPACES`), a workspace owner can mark a **Trusted relay** workspace
+   (`KAX_API_ALLOW_PUBLIC_WORKSPACES`), a workspace owner can mark a **Trusted relay** workspace
    **Public** under **Workspace settings… → General** with an optional description. **Private
    (end-to-end encrypted)** workspaces cannot be made public. Signed-in users on that relay
    can browse public workspaces and submit a join request for an owner or admin to approve.
@@ -2617,14 +2617,14 @@ choice is per device.
 
 ### Sharing is desktop-app-first
 
-There is **no `cadre share` and no `cadre users`** command. Sharing a machine and managing who is
+There is **no `kax share` and no `kax users`** command. Sharing a machine and managing who is
 in a workspace are done in the app, under the machine's **Permissions** page and **Workspace
 settings…** in the machine switcher's menu. The CLI covers enrolling machines and running sessions; see
-[install.md §9](./install.md#9-the-cadre-cli).
+[install.md §9](./install.md#9-the-kax-cli).
 
 ## 4. Permission prompts
 
-When an agent wants to run a tool, CADRE asks the people watching. Any collaborator may **allow**
+When an agent wants to run a tool, KAX asks the people watching. Any collaborator may **allow**
 or **deny** it, and the decision is shown to the other viewers.
 
 Two things to know:
@@ -2633,8 +2633,8 @@ Two things to know:
   approver must not become a denial. An unanswered request is held until something else ends it —
   the CLI withdrawing it, a newer request superseding it, no approver being attached, or the
   session ending — and in every case the tool does **not** run.
-- **Approval interception is best effort.** CADRE does not implement permissions; it intercepts
-  the vendor's request and routes it. **An agent that decides by itself asks nobody, so CADRE
+- **Approval interception is best effort.** KAX does not implement permissions; it intercepts
+  the vendor's request and routes it. **An agent that decides by itself asks nobody, so KAX
   has nothing to route.** See
   [§7](#7-when-you-are-not-actually-asked-what-approvals-cover) for exactly when that happens and
   what tells you.
@@ -2653,7 +2653,7 @@ The inbox keeps up to 200 entries per device, including read state across restar
 of the OS notification mode. It records only sessions/events this window receives, and does not
 connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
 
-CADRE can also put a notification on your desktop when a session needs you:
+KAX can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
 - an agent is waiting for you to **approve a permission**;
@@ -2665,7 +2665,7 @@ CADRE can also put a notification on your desktop when a session needs you:
   [Background tasks](#background-tasks)). Turn these off alone with **Settings › Notifications ›
   Notify about background tasks**.
 
-Clicking the notification brings CADRE to the front and opens that session, switching workspace if
+Clicking the notification brings KAX to the front and opens that session, switching workspace if
 it is in another one. Sessions started by scripts (see
 [Sessions started by scripts and agents](#sessions-started-by-scripts-and-agents)) and subagents never
 notify.
@@ -2675,19 +2675,19 @@ notify.
 | Mode | Notifies |
 |---|---|
 | **Never** | not at all |
-| **When CADRE is in the background** (the default) | only while CADRE is minimised, hidden or behind another window |
-| **Always** | even while CADRE is the window in front |
+| **When KAX is in the background** (the default) | only while KAX is minimised, hidden or behind another window |
+| **Always** | even while KAX is the window in front |
 
 The choice is per device. If nothing appears, check that your operating system allows notifications
-from CADRE (on macOS, System Settings › Notifications; the first notification asks). In a browser
+from KAX (on macOS, System Settings › Notifications; the first notification asks). In a browser
 tab, the browser asks for permission when you pick a mode that notifies. Only the workspace the window is showing
 can notify, and over a relay only the sessions you have open, except for mentions; see
 [known limitations](./known-limitations.md#notifications-cover-the-workspace-you-are-in).
 
 ## 5. Where things are stored
 
-Everything CADRE keeps on a machine is in `~/.cadre` (`%USERPROFILE%\.cadre` on Windows), or in
-`$CADRE_CONFIG_DIR` if set. It holds your signing keys, account credentials, the list of enrolled
+Everything KAX keeps on a machine is in `~/.kax` (`%USERPROFILE%\.kax` on Windows), or in
+`$KAX_CONFIG_DIR` if set. It holds your signing keys, account credentials, the list of enrolled
 relays, the engine's session database and logs. **None of it is encrypted at rest** — it is
 protected by file permissions only. What is in there, what the engine does to protect it, and what
 that does not protect against, is in [state-directory.md](./state-directory.md).
@@ -2696,13 +2696,13 @@ The short version: an agent running as your user, or anything else running as yo
 it. That is true of the agent CLIs themselves too.
 
 **Keep a copy of your recovery key off the machine.** Settings → Account → **Export recovery key**
-(or `cadre account export-recovery-key --out <file>`) writes it to a file for your password manager.
+(or `kax account export-recovery-key --out <file>`) writes it to a file for your password manager.
 The file is your account, so store it like a password; a new device accepts it under **Use a recovery
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
 A new Clerk account is shown a recovery code on its first device. Save it: signing in through
-Clerk proves your identity but cannot unlock your CADRE encryption keys on another device. Use
+Clerk proves your identity but cannot unlock your KAX encryption keys on another device. Use
 the recovery code, an exported recovery key, or approval from a device that holds the key.
 Losing all three means losing access to the encrypted data; resetting a Clerk password cannot
 restore it. Existing accounts linked by an operator keep their original recovery material.
@@ -2719,9 +2719,9 @@ behaves as if it does not exist. See
 
 ### Accounts in Secure mode
 
-Earlier versions of CADRE let you switch an account to **Secure mode**, in which your account
+Earlier versions of KAX let you switch an account to **Secure mode**, in which your account
 password is deliberately *not* able to unlock the account. That switch is gone, but an account that
-chose Secure mode keeps it: CADRE does not change it back for you.
+chose Secure mode keeps it: KAX does not change it back for you.
 
 Settings → Account says so under the server's name, with the note **Secure mode**. For such an
 account:
@@ -2745,18 +2745,18 @@ is missing or out of date.
 
 ## 6. What the relay can see
 
-This is the section to read before you use CADRE for anything you would not paste into a chat
+This is the section to read before you use KAX for anything you would not paste into a chat
 message that is stored on a server.
 
 ### Workspace trust modes: Trusted relay vs. Private (end-to-end encrypted)
 
 Every remote workspace chooses a permanent trust mode at creation (in **Add a workspace → Create**
-or `cadre workspaces create <name> [--private]`):
+or `kax workspaces create <name> [--private]`):
 
 - **Trusted relay (default).** Traffic is encrypted in transit and end-to-end sealed, and the relay
-  operator is trusted to manage membership and (when `CADRE_RELAY_GRANT_KEY` is configured) hold
+  operator is trusted to manage membership and (when `KAX_RELAY_GRANT_KEY` is configured) hold
   relay grant keys so new devices and browsers can open sessions and archives immediately. Because
-  enrolling a machine into a trusted workspace trusts the relay operator with its traffic, CADRE
+  enrolling a machine into a trusted workspace trusts the relay operator with its traffic, KAX
   asks for explicit confirmation before enrolling — a checkbox in the desktop app, an interactive
   `[y/N]` prompt in a terminal, or `--trust-relay` in non-interactive CLI scripts.
 - **Private (end-to-end encrypted).** Zero-trust mode. The relay sees only ciphertext and holds no
@@ -2768,13 +2768,13 @@ or `cadre workspaces create <name> [--private]`):
   device holds your root key).
 
 **What is encrypted.** Session content (everything the agent writes, everything you type, and
-everything the agent reads) is encrypted end to end between CADRE peers, in the client or the engine, with a
+everything the agent reads) is encrypted end to end between KAX peers, in the client or the engine, with a
 per-session key that is shared with the people allowed to see that session. In a **Private**
-workspace (and on any relay without `CADRE_RELAY_GRANT_KEY`), the relay forwards only ciphertext
+workspace (and on any relay without `KAX_RELAY_GRANT_KEY`), the relay forwards only ciphertext
 and holds no key that can open a transcript, a prompt, a tool call, or a model reply. The same is
 true of the TURN server when a direct connection is not possible: both carriers move the same
 encrypted frames, so relaying costs you speed, never secrecy. The agent's own traffic to its vendor
-is outside CADRE entirely ([§1](#1-connectivity)).
+is outside KAX entirely ([§1](#1-connectivity)).
 
 **What the relay necessarily keeps in the clear.** Some things have to be readable for
 discovery and routing to work at all. None of these are transcripts, and none of them are
@@ -2799,7 +2799,7 @@ machine that has never been enrolled.
 
 What the relay does *not* keep in distributed mode — or in encrypted archive mode without a
 relay grant key — is the plaintext of any conversation or a key that can decrypt one. In
-**trusted workspaces** where an operator enables relay-held keys (`CADRE_RELAY_GRANT_KEY`), or
+**trusted workspaces** where an operator enables relay-held keys (`KAX_RELAY_GRANT_KEY`), or
 when a workspace owner explicitly enables **Relay · Raw** archiving, the relay can read archived
 transcripts. The architecture behind this is in `DESIGN.md` §10.
 
@@ -2839,8 +2839,8 @@ details.
 
 **Machine settings → Daemon → Relay-only (hide IP from peers)** forces every connection
 through the relay's TURN server, so no peer learns your address. Turning it on offers to reconnect
-immediately. The CLI has the same thing per command: `cadre spawn --relay-only` and
-`cadre attach --relay-only`.
+immediately. The CLI has the same thing per command: `kax spawn --relay-only` and
+`kax attach --relay-only`.
 
 It costs latency, and the relay still only ever sees ciphertext. It hides your address from
 **peers**, not from the relay or its TURN server, which see the address every connection comes
@@ -2848,7 +2848,7 @@ from, as any server does.
 
 ### Leaving a workspace or a machine
 
-`cadre logout [relay-url]` signs one account out of a machine: it revokes that account's refresh
+`kax logout [relay-url]` signs one account out of a machine: it revokes that account's refresh
 token and stops the machine acting as it. It deliberately keeps the device keypair, the machine's
 enrolment and the running sessions — so it is a sign-out, not a way to un-enrol a machine. On a
 machine holding several accounts, the CLI's relay commands take `--account <id>` to pick one
@@ -2856,12 +2856,12 @@ machine holding several accounts, the CLI's relay commands take `--account <id>`
 
 **Which relay sees a conversation, when one machine holds several accounts.** A folder added to a
 workspace from a relay belongs to that relay enrolment, and the conversations started in it (by
-CADRE or in your own terminal) are shared there and nowhere else. A folder added only on this
+KAX or in your own terminal) are shared there and nowhere else. A folder added only on this
 machine has no owner. While every enrolment belongs to one account it is shared as before; once
 the machine is enrolled by two different accounts, its conversations stay on this machine rather
 than being guessed onto one of them. Add the folder from the workspace it belongs to, and new
 conversations in it follow. To undo
-an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart the engine
+an enrolment, delete `bindings/<bindingId>.json` under `~/.kax` and restart the engine
 ([install.md §12](./install.md#12-joining-a-relay-from-the-cli)).
 
 ### Downloading your data
@@ -2869,7 +2869,7 @@ an enrolment, delete `bindings/<bindingId>.json` under `~/.cadre` and restart th
 To get a copy of everything a relay stores about your account, use **Settings › Account ›
 Download my data** in the desktop app (one button per relay you are signed in to), or **Download my
 data** at `https://<relay>/account` in a browser. You get one JSON file, named
-`cadre-account-export-<date>.json`: your profile, devices and sign-ins, workspaces and projects,
+`kax-account-export-<date>.json`: your profile, devices and sign-ins, workspaces and projects,
 the machines you enrolled with their sessions' metadata, shares, invites, archives' metadata,
 recovery material and the log of account changes about you.
 
@@ -2887,7 +2887,7 @@ password. Clerk users choose **Open account in browser** from the desktop's dele
 or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
 deleting. Confirm with the same account; choosing another account leaves the original account
 signed in and refuses deletion.
-The browser confirmation expires after five minutes. Deleting the CADRE account does not delete
+The browser confirmation expires after five minutes. Deleting the KAX account does not delete
 your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 - your devices and every sign-in: every copy of the app signed in as you stops working on that
@@ -2895,7 +2895,7 @@ your AlayaLab/Clerk account. Deleting removes, on that relay:
   itself);
 - the machines you enrolled, with their sessions -- other people lose access to them. Each machine
   keeps its local engine binding and goes on trying to connect with an identity the relay no longer
-  accepts: run `cadre uninstall` on it, or delete its `bindings/<bindingId>.json` as above;
+  accepts: run `kax uninstall` on it, or delete its `bindings/<bindingId>.json` as above;
 - your session archives, and any workspace only you use;
 - your membership of workspaces you share with other people.
 
@@ -2913,18 +2913,18 @@ a new account.
 
 ## 7. When you are not actually asked: what approvals cover
 
-CADRE's approval routing puts a person in front of a tool call, but only when the agent CLI
+KAX's approval routing puts a person in front of a tool call, but only when the agent CLI
 offers the tool call up for approval. An agent that decides by itself asks nobody, and then
-CADRE has nothing to route.
+KAX has nothing to route.
 
-**Claude.** CADRE starts `claude` with an empty `--setting-sources`, so your own
+**Claude.** KAX starts `claude` with an empty `--setting-sources`, so your own
 `~/.claude/settings.json` (and a project's `.claude/settings.json`) cannot switch approvals off in
-a CADRE session: a `"defaultMode": "bypassPermissions"` there does not apply. One tier is beyond
-CADRE's reach. A **managed policy** installed by an administrator is read by the CLI whatever
-flags it is given. When the CLI reports that it is answering permissions itself, CADRE shows an
+a KAX session: a `"defaultMode": "bypassPermissions"` there does not apply. One tier is beyond
+KAX's reach. A **managed policy** installed by an administrator is read by the CLI whatever
+flags it is given. When the CLI reports that it is answering permissions itself, KAX shows an
 error in the session naming the mode. You are told, not left with silence.
 
-**Codex.** In **Ask for approval** (and **Approve for me**), CADRE starts, resumes and forks every
+**Codex.** In **Ask for approval** (and **Approve for me**), KAX starts, resumes and forks every
 Codex thread with the approval policy `on-request` and the **`workspace-write` sandbox**. Commands
 that only write inside the chat's folder or the temporary directory run without asking. When the
 sandbox stops a command, Codex asks to run it outside the sandbox; it is the model that asks, so a
@@ -2935,21 +2935,21 @@ reply can also just report the failure. In practice Codex asks first for:
   first, so the chat shows that attempt failing before the request;
 - a write to `.git`, which is read-only in the sandbox, so `git commit` asks.
 
-The `sandbox_mode` in your `~/.codex/config.toml` does **not** apply in a CADRE session: a
+The `sandbox_mode` in your `~/.codex/config.toml` does **not** apply in a KAX session: a
 `danger-full-access` or `read-only` there is replaced by `workspace-write`
-([#1436](https://github.com/DASHUIBOJI/gear-cadre/issues/1436)). Your `[sandbox_workspace_write]`
+([#1436](https://github.com/kax-ade/kax/issues/1436)). Your `[sandbox_workspace_write]`
 table still does, so `network_access = true` or extra `writable_roots` there mean fewer prompts.
 **If you want Codex to run with full access, choose Full access**: Codex's own `never` +
 `danger-full-access`, whatever your configuration says.
 
-**Antigravity.** CADRE routes requests that `agy acp` sends and does not inspect Antigravity's
+**Antigravity.** KAX routes requests that `agy acp` sends and does not inspect Antigravity's
 approval configuration. Computer-use calls, including screenshots, ask in chats with approvals on.
 
 **And the obvious one.** A conversation's owner can choose **Full access**, and then nobody is
 asked, by design. The approvals control shows it: *"Approvals are off for this conversation."*
 
 If you rely on approvals as a control rather than a convenience, check the agent's own
-configuration on the machine that runs the session. The full boundary, including what CADRE
+configuration on the machine that runs the session. The full boundary, including what KAX
 cannot exclude, is DESIGN.md §10.
 
 ## 8. Useful places
@@ -2958,12 +2958,12 @@ cannot exclude, is DESIGN.md §10.
 | --- | --- |
 | See which path your connection takes | The transport chip beside the daemon address: **Direct** (the local engine), **P2P** (a WebRTC channel is open) or **Relay** (the relay is forwarding) |
 | Restart the engine | **Machine settings → Daemon → Restart engine**. The app tells you how many sessions that will stop. |
-| Recover an engine that is not responding | The sidebar notice **The engine on this machine is not responding → Restart engine**, or `cadre daemon restart`. Both end the hung process and start a new one. |
-| Check the version | **Settings → About**, or `cadre --version` on the CLI |
+| Recover an engine that is not responding | The sidebar notice **The engine on this machine is not responding → Restart engine**, or `kax daemon restart`. Both end the hung process and start a new one. |
+| Check the version | **Settings → About**, or `kax --version` on the CLI |
 
 ## 9. When something goes wrong
 
-**CADRE reports failures out loud.** A card at the bottom of the window names what did not happen
+**KAX reports failures out loud.** A card at the bottom of the window names what did not happen
 and why, and offers a retry or a reload where one helps. Cards cover:
 
 - settings that could not be saved;
@@ -2976,13 +2976,13 @@ and why, and offers a retry or a reload where one helps. Cards cover:
 - a shared key sealed by a key the app does not recognise.
 
 A failed update check is the one that stays quiet on purpose. A short line in the side column says
-the update feed could not be reached and that CADRE tries again, because being offline is the
+the update feed could not be reached and that KAX tries again, because being offline is the
 ordinary cause and it is not worth interrupting you for. An update that is already known stays
 offered even if a later check fails.
 
 [Known limitations](./known-limitations.md) lists what does not work in this alpha, including the
 few controls that are visible but do nothing. [Troubleshooting](./troubleshooting.md) covers
-symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
+symptoms and fixes: a stale build, an agent CLI KAX cannot find, a relay that will not answer,
 and a session stuck on `starting`.
 
 To prepare feedback, open **Settings → About → Prepare feedback**. Enter a subject and
@@ -3001,15 +3001,15 @@ When you report a problem, include the diagnostics bundle: **Settings → About 
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
 lets you edit it, before anything reaches the clipboard. Common token shapes and paths under your
 home directory are masked — but masking is not perfect, and the error screen does not know your
-home directory at all, so read it and remove anything you would rather not share. CADRE sends no
-crash reports of its own. From the command line, `cadre --version` and
-`cadre daemon logs --lines 50` cover most of the same ground.
-Issues go to <https://github.com/DASHUIBOJI/gear-cadre/issues>.
+home directory at all, so read it and remove anything you would rather not share. KAX sends no
+crash reports of its own. From the command line, `kax --version` and
+`kax daemon logs --lines 50` cover most of the same ground.
+Issues go to <https://github.com/kax-ade/kax/issues>.
 
 ### Native writer custody during Git operations
 
 A native build coordinator can reserve a folder while it changes Git state and publishes the
-result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
+result. Starting or awakening a Kax agent in that folder, its parents or its children refuses
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
 
@@ -3074,7 +3074,7 @@ outcomes. A restart does not replay unfinished work. Use **Review retained image
 it again, **Use as next reference** to guide a later image, **Place as reference** for the
 reference folder, or **Import into Game Assets** for an explicit asset copy. Requirement
 bindings and runtime integration remain separate catalogue actions. **Discard retained
-request** removes Cadre's retained result while preserving copies already placed in the project.
+request** removes Kax's retained result while preserving copies already placed in the project.
 Native Codex originals remain in its own storage; manage those separately.
 
 Inside a chat, **Ask agent to fix** re-reads that saved report and uses the normal confirmed delegation flow for the same chat. In a project, **Copy fix request** gives you text to paste into a chat. Review the changes, repeat the same check, then test on actual phones before making phone claims. See the [plugin README](../plugins/phone-check/README.md) for limits.
@@ -3137,11 +3137,11 @@ A purse belongs to one server, account and selected chat, build or message scope
 
 Open **Gear Zero Arcade** from the Gear Zero Sync plugin's Store entry. Select the game folder within your current project and refresh. Connect your account and upload a private playable version in Sync first; Arcade displays the checked account, environment, game, uploaded version, public version and remix setting.
 
-Choose **Review public publication** to publish the current uploaded playable version. Gear Cadre asks for confirmation in its own dialog, naming the game, version, environment and account. Player notifications stay off. Uploading in Sync never starts this action automatically.
+Choose **Review public publication** to publish the current uploaded playable version. Kax asks for confirmation in its own dialog, naming the game, version, environment and account. Player notifications stay off. Uploading in Sync never starts this action automatically.
 
 Choose **Review enabling remix** or **Review disabling remix** to change whether other players may remix the game. The server must advertise remix support and expose that game's setting, and your account must own the game. Help delivery cannot publish or change remix settings.
 
-Each review expires after two minutes and can be used once. If the account, binding, game version, permissions or remix setting changes, refresh and review again. If Gear Zero does not confirm a write, Cadre reports uncertainty; refresh to inspect the actual state before deciding to try again. No public action is automatically retried. OAuth setup remains a separate concern.
+Each review expires after two minutes and can be used once. If the account, binding, game version, permissions or remix setting changes, refresh and review again. If Gear Zero does not confirm a write, Kax reports uncertainty; refresh to inspect the actual state before deciding to try again. No public action is automatically retried. OAuth setup remains a separate concern.
 
 When a chat is running in another program, its locked composer shows a lock icon
 and a bold status line. The icon buttons show their action names on hover or
@@ -3200,8 +3200,8 @@ automatically hold them back because it cannot prove which paths the cloud alrea
 ### Assembled 2D character moves
 
 In **Game Assets → 2D rigs**, open a thing whose `look.rig` names an assembled
-picture rig. The things file can use entries keyed by thing ID or Cadre’s array
-layout; named moves can use a display-name object or an array. Cadre reads
+picture rig. The things file can use entries keyed by thing ID or Kax’s array
+layout; named moves can use a display-name object or an array. Kax reads
 `data/rigs/<id>.json` beside the game's things file;
 `public/data/` games use `public/assets/` pictures. Parts may name PNG, JPEG or
 static WebP images, atlas regions, pivots, overlays and tints. Parented pieces
@@ -3238,14 +3238,14 @@ Chrome profile. The game must expose `window.__studio.demo(name)` and confirm
 the chosen start with `{ok: true}`; the public studio shim is supported too.
 Missing or refused named starts produce an error instead of a substitute film.
 
-Build/export the game yourself before capture. Cadre uses `gear-zero.build.json`'s
+Build/export the game yourself before capture. Kax uses `gear-zero.build.json`'s
 `outputDir`, the game's root `index.html`, or `public/index.html`; enter an
 **Existing Web build folder** relative to the game to choose another folder,
-then reopen the thing. Cadre films that existing bundle, so rebuild it after
+then reopen the thing. Kax films that existing bundle, so rebuild it after
 changing source code. It does not run package build commands or prove that a
 bundle matches unbuilt source.
 
-Cadre freezes a private copy, starts the named move, waits 1.2 seconds, then
+Kax freezes a private copy, starts the named move, waits 1.2 seconds, then
 captures 30 frames nominally 100 milliseconds apart. The frame clock uses measured
 capture times. A declared normalized move crop is respected and the longest
 image edge is at most 480 pixels. Play or pause, seek, step one frame, or use half
@@ -3271,7 +3271,7 @@ refilming clear marks that no longer describe the selected picture. Optionally
 include a six-frame contact sheet. **Add visual correction to chat** asks for
 local and host confirmation, verifies the current source and native cached
 pixels, then creates a PNG and JSON receipt in the workspace's ignored
-`.cadre/attachments/` folder. Their paths and checked move/frame/timing/mark/tuning
+`.kax/attachments/` folder. Their paths and checked move/frame/timing/mark/tuning
 context are added to the bound chat's unsent composer. Review and press Send
 yourself. Changed sources refuse staging while keeping your note for review.
 

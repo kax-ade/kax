@@ -10,7 +10,7 @@ import { absentPluginsNotice, pluginsMode } from "./scripts/bundled-plugins.mjs"
   Every spec drives the scenario harness, which is built on the bundled plugins' fixtures, so a
   checkout without plugins/ (#740) runs no e2e at all -- and says so, rather than starting a dev
   server whose scenario page cannot resolve its imports and timing out spec by spec. Where the
-  plugins are required (CADRE_REQUIRE_PLUGINS=1 in CI, or an official build) `pluginsMode` throws
+  plugins are required (KAX_REQUIRE_PLUGINS=1 in CI, or an official build) `pluginsMode` throws
   instead, so CI can never reach this exit.
 */
 if (pluginsMode() === "absent") {
@@ -19,7 +19,7 @@ if (pluginsMode() === "absent") {
 }
 
 /**
- * The dev-server port, overridable with `CADRE_E2E_PORT`.
+ * The dev-server port, overridable with `KAX_E2E_PORT`.
  *
  * `reuseExistingServer` adopts whatever is already listening, and it cannot tell one checkout
  * from another - so a vite server left running by a *worktree* silently serves its own app to
@@ -27,7 +27,7 @@ if (pluginsMode() === "absent") {
  * happened here more than once. Give each checkout its own port (or export the variable in the
  * worktree) and the collision cannot occur.
  */
-const PORT = Number(process.env.CADRE_E2E_PORT ?? 3100);
+const PORT = Number(process.env.KAX_E2E_PORT ?? 3100);
 const ORIGIN = `http://localhost:${PORT}`;
 
 /**
@@ -59,7 +59,7 @@ const ORIGIN = `http://localhost:${PORT}`;
  * absolute number of browsers, and below the ceiling Playwright's own default is left alone.
  *
  * `availableParallelism`, not `cpus().length`: the runners are containers that may be pinned to a
- * few processors of a much larger host, and `cpus()` reports the host's. `CADRE_E2E_WORKERS`
+ * few processors of a much larger host, and `cpus()` reports the host's. `KAX_E2E_WORKERS`
  * overrides the lot.
  *
  * **And bounded by memory too, which this rule originally was not.** Cores were the only scarce
@@ -69,7 +69,7 @@ const ORIGIN = `http://localhost:${PORT}`;
  * arithmetic and the evidence for it, so both can be asserted against machine shapes nobody here
  * has: see `src/test-support/e2e-workers.ts`.
  */
-const WORKERS = Number(process.env.CADRE_E2E_WORKERS) ||
+const WORKERS = Number(process.env.KAX_E2E_WORKERS) ||
   e2eWorkerCount({
     cores: os.availableParallelism?.() ?? 4,
     totalMib: os.totalmem() / (1024 * 1024),
@@ -121,7 +121,7 @@ export default defineConfig({
    * oversubscribing one host: the four `desktopshanda` agents share one, each reads all of its
    * processors, and on 2026-09-25 that host was measured to carry every hard e2e failure of two
    * days while the other runners carried none. The arithmetic cannot see the other agents, so
-   * `ci.yml` pins `CADRE_E2E_WORKERS` to four, the count the healthy runners compute for
+   * `ci.yml` pins `KAX_E2E_WORKERS` to four, the count the healthy runners compute for
    * themselves; see the comment on its e2e `Test` step.
    *
    * Retries do not hide any of it. Playwright reports a test that needed one as **flaky**, so the
@@ -159,7 +159,7 @@ export default defineConfig({
    *   project directory**, and half of it spends real API calls: it drives a real `claude` under a
    *   real PTY (issue #211), which is the only way to see the seam between a terminal's bytes and the
    *   vendor's own transcript. `playwright.pty-live.config.ts` is how it runs
-   *   (`pnpm --filter @cadre/client test:pty-live`).
+   *   (`pnpm --filter @kax/client test:pty-live`).
    *
    *   **This is the entry the directory glob made necessary**, and the direction of the error is
    *   worth stating: while the suite was an enumerated list, an unlisted spec simply never ran, and
@@ -182,7 +182,7 @@ export default defineConfig({
   ],
   outputDir: "test-results",
   /**
-   * Build the `cadre` binary the daemon-backed specs drive, once, before any worker starts. The same
+   * Build the `kax` binary the daemon-backed specs drive, once, before any worker starts. The same
    * file vitest uses; see `src/test-support/global-setup.ts` for why it may not happen inside a test.
    */
   globalSetup: "./src/test-support/global-setup.ts",

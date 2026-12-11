@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 import { useController } from "../../react/context.js";
 import type { PluginConfigSnapshot } from "../../store/controller.js";
 import type { GodotCheckInput } from "./environmentChecks.js";

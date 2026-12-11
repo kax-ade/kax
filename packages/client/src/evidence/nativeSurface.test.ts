@@ -17,7 +17,7 @@ function setup() {
   const sheet = vi.fn(async (frames: readonly SealedEvidence[], picked: SealedEvidence) => SealedEvidence.seal({ ...picked.receipt, id: "sheet-a", representation: "film-sheet", originalSha256: picked.receipt.image.sha256,
     film: { pickedId: picked.receipt.id, basis: picked.receipt.gameClock ? "game-reported" : "host-elapsed", frames: frames.map(frame => ({ id: frame.receipt.id, sha256: frame.receipt.image.sha256, timeMs: filmTime(frame.receipt), offsetMs: filmTime(frame.receipt) - filmTime(picked.receipt) })) },
   }, png(), decoder));
-  const surface = new NativeEvidenceSurface({ pluginId: "cadre.game-preview", contributionId: "editor", surfaceId: "tab-a", access: () => access,
+  const surface = new NativeEvidenceSurface({ pluginId: "kax.game-preview", contributionId: "editor", surfaceId: "tab-a", access: () => access,
     binding: () => binding, capture, stop, confirmStop, repository, history, sheet, reviewRecovery: async () => true, decode: decoder,
     now: () => 1000, elapsed: () => elapsed,
     thumbnail: source => SealedEvidence.seal({ ...source.receipt, id: crypto.randomUUID(), representation: "history-thumbnail", originalSha256: source.receipt.image.sha256 }, source.copyBytes(), decoder),

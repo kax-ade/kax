@@ -8,11 +8,11 @@
  * contribution the frame's identity names, so a frame of any other plugin finds no handler here.
  */
 
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import {
   DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, PET_EXTENT, PET_HIDE, PET_MOVE, PET_STATE,
   type PetActivity, type PetMood, type PetState,
-} from "@cadre/desktop-pet-plugin/contract";
+} from "@kax/desktop-pet-plugin/contract";
 import { describeActivity } from "../components/transcript/ActivityLine.js";
 import type { ActivityVerb } from "../components/transcript/activity.js";
 import { t } from "../i18n/index.js";

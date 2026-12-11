@@ -58,12 +58,12 @@ function fbxBase64(bytes: Uint8Array): string {
 /** The viewer's narrow access to the existing Game Design file service. */
 export function registerGameModelBridge(): () => void {
   const disposers = ["model.read", "model.library", "model.preview", "model.apply", "model.replace", "model.rollback", "model.fbx.source", "model.fbx.import", "model.fbx.history"].map(method =>
-    registerMachinePluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+    registerMachinePluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", method, {
       requiresWrite: method === "model.apply" || method === "model.replace" || method === "model.rollback" || method === "model.fbx.import",
       effect: method === "model.apply" || method === "model.replace" || method === "model.rollback" || method === "model.fbx.import" ? "confirm" : "read",
       ...(method === "model.fbx.import" ? {inputBytesLimit:4194304} : {}),
       async handler(params, identity, context) {
-        if (!machinePlugin(identity.machineId, "cadre.game-design")?.enabled) throw new Error("Enable Game Design for file-backed model actions.");
+        if (!machinePlugin(identity.machineId, "kax.game-design")?.enabled) throw new Error("Enable Game Design for file-backed model actions.");
         if (!params || typeof params !== "object" || Array.isArray(params)) throw new Error("Invalid model action parameters.");
         const input = params as Record<string, unknown>;
         // The viewer is bound to one workspace. Subfolder redirection belongs to the catalogue.
@@ -75,7 +75,7 @@ export function registerGameModelBridge(): () => void {
           const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes).buffer))].map(byte => byte.toString(16).padStart(2,"0")).join("");
           forwarded = {...input,base64:fbxBase64(bytes),size:bytes.length,sha256};
         }
-        const result = await requirePluginHostRuntime().call({ ...identity, pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets" }, method, forwarded);
+        const result = await requirePluginHostRuntime().call({ ...identity, pluginId: "kax.game-design", contributionId: "kax.game-design.assets" }, method, forwarded);
         return method === "model.preview" ? modelPreviewBytes(result) : method === "model.fbx.source" ? fbxSourceBytes(result) : result;
       },
     }));

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { ClientCommandMsg } from "@cadre/protocol";
+import type { ClientCommandMsg } from "@kax/protocol";
 import { encodeFrame, decodeClientFrame, decodeDaemonFrame } from "./frame.js";
 
 describe("frame codec", () => {
@@ -44,15 +44,15 @@ describe("frame codec", () => {
    */
   it("keeps a roster whose entry carries a contribution kind this build does not know", () => {
     const manifest = (id: string, contributions: unknown[]) => ({
-      id, name: id, version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions,
+      id, name: id, version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions,
     });
     const raw = JSON.stringify({
       type: "machine.plugins.result",
       machineId: "m-1",
       plugins: [
-        { manifest: manifest("cadre.good", [{ kind: "editor", id: "g.e", title: "G", entry: "frame/g.html", scope: { min: "app", max: "app" } }]), enabled: true },
-        { manifest: manifest("cadre.future", [{ kind: "timeline", id: "f.t", title: "F" }]), enabled: true },
-        { manifest: manifest("cadre.also-good", [{ kind: "widget", id: "a.w", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }]), enabled: true },
+        { manifest: manifest("kax.good", [{ kind: "editor", id: "g.e", title: "G", entry: "frame/g.html", scope: { min: "app", max: "app" } }]), enabled: true },
+        { manifest: manifest("kax.future", [{ kind: "timeline", id: "f.t", title: "F" }]), enabled: true },
+        { manifest: manifest("kax.also-good", [{ kind: "widget", id: "a.w", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }]), enabled: true },
       ],
     });
 
@@ -60,8 +60,8 @@ describe("frame codec", () => {
     expect(decoded?.type).toBe("machine.plugins.result");
     const roster = decoded as { plugins: { manifest: { id: string } }[]; unreadable: { pluginId?: string; reason: string }[] };
     // Two of three, not none -- which is what this answered before the tolerant read landed.
-    expect(roster.plugins.map((plugin) => plugin.manifest.id)).toEqual(["cadre.good", "cadre.also-good"]);
-    expect(roster.unreadable).toEqual([{ pluginId: "cadre.future", name: "cadre.future", reason: "unknown-contribution" }]);
+    expect(roster.plugins.map((plugin) => plugin.manifest.id)).toEqual(["kax.good", "kax.also-good"]);
+    expect(roster.unreadable).toEqual([{ pluginId: "kax.future", name: "kax.future", reason: "unknown-contribution" }]);
   });
 
   it("still answers null for an envelope that is not a roster", () => {

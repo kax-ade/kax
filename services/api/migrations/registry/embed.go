@@ -1,8 +1,8 @@
-// Package registry carries `cadre-registry`'s goose migrations inside the binary.
+// Package registry carries `kax-registry`'s goose migrations inside the binary.
 //
 // A second set beside `migrations/`, not more files in it. The two services own different
 // Postgres schemas and deploy as different containers, so they apply at different times and roll
-// back independently; one set would mean `cadre-api` creating the registry's tables in its own
+// back independently; one set would mean `kax-api` creating the registry's tables in its own
 // schema on the next boot, and a registry deploy could not be reverted without reverting the api.
 // The version table is separated for the same reason -- see db.MigrateFS on why one table name
 // per set is not optional.
@@ -17,7 +17,7 @@
 //
 // The package is named for its directory, which collides with `internal/registry` -- the service
 // proper. Import it aliased (`registrymigrations "…/migrations/registry"`) wherever both are in
-// scope; `cmd/cadre-registry/main.go` needs both.
+// scope; `cmd/kax-registry/main.go` needs both.
 package registry
 
 import "embed"

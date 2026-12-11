@@ -1,4 +1,4 @@
-// Package email is `cadre-api`'s outbound mail, and it is a transcription of
+// Package email is `kax-api`'s outbound mail, and it is a transcription of
 // `packages/relay/src/email.ts` rather than a fresh design.
 //
 // # Why it exists
@@ -109,7 +109,7 @@ type Transport interface {
 // choosing this.
 type ConsoleTransport struct {
 	// Log receives one formatted line. Nil means the standard logger, which is where
-	// `cadre-api` sends everything else.
+	// `kax-api` sends everything else.
 	Log func(line string)
 }
 
@@ -156,7 +156,7 @@ type SMTPConfig struct {
 	// URL is `smtp://` (opportunistic STARTTLS) or `smtps://` (implicit TLS), with optional
 	// `user:password@`. Validated by internal/config before it reaches here.
 	URL string
-	// From is `EMAIL_FROM`, either bare (`a@b.co`) or with a display name (`CADRE <a@b.co>`).
+	// From is `EMAIL_FROM`, either bare (`a@b.co`) or with a display name (`KAX <a@b.co>`).
 	From string
 	// Timeout bounds one whole send: dial, handshake, and the SMTP conversation. Zero means
 	// DefaultTimeout. A caller's context still applies and whichever is shorter wins.
@@ -229,7 +229,7 @@ func NewSMTPTransport(config SMTPConfig) (*SMTPTransport, error) {
 	}
 
 	// The envelope sender is the bare address; the header keeps the display name. `MAIL FROM:
-	// <CADRE <a@b.co>>` is not a thing, and a server that accepted it would bounce the message
+	// <KAX <a@b.co>>` is not a thing, and a server that accepted it would bounce the message
 	// later rather than refuse it now.
 	address, err := mail.ParseAddress(config.From)
 	if err != nil {
@@ -502,14 +502,14 @@ func writeQuotedPrintable(destination io.Writer, content string) error {
 // domainOf is the right-hand side of an address, for the Message-ID.
 //
 // A Message-ID's domain should be one the sender controls, which the From domain is. Falls back
-// to `cadre-api.invalid` — a reserved TLD that can never resolve — rather than to a plausible
+// to `kax-api.invalid` — a reserved TLD that can never resolve — rather than to a plausible
 // name, because an ID claiming a domain somebody else owns is worse than one that is obviously
 // synthetic. Unreachable in practice: the address parsed.
 func domainOf(address string) string {
 	if at := strings.LastIndex(address, "@"); at >= 0 && at+1 < len(address) {
 		return address[at+1:]
 	}
-	return "cadre-api.invalid"
+	return "kax-api.invalid"
 }
 
 func randomMessageID() (string, error) {

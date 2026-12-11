@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { selectBulkDoneCandidates } from "./bulkDone.js";
 
 const NOW = Date.parse("2026-12-01T00:00:00.000Z");

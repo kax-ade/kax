@@ -10,7 +10,7 @@
  * a second pending question hides the first.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 /** One option, as the card renders it. */
 export interface QuestionOption {
@@ -193,7 +193,7 @@ export function agentQuestionState(events: readonly SessionEventMsg[]): AgentQue
           origin?: string;
         };
         // Labels rather than the ids on the wire: the record a person reads has to say "OAuth", and
-        // the ids are CADRE's synthetic handles. Resolved against the question that was asked,
+        // the ids are KAX's synthetic handles. Resolved against the question that was asked,
         // which is why this needs `pending` and not just the answer event.
         const chosen = new Map<string, string[]>();
         if (Array.isArray(d.answers)) {

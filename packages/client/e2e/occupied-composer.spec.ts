@@ -13,7 +13,7 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
     await page.getByRole("button", { name: "Machine settings", exact: true }).click();
-    const settings = page.locator("[data-cadre-machine-settings]");
+    const settings = page.locator("[data-kax-machine-settings]");
     await expect(settings).toBeVisible();
     expect(await page.evaluate(({ x, y }) => {
       // Hit testing skips pointer-transparent text. Include it briefly to measure its paint order.
@@ -26,8 +26,8 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
       // centred dialog, under the backdrop, which is outside the dialog's own marker.
       // Only one dialog is ever open, and it is the machine one (asserted visible above), so a
       // full-window fixed layer here is its backdrop; App settings must not be up at the same time.
-      if (document.querySelector('[role="dialog"]:not(:has([data-cadre-machine-settings]))') !== null) return false;
-      const settings = elements.findIndex((el) => el.closest("[data-cadre-machine-settings]") !== null
+      if (document.querySelector('[role="dialog"]:not(:has([data-kax-machine-settings]))') !== null) return false;
+      const settings = elements.findIndex((el) => el.closest("[data-kax-machine-settings]") !== null
         || (getComputedStyle(el).position === "fixed" && el.getBoundingClientRect().width >= window.innerWidth
           && el.getBoundingClientRect().height >= window.innerHeight));
       const notice = elements.findIndex((el) => el.matches("[data-occupied-composer-notice]"));
@@ -47,7 +47,7 @@ for (const { layout, width } of ["workbench", "buddy"].flatMap((layout) =>
     await expect(page.getByTestId("composer-provider")).toHaveCount(0);
     await expect(page.getByTestId("composer-model")).toBeDisabled();
     await expect(page.getByTestId("composer-permission-mode")).toBeDisabled();
-    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) =>
+    expect(await page.evaluate(() => window.__kaxScenario!.sent.filter((command) =>
       ["session.takeover", "session.setModel", "session.branch", "session.input"].includes(command.type)))).toEqual([]);
   });
 }

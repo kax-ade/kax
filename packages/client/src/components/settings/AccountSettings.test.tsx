@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { changeLocale } from "../../i18n/index.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { AccountSettings, choseSecureMode, type AccountSettingsProps } from "./AccountSettings.js";
@@ -270,7 +270,7 @@ describe("AccountSettings", () => {
     await waitFor(() => expect(saveImpl).toHaveBeenCalledTimes(1));
     const [contents, filename] = saveImpl.mock.calls[0] as unknown as [string, string];
     expect(contents).toContain("QRST-7HJK-2WXY-4MNP");
-    expect(filename).toBe("cadre-recovery-code-relay.test-2026-08-19.txt");
+    expect(filename).toBe("kax-recovery-code-relay.test-2026-08-19.txt");
     // Exact, not /saved/: that also matches the "I saved it" button and would pass without a status.
     expect(await screen.findByText("saved")).toBeDefined();
   });
@@ -407,7 +407,7 @@ describe("exporting the recovery key", () => {
     expect(exportKeyImpl).toHaveBeenCalledWith({
       relayUrl: "https://relay.test",
       userId: "u-1",
-      suggestedName: "cadre-recovery-key-relay.test-2026-09-25.txt",
+      suggestedName: "kax-recovery-key-relay.test-2026-09-25.txt",
     });
     expect(await screen.findByText(/Keep it in a password manager/)).toBeDefined();
   });
@@ -435,7 +435,7 @@ describe("exporting the recovery key", () => {
 
   it("points at the CLI rather than offering a download when there is no desktop host", async () => {
     renderSection([server()], { statusImpl: statusImpl(true), exportKeyAvailable: false });
-    expect(await screen.findByText(/cadre account export-recovery-key/)).toBeDefined();
+    expect(await screen.findByText(/kax account export-recovery-key/)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Export recovery key" })).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import type { DaemonEventMsg, PluginCallMsg, PluginErrorMsg, PluginEventMsg, PluginMessageMsg, PluginResultMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, PluginCallMsg, PluginErrorMsg, PluginEventMsg, PluginMessageMsg, PluginResultMsg } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 import { randomPluginToken } from "../workbench/pluginBridge.js";
 

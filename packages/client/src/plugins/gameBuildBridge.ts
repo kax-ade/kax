@@ -1,5 +1,5 @@
-import { PLUGIN_ID, EDITOR_ID, MAX_INPUT_BYTES, BUILTIN, editEntry, identifier, importLibrary, importSkill, prepareRun, recipesForFailure, record, text, type Library } from "@cadre/game-build-plugin/model";
-import { MAX_REPORT_BYTES, MAX_BOARDS, parseBoardReport, verifyBoardMedia, followUp, boardOf } from "@cadre/game-build-plugin/board";
+import { PLUGIN_ID, EDITOR_ID, MAX_INPUT_BYTES, BUILTIN, editEntry, identifier, importLibrary, importSkill, prepareRun, recipesForFailure, record, text, type Library } from "@kax/game-build-plugin/model";
+import { MAX_REPORT_BYTES, MAX_BOARDS, parseBoardReport, verifyBoardMedia, followUp, boardOf } from "@kax/game-build-plugin/board";
 import type { GameBuildSupport } from "./bundled/api.js";
 import { IndexedBuildRepository, type BuildRepository } from "./gameBuildStore.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity, type PluginBridgeCallContext } from "../workbench/pluginBridge.js";
@@ -46,10 +46,10 @@ export class GameBuildActions {
       const run = library.runs.find(each => each.id === identifier(input.id));
       if (!run) throw new Error("This prepared snapshot no longer exists.");
       if (method === "native.observe") {
-        if (!this.support.observeNative) throw new Error("Native execution observations are unavailable. Update Cadre and reopen Builds.");
+        if (!this.support.observeNative) throw new Error("Native execution observations are unavailable. Update Kax and reopen Builds.");
         const result = await this.support.observeNative(identity, run.project, input.runId === undefined ? undefined : identifier(input.runId)); assertCurrent(); return result;
       }
-      if (!this.support.observe) throw new Error("This host cannot read project activity. Update Cadre and reopen Game Build.");
+      if (!this.support.observe) throw new Error("This host cannot read project activity. Update Kax and reopen Game Build.");
       const result = await this.support.observe(identity, run.project, input.sessionId === undefined ? undefined : identifier(input.sessionId)); assertCurrent(); return result;
       }
       if (method === "skill.import") return await update(library => {

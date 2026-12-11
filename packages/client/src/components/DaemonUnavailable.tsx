@@ -37,7 +37,7 @@ export function DaemonUnavailable({
    *
    * It decides *which advice is true*, not merely which is nicer. Where the app owns a daemon it
    * can start, sending the user to a terminal contradicts the Start button sitting beside the
-   * text; where it does not (the web build), `cadre up` is the only thing that works and stays.
+   * text; where it does not (the web build), `kax up` is the only thing that works and stays.
    */
   canManageDaemon?: boolean;
   /** The route into Settings, offered in place of the terminal hint when the app can manage one. */
@@ -46,7 +46,7 @@ export function DaemonUnavailable({
    * Set when the caller knows *why* nothing answered and is reporting it through `actions`.
    * The variant is chosen from connection state, which cannot tell "no daemon here" from "a daemon
    * could not start", so without this a port held by something else is headed "Nothing answered"
-   * and told to run `cadre up` — which would fail on the same port. Suppresses the invitation, not
+   * and told to run `kax up` — which would fail on the same port. Suppresses the invitation, not
    * the URL: a mistyped setting still has to explain itself.
    */
   diagnosed?: boolean;
@@ -69,7 +69,7 @@ export function DaemonUnavailable({
         {noDaemon ? (
           <p className="mt-2 text-sm text-muted-foreground">
             {/* `Trans` rather than two `t()` calls either side of the mono span: the sentence has to
-                stay one translatable unit, and where `cadred` falls inside it is the translator's
+                stay one translatable unit, and where `kaxd` falls inside it is the translator's
                 decision, not this file's. */}
             <Trans
               i18nKey="connection.daemonUnavailable.noDaemonBody"
@@ -94,7 +94,7 @@ export function DaemonUnavailable({
           <div className="mt-4">
             <p className="text-sm text-muted-foreground">{t("connection.daemonUnavailable.terminalHint")}</p>
             <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm [overflow-wrap:anywhere]">
-              cadre up
+              kax up
             </p>
           </div>
         ) : null}

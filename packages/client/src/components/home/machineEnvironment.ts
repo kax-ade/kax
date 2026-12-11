@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { EnvironmentIssueMsg } from "@cadre/protocol";
+import type { EnvironmentIssueMsg } from "@kax/protocol";
 import { useController } from "../../react/context.js";
 
 /** What the machine's own environment check said (#1380), or why it could not say. */

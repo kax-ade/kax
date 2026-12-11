@@ -2,7 +2,7 @@ import { AUTOMATIC_SPENDING_EFFECT, confirmPluginAction } from "./pluginConfirm.
 import type { PluginHostRuntime } from "./hostRuntime.js";
 import type { PluginIdentity } from "./pluginClient.js";
 import { messageResult } from "./gearZeroMessageCoins.js";
-const PREFIX = "cadre-plugin-bridge.gearZero.automatic.";
+const PREFIX = "kax-plugin-bridge.gearZero.automatic.";
 export const AUTOMATIC_STATUS = `${PREFIX}status`;
 export const AUTOMATIC_QUOTE = `${PREFIX}quote`;
 export const AUTOMATIC_CONFIRM = `${PREFIX}confirm`;

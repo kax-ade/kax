@@ -15,8 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // syncBuffer is a bytes.Buffer safe to read while the relay's goroutines are still logging into it.
@@ -114,11 +114,11 @@ func findLogIfPresent(buf *syncBuffer, msg string) map[string]any {
 	return nil
 }
 
-// observedHarness is newHarness served the way cmd/cadre-relay serves it: behind the observe
+// observedHarness is newHarness served the way cmd/kax-relay serves it: behind the observe
 // middleware, which is what assigns the request id every lifecycle line joins on.
 func observedHarness(t *testing.T, buf *syncBuffer) *harness {
 	t.Helper()
-	logger := observe.NewLogger(buf, "cadre-relay", slog.LevelInfo)
+	logger := observe.NewLogger(buf, "kax-relay", slog.LevelInfo)
 	h := newHarness(t, testFixture(), func(config *Config) { config.Logger = logger })
 	server := httptest.NewServer(observe.NewMiddleware(logger).Wrap(h.relay.Handler(NewHealthReporter(HealthConfig{}), nil, nil)))
 	t.Cleanup(server.Close)
@@ -199,7 +199,7 @@ func TestConnectionLifecycleIsLoggedAndCounted(t *testing.T) {
 }
 
 // TestRefusedHandshakeIsLoggedAndCounted covers the other half: a peer that never authenticates
-// still leaves one correlatable line, and `cadre_auth_failures_total` moves.
+// still leaves one correlatable line, and `kax_auth_failures_total` moves.
 func TestRefusedHandshakeIsLoggedAndCounted(t *testing.T) {
 	var buf syncBuffer
 	h := observedHarness(t, &buf)
@@ -308,7 +308,7 @@ func currentSockets(t *testing.T, h *harness) sockets {
 
 func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// TestRelayReadyIs503WhileADependencyIsDown mirrors cadre-api's: Postgres or Redis down is 503,
+// TestRelayReadyIs503WhileADependencyIsDown mirrors kax-api's: Postgres or Redis down is 503,
 // a stale sweep is not (it degrades /health but does not stop the relay forwarding).
 func TestRelayReadyIs503WhileADependencyIsDown(t *testing.T) {
 	up := func(context.Context) error { return nil }
@@ -447,7 +447,7 @@ func TestAMachineThatHangsUpDuringTheProofIsAPeerClose(t *testing.T) {
 // reason.
 func TestAnOversizedMessageRecordsWhyTheSocketEnded(t *testing.T) {
 	var buf syncBuffer
-	logger := observe.NewLogger(&buf, "cadre-relay", slog.LevelInfo)
+	logger := observe.NewLogger(&buf, "kax-relay", slog.LevelInfo)
 	h := newHarness(t, testFixture(), func(config *Config) {
 		config.Logger = logger
 		config.MaxMessageBytes = 1024

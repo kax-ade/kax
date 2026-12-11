@@ -1,6 +1,6 @@
 # Native Plugin Panels
 
-A `panelSection` can publish a structured document for CADRE to render with the same
+A `panelSection` can publish a structured document for KAX to render with the same
 `SectionGroup`, `Section`, `Row`, and `Overflow` components as its built-in task panel.
 This gives plugins the host's typography, icons, theme, language, keyboard controls,
 persistent section folds, and five-row overflow. The Git plugin uses this API.
@@ -9,23 +9,23 @@ The contribution still declares an `entry` and runs in its existing sandbox. Its
 becomes a hidden data controller after the first accepted native document; the visible
 content is rendered in the host. Other iframe sections continue working as before, and
 auto-size to their content between `64 px` and `600 px` (via the frame loader's height
-observer or an explicit `bridge.call("cadre-plugin-bridge.panel.resize", { height })`,
+observer or an explicit `bridge.call("kax-plugin-bridge.panel.resize", { height })`,
 scrolling inside the frame past `600 px`).
 No plugin JavaScript, HTML, or CSS executes in the host document.
 
 ## Publishing Content
 
-The contract is `@cadre/protocol/plugin-panel`. Plugin authors use
-`CadreBridge.renderPanel(document)` and `CadreBridge.onPanelAction(listener)` from
-`@cadre/plugin-frame-runtime`:
+The contract is `@kax/protocol/plugin-panel`. Plugin authors use
+`KaxBridge.renderPanel(document)` and `KaxBridge.onPanelAction(listener)` from
+`@kax/plugin-frame-runtime`:
 
 ```ts
-const bridge = new CadreBridge({ label: "Changes" });
+const bridge = new KaxBridge({ label: "Changes" });
 await bridge.connect();
 const unsubscribe = bridge.onPanelAction((id) => {
   if (id === "refresh") void refresh();
   if (id.startsWith("commit:")) {
-    void bridge.call("cadre-plugin-bridge.open", { target: id });
+    void bridge.call("kax-plugin-bridge.open", { target: id });
   }
 });
 await bridge.renderPanel({
@@ -101,11 +101,11 @@ its frame.
 A sandboxed frame has `sandbox="allow-scripts"` and nothing else: no `allow-popups`, so a link
 in a frame cannot open a window. It asks the host instead, with three bridge calls.
 
-- **A git diff**: `bridge.call("cadre-plugin-bridge.open", { target })` with `commit:<sha>` or
+- **A git diff**: `bridge.call("kax-plugin-bridge.open", { target })` with `commit:<sha>` or
   `worktree:<path>` opens it in the calling chat's own Review tab. A frame not bound to a chat is
   refused.
 - **One of the plugin's own panel views**:
-  `bridge.call("cadre-plugin-bridge.open", { contributionId, input })`. The id must be a
+  `bridge.call("kax-plugin-bridge.open", { contributionId, input })`. The id must be a
   `panelView` in the calling plugin's own manifest; another plugin's view, or a contribution of
   another kind, is refused. The tab is bound to the calling frame's own machine, folder and chat,
   cut down to the view's `scope.max`; a view whose `scope.min` the frame cannot reach is refused
@@ -114,17 +114,17 @@ in a frame cannot open a window. It asks the host instead, with three bridge cal
   never changes where the tab is bound. A second call for the same view at the same place
   re-points the open tab at the new input and reloads its frame. The tab's title is always the
   contribution's own; a `title` in the request is ignored. No confirmation is shown.
-- **A web address**: `bridge.call("cadre-plugin-bridge.openExternal", { url })`. Only an absolute
+- **A web address**: `bridge.call("kax-plugin-bridge.openExternal", { url })`. Only an absolute
   `http:` or `https:` address without a user name or password is accepted; anything else is
   refused before anything is shown. The host then draws its own dialog naming the plugin and
   showing the exact address, the host first and then the whole URL as the browser will receive it
   (ASCII, so an international host appears in punycode), and opens it in the user's browser only
-  when the person picks **Open in browser**. CADRE asks every time: "Allow for this chat" is not
+  when the person picks **Open in browser**. KAX asks every time: "Allow for this chat" is not
   offered, and **Settings › Let plugins act without asking does not skip it**. A refusal, a
   dismissed dialog or the frame going away all reach the frame as a refused call, and after one of
   them the same plugin's next addresses are refused without a dialog for ten seconds, so a frame
   cannot raise the dialog again in a loop. A host name longer than DNS allows is refused. In a
-  browser tab the opened page gets no `window.opener` handle back to CADRE.
+  browser tab the opened page gets no `window.opener` handle back to KAX.
 
 A refused call names the rule it broke when the host can say so without repeating anything but
 the request, so a plugin author can tell "not my view" from "not a web address".
@@ -134,18 +134,18 @@ the request, so a plugin author can tell "not my view" from "not a web address".
 A plugin can depend on another and extend it, without either reaching into the other's code.
 
 - **`requires`** in a manifest names other plugins by id with a semver range:
-  `"requires": { "cadre.git-panel": ">=0.2.0" }`. A plugin whose requirement is missing, turned off,
+  `"requires": { "kax.git-panel": ">=0.2.0" }`. A plugin whose requirement is missing, turned off,
   out of range or itself blocked is **blocked**: it stays installed and keeps its switch, the Store
   shows why, and the daemon refuses its service calls. Installing a requirement never enables it.
 - **`extensionPoint`** declares a point the plugin owns, named under its own id
-  (`cadre.git-panel.reviewRequests`), with a contract `version` and a `mode`
+  (`kax.git-panel.reviewRequests`), with a contract `version` and a `mode`
   (`collection`, `decoration` or `strategy`). The owner decides layout and merging.
 - **`extension`** contributes to another plugin's point: `target` names it, `version` is the semver
   range of the contract it speaks, and `handler` is one **read** method of this package's own
   `service`. A plugin cannot extend its own point, and a handler is never another package's method.
 
 The owner's frame asks the host for contributions with
-`CadreBridge.extensions(point, params)`. Only the plugin that owns the point may ask. The host calls
+`KaxBridge.extensions(point, params)`. Only the plugin that owns the point may ask. The host calls
 each enabled, unblocked contributor's handler as an ordinary `plugin.call` with the viewer's own
 connection — so the daemon's enable, block, scope and role checks all apply, and no plugin borrows
 another's authority — and settles each contributor alone as `ready`, `error` or `unavailable` with a
@@ -153,6 +153,6 @@ reason. A contribution is limited to 24 KiB and a point to eight contributors. T
 plugin registry both refuse a package that declares a point outside its namespace or an extension
 whose handler is not one of its own service methods.
 
-The Git plugin owns `cadre.git-panel.reviewRequests`; the GitHub and GitLab plugins contribute pull
+The Git plugin owns `kax.git-panel.reviewRequests`; the GitHub and GitLab plugins contribute pull
 and merge requests to it. See the design in
 [`superpowers/specs/2026-10-13-plugin-composition-and-agent-providers.md`](./superpowers/specs/2026-10-13-plugin-composition-and-agent-providers.md).

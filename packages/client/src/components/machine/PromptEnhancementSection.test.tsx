@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PromptEnhancementSettingsMsg } from "@cadre/protocol";
+import type { PromptEnhancementSettingsMsg } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import type { PromptEnhancementSnapshot } from "../../store/context.js";
@@ -149,7 +149,7 @@ describe("the prompt enhancement settings page", () => {
 
   it("says a machine that never answers may be too old, and still offers Retry", async () => {
     mount({ read: async () => { throw new Error("machine.promptEnhancement.read m-1 timeout"); } });
-    expect(await screen.findByText(/This machine did not answer. Its CADRE may be too old/)).toBeTruthy();
+    expect(await screen.findByText(/This machine did not answer. Its KAX may be too old/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 

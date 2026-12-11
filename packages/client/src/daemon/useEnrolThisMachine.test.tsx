@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import { onMachineRosterStale } from "../relay/registry.js";
 import type { Controller } from "../store/controller.js";
@@ -47,10 +47,10 @@ function running(bindings: Binding[] | undefined, canStop = true): DaemonStatus 
     info: {
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy: canStop ? "app" : "cli",
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],
@@ -66,7 +66,7 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
     sessionId: "s-1",
     machineId: "local",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: "",
     status: "running",
     startedAt: "2026-06-15T09:00:00.000Z",
@@ -80,7 +80,7 @@ function controls(over: Partial<LocalDaemonControls> = {}): LocalDaemonControls 
   return {
     available: true,
     status: running([]),
-    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    paths: { nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false },
     busy: null,
     actionError: null,
     logLines: null,

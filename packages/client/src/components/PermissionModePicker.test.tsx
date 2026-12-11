@@ -11,7 +11,7 @@ import { PermissionModePicker } from "./PermissionModePicker.js";
  * What is asserted here is deliberately narrow and almost entirely about *refusals and honesty*:
  * which rows a vendor is offered, that switching the gate off looks different from leaving it on,
  * and that a mode this build cannot name is shown rather than smoothed over. Whether the daemon
- * accepts any of it is `crates/cadre-daemon/tests/permission_mode.rs`' subject, and the whole
+ * accepts any of it is `crates/kax-daemon/tests/permission_mode.rs`' subject, and the whole
  * reason this component is not optimistic.
  */
 const label = () => screen.getByRole("combobox");
@@ -129,7 +129,7 @@ describe("the approval mode pill", () => {
     expect(label().className).toContain("text-warn");
     expect(label().querySelector("svg")?.getAttribute("class")).toContain("shield-question");
     expect(tooltipLabel(label())).toBe(
-      "This session is in a mode this version of CADRE does not know about.",
+      "This session is in a mode this version of KAX does not know about.",
     );
   });
 

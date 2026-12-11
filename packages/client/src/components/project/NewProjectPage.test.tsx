@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrgTree, OrgWorkspaceNode, ProjectInfo } from "@cadre/protocol";
+import type { OrgTree, OrgWorkspaceNode, ProjectInfo } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -117,7 +117,7 @@ const create = () => screen.getByRole("button", { name: /^Create/ });
 const staged = () => screen.queryByRole("list", { name: "folders to add" });
 
 
-/** The org tree in which another workspace project already holds `C:/work/cadre` on `m-1`. */
+/** The org tree in which another workspace project already holds `C:/work/kax` on `m-1`. */
 function claimingTree(): OrgTree {
   return {
     workspaces: [{
@@ -126,15 +126,15 @@ function claimingTree(): OrgTree {
       role: "owner",
       createdAt: "2026-06-25T00:00:00.000Z",
       projects: [{
-        projectId: "op-cadre",
+        projectId: "op-kax",
         workspaceId: "w-1",
-        name: "cadre",
+        name: "kax",
         createdAt: "2026-06-25T00:00:00.000Z",
         checkouts: [{
           checkoutId: "co-1",
-          projectId: "op-cadre",
+          projectId: "op-kax",
           machineId: "m-1",
-          path: "C:/work/cadre",
+          path: "C:/work/kax",
           daemonProjectId: "daemon-old",
           createdAt: "2026-06-25T00:00:00.000Z",
         }],
@@ -271,10 +271,10 @@ describe("the new-project panel, local", () => {
     panel still closes, because the state the user asked for is the state they are in.
   */
   it("sends nothing for a folder this machine already holds, and still closes", async () => {
-    const { controller, closed } = mount({ projects: [project("p-1", "cadre", "C:/work/cadre")] });
+    const { controller, closed } = mount({ projects: [project("p-1", "kax", "C:/work/kax")] });
 
     // A different spelling of the same folder, so this exercises `claimFor`'s normalization too.
-    typePath("c:/work/cadre/");
+    typePath("c:/work/kax/");
     fireEvent.click(create());
 
     await waitFor(() => expect(closed()).toBe(true));
@@ -335,10 +335,10 @@ describe("the new-project panel, local", () => {
     const user = userEvent.setup();
     const { controller, closed } = mount({ org: claimingTree() });
 
-    typePath("C:/work/cadre");
+    typePath("C:/work/kax");
     fireEvent.click(create());
 
-    expect(await screen.findByText(/already part of cadre/i)).toBeDefined();
+    expect(await screen.findByText(/already part of kax/i)).toBeDefined();
     expect(controller.deleteCheckout).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: /move it here/i }));
@@ -353,7 +353,7 @@ describe("the new-project panel, local", () => {
     const user = userEvent.setup();
     const { controller, closed } = mount({ org: claimingTree() });
 
-    typePath("C:/work/cadre");
+    typePath("C:/work/kax");
     fireEvent.click(create());
     const confirm = await screen.findByRole("dialog");
     await user.click(within(confirm).getByRole("button", { name: /^Cancel$/ }));
@@ -361,7 +361,7 @@ describe("the new-project panel, local", () => {
     expect(controller.deleteCheckout).not.toHaveBeenCalled();
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
     // Still open, still holding the folder: declining a move is not a reason to lose the input.
-    await waitFor(() => expect(within(staged()!).getByText("C:/work/cadre")).toBeTruthy());
+    await waitFor(() => expect(within(staged()!).getByText("C:/work/kax")).toBeTruthy());
     expect(closed()).toBe(false);
   });
 

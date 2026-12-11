@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useOptionalSessionState } from "../../react/context.js";
 import { joinHistory } from "../transcript/joinHistory.js";
 import { sessionEdits, type SessionEdits } from "../../diff/fileEdits.js";

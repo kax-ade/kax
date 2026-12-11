@@ -10,20 +10,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/password"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/email"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/password"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -69,7 +69,7 @@ token can be redeemed twice. Here the return value is the decision; see refresh.
 # 4. `POST /auth/register` now serves the verifying deployment too, and that is a change
 
 It used to be *withdrawn* when `REQUIRE_EMAIL_VERIFICATION=true` -- answering the same 501 as any
-route this service does not serve -- because `cadre-api` had no `EmailVerification` write and no
+route this service does not serve -- because `kax-api` had no `EmailVerification` write and no
 mail transport. The alternatives then were to create verified accounts in a deployment that
 requires verification (a security regression introduced by a routing change) or to create
 unverifiable ones (an account nobody can ever log into), and refusing was the only true answer.
@@ -582,7 +582,7 @@ type registerResponse struct {
 //
 // # This route used to be withdrawn, and why it is not any more
 //
-// Until `cadre-api` had a mail transport, the verifying branch was answered 501 -- the same body
+// Until `kax-api` had a mail transport, the verifying branch was answered 501 -- the same body
 // as any unserved route -- because the alternatives were to create *verified* accounts in a
 // deployment that requires verification (a security regression smuggled in by a routing change)
 // or unverifiable ones (an account nobody can ever log into). internal/email removed that
@@ -720,7 +720,7 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 func (h *accountWriteHandlers) sendVerification(ctx context.Context, address, rawToken string) error {
 	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
 		// Unreachable through a configured deployment: internal/config requires both the moment
-		// CADRE_API_REQUIRE_EMAIL_VERIFICATION is true. Handled rather than assumed, because the
+		// KAX_API_REQUIRE_EMAIL_VERIFICATION is true. Handled rather than assumed, because the
 		// failure it would otherwise produce is a nil dereference on a registration.
 		return errors.New("server: no mail transport is configured, so no verification link was sent")
 	}
@@ -903,7 +903,7 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		revoked, revokeErr := h.revokeRefreshFamily(revokeCtx, reuse.token)
 		if revokeErr != nil {
-			h.log.Error("cadre-api: revoking refresh token family failed",
+			h.log.Error("kax-api: revoking refresh token family failed",
 				"userId", reuse.token.UserID, "deviceId", reuse.token.DeviceID.String,
 				"familyId", reuse.token.FamilyID, "err", revokeErr)
 			h.logRefreshReuse(reuse.token, 0)
@@ -1062,7 +1062,7 @@ func (h *accountWriteHandlers) rotate(ctx context.Context, session *accounts.Ses
 // hash is the lookup key and a log is not a place a credential's index should end up). An empty
 // deviceId is a password-login token, which carries no device binding.
 func (h *accountWriteHandlers) logRefreshReuse(token accounts.RefreshToken, familyRevoked int64) {
-	h.log.Warn("cadre-api: refresh token reuse refused",
+	h.log.Warn("kax-api: refresh token reuse refused",
 		"userId", token.UserID, "deviceId", token.DeviceID.String,
 		"familyId", token.FamilyID, "familyRevoked", familyRevoked)
 }

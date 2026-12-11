@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { MachinePermission, MachinePermissionSetting, MachineRoleGrid, WorkspaceRole } from "@cadre/protocol";
+import type { MachinePermission, MachinePermissionSetting, MachineRoleGrid, WorkspaceRole } from "@kax/protocol";
 import { useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
 import { NotOwnerError } from "../../relay/shares.js";

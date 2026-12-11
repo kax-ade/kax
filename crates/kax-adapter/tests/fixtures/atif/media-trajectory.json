@@ -1,0 +1,201 @@
+{
+  "agent": {
+    "name": "claude-code",
+    "version": "unknown"
+  },
+  "extra": {
+    "kax": {
+      "assets": {
+        "425dd05930b21d0b3743e4e2fbf44f4ab2c4003ef094b08e6a08fc6140476c59": {
+          "data": "QUxPTkU=",
+          "mediaType": "image/png",
+          "size": 5
+        },
+        "7294abe06db866f7f90e9ac21f4bb4b108dc5910da79ab89cb249c6e2bba77b7": {
+          "data": "U0NSRUVOU0hPVA==",
+          "mediaType": "image/png",
+          "size": 10
+        }
+      },
+      "coverage": {
+        "complete": true,
+        "omittedEvents": 0,
+        "sourceBytes": 959
+      },
+      "evidence": [
+        {
+          "callSeq": 249,
+          "executionId": "t1",
+          "resultSeq": 443,
+          "source": "tool",
+          "succeeded": true
+        }
+      ],
+      "format": "kax.portable-transcript",
+      "producedAt": "2026-10-13T00:00:00.000Z",
+      "producer": {
+        "name": "kaxd test",
+        "reader": "kax-adapter/history.read_full"
+      },
+      "provider": "claude",
+      "revision": 1,
+      "version": 2
+    }
+  },
+  "schema_version": "ATIF-v1.7",
+  "session_id": "s-1",
+  "steps": [
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "attachments": [
+                {
+                  "asset": "33e1647142c6a63931da42ec4bb83170b5491b15cc5115c136add6ac8dcae839",
+                  "mediaType": "image/png",
+                  "missing": "over-budget",
+                  "size": 6
+                }
+              ],
+              "data": {},
+              "kind": "user_message",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 0,
+              "sourceId": "u1",
+              "ts": "2026-10-01T00:00:00.000Z"
+            }
+          ]
+        }
+      },
+      "message": "what is this?",
+      "source": "user",
+      "step_id": 1,
+      "timestamp": "2026-10-01T00:00:00.000Z"
+    },
+    {
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "content": [
+              {
+                "text": "[{\"text\":\"the page\",\"type\":\"text\"},{\"source\":{\"data\":\"kax-asset:sha256:7294abe06db866f7f90e9ac21f4bb4b108dc5910da79ab89cb249c6e2bba77b7\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"}]",
+                "type": "text"
+              },
+              {
+                "source": {
+                  "media_type": "image/png",
+                  "path": "images/7294abe06db866f7f90e9ac21f4bb4b108dc5910da79ab89cb249c6e2bba77b7.png"
+                },
+                "type": "image"
+              }
+            ],
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "attachments": [
+                      {
+                        "asset": "7294abe06db866f7f90e9ac21f4bb4b108dc5910da79ab89cb249c6e2bba77b7",
+                        "inband": true,
+                        "mediaType": "image/png",
+                        "size": 10
+                      }
+                    ],
+                    "data": {
+                      "isError": false
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "key": "output",
+                      "to": "observation"
+                    },
+                    "seq": 443,
+                    "sourceId": "r1",
+                    "ts": "2026-10-01T00:00:02.000Z"
+                  }
+                ]
+              }
+            },
+            "source_call_id": "t1"
+          }
+        ]
+      },
+      "source": "agent",
+      "step_id": 2,
+      "timestamp": "2026-10-01T00:00:01.000Z",
+      "tool_calls": [
+        {
+          "arguments": {},
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {},
+                  "kind": "tool_call",
+                  "lift": {
+                    "key": "input",
+                    "to": "tool_call"
+                  },
+                  "seq": 249,
+                  "sourceId": "a1",
+                  "ts": "2026-10-01T00:00:01.000Z"
+                }
+              ]
+            }
+          },
+          "function_name": "screenshot",
+          "tool_call_id": "t1"
+        }
+      ]
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "attachments": [
+                {
+                  "asset": "425dd05930b21d0b3743e4e2fbf44f4ab2c4003ef094b08e6a08fc6140476c59",
+                  "mediaType": "image/png",
+                  "size": 5
+                }
+              ],
+              "data": {},
+              "kind": "user_message",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 749,
+              "synthetic": true,
+              "ts": "2026-10-01T00:00:03.000Z"
+            }
+          ]
+        }
+      },
+      "message": [
+        {
+          "text": "",
+          "type": "text"
+        },
+        {
+          "source": {
+            "media_type": "image/png",
+            "path": "images/425dd05930b21d0b3743e4e2fbf44f4ab2c4003ef094b08e6a08fc6140476c59.png"
+          },
+          "type": "image"
+        }
+      ],
+      "source": "user",
+      "step_id": 3,
+      "timestamp": "2026-10-01T00:00:03.000Z"
+    }
+  ]
+}

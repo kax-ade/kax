@@ -18,7 +18,7 @@ test("packaged Phone Check frame shows truthful metrics, routes a saved report i
     path: "screenshots/phone-check-wide.png",
     fullPage: true,
   });
-  expect(await page.evaluate(() => window.__cadrePhoneCheckFixture?.sent)).toBe(
+  expect(await page.evaluate(() => window.__kaxPhoneCheckFixture?.sent)).toBe(
     "",
   );
   await frame
@@ -26,7 +26,7 @@ test("packaged Phone Check frame shows truthful metrics, routes a saved report i
     .click();
   await expect(frame.locator(".ask-status")).toContainText("Sent to this chat");
   expect(
-    await page.evaluate(() => window.__cadrePhoneCheckFixture?.sent),
+    await page.evaluate(() => window.__kaxPhoneCheckFixture?.sent),
   ).toContain("Captured revision: " + "7".repeat(64));
   await frame.getByRole("button", { name: "Run check", exact: true }).click();
   await expect(frame.getByRole("button", { name: "Stop check" })).toBeEnabled();

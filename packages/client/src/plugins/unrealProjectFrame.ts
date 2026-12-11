@@ -1,1 +1,1 @@
-import "@cadre/unreal-project-plugin/browser";
+import "@kax/unreal-project-plugin/browser";

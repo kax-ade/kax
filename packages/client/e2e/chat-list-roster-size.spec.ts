@@ -133,7 +133,7 @@ test.describe("chat list at roster size", () => {
     const paint = async (size: number): Promise<number> => {
       await gotoScenario(page, "chats-bulk-roster", { query: { roster: String(size) } });
       await expect(page.getByText("Conversation 0")).toBeVisible({ timeout: 120_000 });
-      return readNumber(page, "__cadreBulkMs");
+      return readNumber(page, "__kaxBulkMs");
     };
     /*
       Warm-up navigations, then **alternating** samples, then medians.
@@ -181,7 +181,7 @@ test.describe("chat list at roster size", () => {
       await expect(page.getByText(/Conversation 0|Derived title for conversation 0/)).toBeVisible({
         timeout: 120_000,
       });
-      const ms = await readNumber(page, "__cadreStormMs");
+      const ms = await readNumber(page, "__kaxStormMs");
       // The last title must actually have landed — otherwise the storm was timed but not applied.
       await expect(page.getByText(`Derived title for conversation ${roster - 1}`)).toBeVisible({
         timeout: 120_000,

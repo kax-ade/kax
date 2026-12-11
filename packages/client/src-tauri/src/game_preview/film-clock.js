@@ -2,7 +2,7 @@
 (() => {
   const unavailable = () => JSON.stringify({status: 'unavailable'});
   try {
-    const game = window.cadreGame, controls = game?.controls;
+    const game = window.kaxGame, controls = game?.controls;
     if (game?.version !== 1 || controls?.version !== 1 || typeof controls.describe !== 'function') return unavailable();
     const read = (object, field) => {
       if (!object || typeof object !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(object))) throw new Error('INVALID_CLOCK');

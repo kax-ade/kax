@@ -5,14 +5,14 @@ import { gotoScenario } from './_ready.js';
 import type { FrameLocator, Page } from '@playwright/test';
 
 async function studio(page: Page, paid: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }) {
-  await page.addInitScript((value) => { window.__cadre2dPaid = value; }, paid);
+  await page.addInitScript((value) => { window.__kax2dPaid = value; }, paid);
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   await expect(view.getByLabel('Pixel canvas', { exact: true })).toBeVisible();
   await view.getByRole('button', { name: 'AI & History', exact: true }).click();
   return view;
 }
-const generations = (page: Page) => page.evaluate(() => window.__cadre2dFixture!.generations);
+const generations = (page: Page) => page.evaluate(() => window.__kax2dFixture!.generations);
 
 test('a checked key lists its models with version and price, and a paid generation asks with its estimate first', async ({ page }) => {
   const view = await studio(page, { threshold: 0, keyValid: true });
@@ -28,7 +28,7 @@ test('a checked key lists its models with version and price, and a paid generati
 
   await view.getByRole('textbox', { name: 'AI prompt', exact: true }).fill('Make the shirt blue');
   await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
-  const dialog = view.getByTestId('cadre-frame-dialog');
+  const dialog = view.getByTestId('kax-frame-dialog');
   await expect(dialog).toContainText('Generate with GPT Image 2.5 Sunburst?');
   await expect(dialog).toContainText('Estimated cost: about $0.053 (high quality');
   await expect(dialog).toContainText('as of 2026-10-22');
@@ -37,7 +37,7 @@ test('a checked key lists its models with version and price, and a paid generati
   expect(await generations(page)).toEqual([]);
 
   await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
-  await view.getByTestId('cadre-frame-dialog').getByRole('button', { name: 'OK' }).click();
+  await view.getByTestId('kax-frame-dialog').getByRole('button', { name: 'OK' }).click();
   await expect(view.getByAltText('AI candidate')).toBeVisible({ timeout: 15000 });
   expect(await generations(page)).toEqual([{ method: 'editAsset', model: 'gpt-image-2.5-sunburst' }]);
 });
@@ -50,13 +50,13 @@ test('a generation within the no-confirm amount starts without asking, and a dea
   await view.getByRole('textbox', { name: 'AI prompt', exact: true }).fill('Make the shirt blue');
   await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
   await expect(view.getByAltText('AI candidate')).toBeVisible({ timeout: 15000 });
-  await expect(view.getByTestId('cadre-frame-dialog')).toHaveCount(0);
+  await expect(view.getByTestId('kax-frame-dialog')).toHaveCount(0);
   expect(await generations(page)).toEqual([{ method: 'editAsset', model: 'gpt-image-2.5-sunburst' }]);
 
   await picker.selectOption('gpt-image-2');
   await expect(view.getByLabel('Estimated cost')).toContainText('about $0.21 per candidate');
   await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
-  await expect(view.getByTestId('cadre-frame-dialog')).toContainText('Estimated cost: about $0.21');
+  await expect(view.getByTestId('kax-frame-dialog')).toContainText('Estimated cost: about $0.21');
 });
 
 test('a refused key says what is wrong and what to do, and offers no models', async ({ page }) => {
@@ -74,8 +74,8 @@ test('when the provider cannot be read, a generation still asks before it starts
   const view = await studio(page, { threshold: 0, keyValid: true, readinessFails: true });
   await view.getByRole('textbox', { name: 'AI prompt', exact: true }).fill('Make the shirt blue');
   await view.getByRole('button', { name: 'Create candidate', exact: true }).click();
-  await expect(view.getByTestId('cadre-frame-dialog')).toContainText('Generate with GPT Image 2?');
-  await view.getByTestId('cadre-frame-dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(view.getByTestId('kax-frame-dialog')).toContainText('Generate with GPT Image 2?');
+  await view.getByTestId('kax-frame-dialog').getByRole('button', { name: 'Cancel' }).click();
   expect(await generations(page)).toEqual([]);
 });
 
@@ -91,7 +91,7 @@ test('each provider shows its real sign-in state, and the 即梦 website login i
   const setup = view.getByRole('region', { name: 'Image provider setup' });
   await setup.getByText('Can I use my 即梦 (Jimeng) website login?').click();
   await expect(setup).toContainText('No. Why, and the official route instead:');
-  await expect(setup).toContainText('CADRE never reads browser cookies or website sessions');
+  await expect(setup).toContainText('KAX never reads browser cookies or website sessions');
   await expect(setup).toContainText('火山方舟 (Ark) → API Key 管理');
 });
 

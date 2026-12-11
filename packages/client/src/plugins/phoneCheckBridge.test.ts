@@ -12,8 +12,8 @@ import {
 } from "./hostRuntime.js";
 import { registerPhoneCheckBridge } from "./phoneCheckBridge.js";
 const identity = {
-  pluginId: "cadre.phone-check",
-  contributionId: "cadre.phone-check.editor",
+  pluginId: "kax.phone-check",
+  contributionId: "kax.phone-check.editor",
   machineId: "mac",
   instanceId: "tab",
   sessionId: "chat",
@@ -54,7 +54,7 @@ function setup(scope: PluginBridgeIdentity = identity) {
     },
     handle: (params: unknown) =>
       session.handle({
-        type: "cadre-plugin-bridge.call",
+        type: "kax-plugin-bridge.call",
         nonce: `phone-${++nonce}`,
         ts: Date.now(),
         ...scope,
@@ -114,7 +114,7 @@ it.each(["permission", "runtime", "teardown"])(
     else if (change === "runtime") setPluginHostRuntime({ ...runtime });
     else session.dispose();
     resolve({ ok: true, value: report });
-    expect(await call).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await call).toMatchObject({ type: "kax-plugin-bridge.error" });
     expect(runtime.sendInput).not.toHaveBeenCalled();
   },
 );

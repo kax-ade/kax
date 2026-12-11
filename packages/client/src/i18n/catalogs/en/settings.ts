@@ -71,7 +71,7 @@ export const settings = {
     vetting: "Checking which folders are worth importing…",
     cautionMissing: "No longer exists",
     cautionTemp: "Temporary folder",
-    cautionInstall: "CADRE's install folder",
+    cautionInstall: "KAX's install folder",
     cautionSystem: "System folder",
     cautionScratch: "Scratch folder from a chat with no project",
     cautionOther: "Not ticked by default",
@@ -226,21 +226,21 @@ export const settings = {
    * does not say whether a window in front still gets one.
    */
   notifications: {
-    lead: "CADRE can tell you on the desktop when a session needs you: a task finished, a permission to approve, a question from the agent, or someone @-mentioned you. Clicking the notification opens that session.",
+    lead: "KAX can tell you on the desktop when a session needs you: a task finished, a permission to approve, a question from the agent, or someone @-mentioned you. Clicking the notification opens that session.",
     mode: "Show notifications",
     modeOff: "Never",
     modeOffHint: "No desktop notifications at all.",
-    modeBackground: "When CADRE is in the background",
-    modeBackgroundHint: "Only while CADRE is minimised, hidden or behind another window.",
+    modeBackground: "When KAX is in the background",
+    modeBackgroundHint: "Only while KAX is minimised, hidden or behind another window.",
     modeAlways: "Always",
-    modeAlwaysHint: "Even while CADRE is the window in front.",
+    modeAlwaysHint: "Even while KAX is the window in front.",
     blocked: "Your browser is blocking notifications from this page. Allow them in the browser's site settings.",
     unsupported: "This browser cannot show notifications.",
     perDevice: "This setting is per device.",
-    systemHint: "If nothing appears, check that notifications for CADRE are allowed in your system settings.",
+    systemHint: "If nothing appears, check that notifications for KAX are allowed in your system settings.",
     /** The stalled-step threshold (#1396). `{{minutes}}` is a whole number. */
     stall: "Warn when a step makes no progress",
-    stallHint: "When a running chat has shown no progress for this long, CADRE says so under the chat, offers Interrupt and continue, and sends a notification.",
+    stallHint: "When a running chat has shown no progress for this long, KAX says so under the chat, offers Interrupt and continue, and sends a notification.",
     stallOff: "Never",
     stallAfter: "After {{minutes}} min",
     /** The background-tasks switch (#1387). */
@@ -254,7 +254,7 @@ export const settings = {
    * of working, and "experimental" alone does not say which one they already have.
    */
   experiments: {
-    lead: "Experiments are finished enough to try, and not yet the way CADRE works by default. Each one is off until you switch it on, and only on this device.",
+    lead: "Experiments are finished enough to try, and not yet the way KAX works by default. Each one is off until you switch it on, and only on this device.",
     /** The chip beside each entry's name, and beside Gemini wherever a vendor is chosen. */
     badge: "Experimental",
     /*
@@ -263,7 +263,7 @@ export const settings = {
     */
     remoteFeatures: "Remote workspaces",
     remoteFeaturesAria: "remote workspaces experiment",
-    remoteFeaturesHint: "By default CADRE works with this machine only. With this on, you can sign in to a relay server, join or create workspaces, and reach machines and people through it. Switching it off again returns you to this machine and hides those servers; it does not sign you out.",
+    remoteFeaturesHint: "By default KAX works with this machine only. With this on, you can sign in to a relay server, join or create workspaces, and reach machines and people through it. Switching it off again returns you to this machine and hides those servers; it does not sign you out.",
     turnLock: "Turn lock",
     turnLockAria: "turn lock experiment",
     turnLockHint: "By default everyone in a shared session types into one queue, and turns run in order. With this on, one person holds the keyboard at a time: a row above the message box says who, and anyone else can take it after confirming.",
@@ -274,7 +274,7 @@ export const settings = {
     */
     pluginConfirmationsOff: "Let plugins act without asking",
     pluginConfirmationsOffAria: "let plugins act without asking",
-    pluginConfirmationsOffHint: "Normally CADRE asks before a plugin types into a chat, writes files on a machine, or sends anything off it, and shows you exactly what it is about to do. With this on, every installed plugin does those things without asking. It cannot cover a plugin that runs a background service: such a service runs with the same access as CADRE's own engine and was never gated either way.",
+    pluginConfirmationsOffHint: "Normally KAX asks before a plugin types into a chat, writes files on a machine, or sends anything off it, and shows you exactly what it is about to do. With this on, every installed plugin does those things without asking. It cannot cover a plugin that runs a background service: such a service runs with the same access as KAX's own engine and was never gated either way.",
   },
   /**
    * Still `connection`, although the page is called Engine now.
@@ -285,7 +285,7 @@ export const settings = {
    */
   connection: {
     /** One line saying whose engine this is, above two fields that address it. */
-    engineLead: "The engine on this machine, and where CADRE looks for it.",
+    engineLead: "The engine on this machine, and where KAX looks for it.",
     daemonUrl: "Daemon URL",
     daemonUrlAria: "daemon url",
     applyOnNextConnect: "Changes apply on next connect.",
@@ -294,9 +294,9 @@ export const settings = {
      * stated as a loss rather than implied by the absence of a backup setting.
      */
     storageHeading: "Where your sessions are stored",
-    storageLocal: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
+    storageLocal: "A session's transcript and history are kept only on the machine that ran it. KAX does not back them up to the relay, so if that machine's engine or its data is lost, its sessions are lost with it.",
     // `storageLocal` without the relay, for a desktop with remote workspaces switched off.
-    storageLocalOnly: "A session's transcript and history are kept only on the machine that ran it. CADRE does not back them up anywhere else, so if that machine's engine or its data is lost, its sessions are lost with it.",
+    storageLocalOnly: "A session's transcript and history are kept only on the machine that ran it. KAX does not back them up anywhere else, so if that machine's engine or its data is lost, its sessions are lost with it.",
     storageRelay: "The relay still sees that a session exists, which machine it is on, whether it is running, and when it last changed, so it can route you to it; its title is stored there encrypted. The conversation itself is not stored on the relay, and what you send from another device is end-to-end encrypted.",
     /*
       Where the Plugin Store looks for packages. One registry, not a list (spec 2026-09-08 §3.5).
@@ -348,7 +348,7 @@ export const settings = {
     */
     node: "Node runtime",
     nodeHint:
-      "Plugin services such as 2D Asset Studio run on Node.js. CADRE uses the Node on this machine; choose a different one, or download one, if none is found.",
+      "Plugin services such as 2D Asset Studio run on Node.js. KAX uses the Node on this machine; choose a different one, or download one, if none is found.",
     /*
       The two things a *page* says when it has no runtime to describe. As a section it said nothing,
       which was right among other content and became an apparently broken rail entry the moment
@@ -376,7 +376,7 @@ export const settings = {
     nodeCustomTitle: "Path",
     nodeCustomHint: "A Node.js you choose on this machine.",
     nodeBundledTitle: "Bundled",
-    nodeBundledHint: "A copy CADRE downloads and keeps in its own folder.",
+    nodeBundledHint: "A copy KAX downloads and keeps in its own folder.",
     /** What a row would supply. `path` is the daemon's own spelling, never re-joined here. */
     nodeSourceFound: "v{{version}} — {{path}}",
     /** Bundled before a download. Not a failure — the button beside it is what fixes it. */
@@ -396,7 +396,7 @@ export const settings = {
     nodeUpdateCompact: "Update",
     nodeDownloadingCompact: "Downloading…",
     nodeDownloadAria: "download node runtime",
-    /** Same button, when one is already installed and CADRE now ships a different version. */
+    /** Same button, when one is already installed and KAX now ships a different version. */
     nodeUpdate: "Update to Node v{{version}}",
     nodeDownloading: "Downloading Node v{{version}}…",
     nodeDownloaded: "Downloaded Node v{{version}}.",
@@ -409,7 +409,7 @@ export const settings = {
     knownIssues: "Known issues in this alpha",
     /** DESIGN.md Appendix B, verbatim. Not translated in spirit: the zh copy says the same thing. */
     trademark:
-      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. KAX is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
     license: "Open source under the MIT licence.",
     showNotices: "Show third-party notices",
     hideNotices: "Hide third-party notices",

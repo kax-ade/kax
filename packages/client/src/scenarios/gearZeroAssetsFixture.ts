@@ -1,4 +1,4 @@
-import type { Asset } from "@cadre/gear-zero-assets-plugin/contract";
+import type { Asset } from "@kax/gear-zero-assets-plugin/contract";
 import { registerGearZeroAssetsBridge } from "../plugins/gearZeroAssetsBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pbrAnimationExampleFiles } from "./pbrAnimationExamples.js";
@@ -57,7 +57,7 @@ export function installGearZeroAssetsFixture() {
   setPluginHostRuntime({
     ...previous!, canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, raw) {
-      if (identity.pluginId !== "cadre.gear-zero-assets") return previous!.call(identity, method, raw);
+      if (identity.pluginId !== "kax.gear-zero-assets") return previous!.call(identity, method, raw);
       const params = raw as Record<string, unknown>;
       fixture.calls.push(`${method}:${String(params.assetId ?? "")}:${String(params.environment ?? "")}`);
       const ok = (value: unknown) => ({ok:true,value});
@@ -70,7 +70,7 @@ export function installGearZeroAssetsFixture() {
       if (method === "status") return ok({connected:fixture.mode !== "logged-out",accountId:"admin",name:"Staging Admin",server:params.environment || "https://zero-staging.alayalab.ai",canBrowseGeneratedAssets:!["denied", "generator"].includes(fixture.mode),canGenerateAssets:fixture.mode === "generator" || !!identity.sessionId,capabilities:fixture.mode === "old-server" ? {} : {generatedAssets:1,...(fixture.mode === "coins" || !!identity.sessionId ? {coinBilling:1,assetGenerations:1} : {})}});
       const buildRows=[{id:"10000000-0000-4000-8000-000000000001",title:"Forest game",phase:"working",admitting:true},{id:"20000000-0000-4000-8000-000000000002",title:"Ocean game",phase:"working",admitting:true}];
       if (method === "generation.builds") return ok({builds:buildRows});
-      if (method.startsWith("generation.") || method.startsWith("cadre-plugin-bridge.gearZero.allowance.")) {
+      if (method.startsWith("generation.") || method.startsWith("kax-plugin-bridge.gearZero.allowance.")) {
         const selected=typeof params.buildId==="string"?buildRows.find(row=>row.id===params.buildId):undefined;
         if(params.buildId!==undefined&&!selected)return{ok:false,error:{code:"BUILD_ALLOWANCE_UNAVAILABLE",message:"Unknown native build."}};
         if (!identity.sessionId&&!selected) return {ok:false,error:{code:"SESSION_REQUIRED",message:"Open from a native chat or select a build."}};
@@ -85,27 +85,27 @@ export function installGearZeroAssetsFixture() {
         const answer=()=>{const all=history(),offset=Number(params.historyOffset??0),rows=[...all].reverse().slice(offset,offset+8).reverse();return{accountId:"admin",sessionId,build,server:params.environment,automaticId:automatic?automaticId:null,authorizationCurrent:purse.active,history:rows,historyOffset:offset,historyTotal:all.length,historyNext:offset+rows.length<all.length?offset+8:null,allowance:{...purse,requests:purse.requests.slice(-8),...usage(),unlimited:automatic}};};
         if(method==="generation.allowance")return ok(answer());
         if(method==="generation.capabilities")return ok({cost:10,coins:100,operation:"gemini.generate"});
-        if(method==="cadre-plugin-bridge.gearZero.allowance.quote") {const token=crypto.randomUUID().replaceAll("-","");grants.set(token,{key,owner,limit:Number(params.limit)});return ok({token,limit:params.limit,...usage(),remaining:Math.max(0,Number(params.limit)-usage().spent-usage().held),coins:100,server:params.environment,sessionId,build,accountId:"admin"});}
-        if(method==="cadre-plugin-bridge.gearZero.allowance.confirm"){const grant=grants.get(String(params.token));grants.delete(String(params.token));if(!grant||grant.key!==key||grant.owner!==owner)return{ok:false,error:{code:"QUOTE_EXPIRED",message:"Review expired."}};purse.limit=grant.limit;purse.active=true;return ok(answer());}
+        if(method==="kax-plugin-bridge.gearZero.allowance.quote") {const token=crypto.randomUUID().replaceAll("-","");grants.set(token,{key,owner,limit:Number(params.limit)});return ok({token,limit:params.limit,...usage(),remaining:Math.max(0,Number(params.limit)-usage().spent-usage().held),coins:100,server:params.environment,sessionId,build,accountId:"admin"});}
+        if(method==="kax-plugin-bridge.gearZero.allowance.confirm"){const grant=grants.get(String(params.token));grants.delete(String(params.token));if(!grant||grant.key!==key||grant.owner!==owner)return{ok:false,error:{code:"QUOTE_EXPIRED",message:"Review expired."}};purse.limit=grant.limit;purse.active=true;return ok(answer());}
         if(method==="generation.revoke"){purse.active=false;return ok(answer());}
         if(method==="generation.submit"){
           const prior=purse.requests.find(r=>r.requestId===params.requestId);if(prior)return ok({request:prior,state:answer()});
           if(!purse.active||!automatic&&usage().remaining<10)return{ok:false,error:{code:"ALLOWANCE_REQUIRED",message:"Review a finite chat allowance first."}};
           fixture.generationPosts=(fixture.generationPosts??0)+1;
           const receipt:GenerationReceipt={requestId:String(params.requestId),cost:10,phase:fixture.generationUncertain?"dispatched":"accepted",status:fixture.generationUncertain?"uncertain":"queued",...(fixture.generationUncertain?{}:{jobId:`genjob_${String(params.requestId)}`})};purse.requests.push(receipt);
-          return fixture.generationUncertain ? {ok:false,error:{code:"GENERATION_UNCERTAIN",message:"Reply lost. Reservation retained. Cadre will not submit it again."}} : ok({request:receipt,state:answer()});
+          return fixture.generationUncertain ? {ok:false,error:{code:"GENERATION_UNCERTAIN",message:"Reply lost. Reservation retained. Kax will not submit it again."}} : ok({request:receipt,state:answer()});
         }
         if(method==="generation.job"){(fixture.generationFundingReads??=[]).push(automatic?automaticId:"finite");const r=purse.requests.find(r=>r.requestId===params.requestId);if(r?.jobId&&fixture.generationRefund){r.phase="refunded";r.status="failed";}return ok({request:r,state:answer()});}
       }
       if (method === "wallet.read") return fixture.walletFailure ? {ok:false,error:{code:"NETWORK",message:"Wallet unavailable"}} : ok({coins:30-(fixture.purchased ? 6 : 0),policyRevision:4,prices:{image:2}});
       if (method === "wallet.ledger") return ok({entries:fixture.purchased ? [{id:2,amount:-6,occurredAt:"2026-11-07T10:00:00Z",reason:"generated_asset_purchase",castleTitle:null}] : [{id:1,amount:30,occurredAt:"2026-11-07T09:00:00Z",reason:"admin_top_up",castleTitle:null}]});
-      if (method === "cadre-plugin-bridge.gearZero.purchase.quote") {
+      if (method === "kax-plugin-bridge.gearZero.purchase.quote") {
         if (fixture.purchases && !fixture.purchased) return {ok:false,error:{code:"PURCHASE_UNCERTAIN",message:"Prior submit uncertain"}};
         const token=crypto.randomUUID().replaceAll("-",""); const cost=fixture.purchased ? 0 : 6;
         quotes.set(token,{assetId:String(params.assetId),cost});
         return ok({token,assetId:params.assetId,cost,coins:30,server:params.environment,accountId:"admin",accountName:"Staging Admin",expiresIn:90});
       }
-      if (method === "cadre-plugin-bridge.gearZero.purchase.confirm") {
+      if (method === "kax-plugin-bridge.gearZero.purchase.confirm") {
         const quote=quotes.get(String(params.token));quotes.delete(String(params.token));
         if (!quote) return {ok:false,error:{code:"QUOTE_EXPIRED",message:"Quote expired"}};
         fixture.purchases=(fixture.purchases ?? 0)+1;
@@ -148,7 +148,7 @@ export function installGearZeroAssetsFixture() {
       throw new Error(`Unknown assets method: ${method}`);
     },
     async download(identity, token) {
-      if (identity.pluginId !== "cadre.gear-zero-assets") return previous!.download(identity,token);
+      if (identity.pluginId !== "kax.gear-zero-assets") return previous!.download(identity,token);
       const file=tokens.get(token.token);
       if (!file || file.owner !== JSON.stringify(identity)) throw new Error("Preview token expired");
       tokens.delete(token.token);return file;

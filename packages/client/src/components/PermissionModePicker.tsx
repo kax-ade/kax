@@ -6,7 +6,7 @@ import {
   providerLabel,
   type PermissionMode,
   type Vendor,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "./composer-chrome.js";
 import { cn } from "../lib/utils.js";
@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Tooltip } from "./ui/tooltip.js";
 
 /**
- * **How much of CADRE's approval gate is switched off**, as a pill in the composer's toolbar.
+ * **How much of KAX's approval gate is switched off**, as a pill in the composer's toolbar.
  *
  * One component for both composers — the new-chat card, where it sets what the session *starts*
  * in, and a live session, where it changes what it *is* in. That is unlike the model pill beside
@@ -27,7 +27,7 @@ import { Tooltip } from "./ui/tooltip.js";
  * # Four rows, and the one that is missing is missing on purpose
  *
  * `ask` / `auto` / `bypass` / `plan` — Codex desktop's Ask for approval, Approve for me and Full
- * access for both vendors, with Claude's plan mode beside them (owner, 2026-10-24). See {@link PermissionMode} in `@cadre/protocol`. There is no "reads
+ * access for both vendors, with Claude's plan mode beside them (owner, 2026-10-24). See {@link PermissionMode} in `@kax/protocol`. There is no "reads
  * only" or "edits in this folder", and that is not an oversight: both need a measured list of which
  * tools each vendor's gate actually sees, and a table guessed from the tool names a transcript
  * happens to show could either auto-approve a mutation or describe a mode that does nothing at all.

@@ -24,7 +24,7 @@ import (
 // its own test against real Postgres and Prisma-shaped DDL (pgstore_test.go).
 //
 // It is a fixture and it is named one. Nothing in production should start a relay this way,
-// which is why cmd/cadre-relay refuses to unless the fixture path is given explicitly and logs
+// which is why cmd/kax-relay refuses to unless the fixture path is given explicitly and logs
 // what it did.
 type FixtureStore struct {
 	fixture Fixture

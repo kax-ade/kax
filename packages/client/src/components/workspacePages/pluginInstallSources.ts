@@ -8,7 +8,7 @@
  * check whether `ftp://` is admitted, so they live here and the page reads their answers.
  */
 
-import type { PluginInstallRequestMsg } from "@cadre/protocol";
+import type { PluginInstallRequestMsg } from "@kax/protocol";
 
 /** How one source reads to a person: the thing being added, and where it comes from. */
 export interface SourceDescription {

@@ -22,7 +22,7 @@ import { closeWorkspacePageIf, getWorkspaceRoute, type NewProjectRoute } from ".
 import { ORG_PROJECT_PREFIX } from "../session-list.js";
 import { FolderAdder } from "./FolderAdder.js";
 import { canWrite } from "./addProjectTarget.js";
-import type { OrgProjectNode } from "@cadre/protocol";
+import type { OrgProjectNode } from "@kax/protocol";
 import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /** One folder the panel will add, and what became of it. */
@@ -330,7 +330,7 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
   const finished = folders.length > 0 && pending.length === 0 && notices.length > 0 && typed === "";
 
   return (
-    <div className="h-full overflow-y-auto bg-background" data-cadre-new-project-panel="">
+    <div className="h-full overflow-y-auto bg-background" data-kax-new-project-panel="">
       <div className="flex min-h-full flex-col items-center justify-center gap-5 px-6 py-10">
         <div className="flex w-full max-w-2xl flex-col items-center gap-1 text-center">
           <h2 className="font-display text-2xl font-semibold tracking-tight">{t("project.panel.newTitle")}</h2>

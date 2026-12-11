@@ -18,19 +18,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/accountexport"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/email"
+	"github.com/kax-ade/kax/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -94,7 +94,7 @@ func (c *logCapture) reuseLines(t *testing.T) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatalf("a log line is not JSON: %q: %v", line, err)
 		}
-		if record["msg"] == "cadre-api: refresh token reuse refused" {
+		if record["msg"] == "kax-api: refresh token reuse refused" {
 			found = append(found, record)
 		}
 	}
@@ -206,7 +206,7 @@ func (m *recordingMailer) only(t *testing.T) email.Message {
 
 // testWebBaseURL is the origin the confirmation link is built on, with no trailing slash --
 // internal/config guarantees that shape, so the route may append to it directly.
-const testWebBaseURL = "https://cadre.example"
+const testWebBaseURL = "https://kax.example"
 
 // verificationTokenFrom pulls the raw token out of a link, which is the only place it exists:
 // the route keeps a hash and mails the token.
@@ -240,13 +240,13 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	// Migration 00001 seeds `identity` at generation 1 held by `cadre-relay` -- the true state of
+	// Migration 00001 seeds `identity` at generation 1 held by `kax-relay` -- the true state of
 	// the world, and what makes a configured writer refuse.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 
-	seed := sha256.Sum256([]byte("cadre-api account route test seed v1"))
+	seed := sha256.Sum256([]byte("kax-api account route test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)
@@ -368,7 +368,7 @@ func (h *accountHarness) userToken(t *testing.T, userID string) string {
 // document under test is the one a relay would actually retrieve.
 //
 // `auth.NewVerifier` is not a test double: it is the exact constructor in
-// `services/api/cmd/cadre-relay/main.go`. A token that passes here is a token the Go relay
+// `services/api/cmd/kax-relay/main.go`. A token that passes here is a token the Go relay
 // admits, which is the far side of the seam this slice exists to close.
 func (h *accountHarness) relayVerifier(t *testing.T) *auth.Verifier {
 	t.Helper()
@@ -486,7 +486,7 @@ func TestRegisterValidatesTheProtocolSchema(t *testing.T) {
 
 // A deployment that requires email verification now creates an **unverified** account and mails
 // the link, which is what the relay does. This route used to answer 501 here, because
-// `cadre-api` had no mail transport and the only alternatives were to create verified accounts
+// `kax-api` had no mail transport and the only alternatives were to create verified accounts
 // in a verifying deployment or unverifiable ones.
 //
 // Four things have to be true together, and each of them is a way this could be wrong while
@@ -1522,7 +1522,7 @@ func TestChallengeRefusesAnEmptyPublicKey(t *testing.T) {
 	}
 }
 
-// testKeyPair mints an Ed25519 pair encoded as `@cadre/crypto`'s `b64` encodes one: standard,
+// testKeyPair mints an Ed25519 pair encoded as `@kax/crypto`'s `b64` encodes one: standard,
 // padded base64. The signature is over the *decoded* nonce, matching `verifySignature`.
 func testKeyPair(t *testing.T) (publicKey string, sign func(nonce string) string) {
 	t.Helper()
@@ -1545,13 +1545,13 @@ func testKeyPair(t *testing.T) (publicKey string, sign func(nonce string) string
 // the route. A different digest or encoding here means every token issued before the cutover
 // stops resolving after it.
 //
-// The expected value is `createHash("sha256").update("cadre").digest("base64url")` in Node,
+// The expected value is `createHash("sha256").update("kax").digest("base64url")` in Node,
 // computed once and written down -- a Go reimplementation of the same expression would prove
 // nothing.
 func TestBearerTokenHashingMatchesTheRelaysDigest(t *testing.T) {
-	const want = "mZ_ZDatFgCiRHb_p5OfsOws-82MIfveEUv7GEC-4MdY"
-	if got := hashBearerToken("cadre"); got != want {
-		t.Errorf("hashBearerToken(\"cadre\") = %q, want %q -- this is the primary key of "+
+	const want = "P3RBNLrqVk_DoudJ-Xf_5YCDg8r9on3KqAlcJ_1H3mE"
+	if got := hashBearerToken("kax"); got != want {
+		t.Errorf("hashBearerToken(\"kax\") = %q, want %q -- this is the primary key of "+
 			"public.\"RefreshToken\", so a mismatch invalidates every token at the cutover", got, want)
 	}
 	// Unpadded base64url, like Node's digest encoding: a '=' or a '+' here would be a different

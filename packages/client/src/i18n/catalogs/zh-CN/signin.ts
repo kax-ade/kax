@@ -11,7 +11,7 @@ export const signin = {
   },
   phone: {
     trigger: "使用手机登录",
-    intro: "使用已登录的 CADRE 手机应用扫描此二维码，或在手机上输入下方登录码。",
+    intro: "使用已登录的 KAX 手机应用扫描此二维码，或在手机上输入下方登录码。",
     starting: "正在发起手机登录……",
     qrAria: "手机登录二维码",
     codeLabel: "登录码",
@@ -91,7 +91,7 @@ export const signin = {
     urlAria: "邀请链接或地址",
     checkingRelay: "正在连接 {{host}}……",
     retryCta: "重试",
-    urlPlaceholder: "cadre://join?relay=... 或 relay.example.com",
+    urlPlaceholder: "kax://join?relay=... 或 relay.example.com",
     insecureTitle: "此连接未加密",
     insecureBody:
       "<host>{{host}}</host> 是通过 <scheme>http://</scheme> 访问的，因此发送给它的一切——包括你的密码——都以明文传输。你与它之间的任何人都能读取或篡改这些内容。只有在你信任这个地址和当前网络时才继续。",
@@ -101,9 +101,9 @@ export const signin = {
     submitCta: "继续",
     errorInsecure: "将通过未加密的连接联系 {{host}}。",
     errorUnreachable: "无法连接到 {{host}}。请检查地址和你的网络连接。",
-    errorNotCadre: "{{host}} 有响应，但它不是 CADRE 中继。",
+    errorNotKax: "{{host}} 有响应，但它不是 KAX 中继。",
     errorIncompatible:
-      "{{host}} 需要更新版本的 CADRE。当前版本是 {{version}}；它至少需要 {{minimum}}。",
+      "{{host}} 需要更新版本的 KAX。当前版本是 {{version}}；它至少需要 {{minimum}}。",
   },
 
   legal: {

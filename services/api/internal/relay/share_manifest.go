@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
 )
 
 // ShareManifestDomainPrefix separates owner-signed share-list manifests from every other Ed25519
 // signature the account root produces (e.g. device certificates).
-const ShareManifestDomainPrefix = "cadre-share-manifest:v1:"
+const ShareManifestDomainPrefix = "kax-share-manifest:v1:"
 
 // ErrManifestVersionConflict is returned when a `PUT /machines/{id}/share-manifest` supplies a
 // version lower than the stored manifest, or the same version with different bytes.
@@ -47,7 +47,7 @@ type SignedShareManifest struct {
 }
 
 // CanonicalShareManifestBytes produces the exact UTF-8 bytes signed and verified by TypeScript,
-// Rust, and Go: `"cadre-share-manifest:v1:"` concatenated with compact JSON (HTML escaping off,
+// Rust, and Go: `"kax-share-manifest:v1:"` concatenated with compact JSON (HTML escaping off,
 // empty entries encoded as `[]` rather than `null`, fields in declaration order).
 func CanonicalShareManifestBytes(body ShareManifestBody) ([]byte, error) {
 	if body.Entries == nil {

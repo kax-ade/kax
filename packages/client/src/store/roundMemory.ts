@@ -14,7 +14,7 @@
  *
  * # Why it is capped anyway
  *
- * It rides in the `cadre.settings` blob beside the theme and the keybindings, which is rewritten
+ * It rides in the `kax.settings` blob beside the theme and the keybindings, which is rewritten
  * whole on every write. A key is minted per prompt, and a conversation has no bound on prompts, so an
  * uncapped map here would be the one value in that document that grows for ever — the same argument
  * `selectionMemory` records for its `cwd:` keys, and the eviction is deliberately the same code

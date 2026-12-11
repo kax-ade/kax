@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { WorkspaceArchiveSettingsResponse, WorkspaceArchivesResponse } from "@cadre/protocol";
+import type { WorkspaceArchiveSettingsResponse, WorkspaceArchivesResponse } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { ActiveWorkspace, JoinedServer } from "../../store/context.js";
 import type { Controller } from "../../store/controller.js";

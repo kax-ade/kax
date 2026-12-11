@@ -24,11 +24,11 @@ import {
   useExternalMessageConverter,
   useExternalStoreRuntime,
   useThreadViewportStore,
-} from "@cadre/assistant-ui-base";
-import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@cadre/assistant-ui-base";
+} from "@kax/assistant-ui-base";
+import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@kax/assistant-ui-base";
 import type { StoreApi } from "zustand";
 import { FileText, Image as ImageIcon, Loader2, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
-import { providerCan, type SessionEventMsg, type Vendor } from "@cadre/protocol";
+import { providerCan, type SessionEventMsg, type Vendor } from "@kax/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
@@ -44,7 +44,7 @@ import {
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { ResponseRevealContext, useResponseReveal } from "./responseReveal.js";
-import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
+import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type KaxPluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
 import { RoundHistoryContext, indexedRoundSummary, roundMessageKey, type RoundHistoryState } from "./roundHistory.js";
@@ -552,7 +552,7 @@ export function TranscriptRuntimeProvider({
    */
   logLevel?: LogLevel | undefined;
   /**
-   * Whether turns that name no author are the reader's. True for a session CADRE is not executing on
+   * Whether turns that name no author are the reader's. True for a session KAX is not executing on
    * a machine the reader owns, where the unnamed human at the keyboard is the reader; see
    * `viewer.tsx`.
    */
@@ -562,7 +562,7 @@ export function TranscriptRuntimeProvider({
    * `ViewerIdentity.unattributedAuthor`, and `SessionPanel` for how it is derived.
    */
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
-  /** Turns a local CADRE install wrote are the reader's. See `ViewerIdentity.ownsLocalInstallTurns`. */
+  /** Turns a local KAX install wrote are the reader's. See `ViewerIdentity.ownsLocalInstallTurns`. */
   ownsLocalInstallTurns?: boolean;
   /** Every human turn is the reader's (a local context). See `ViewerIdentity.onlyHumanIsReader`. */
   onlyHumanIsReader?: boolean;
@@ -1130,7 +1130,7 @@ function SpeakerCard({ name, userId, children }: { name: string; userId: string;
  * # Why the side no longer means anything
  *
  * It used to: the reader's own turns went right, everybody else's went left, and the agent was on
- * the left too. That reads well in a two-party chat and badly here, because a CADRE session is not
+ * the left too. That reads well in a two-party chat and badly here, because a KAX session is not
  * one. A shared session has several humans in it, and a *mirrored* one has turns that carry no
  * identity at all (`ownsUnattributed`) — so "left" meant three different things at once: another
  * person, an unattributed human, and the agent. A reader scanning the column could not tell a
@@ -1196,7 +1196,7 @@ function UserMessage() {
  * What it is genuinely for is the ordinary case: a turn the user *did* consent to, said honestly,
  * to every viewer. It is not a defence against a client that lies, and no rendering can make it one.
  */
-function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automation?: string }) {
+function ComposedBy({ plugin, automation }: { plugin?: KaxPluginOrigin; automation?: string }) {
   const tr = useT();
   if (plugin === undefined && automation === undefined) return null;
   // One line, no markup: a manifest name is attacker-influenced and this is the host document.
@@ -1218,7 +1218,7 @@ function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automa
           // person* here, which is the one thing this line must never get wrong.
           : tr("session.transcript.composedAutomatically");
   return (
-    <p className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-cadre-composed-by={plugin?.pluginId ?? automation}>
+    <p className="flex items-center gap-1.5 text-2xs text-muted-foreground" data-kax-composed-by={plugin?.pluginId ?? automation}>
       <Plug className="h-3 w-3" aria-hidden />
       <span>{label}</span>
       {plugin === undefined ? null : <code className="font-mono">{plugin.pluginId}</code>}
@@ -2011,7 +2011,7 @@ export interface TranscriptSeamState {
  * remove: a rewind whose surviving version lies above the window can no longer be told from the draft
  * it replaced, so an edited prompt can appear more than once up here. Exact for every branch point
  * *inside* the window; honest about the one class that is not. See
- * `crates/cadre-adapter/src/claude_tail/mod.rs`.
+ * `crates/kax-adapter/src/claude_tail/mod.rs`.
  *
  * `role="status"` for the reason it carries on the archive bar, with one honest difference: the
  * archive bar's *numbers* move as steps land, and here it is the bar's **presence** that is the
@@ -2120,7 +2120,7 @@ export function TranscriptThread({
    *
    * The same stream `running` is read off can also be **empty**: a mirror of a human-driven
    * conversation publishes no `state_update` at all (a re-read transcript is not a running session,
-   * see `cadre_protocol::lifecycle`), and so does a daemon older than the event. Such a transcript
+   * see `kax_protocol::lifecycle`), and so does a daemon older than the event. Such a transcript
    * reads `running = false` whatever the agent is doing, and the round header infers `cancelled`
    * for a finished round with no answer — an inference that is only sound when "finished" is known.
    * `SessionPanel` passes `false` for a conversation with no edge whose process is not known dead;
@@ -2506,7 +2506,7 @@ function TranscriptAnnouncer() {
  * rename box (the panel's first child) rather than the composer (its last). Typing then renamed the
  * session and the message was committed as its name. See `workbench/panes.tsx`.
  */
-export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
+export const COMPOSER_FOCUS_ATTR = "data-kax-composer";
 
 /**
  * Append text to whichever composer is on screen, the way a keystroke would.
@@ -2638,7 +2638,7 @@ function TranscriptComposerBase({
   planLocked?: boolean;
 }) {
   const tr = useT();
-  // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
+  // The fallback names a *state*, never an origin. "Read-only mirror - started outside KAX" was
   // both: it used the deleted `mirror` concept, and it justified read-only by where the session came
   // from, which is exactly the conflation `SessionState` replaced. Read-only is a consequence now,
   // so the honest fallback says only that writing is unavailable; every caller that knows *why*
@@ -2671,7 +2671,7 @@ function TranscriptComposerBase({
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2"
+    <ComposerPrimitive.Root data-kax-composer-root className="relative py-2"
       onKeyDownCapture={event => { if (evidenceGate.blocked && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); } }}
       onSubmitCapture={event => { if (evidenceGate.blocked) { event.preventDefault(); event.stopPropagation(); } }}
       onSubmit={event => { if (onRequestSend?.() === false) event.preventDefault(); }}>
@@ -2756,7 +2756,7 @@ function TranscriptComposerBase({
             // is the gate in jsdom, where events reach disabled elements, and the honest statement
             // of the rule either way.
             addAttachmentOnPaste={attachable}
-            {...(attachable ? { "data-cadre-attach-images": "" } : {})}
+            {...(attachable ? { "data-kax-attach-images": "" } : {})}
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
             className={cn(COMPOSER_FIELD, fieldOverlay !== undefined && "col-start-1 row-start-1")}
           />

@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { changeLocale } from "../../i18n/index.js";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";

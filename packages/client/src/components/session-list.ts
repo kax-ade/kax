@@ -9,7 +9,7 @@ import type {
   SessionSummary,
   VcsHealth,
   WorktreeInfo,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import {
   NO_DIRECTORY_KEY,
   groupSessionsByMachine,
@@ -491,9 +491,9 @@ export interface ChatListInput {
  * its genuinely live sessions at `startedAt` for as long as they streamed - so with no `modifiedAt`
  * the transcript in hand is the best answer available, provenance or not. It is deliberately *not*
  * provenance-checked, and cannot let the bug above back in through a current daemon: every summary
- * `cadred` publishes carries the field, both constructors setting it unconditionally
+ * `kaxd` publishes carries the field, both constructors setting it unconditionally
  * (`discovered_summary` falls back to `startedAt` when it has no mtime, `spawned_summary` to the
- * spawn instant, in `crates/cadre-daemon/src/state.rs`). A peer that omits it is one whose replay
+ * spawn instant, in `crates/kax-daemon/src/state.rs`). A peer that omits it is one whose replay
  * discipline is unknown anyway, and freezing every live row is the worse of the two failures.
  *
  * **The one thing this cannot recover**, by construction rather than by omission: an event that
@@ -967,7 +967,7 @@ function orgPartitions(
  *
  * With an org tree the *tree* supplies those first entries, one per project of the active
  * workspace, each owning every checkout's daemon project. A relay `projects` map holds one
- * `ProjectInfo` per checkout, so listing it directly gave one "cadre" per machine and scoped the
+ * `ProjectInfo` per checkout, so listing it directly gave one "kax" per machine and scoped the
  * list to a single host - unreachable grouping in exactly the multi-machine case it is for. The
  * daemon registry and session project IDs do not supply standalone entries in a relay context.
  * Unclaimed directories are still reported as {@link ChatListModel.discovered}, and sessions with
@@ -1014,7 +1014,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * Registered project paths, so a checkout of the same directory on a second machine joins the
    * project instead of appearing beside it as an unregistered look-alike. `ProjectInfo` is
    * per-machine by construction - `machine-overview` files a session only under its own machine's
-   * projects - and without this the switcher would list "cadre" twice and the host grouping below
+   * projects - and without this the switcher would list "kax" twice and the host grouping below
    * would never have more than one host to group.
    */
   const byPath = new Map<string, ProjectEntry>();
@@ -1198,7 +1198,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
    * Every entry's sessions, per machine — the same triples, none discarded.
    *
    * JSON-keyed rather than separator-joined, for the reason `pins.ts` spells out: an entry key is
-   * `cwd:/work/cadre` and already contains a colon, so any single-character join is ambiguous and
+   * `cwd:/work/kax` and already contains a colon, so any single-character join is ambiguous and
    * two different pairs could collide into one heading.
    */
   const buckets = new Map<string, SessionBucket>();

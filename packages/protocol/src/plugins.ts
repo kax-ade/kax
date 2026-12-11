@@ -22,7 +22,7 @@ import { FileStatusEntry } from "./vcs.js";
  */
 export const PluginId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})?$/);
 /**
- * Semver with an optional pre-release, no build metadata: what `engines.cadre` ranges compare.
+ * Semver with an optional pre-release, no build metadata: what `engines.kax` ranges compare.
  * No leading zeros, because the Rust `semver` crate the daemon compares with refuses them, and a
  * version zod admits that Rust cannot parse would be a package the Store lists and the daemon
  * cannot load. The pre-release tail is semver's own grammar for the same reason: dot-separated
@@ -35,8 +35,8 @@ export const PluginVersion = z
   .string()
   .max(64)
   .regex(new RegExp(String.raw`^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-${SEMVER_PRERELEASE_IDENTIFIER}(?:\.${SEMVER_PRERELEASE_IDENTIFIER})*)?$`));
-/** The CADRE versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
-export const PluginEngines = z.object({ cadre: z.string().min(1).max(64) });
+/** The KAX versions a package works with, as a semver range (`>=0.2.0`, `^0.2`, `*`). */
+export const PluginEngines = z.object({ kax: z.string().min(1).max(64) });
 export type PluginEnginesMsg = z.infer<typeof PluginEngines>;
 
 /**
@@ -85,7 +85,7 @@ export const PluginPermission = z.enum([
    *
    * **Reserved, and no method consumes it yet.** The rule it is declared under is narrow on purpose:
    * a plugin-named path is never forwarded raw to `fs.readFile`, because for an owner the daemon
-   * does not enforce path containment (`crates/cadred/src/fs.rs`, `.with_unscoped_owner_reads`), so
+   * does not enforce path containment (`crates/kaxd/src/fs.rs`, `.with_unscoped_owner_reads`), so
    * "the root" would be the whole readable disk. A file read must therefore resolve its root from
    * the plugin's own anchors and refuse anything outside it, before any `fs.*` command is built.
    * Until that lands, `plugin.data.files.read` is refused by name rather than served under a weaker
@@ -239,7 +239,7 @@ export const PluginContributionPanelSection = z.object({
   /*
     **`frame` was removed from this arm (`#1115`).** Every section keeps a sandboxed iframe
     controller; the manifest does not select its presentation. A controller may publish validated
-    native content with `CadreBridge.renderPanel`, which reuses the host's task-panel components.
+    native content with `KaxBridge.renderPanel`, which reuses the host's task-panel components.
     Without a native document, its HTML frame remains visible. See `docs/plugin-panel-api.md`.
   */
 });
@@ -248,13 +248,13 @@ export type PluginContributionPanelSectionMsg = z.infer<typeof PluginContributio
 /**
  * A full-size contribution in the right panel, opened as a workbench tab.
  *
- * The `editor` arm is this kind's file-backed case: both resolve to the same `cadre.pluginEditor`
+ * The `editor` arm is this kind's file-backed case: both resolve to the same `kax.pluginEditor`
  * pane and the same persisted tab. The difference is what each is *for*: an editor is a fixed
  * per-session surface, while a panel view is the arm a plugin reaches for when it wants a tab whose
  * subject the plugin chooses -- "click a commit, open that commit" is the case this exists for.
  *
  * **The `input`/`open` half is client-side, not on this arm** (#1103, spec §3.1). A frame of the
- * same plugin opens a view with the `cadre-plugin-bridge.open` bridge method and an opaque `input`
+ * same plugin opens a view with the `kax-plugin-bridge.open` bridge method and an opaque `input`
  * string; the client keeps that string with the tab -- beside its anchors, never among them -- and
  * hands it to the view's frame on `init`. Nothing about it reaches the manifest or the wire, which is
  * why this schema has no field for it. See `docs/plugin-panel-api.md` for the contract.
@@ -373,7 +373,7 @@ export type PluginServiceMethodMsg = z.infer<typeof PluginServiceMethod>;
  * One of this service's methods, offered to an agent as a tool (spec 2026-10-16 "Plugin tools for
  * agents").
  *
- * The daemon serves a session's tools over one MCP server named `cadre`, so the agent sees this tool
+ * The daemon serves a session's tools over one MCP server named `kax`, so the agent sees this tool
  * as `<plugin id>__<name>` with `.` and `-` turned into `_`. The tool's arguments are passed to
  * `method` **as its params, unchanged**: a tool describes a method for a model, it is not a second
  * API.
@@ -386,7 +386,7 @@ export type PluginServiceMethodMsg = z.infer<typeof PluginServiceMethod>;
 export const PluginAgentTool = z.object({
   /**
    * `snake_case`, at most 32 characters, unique within the package. Short enough that
-   * `mcp__cadre__<plugin>__<name>` always fits the 64 characters a model's tool name may have.
+   * `mcp__kax__<plugin>__<name>` always fits the 64 characters a model's tool name may have.
    */
   name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
   method: z.string().min(1).max(128),
@@ -429,7 +429,7 @@ export type PluginContributionServiceMsg = z.infer<typeof PluginContributionServ
 
 /**
  * A versioned contract or extension-point name: `<owner plugin id>.<name>`, e.g.
- * `cadre.git-panel.reviewRequests`. The owner prefix is what lets the daemon refuse a package that
+ * `kax.git-panel.reviewRequests`. The owner prefix is what lets the daemon refuse a package that
  * declares a point under another plugin's namespace (`packages.rs`); the name itself carries no
  * version, which lives beside it as a semver.
  */
@@ -470,10 +470,10 @@ export const PluginContributionExtension = z.object({
 export type PluginContributionExtensionMsg = z.infer<typeof PluginContributionExtension>;
 
 /**
- * The host-owned contract an agent provider registers against (`cadre.agentProvider@1`, design
+ * The host-owned contract an agent provider registers against (`kax.agentProvider@1`, design
  * 2026-10-13 "Agent providers as plugins"). Its version is the contract's, not any package's.
  */
-export const AGENT_PROVIDER_CONTRACT = { name: "cadre.agentProvider", version: "1.0.0" } as const;
+export const AGENT_PROVIDER_CONTRACT = { name: "kax.agentProvider", version: "1.0.0" } as const;
 
 /**
  * An agent integration this package provides: the provider's descriptor, registered against
@@ -485,7 +485,7 @@ export const AGENT_PROVIDER_CONTRACT = { name: "cadre.agentProvider", version: "
  * the compiled table cannot disagree about what a field means.
  *
  * Rules the schema cannot state (see {@link validatePluginManifest}): one per package; a built-in
- * provider id (`claude`, `codex`, `gemini`) only from `cadre.<id>`, any other id namespaced under
+ * provider id (`claude`, `codex`, `gemini`) only from `kax.<id>`, any other id namespaced under
  * the declaring plugin. A daemon additionally refuses a provider it has no compiled driver for --
  * third-party drivers are the worker stage, not this one.
  */
@@ -596,7 +596,7 @@ export type PluginAgentPromptMsg = z.infer<typeof PluginAgentPrompt>;
  * status is the VCS plugins' job). The method it names is called by the **daemon**, not a frame,
  * with params `{ root, kind, ignored }`, and answers {@link VcsStatusAnswer}.
  */
-export const VCS_STATUS_CONTRACT = { name: "cadre.vcsStatusProvider", version: "1.0.0" } as const;
+export const VCS_STATUS_CONTRACT = { name: "kax.vcsStatusProvider", version: "1.0.0" } as const;
 
 /**
  * Which VCS kinds this package reports file status for, and through which of its own service's
@@ -788,12 +788,12 @@ const agentNameProblems = (manifest: PluginManifestMsg): string[] => {
   return problems;
 };
 
-/** The provider ids built into CADRE, which only their own `cadre.<id>` package may declare. */
+/** The provider ids built into KAX, which only their own `kax.<id>` package may declare. */
 export const BUILTIN_PROVIDER_IDS = ["claude", "codex", "gemini"] as const;
 
 /**
  * The `agentProvider` rules {@link validatePluginManifest} applies. The daemon applies the same rules
- * on load (`crates/cadred/src/plugins/packages.rs`) and the registry on publish
+ * on load (`crates/kaxd/src/plugins/packages.rs`) and the registry on publish
  * (`services/api/internal/registry/publish.go`), in the same words.
  */
 const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
@@ -806,8 +806,8 @@ const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
     const where = `contributions[${index}] (${contribution.id})`;
     const providerId = contribution.provider.providerId;
     if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(providerId)) {
-      if (manifest.id !== `cadre.${providerId}`) {
-        problems.push(`${where}: the built-in provider ${providerId} can only be declared by cadre.${providerId}`);
+      if (manifest.id !== `kax.${providerId}`) {
+        problems.push(`${where}: the built-in provider ${providerId} can only be declared by kax.${providerId}`);
       }
     } else if (!providerId.startsWith(`${manifest.id}.`)) {
       problems.push(`${where}: a provider id must be namespaced under its plugin, as ${manifest.id}.<name>`);
@@ -969,7 +969,7 @@ export const PLUGIN_UNREADABLE_REASONS = [
   "malformed-manifest",
   /** The manifest names a file the package does not carry. */
   "missing-file",
-  /** `engines.cadre` does not admit the build reading it. */
+  /** `engines.kax` does not admit the build reading it. */
   "incompatible-engines",
   /** Anything else. The prose `reason` is the detail, as it was before this field existed. */
   "other",
@@ -1117,7 +1117,7 @@ export type PluginErrorMsg = z.infer<typeof PluginError>;
 
 /**
  * A namespaced topic for plugin-owned protocol messages (`plugin.message` and `plugin.event`).
- * Lets plugins exchange custom domain messages over CADRE's transport without extending the
+ * Lets plugins exchange custom domain messages over KAX's transport without extending the
  * closed core protocol union (#120).
  */
 export const PluginTopic = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/);
@@ -1163,7 +1163,7 @@ export const MachinePluginsReadCmd = z.object({
 export type MachinePluginsReadCmdMsg = z.infer<typeof MachinePluginsReadCmd>;
 
 /**
- * Turn one plugin on or off for a machine. Persisted in `~/.cadre/plugins.json`, not
+ * Turn one plugin on or off for a machine. Persisted in `~/.kax/plugins.json`, not
  * `config.json` — a plugin's enable state is its own file for the same reason `config.json`
  * is patched rather than replaced: two unrelated writers must not clobber each other's
  * section, and a plugin roster is unrelated to model/provider configuration.
@@ -1252,7 +1252,7 @@ export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigR
  *
  * It exists because the reply to an install is the **whole roster**, which is right for every other
  * reader of it and useless for naming the one package that arrived. Both clients used to reconstruct
- * this by difference: the Plugin Store diffed the ids it held before the call, and `cadre plugin
+ * this by difference: the Plugin Store diffed the ids it held before the call, and `kax plugin
  * install` read the roster twice on one connection and compared `(version, installedAt, source)`.
  * Both are heuristics for a fact the daemon already had, and both are wrong in the same case — a
  * reinstall of a version that was already there changes no id and, on a coarse clock, no stamp.
@@ -1336,7 +1336,7 @@ export type PluginInstallOutcomeMsg = z.infer<typeof PluginInstallOutcome>;
 /**
  * The most rows `MachinePluginsResult.unreadable` carries (#1118). Far above any real machine's
  * package count; a reader that would exceed it folds the rest into one `other` row. The Rust reader
- * holds the same number (`crates/cadre-transport/src/frame.rs`), and a test keeps the two equal.
+ * holds the same number (`crates/kax-transport/src/frame.rs`), and a test keeps the two equal.
  */
 export const MACHINE_PLUGINS_UNREADABLE_MAX = 256;
 
@@ -1573,7 +1573,7 @@ export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] 
  * # The registry's wire shapes
  *
  * Everything below describes the JSON `services/api/internal/registry` answers with. It lives in the
- * protocol rather than in the client because three ends read it — the Store, `cadre plugin publish`
+ * protocol rather than in the client because three ends read it — the Store, `kax plugin publish`
  * (through the generated Rust), and the daemon's `registry` install source — and a shape each of
  * them described for itself would be three descriptions of one contract.
  *
@@ -1597,7 +1597,7 @@ export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] 
  *
  * The official deployment's **origin**, not a route: the paths this file's documents carry already
  * begin `/registry/v1`, and the client joins them onto this. It is the same origin the official
- * relay answers on, because Caddy path-splits `/registry/v1/*` off to `cadre-registry` (spec §4.1)
+ * relay answers on, because Caddy path-splits `/registry/v1/*` off to `kax-registry` (spec §4.1)
  * rather than giving the registry a name of its own.
  *
  * A constant rather than a build-time define, unlike `OFFICIAL_RELAY_URL`: a self-hosted fork points
@@ -1605,14 +1605,14 @@ export const validateUninstall = (cmd: MachinePluginsUninstallCmdMsg): string[] 
  * run than an empty one. The dev stack's `http://localhost:8792` is that setting's value on this
  * machine — never this default, which no test environment should be able to reach for by accident.
  */
-export const DEFAULT_REGISTRY_URL = "https://cadre.tc-imba.com";
+export const DEFAULT_REGISTRY_URL = "https://kax.tc-imba.com";
 
 /**
  * Where every route in §4.3 lives, relative to {@link DEFAULT_REGISTRY_URL} or to whatever base the
  * Registry URL setting names.
  *
  * A path rather than an origin, and here rather than in each client, because three ends build
- * requests against it — the Store, the daemon's `registry` install source, and `cadre plugin
+ * requests against it — the Store, the daemon's `registry` install source, and `kax plugin
  * publish` — and `registry.RoutePrefix` in Go builds every URL a *response* carries from the same
  * string. Four transcriptions of `/registry/v1` would be three chances to disagree with Caddy's
  * `@registry` matcher, which is the one that decides which container answers.
@@ -1645,7 +1645,7 @@ export const PLUGIN_REGISTRY_ROUTE_PREFIX = "/registry/v1";
  *
  * **Spelled with character classes rather than the obvious `(?![/\\])` lookahead**, which is not a
  * stylistic choice: this pattern is emitted into `protocol.schema.json`, which the registry itself
- * compiles with `santhosh-tekuri/jsonschema` over Go's RE2 and `crates/cadre-protocol` compiles
+ * compiles with `santhosh-tekuri/jsonschema` over Go's RE2 and `crates/kax-protocol` compiles
  * through Rust's `regex` — neither of which has lookahead, and **one uncompilable pattern fails the
  * whole artifact**, not just its own `$def`. The lookahead spelling passed every zod test in this
  * package and made every publish in the registry answer `422`. `portability.test.ts` fences the

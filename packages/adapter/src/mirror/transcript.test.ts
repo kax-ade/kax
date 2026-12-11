@@ -6,7 +6,7 @@ import type { NormalizedEvent } from "../types.js";
  * Issue #455: the vendor's own record of when a line happened, which is the only witness an archive
  * has — there is no clock worth asking about a file written months ago on another machine.
  *
- * The twin of `vendor_timestamp`'s suite in `crates/cadre-adapter/src/mirror/transcript.rs`, and
+ * The twin of `vendor_timestamp`'s suite in `crates/kax-adapter/src/mirror/transcript.rs`, and
  * the cases are deliberately the same ones: two copies of this mapping drifting is what would make
  * the same conversation read differently in the live mirror and in the archive.
  */

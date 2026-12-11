@@ -36,7 +36,7 @@ const notes = arg("notes", false) ?? "";
  *
  * The updater matches on `OS-ARCH` built from the running client, so these strings are a contract
  * with the plugin, not a naming choice. macOS is built per-architecture rather than as a universal
- * binary on purpose: a universal `.app` would also need a universal `cadre` sidecar, which Tauri
+ * binary on purpose: a universal `.app` would also need a universal `kax` sidecar, which Tauri
  * does not build for you, and that is a separate piece of work from shipping an updater.
  *
  * **Each `installer` pattern names the one artifact the updater can apply, which on Windows and

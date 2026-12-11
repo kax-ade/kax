@@ -8,7 +8,7 @@
  * The verb is what a reader scans for; the tool's vendor name (`Bash`, `exec_command`,
  * `commandExecution`) is an implementation detail, and it stays on screen in the expanded card.
  *
- * **Keyed on the vendor's name verbatim**, as `tool-line.ts` is, and for its reason: CADRE mirrors
+ * **Keyed on the vendor's name verbatim**, as `tool-line.ts` is, and for its reason: KAX mirrors
  * Claude and Codex, and each spells a shell call differently — `Bash` (Claude), `exec_command` and
  * `shell` (the Codex rollout), `commandExecution` (the Codex app-server). A name this table does not
  * know is `other`, drawn as `Used <name>`, which is honest rather than a guess.
@@ -277,7 +277,7 @@ export function describeTool(toolName: string, input: unknown, providerMetadata?
       return { ...activities[0]!, command: undefined, activities };
     }
   }
-  const acpKind = text(record(record(providerMetadata)?.["cadre"])?.["acpKind"]);
+  const acpKind = text(record(record(providerMetadata)?.["kax"])?.["acpKind"]);
   return describeDirectTool(name, input, result, acpKind);
 }
 
@@ -560,7 +560,7 @@ const CODEX_HEADER: readonly RegExp[] = [
   /^Script running with cell ID \S+$/u,
 ];
 
-/** The CADRE-owned metadata the converter hangs on a call part. See `convert.ts`. */
+/** The KAX-owned metadata the converter hangs on a call part. See `convert.ts`. */
 export interface ToolCallMeta {
   exitCode?: number;
   /** The vendor's own measure of the call, off the wire. */
@@ -571,12 +571,12 @@ export interface ToolCallMeta {
 
 /** Read {@link ToolCallMeta} off a part's `providerMetadata`, tolerating anything else there. */
 export function toolCallMeta(providerMetadata: unknown): ToolCallMeta {
-  const cadre = record(record(providerMetadata)?.["cadre"]);
-  if (!cadre) return {};
-  const exitCode = cadre["exitCode"];
+  const kax = record(record(providerMetadata)?.["kax"]);
+  if (!kax) return {};
+  const exitCode = kax["exitCode"];
   const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-  const durationMs = cadre["durationMs"];
-  const elapsedMs = cadre["elapsedMs"];
+  const durationMs = kax["durationMs"];
+  const elapsedMs = kax["elapsedMs"];
   return {
     ...(typeof exitCode === "number" && Number.isInteger(exitCode) ? { exitCode } : {}),
     ...(ms(durationMs) ? { durationMs } : {}),
@@ -607,7 +607,7 @@ export function toolOutcome(
   const meta = toolCallMeta(providerMetadata);
   // Codex's header block is matched field by field, so it is safe to look for on any call — an
   // `apply_patch` result carries one too. Claude's bare `Exit code N` line is only a shell's.
-  const nativeOutput = (providerMetadata as { cadre?: { nativeOutput?: unknown } } | undefined)?.cadre?.nativeOutput === true;
+  const nativeOutput = (providerMetadata as { kax?: { nativeOutput?: unknown } } | undefined)?.kax?.nativeOutput === true;
   const parsed = nativeOutput ? { output: raw } : parseShellOutput(raw, kind === "shell" && isError === true);
   const exit = commandResult?.exit_code;
   const exitCode = meta.exitCode ?? (typeof exit === "number" && Number.isInteger(exit) ? exit : undefined) ?? parsed.exitCode;

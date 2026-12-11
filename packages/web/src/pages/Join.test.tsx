@@ -31,8 +31,8 @@ describe("Join page", () => {
 
     // Unauthenticated preview policy: zero network calls for workspace metadata.
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "Open in CADRE app" }).getAttribute("href")).toContain(
-      "cadre://join?code=ABCD2345EFGH6789",
+    expect(screen.getByRole("link", { name: "Open in KAX app" }).getAttribute("href")).toContain(
+      "kax://join?code=ABCD2345EFGH6789",
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));

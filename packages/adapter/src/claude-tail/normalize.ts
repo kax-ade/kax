@@ -128,7 +128,7 @@ function classifyRecord(
  * writes the notice as a `queued_command` attachment with `commandMode: "task-notification"` and
  * no user turn, and dropping it left the shell "running" forever. A queued `prompt` stays dropped:
  * it is replayed as a real user turn when dequeued. Mirrors `queued_task_notification` in
- * `crates/cadre-adapter/src/claude_tail/normalize.rs`.
+ * `crates/kax-adapter/src/claude_tail/normalize.rs`.
  */
 function queuedTaskNotification(rec: VendorRecord): NormalizedEvent[] {
   const attachment = rec.attachment;
@@ -171,9 +171,9 @@ function prLinkRecord(rec: VendorRecord): NormalizedEvent[] {
   if (typeof rec.prRepository === "string" && rec.prRepository.length > 0) {
     data.repository = rec.prRepository;
   }
-  // **`vendorSessionId`, not `sessionId`.** The vendor's field is `sessionId`; CADRE has a
+  // **`vendorSessionId`, not `sessionId`.** The vendor's field is `sessionId`; KAX has a
   // `sessionId` of its own meaning its live handle, and the two are both plain strings, so the
-  // wrong name here would read as CADRE's and typecheck. `crates/cadred/src/transcripts.rs`
+  // wrong name here would read as KAX's and typecheck. `crates/kaxd/src/transcripts.rs`
   // spells the same idea `vendor_session_id`.
   if (typeof rec.sessionId === "string" && rec.sessionId.length > 0) {
     data.vendorSessionId = rec.sessionId;

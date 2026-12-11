@@ -3,7 +3,7 @@
  *
  * # Streaming input, not one-shot
  *
- * `query()` takes either a string prompt or an `AsyncIterable<SDKUserMessage>`. CADRE needs the
+ * `query()` takes either a string prompt or an `AsyncIterable<SDKUserMessage>`. KAX needs the
  * iterable: a session is many turns, and the one-shot form ends after the first. So this module
  * holds an async queue that `host/input` pushes onto and the SDK drains.
  *
@@ -12,15 +12,15 @@
  * `canUseTool` stores its `resolve` and returns the promise unresolved. Whoever holds
  * `host/answer` settles it — possibly a different person on a different machine, minutes later.
  * **There is no timeout, deliberately.** The Rust crate this replaced had a test asserting exactly
- * that (`cadre-claude-sdk/src/session.rs`, deleted in #1182: a `start_paused` clock advanced ten
- * minutes), and a host that expired a pending approval would break CADRE's multi-human approval
+ * that (`kax-claude-sdk/src/session.rs`, deleted in #1182: a `start_paused` clock advanced ten
+ * minutes), and a host that expired a pending approval would break KAX's multi-human approval
  * model: the model would proceed on a decision nobody made.
  *
  * # `settingSources: []` is a security boundary, not a preference
  *
  * An ambient `~/.claude/settings.json` can carry `defaultMode: "bypassPermissions"`, which turns
  * off the approval gate the entire product is built on. Passing `[]` means the SDK loads no user,
- * project or local settings file. This is what `cadre-claude-sdk`'s `ClaudeOptions` defaulted to
+ * project or local settings file. This is what `kax-claude-sdk`'s `ClaudeOptions` defaulted to
  * (`Some(vec![])`) before that crate was deleted in #1182; the boundary is held here now,
  * and the reason is recorded here because it is exactly the kind of property that is
  * silently dropped when a boundary is re-implemented in another language.
@@ -40,14 +40,14 @@ import { METHOD, notification, request } from "./frames.mjs";
  * each transcript line's `entrypoint`.
  *
  * The SDK stamps `sdk-ts` when the variable is unset (`sdk.mjs`, 0.3.287), and
- * `crates/cadre-adapter/src/mirror/spawn_source.rs` reads `sdk-ts` as somebody else's SDK program —
+ * `crates/kax-adapter/src/mirror/spawn_source.rs` reads `sdk-ts` as somebody else's SDK program —
  * `ClaudeSdk`, which `SessionSpawnSource::is_automated` says is automation. `sdk-rs` is the value
- * the deleted Rust driver stamped and the one that table maps to `Cadre`, so it is kept rather than
+ * the deleted Rust driver stamped and the one that table maps to `Kax`, so it is kept rather than
  * renamed: changing it would also need the Rust table changed, and the transcripts the Rust driver
  * wrote say `sdk-rs`. (Sessions started through this host before this constant existed say
  * `sdk-ts`, and are read as automation.)
  */
-export const CADRE_ENTRYPOINT = "sdk-rs";
+export const KAX_ENTRYPOINT = "sdk-rs";
 
 /**
  * The subtype each control op is sent as — the SDK's own names, not ours.
@@ -109,11 +109,11 @@ function imageContent(text, images) {
  *
  * The order is the deleted Rust driver's (`apply_child_launchEnvoverrides`, #977): the entrypoint beats an
  * **inherited** value — every shell a Claude Code session opens exports one, and a daemon started
- * from such a shell would otherwise stamp CADRE's sessions `cli` or `sdk-cli` — while a value the
+ * from such a shell would otherwise stamp KAX's sessions `cli` or `sdk-cli` — while a value the
  * caller set explicitly for this spawn still wins.
  */
 export function childEnv(env) {
-  return { ...process.env, CLAUDE_CODE_ENTRYPOINT: CADRE_ENTRYPOINT, ...(env ?? {}) };
+  return { ...process.env, CLAUDE_CODE_ENTRYPOINT: KAX_ENTRYPOINT, ...(env ?? {}) };
 }
 
 /** The vendor's own name for "approve every tool call without asking" (#1417). */
@@ -132,7 +132,7 @@ export const REPLAY_USER_MESSAGES = "replay-user-messages";
  * environment the CLI will actually get (`childEnv`). Windows has no `getuid` and no such refusal.
  *
  * Asking in that state would not degrade: the session would fail to start at all. So the host
- * starts it in `default` instead, and CADRE's own gate goes on answering every request with allow —
+ * starts it in `default` instead, and KAX's own gate goes on answering every request with allow —
  * the behaviour before #1417, slower and noisier but working.
  */
 export function bypassRefusedAsRoot(env, getuid = () => process.getuid?.()) {
@@ -199,7 +199,7 @@ export class Session {
   #pending = new Map();
   #nextRequestId = 1;
   /**
-   * `mcp__<server>__` for the one MCP server whose tool calls CADRE's daemon gates itself, raising
+   * `mcp__<server>__` for the one MCP server whose tool calls KAX's daemon gates itself, raising
    * its own approval for every call that changes something. Its tools are allowed here without a
    * second question; every other tool, including another server's, still asks. `undefined` when the
    * daemon gave this session no such server.
@@ -246,7 +246,7 @@ export class Session {
    * omits (`--omit=optional`, on both of `vendor-drift.yml`'s); `test/no-bundled-binary.test.mjs` checks both
    * and that none resolves from the SDK. Passing `pathToClaudeCodeExecutable` is what keeps the SDK
    * from looking at all. It has no `PATH` fallback (its own error says so), so "which claude" must
-   * have exactly one answer and it is CADRE's resolver.
+   * have exactly one answer and it is KAX's resolver.
    */
   async start({
     executable,
@@ -268,7 +268,7 @@ export class Session {
     if (this.#closed) throw new Error("this session has already closed");
     /*
       Only when the prefix is unambiguous. A tool is `mcp__<server>__<tool>`, so a server named
-      `cadre__x` has tools that also start `mcp__cadre__` -- and those the daemon never gated. With
+      `kax__x` has tools that also start `mcp__kax__` -- and those the daemon never gated. With
       such a server present, nothing is auto-allowed: asking twice beats letting one through unasked.
     */
     const ambiguous = typeof daemonToolServer === "string"
@@ -279,7 +279,7 @@ export class Session {
     /*
       The calls of a server the daemon injected that only read (computer use's screenshots and window
       lists), keyed by the full names the CLI asks about: `{ server: { tools, unlessArgs } }`
-      (`cadre_adapter::AutoAllow`). Allowed here without a prompt unless the call sets one of
+      (`kax_adapter::AutoAllow`). Allowed here without a prompt unless the call sets one of
       `unlessArgs` -- a screenshot written to a path is not only reading. Everything else still
       reaches `#onPermission`'s question, so the session's mode decides it.
     */
@@ -301,7 +301,7 @@ export class Session {
     */
     const launchEnv = childEnv(env);
     /*
-      **No-approval mode is the CLI's own, not an approval answered on its behalf (#1417).** CADRE's
+      **No-approval mode is the CLI's own, not an approval answered on its behalf (#1417).** KAX's
       gate used to answer every request itself, so each tool call put a "requested" and an
       "approved" row in the chat — 670 rows over one session's 335 calls. `bypassPermissions` makes
       the CLI skip `canUseTool` for tools, while `AskUserQuestion` still reaches it (measured
@@ -311,7 +311,7 @@ export class Session {
       *available* to a session in any mode, and a plan-mode session with bypass available is one
       the CLI lets auto-approve more; a session started asking has no business carrying it. The cost
       is that a session started asking cannot enter vendor bypass later (the CLI refuses
-      `setPermissionMode("bypassPermissions")` without it) — CADRE's gate answers for it instead.
+      `setPermissionMode("bypassPermissions")` without it) — KAX's gate answers for it instead.
     */
     const launchMode = permissionMode === BYPASS && bypassRefusedAsRoot(launchEnv, this.#getuid)
       ? "default"
@@ -343,8 +343,8 @@ export class Session {
       /*
         **The id the transcript is filed under (#1476).** The daemon names a fresh conversation with
         its own session id, and everything that finds the transcript again relies on the file being
-        `<that id>.jsonl`: discovery's "this one is ours" check, the artifact row in `cadre.db`, the
-        history reader and a provider switch. Without it the CLI mints its own id, so CADRE's chat and
+        `<that id>.jsonl`: discovery's "this one is ours" check, the artifact row in `kax.db`, the
+        history reader and a provider switch. Without it the CLI mints its own id, so KAX's chat and
         its transcript are never linked and the transcript is listed a second time as somebody
         else's conversation. The SDK refuses `sessionId` beside a plain `resume` (the resumed id is
         the one that continues), so it is passed only for a fresh session or a fork. `resume` is
@@ -401,7 +401,7 @@ export class Session {
       earliest point the host can know the executable was real.
 
       The result is **returned**, not discarded: the model list lives in it, and the Rust side files
-      it on the same round trip. The deleted `cadre-claude-sdk` read the list off the handshake for
+      it on the same round trip. The deleted `kax-claude-sdk` read the list off the handshake for
       the same reason — one spawn, one answer.
     */
     const init = await this.#started.initializationResult();
@@ -443,7 +443,7 @@ export class Session {
    * Returns a promise it does not resolve here. **The request goes out as a JSON-RPC request**, and
    * the answer comes back as a JSON-RPC *response on the same id* — which is the whole reason the
    * protocol is JSON-RPC rather than a bespoke `{op, id}` pair: the Rust side already owns a tested
-   * correlator for exactly this shape (`crates/cadre-adapter/src/jsonrpc/`), including what happens
+   * correlator for exactly this shape (`crates/kax-adapter/src/jsonrpc/`), including what happens
    * to a pending request when the transport ends.
    *
    * This is the same shape the TypeScript adapter had before the Rust port, and the shape the
@@ -479,7 +479,7 @@ export class Session {
           tool: toolName,
           input,
           // The paths that made the CLI ask, when it says. A reader deciding on a Write wants to
-          // know which file, and the SDK hands it over rather than making CADRE guess from `input`.
+          // know which file, and the SDK hands it over rather than making KAX guess from `input`.
           ...(options?.blockedPath === undefined ? {} : { blockedPath: options.blockedPath }),
           ...(options?.decisionReason === undefined ? {} : { decisionReason: options.decisionReason }),
           /*
@@ -496,13 +496,13 @@ export class Session {
   /**
    * Settle a pending approval.
    *
-   * `allow` / `deny` come from CADRE's model; `scope` decides whether the decision is remembered
+   * `allow` / `deny` come from KAX's model; `scope` decides whether the decision is remembered
    * for the session; `updatedInput` carries an answered question's replacement input.
    *
-   * CADRE's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
+   * KAX's `ApprovalScope` is `Once | Session`, and the SDK expresses "remember this" as
    * `updatedPermissions` with a destination. The rules are the CLI's own — they arrive with the
    * *request*, held in this map — because a remembered decision has to match the tool it was meant
-   * to cover, and a rule CADRE invented would not.
+   * to cover, and a rule KAX invented would not.
    *
    * **They are read from the map, not from the answer.** An earlier cut required the caller to send
    * them back, and the Rust side never did: `updatedPermissions` was therefore never produced on the
@@ -571,7 +571,7 @@ export class Session {
    * know with `{subtype: "error", error: "Unsupported control request subtype: …"}`, and the SDK
    * throws that string as a plain `Error`. Left alone it reaches the Rust side as a generic failure,
    * which is the wrong story: an older `claude` that cannot change model mid-session is a refusal
-   * CADRE can name. There is no error code to read — a `control_response` with `subtype: "error"`
+   * KAX can name. There is no error code to read — a `control_response` with `subtype: "error"`
    * carries `{request_id, error: "<string>"}` and nothing machine-readable — so the sentence is the
    * only evidence there is. It is the vendor's: the SDK throws exactly `"Unsupported control
    * request subtype: " + subtype` for an inbound control it does not know (`sdk.mjs`), which is why

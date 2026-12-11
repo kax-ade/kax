@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// UnverifiedSweepInterval is how often cadre-api looks for unconfirmed sign-ups to expire (#880).
+// UnverifiedSweepInterval is how often kax-api looks for unconfirmed sign-ups to expire (#880).
 // An hour against a 24-hour confirmation window: an expired sign-up lingers at most an hour past
 // its link, and registration releases one on demand anyway (ReleaseExpiredUnverified), so this is
 // housekeeping rather than the fix.

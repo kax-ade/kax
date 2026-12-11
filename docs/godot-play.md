@@ -1,8 +1,8 @@
 # Godot Play
 
-Godot Play runs a local Godot project inside a Cadre editor tab. The TypeScript
+Godot Play runs a local Godot project inside a Kax editor tab. The TypeScript
 package lives in `plugins/godot-play` and is mirrored from the separate
-`gear-cadre-plugin/godot-play` source directory. Node is needed to build the
+`kax-plugin/godot-play` source directory. Node is needed to build the
 frontend, but there is no Node service to install or run.
 
 Enable **Godot Play** in the local machine's plugin store, select the project in the
@@ -15,7 +15,7 @@ stop a running game before choosing another directory. Select a Godot project an
 new run. The output drawer contains import and game stdout/stderr.
 When a project declares `data/values.json` (or `public/data/values.json`), the
 **游戏数值** drawer shows bounded, read-only tuning groups and marks values that
-take effect on a restart. Cadre reads primitive metadata only; it does not
+take effect on a restart. Kax reads primitive metadata only; it does not
 execute project code or modify the file.
 
 ## Supported environment
@@ -85,13 +85,13 @@ to render a native game.
 
 ```sh
 cd crates
-cargo test -p cadred godot_play --lib --locked
+cargo test -p kaxd godot_play --lib --locked
 cd ../packages/client/src-tauri
-cargo test --bin cadre-desktop --locked
+cargo test --bin kax-desktop --locked
 cd ../../..
-pnpm --filter @cadre/godot-play-plugin test
-pnpm --filter @cadre/client test:e2e
-pnpm --filter @cadre/client screenshots
+pnpm --filter @kax/godot-play-plugin test
+pnpm --filter @kax/client test:e2e
+pnpm --filter @kax/client screenshots
 ```
 
 `packages/client/src-tauri/examples/godot_embed_probe.rs` and `godot_fixture`
@@ -106,8 +106,8 @@ repository-owned fixture (the 2D project is `examples/godot_fixture_2d`):
 
 ```sh
 GODOT=/path/to/Godot.app/Contents/MacOS/Godot \
-CADRE_GODOT_PROBE_INPUT=1 \
-CADRE_GODOT_PROBE_SCREENSHOT=/tmp/cadre-godot-native.png \
+KAX_GODOT_PROBE_INPUT=1 \
+KAX_GODOT_PROBE_SCREENSHOT=/tmp/kax-godot-native.png \
 cargo run --locked --features godot-embed-probe --example godot_embed_probe -- \
   examples/godot_fixture
 ```
@@ -126,8 +126,8 @@ without starting a game. From `packages/client/src-tauri`:
 ```sh
 clang -fobjc-arc -framework AppKit -framework QuartzCore -framework WebKit \
   src/godot_play/native.m examples/godot_input_edges_test.m \
-  -o /tmp/cadre-godot-input-edges
-/tmp/cadre-godot-input-edges
+  -o /tmp/kax-godot-input-edges
+/tmp/kax-godot-input-edges
 ```
 
 It checks the released left Shift edge while right Shift remains held, separate
@@ -142,23 +142,23 @@ frame, native bridge and standard release daemon. It registers a project and ope
 Godot Play from the project sidebar without creating an agent session or using a
 scripted vendor adapter. Godot is the official binary.
 `examples/godot_packaged_setup.mjs` prepares two copied projects and a separate
-state directory under `/private/tmp/cadre-godot-play-evidence/packaged`.
+state directory under `/private/tmp/kax-godot-play-evidence/packaged`.
 From the repository root:
 
 ```sh
-pnpm --filter @cadre/client build:sidecar
+pnpm --filter @kax/client build:sidecar
 GODOT=/path/to/Godot.app/Contents/MacOS/Godot \
   node packages/client/src-tauri/examples/godot_packaged_setup.mjs
-pnpm --filter @cadre/client tauri build --features godot-embed-probe \
-  --config /private/tmp/cadre-godot-play-evidence/packaged/tauri-probe.json \
+pnpm --filter @kax/client tauri build --features godot-embed-probe \
+  --config /private/tmp/kax-godot-play-evidence/packaged/tauri-probe.json \
   --bundles app
-CADRE_CONFIG_DIR=/private/tmp/cadre-godot-play-evidence/packaged/state \
-CADRE_GODOT_PACKAGED_PROBE=1 CADRE_GODOT_PROBE_INPUT=1 \
-  'packages/client/src-tauri/target/release/bundle/macos/Cadre Godot Project Integration.app/Contents/MacOS/cadre-desktop'
+KAX_CONFIG_DIR=/private/tmp/kax-godot-play-evidence/packaged/state \
+KAX_GODOT_PACKAGED_PROBE=1 KAX_GODOT_PROBE_INPUT=1 \
+  'packages/client/src-tauri/target/release/bundle/macos/Kax Godot Project Integration.app/Contents/MacOS/kax-desktop'
 ```
 
 The fixed packaged steps require all three gates: the opt-in compile feature,
-that exact isolated state path, and the `dev.cadre.godot-project-integration` application
+that exact isolated state path, and the `dev.kax.godot-project-integration` application
 identifier. Screenshots and logs stay under the fixture directory. This package
 is an engineering test artifact; normal desktop builds omit the feature.
 
@@ -169,9 +169,9 @@ The final macOS/Apple Silicon Retina check used official Godot
 and the real packaged Tauri application. The native game is visible beneath the
 plugin controls in both scenes:
 
-![3D game inside the Cadre workbench](images/godot-play/3d-running.png)
+![3D game inside the Kax workbench](images/godot-play/3d-running.png)
 
-![2D game inside the Cadre workbench](images/godot-play/2d-running.png)
+![2D game inside the Kax workbench](images/godot-play/2d-running.png)
 
 ![Plugin menu with the native layer hidden](images/godot-play/menu-open.png)
 

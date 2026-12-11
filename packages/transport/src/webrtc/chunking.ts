@@ -1,4 +1,4 @@
-import type { BinaryEnvelopeMsg, BinaryFrameHeaderMsg } from "@cadre/protocol";
+import type { BinaryEnvelopeMsg, BinaryFrameHeaderMsg } from "@kax/protocol";
 import {
   BINARY_FRAME_PREFIX_BYTES, MAX_HEADER_BYTES,
   decodeBinaryFrame, encodeBinaryFrame, toBinaryEnvelope, type BinaryFrame,

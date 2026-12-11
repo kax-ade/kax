@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 import { freshEmail, startStack, type Stack } from "./stack.js";
 
 /*
- * A public deployment with no mail server (owner decision, 2026-09-26): the real `cadre-api` boots
- * with `CADRE_API_DEPLOYMENT=public`, ALTCHA on and no email settings at all, warns that it is doing
+ * A public deployment with no mail server (owner decision, 2026-09-26): the real `kax-api` boots
+ * with `KAX_API_DEPLOYMENT=public`, ALTCHA on and no email settings at all, warns that it is doing
  * so, and a browser registration completes with no "check your email" step. The flows that need mail
  * -- address reclaim (#880) -- are not offered.
  *
@@ -41,7 +41,7 @@ test("registration from the browser completes with no verification step", async 
 
   // Signed in and on the welcome page -- not stranded on "Check your email".
   await expect(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+  expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
   await expect(page.getByText("Check your email")).toHaveCount(0);
 
   // The account signs in again from nothing.
@@ -51,7 +51,7 @@ test("registration from the browser completes with no verification step", async 
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Register", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+  expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
 });
 
 test("offers no address reclaim, which would need mail", async ({ page }) => {

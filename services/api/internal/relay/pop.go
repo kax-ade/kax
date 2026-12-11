@@ -9,8 +9,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // Proof of possession for a machine uplink (issue #153): the second half of the handshake, in
@@ -57,7 +57,7 @@ import (
 //
 // # What is signed, and why it is not the bare nonce
 //
-//	"cadre-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
+//	"kax-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
 //
 // as UTF-8 bytes. Two things are folded in beyond the nonce, and each removes a cross-protocol
 // replay this system would otherwise have:
@@ -66,7 +66,7 @@ import (
 //     a signature over those raw bytes. Without a prefix, a signature obtained from *this* relay
 //     would be a valid answer to that route -- the relay would be a signing oracle for the API's
 //     challenge. With it, the two message spaces cannot overlap: one is 32 bytes, the other is
-//     ASCII beginning `cadre-relay-pop:`.
+//     ASCII beginning `kax-relay-pop:`.
 //   - **The machine id, from the *token's* `sub`.** Never from the payload. A proof made for one
 //     machine principal is not a proof for another, even if the same key were somehow enrolled
 //     twice.
@@ -89,7 +89,7 @@ import (
 // is a separate piece of work with its own replay-window and clock-skew decisions. Named here
 // rather than left to be inferred from the fact that this file is in the connection plane.
 
-// popNonceSize is the challenge's entropy, matching internal/challenge and `@cadre/crypto`'s
+// popNonceSize is the challenge's entropy, matching internal/challenge and `@kax/crypto`'s
 // 32-byte nonce. There is no reason for the two to differ and one reason for them to match: a
 // reader comparing the relay's challenge with the API's should find one number.
 const popNonceSize = 32
@@ -97,7 +97,7 @@ const popNonceSize = 32
 // popDomain separates this signature from every other signature the machine key makes. See the
 // file header; the version segment is there so a future transcript change is a different message
 // rather than a silently compatible one.
-const popDomain = "cadre-relay-pop:v1:"
+const popDomain = "kax-relay-pop:v1:"
 
 // popTranscript is the byte string a machine signs. Built identically on both sides from the
 // *authenticated* machine id and the relay's own nonce, so neither peer contributes a component
@@ -113,9 +113,9 @@ type popChallenge struct {
 
 // popProof is the `data` of the client's `proof` message.
 //
-// Both members are base64 in `@cadre/crypto`'s alphabet -- standard, padded -- because that is
+// Both members are base64 in `@kax/crypto`'s alphabet -- standard, padded -- because that is
 // how the machine's key is stored, how `POST /auth/challenge` speaks, and what
-// `cadre_crypto::sign_detached` produces. A second alphabet on this seam would be a spelling of
+// `kax_crypto::sign_detached` produces. A second alphabet on this seam would be a spelling of
 // the same key that fails to match its own thumbprint.
 type popProof struct {
 	PublicKey string

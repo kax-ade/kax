@@ -2,7 +2,7 @@ import {
   OrgRecoveryShareInfo,
   type OrgRecoveryProvisionRequest,
   type OrgRecoveryShareInfo as OrgRecoveryShareInfoType,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 
 function orgRecoveryUrl(base: string, workspaceId: string, suffix = ""): string {

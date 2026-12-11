@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@cadre/protocol";
+import type { BranchPoint, SessionRewindResultMsg, SessionSummary } from "@kax/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { FORK_DRAFT_PREFIX } from "../../store/forkDrafts.js";

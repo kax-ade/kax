@@ -17,7 +17,7 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /** The composer, by the attribute the menu itself finds it by. */
-const FIELD = "textarea[data-cadre-composer]";
+const FIELD = "textarea[data-kax-composer]";
 
 test.describe("the / menu", () => {
   test("completes a command, and Enter never sends the message", async ({ page }) => {
@@ -98,7 +98,7 @@ test.describe("the / menu", () => {
     await expect(page.getByRole("listbox")).toBeVisible();
     const rows = page.getByRole("option");
     await expect(rows.first()).toHaveText(/\/goal/);
-    // The daemon's vendor rows follow CADRE's, exactly as in a session.
+    // The daemon's vendor rows follow KAX's, exactly as in a session.
     await expect(rows.filter({ hasText: "/compact" })).toHaveCount(1);
     // The surfaces are greyed: nothing exists to open yet.
     await expect(rows.filter({ hasText: "/diff" })).toHaveAttribute("aria-disabled", "true");

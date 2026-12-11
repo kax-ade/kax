@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { Button } from "./ui/button.js";

@@ -10,7 +10,7 @@
 //     `vite.config.ts`'s `productVersion()`) the webview's `BUILD_VERSION`.
 //   * `packages/client/src-tauri/Cargo.toml` — the desktop shell crate.
 //   * `crates/Cargo.toml` — `[workspace.package]`, inherited by every crate, and therefore
-//     `env!("CARGO_PKG_VERSION")`, which is what a daemon reports as `daemon.info.cadreVersion`.
+//     `env!("CARGO_PKG_VERSION")`, which is what a daemon reports as `daemon.info.kaxVersion`.
 //
 // A nightly built with only the `--config` override shipped an app that called itself `0.1.5` while
 // the webview and the daemon both still said `0.1.0`. `daemonVersionSkew` compares those two, found

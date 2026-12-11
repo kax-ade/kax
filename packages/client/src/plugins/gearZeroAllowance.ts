@@ -2,8 +2,8 @@ import { confirmPluginAction } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 
-export const ALLOWANCE_QUOTE = "cadre-plugin-bridge.gearZero.allowance.quote";
-export const ALLOWANCE_CONFIRM = "cadre-plugin-bridge.gearZero.allowance.confirm";
+export const ALLOWANCE_QUOTE = "kax-plugin-bridge.gearZero.allowance.quote";
+export const ALLOWANCE_CONFIRM = "kax-plugin-bridge.gearZero.allowance.confirm";
 type Build = { id: string; owner: string; machineId: string; project: string; title: string };
 type Quote = { token: string; limit: number; spent: number; held: number; remaining: number; coins: number; server: string; accountId: string; accountName?: string; sessionId: string; build?: Build | null };
 type Envelope = { ok: boolean; value?: Quote };

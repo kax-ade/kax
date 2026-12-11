@@ -3,7 +3,7 @@
  *
  * A draft has no session, so two things a live composer takes for granted are answered here
  * instead. **What to offer** comes from `commands.list` — the machine, vendor and folder the draft
- * has chosen, re-asked when any of the three changes — and falls back to CADRE's own six when the
+ * has chosen, re-asked when any of the three changes — and falls back to KAX's own six when the
  * daemon cannot answer, which is what the composer offered before the command existed. **What a
  * command does** goes through the same `parseSlashInput` the session composer uses, and then
  * through {@link draftIntent}, which says which of the three things a draft can do with the result:
@@ -14,20 +14,20 @@
  */
 
 import { useEffect, useState } from "react";
-import type { SlashCommand, Vendor } from "@cadre/protocol";
+import type { SlashCommand, Vendor } from "@kax/protocol";
 import type { TFunction } from "i18next";
 import type { Controller, FirstIntent } from "../../store/controller.js";
-import { CADRE_COMMANDS } from "../transcript/slashCommands.js";
+import { KAX_COMMANDS } from "../transcript/slashCommands.js";
 import type { SlashIntent } from "../transcript/slashCommands.js";
 
 /**
- * CADRE's built-in commands, offered while (or because) the daemon has not said.
+ * KAX's built-in commands, offered while (or because) the daemon has not said.
  *
  * `/model` unrefused: the draft's model control is what `/model <id>` sets, and that works on every
  * vendor — session-only commands (including `/compact`) are refused in drafts by
  * {@link draftLocalRefusal}.
  */
-export const CADRE_FALLBACK: readonly SlashCommand[] = CADRE_COMMANDS.map((name) => ({ name, source: "cadre" }));
+export const KAX_FALLBACK: readonly SlashCommand[] = KAX_COMMANDS.map((name) => ({ name, source: "kax" }));
 
 /**
  * What this draft's `/` menu offers, for its current machine, vendor and folder.
@@ -55,13 +55,13 @@ export function useDraftCommands(
         if (live) setState({ key, commands });
       })
       .catch(() => {
-        if (live) setState({ key, commands: CADRE_FALLBACK });
+        if (live) setState({ key, commands: KAX_FALLBACK });
       });
     return () => {
       live = false;
     };
   }, [controller, machineId, vendor, cwd, key]);
-  return state?.key === key ? state.commands : CADRE_FALLBACK;
+  return state?.key === key ? state.commands : KAX_FALLBACK;
 }
 
 /**

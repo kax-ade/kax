@@ -43,7 +43,7 @@ export const misc = {
   diagnostics: {
     open: "复制诊断信息",
     preface:
-      "以下就是将被复制的内容，你可以直接编辑。常见形式的令牌和主目录下的路径已被遮盖，但遮盖并不完美：请通读一遍，删除你不想公开的内容。CADRE 自身从不发送这些信息。",
+      "以下就是将被复制的内容，你可以直接编辑。常见形式的令牌和主目录下的路径已被遮盖，但遮盖并不完美：请通读一遍，删除你不想公开的内容。KAX 自身从不发送这些信息。",
     previewAria: "诊断信息",
     copy: "复制",
     refresh: "刷新：有更新的信息",
@@ -52,10 +52,10 @@ export const misc = {
     copyFailed: "无法复制。请选中上面的文字自行复制。",
     engineNotRunning: "未运行",
     engineUnavailable: "此平台没有本地引擎",
-    logUnavailable: "不可用：请运行 `cadre daemon logs --lines 50` 并粘贴输出",
+    logUnavailable: "不可用：请运行 `kax daemon logs --lines 50` 并粘贴输出",
     logLoading: "加载中...",
-    logFailed: "无法读取（{{reason}}）：请运行 `cadre daemon logs --lines 50` 并粘贴输出",
-    engineFromBoundary: "此处未读取：请查看 设置 → 关于，或运行 `cadre --version`",
+    logFailed: "无法读取（{{reason}}）：请运行 `kax daemon logs --lines 50` 并粘贴输出",
+    engineFromBoundary: "此处未读取：请查看 设置 → 关于，或运行 `kax --version`",
   },
   errorBoundary: {
     // See the English file: `{{label}}` arrives as English prose from the call site.

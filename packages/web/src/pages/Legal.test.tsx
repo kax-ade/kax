@@ -55,14 +55,14 @@ describe("the documents render", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: /known issues in the alpha/i })).toBeDefined();
     expect(screen.getByRole("heading", { name: "By design for the alpha" })).toBeDefined();
-    expect(document.title).toBe("Known issues - CADRE");
+    expect(document.title).toBe("Known issues - KAX");
   });
 
   it("sends the known issues' links to other repository files to GitHub, not to this site's start page", () => {
     render(<Legal doc="knownIssues" navigate={vi.fn()} />);
     // `./README.md` from `docs/alpha/`: as a bare relative href it would resolve to `/README.md` here.
     const programme = screen.getByRole("link", { name: /alpha tester programme/i });
-    expect(programme.getAttribute("href")).toBe("https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/alpha/README.md");
+    expect(programme.getAttribute("href")).toBe("https://github.com/kax-ade/kax/blob/main/docs/alpha/README.md");
     expect(programme.getAttribute("target")).toBe("_blank");
     /*
       `../known-limitations.md#…` climbs out of `docs/alpha/` and keeps its anchor.
@@ -87,7 +87,7 @@ describe("the documents render", () => {
     // Every one of them points at the repository file, and none at this site's own root.
     for (const link of screen.getAllByRole("link", { name: "known limitations" })) {
       expect(link.getAttribute("href")).toMatch(
-        /^https:\/\/github\.com\/DASHUIBOJI\/gear-cadre\/blob\/main\/docs\/known-limitations\.md#.+/,
+        /^https:\/\/github\.com\/kax-ade\/kax\/blob\/main\/docs\/known-limitations\.md#.+/,
       );
     }
   });

@@ -1,7 +1,7 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -44,7 +44,7 @@ function relayFetch(): typeof fetch {
   return (async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
     const bodies: Record<string, unknown> = {
-      "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+      "/version": { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
       "/auth/login": { token: "tok", refreshToken: "rt", userId: "u1", displayName: "Ada" },
     };
     return {
@@ -99,7 +99,7 @@ async function signIn(): Promise<void> {
  * be signing in to one relay behind a warning about another, and nothing at all offered once
  * enrolment has committed state on the relay.
  *
- * Every case passes `officialRelayUrl`, because `CADRE_OFFICIAL_RELAY_URL` is a Vite define and
+ * Every case passes `officialRelayUrl`, because `KAX_OFFICIAL_RELAY_URL` is a Vite define and
  * vitest does not apply it: without the prop this suite would only ever exercise the
  * self-hosted build, which is exactly the path that is *not* changing.
  */
@@ -111,7 +111,7 @@ it("carries the browser-approved key into enrollment and shows a passwordless re
   const path = new URL(String(input)).pathname;
   if (path === "/auth/device/start") approvedKey = JSON.parse(String(init?.body)).devicePublicKey;
   const bodies: Record<string, unknown> = {
-   "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+   "/version": { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
    "/auth/config": { emailVerificationRequired: false, localLoginEnabled: false, clerkEnabled: true },
    "/auth/challenge": { challengeId: "proof", nonce: Buffer.alloc(32, 7).toString("base64") },
    "/auth/device/start": { deviceCode: "device-secret", userCode: "ABCD1234", verificationUrl: OFFICIAL+"/device?user_code=ABCD1234", interval: 1, expiresAt: new Date(Date.now()+60000).toISOString() },
@@ -194,7 +194,7 @@ describe("SignInDialog relay choice", () => {
         ok: url.pathname === "/version",
         status: url.pathname === "/version" ? 200 : 404,
         url: url.toString(),
-        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        json: async () => ({ product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
         text: async () => "{}",
       } as unknown as Response;
     }) as unknown as typeof fetch;
@@ -233,7 +233,7 @@ describe("SignInDialog relay choice", () => {
         ok: url.pathname === "/version",
         status: url.pathname === "/version" ? 200 : 404,
         url: url.toString(),
-        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        json: async () => ({ product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
         text: async () => "{}",
       } as unknown as Response;
     }) as unknown as typeof fetch;
@@ -301,7 +301,7 @@ describe("SignInDialog relay choice", () => {
         ok: url.pathname === "/version",
         status: url.pathname === "/version" ? 200 : 404,
         url: url.toString(),
-        json: async () => ({ product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
+        json: async () => ({ product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" }),
         text: async () => "{}",
       } as unknown as Response;
     }) as unknown as typeof fetch;
@@ -567,7 +567,7 @@ describe("SignInDialog", () => {
         await new Promise<void>((resolve) => { releaseLogin = resolve; });
       }
       const bodies: Record<string, unknown> = {
-        "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+        "/version": { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
         "/auth/login": { token: "tok", refreshToken: "rt", userId: "u1", displayName: "Ada" },
       };
       return {

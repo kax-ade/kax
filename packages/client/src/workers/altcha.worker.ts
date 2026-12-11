@@ -3,7 +3,7 @@
  *
  * A million `crypto.subtle.digest` calls is a second or more of work, and on the main thread
  * that is a second of a frozen dialog — the form would stop accepting keystrokes while the
- * user is still filling it in. The search itself is in @cadre/crypto/altcha and is a pure
+ * user is still filling it in. The search itself is in @kax/crypto/altcha and is a pure
  * function; this file is only the postMessage envelope around it, which is why the solver has
  * unit tests and this does not.
  *
@@ -12,7 +12,7 @@
  * policy change — see e2e/csp.spec.ts.
  */
 
-import { solveChallenge, type AltchaChallenge, type SolveResult } from "@cadre/crypto/altcha";
+import { solveChallenge, type AltchaChallenge, type SolveResult } from "@kax/crypto/altcha";
 
 export interface SolveRequest {
   challenge: AltchaChallenge;

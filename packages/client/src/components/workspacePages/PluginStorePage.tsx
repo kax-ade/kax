@@ -28,8 +28,8 @@ import type {
   PluginPermission,
   PluginSettingFieldMsg,
   PluginUnreadableReasonMsg,
-} from "@cadre/protocol";
-import { PLUGIN_UNREADABLE_REASONS } from "@cadre/protocol";
+} from "@kax/protocol";
+import { PLUGIN_UNREADABLE_REASONS } from "@kax/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { selectLocalMachineId } from "../../store/context.js";
 import { useLocale, useT, type MessageKey } from "../../i18n/index.js";
@@ -713,7 +713,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     Three cases, because there are three routes. This box's writes go over the independent local
     connection, so the only question is whether that connection is up; the daemon on the other end
     enforces the rest. A relayed machine's writes need `manage` rather than `write`: the daemon
-    refuses anyone but the machine's owner (`crates/cadred/src/plugins.rs`: any role reads, `Owner`
+    refuses anyone but the machine's owner (`crates/kaxd/src/plugins.rs`: any role reads, `Owner`
     writes), and of the relay's two verdicts `manage` is the one that tracks that -- a workspace
     member writes to the machine's sessions and may not reconfigure the machine. With no relay in
     the picture at all, there is nobody to ask and the local daemon decides.
@@ -921,24 +921,24 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     [registryClientForTests, registryUrl],
   );
   /**
-   * The version `engines.cadre` is matched against — **or `undefined`, which is often the honest
+   * The version `engines.kax` is matched against — **or `undefined`, which is often the honest
    * answer.**
    *
    * Nothing on the wire carries a daemon's version: `MachineInfo` has no such field, so for a
    * machine across a relay this client genuinely does not know, and `enginesAdmit` treats absence as
    * "no objection" rather than as an exclusion. That direction is chosen: the alternative hides a
-   * release the remote daemon could have run, with a row saying it needs a newer CADRE than the one
+   * release the remote daemon could have run, with a row saying it needs a newer KAX than the one
    * it is about to be installed on.
    *
    * For **this** box there are two answers and the better one is asked for first. The local daemon
-   * probe reports the running process's own `cadreVersion` (`daemon.info`), which is the real
+   * probe reports the running process's own `kaxVersion` (`daemon.info`), which is the real
    * subject of the question; `BUILD_VERSION` is the fallback, and a reasonable one because the app
-   * bundles the `cadre` binary as a sidecar built from the same tree. The probe is inert outside a
+   * bundles the `kax` binary as a sidecar built from the same tree. The probe is inert outside a
    * `LocalDaemonProvider` — the web build, every scenario, every unit test — which is exactly when
    * the fallback applies.
    */
   const localDaemon = useLocalDaemonControls();
-  const daemonVersion = isThisBox ? localDaemon.status?.info?.cadreVersion ?? BUILD_VERSION : undefined;
+  const daemonVersion = isThisBox ? localDaemon.status?.info?.kaxVersion ?? BUILD_VERSION : undefined;
 
   const [catalogLoading, setCatalogLoading] = useState(false);
   /**
@@ -1486,7 +1486,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   }
 
   // Every plugin the daemon reports is a package it loaded from one of its two roots -- the bundled
-  // packages this build ships and the ones a person installed (`crates/cadred/src/plugins/packages.rs`
+  // packages this build ships and the ones a person installed (`crates/kaxd/src/plugins/packages.rs`
   // reads both) -- so the roster *is* the catalog. An allowlist here once hid Desktop Pet from the
   // only page that can turn a plugin on. The directories it found and could *not* load are listed
   // apart, above the catalog.
@@ -1615,8 +1615,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   const actionButtons = (plugin: PluginState) => {
     const editors = plugin.manifest.contributions.filter(isTabContribution)
       // Help delivery opens from an accepted task, so it does not need a Store button.
-      .filter(entry => plugin.manifest.id !== "cadre.gear-zero-help" || entry.id !== "cadre.gear-zero-help.delivery");
-    const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
+      .filter(entry => plugin.manifest.id !== "kax.gear-zero-help" || entry.id !== "kax.gear-zero-help.delivery");
+    const zeroPlugin = ["kax.gear-zero-sync", "kax.gear-zero-help"].includes(plugin.manifest.id);
     /*
       Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
       flight for the plugin -- the app-wide record, or the machine's enable bit -- and it is what

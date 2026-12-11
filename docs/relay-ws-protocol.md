@@ -162,14 +162,14 @@ relay  → client  ready      …
 
 - The `challenge` echoes the `hello`'s `id`, as `ready` does. Only a machine principal receives
   one; a user handshake is unchanged.
-- Both base64 fields use the **standard, padded** alphabet — the one `@cadre/crypto` writes and
+- Both base64 fields use the **standard, padded** alphabet — the one `@kax/crypto` writes and
   the one the machine's key is stored in. Base64url will not match its own thumbprint.
 - The nonce is fresh per connection, held only for the duration of that handshake, and admits
   exactly one attempt: the next message must be a valid `proof` or the connection closes.
 - The signature is a detached Ed25519 signature over the UTF-8 bytes of
 
   ```
-  "cadre-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
+  "kax-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
   ```
 
   The machine id is the client's **own**, from its configuration — the relay does not send it. The
@@ -277,7 +277,7 @@ client that reads until the close sees why.
 
 ### 4.4 One human, many devices
 
-Every `cadre login` mints a fresh device keypair, so a person signed in on a laptop and a desktop
+Every `kax login` mints a fresh device keypair, so a person signed in on a laptop and a desktop
 holds two unrelated private keys. Three members carry that, and all three are **additive** — a
 client that ignores them behaves exactly as it did before:
 
@@ -344,9 +344,9 @@ Nothing on this seam is a binary WebSocket message, and one sent to the relay is
 
 Bulk payloads do cross the relay, but as base64 inside `RelayFrame.ciphertext`: the client seals
 them before sending and the relay only ever sees text. The `CDR1` binary framing in
-`@cadre/transport`'s `binary-frame.ts` belongs to the *local* daemon↔client WebSocket, where the
+`@kax/transport`'s `binary-frame.ts` belongs to the *local* daemon↔client WebSocket, where the
 bytes are genuinely bytes, and stops there. A Go or Rust implementation of this protocol needs no
-CDR1 decoder — `crates/cadre-relay-client` has none.
+CDR1 decoder — `crates/kax-relay-client` has none.
 
 ## 8. Rooms, and what a second relay node does not do yet
 
@@ -365,11 +365,11 @@ the handshake, before `ready` is written (§3); the rest are joined by an author
 | `uplink:<machineId>` | that machine's own uplink connections |
 
 **Cross-node fan-out.** The Go relay carries rooms across nodes over its own Redis bus
-(`internal/relay/cluster.go`, `redisbus.go`), which is what `CADRE_RELAY_REDIS_URL` configures.
+(`internal/relay/cluster.go`, `redisbus.go`), which is what `KAX_RELAY_REDIS_URL` configures.
 The paragraph that follows described the state of the *TypeScript* raw ingress, which kept its
 rooms in one node's memory while socket.io's spanned nodes through `@socket.io/redis-adapter`; it
 is left because the failure modes it names are exactly what a deployment with no Redis configured
-still gets. **Without `CADRE_RELAY_REDIS_URL`, on more than one node:**
+still gets. **Without `KAX_RELAY_REDIS_URL`, on more than one node:**
 
 - a raw-path client receives only events emitted by the node holding its connection, so a frame from
   a machine whose uplink landed on another node never arrives;
@@ -407,8 +407,8 @@ client and the machines it talks to onto one node, or run one node.
 | Cross-node fan-out | `services/api/internal/relay/cluster.go`, `redisbus.go` |
 | Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) — authored in Zod; the Go and Rust types are generated from the JSON Schema it emits |
 | Size constants | `packages/protocol/src/relay.ts` (`MAX_RELAY_SOCKET_MESSAGE_BYTES`, `MAX_RELAY_FRAME_BYTES`) |
-| A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` (TypeScript), `crates/cadre-forwarder/tests/live_relay.rs` (Rust) |
-| A second implementation of §2, in another language | `crates/cadre-relay-client/src/envelope.rs` — a Rust transcription of the envelope rules, with the decoder disagreements it had to resolve written down |
+| A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` (TypeScript), `crates/kax-forwarder/tests/live_relay.rs` (Rust) |
+| A second implementation of §2, in another language | `crates/kax-relay-client/src/envelope.rs` — a Rust transcription of the envelope rules, with the decoder disagreements it had to resolve written down |
 
 
 ## 11. Writing a client: five things this protocol does not do for you

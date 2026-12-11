@@ -15,7 +15,7 @@
  * - **Sources** are `transcript/mcp.ts`'s roster; nothing to derive here.
  */
 
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { aggregateEdits, sessionEdits, type FileChangeKind } from "../../diff/fileEdits.js";
 import { imagesOfToolCall } from "../transcript/turnImages.js";
 import { agentBoard, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
@@ -75,7 +75,7 @@ export function loadSummaryCardPrefs(raw: unknown): SummaryCardPrefs {
  * them here is what lets the loader drop a key that is no longer a section - a rename or a section
  * that is deleted would otherwise leave an unreadable entry in the document for ever.
  *
- * No git ids: git is the `cadre.git-panel` plugin's section, which folds under its contribution id.
+ * No git ids: git is the `kax.git-panel` plugin's section, which folds under its contribution id.
  * The built-in copy's `git`/`git-*` ids went with it, and this list dropping them is what clears a
  * fold an older build stored for them.
  */
@@ -250,7 +250,7 @@ export type SummarySubagentsPrefs = Record<string, Exclude<SummarySubagentsView,
 /**
  * How many sessions' unfolded views to keep.
  *
- * **Capped, and the cap is the point.** This rides in the `cadre.settings` blob beside the theme,
+ * **Capped, and the cap is the point.** This rides in the `kax.settings` blob beside the theme,
  * which is rewritten whole on every write, and a key is minted per session the reader ever
  * unfolded - a conversation count with no bound. Uncapped, it would be the one value in that
  * document that grows for ever, which is the argument `roundMemory.ts` and `selectionMemory`
@@ -446,7 +446,7 @@ export function sessionBoard(events: readonly SessionEventMsg[]): AgentBoard {
  *
  * The interface the card renders against, deliberately wider than what the transcript supplies
  * today: `activity` and `tokens` are the Claude CLI's columns, which the vendors report live and
- * CADRE does not consume yet. The row draws each column **only when present**, so a source that
+ * KAX does not consume yet. The row draws each column **only when present**, so a source that
  * fills them in later changes no rendering code.
  */
 export interface SummarySubagent {

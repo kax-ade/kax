@@ -12,8 +12,8 @@
  * Shaped like `shares.ts`: `relayFailure` for anything that is not a 401, so a 503 reads as a relay
  * problem rather than as a permission answer.
  */
-import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
-import type { MachineOwnerResponse } from "@cadre/protocol";
+import { relayAuthenticate, type RelayIdentity } from "@kax/transport/client";
+import type { MachineOwnerResponse } from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 
 /** The owner, or `undefined` when the relay concealed the answer (401). */

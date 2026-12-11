@@ -44,7 +44,7 @@
  * now. Closing the last pane releases both the replay and paged history immediately.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import type { SessionHistorySlice } from "./context.js";
 
 /** The most paged-in history one session may hold. See the module comment for the measurement. */

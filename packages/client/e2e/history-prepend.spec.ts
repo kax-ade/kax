@@ -43,13 +43,13 @@ const FROM_THE_PAGE = "Where did the chat list regress? (0)";
 /** How many `session.history` frames the scenario has seen, and how many replies it is holding. */
 async function gate(page: Page): Promise<{ asks: number; pending: number }> {
   return page.evaluate(() => ({
-    asks: window.__cadreHistoryGate?.asks ?? 0,
-    pending: window.__cadreHistoryGate?.pending ?? 0,
+    asks: window.__kaxHistoryGate?.asks ?? 0,
+    pending: window.__kaxHistoryGate?.pending ?? 0,
   }));
 }
 
 async function release(page: Page): Promise<number> {
-  return page.evaluate(() => window.__cadreHistoryGate?.release() ?? 0);
+  return page.evaluate(() => window.__kaxHistoryGate?.release() ?? 0);
 }
 
 /**
@@ -340,7 +340,7 @@ test("a page landing beside a reflow moves the reader only by what went above th
     const style = document.createElement("style");
     style.textContent = css;
     document.head.append(style);
-    return window.__cadreHistoryGate?.release() ?? 0;
+    return window.__kaxHistoryGate?.release() ?? 0;
   }, LATE_REFLOW)).toBeGreaterThanOrEqual(1);
   await expect(page.getByText(FROM_THE_PAGE, { exact: false }).first()).toBeVisible();
 

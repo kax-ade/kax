@@ -23,7 +23,7 @@ for (const width of [390, 1100]) {
     expect(boxes[0]!.y).toBeLessThan(boxes[1]!.y);
     expect(boxes[1]!.y).toBeLessThan(boxes[2]!.y);
     const relativePath = "application/client/src/components/window-layout/tool-details/App.tsx";
-    const filePath = `C:/work/cadre/${relativePath}`;
+    const filePath = `C:/work/kax/${relativePath}`;
     const chevron = buttons[0]!.locator("[data-tool-chevron]");
     await expect(chevron).toHaveCSS("opacity", "0");
     await rows.first().locator("[data-tool-target]").hover();

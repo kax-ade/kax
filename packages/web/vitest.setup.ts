@@ -38,9 +38,9 @@ if (typeof globalThis.localStorage?.getItem !== "function" || !isUsable()) {
 /** Whether the ambient `localStorage` actually stores anything, rather than being Node's stub. */
 function isUsable(): boolean {
   try {
-    globalThis.localStorage.setItem("cadre.probe", "1");
-    const ok = globalThis.localStorage.getItem("cadre.probe") === "1";
-    globalThis.localStorage.removeItem("cadre.probe");
+    globalThis.localStorage.setItem("kax.probe", "1");
+    const ok = globalThis.localStorage.getItem("kax.probe") === "1";
+    globalThis.localStorage.removeItem("kax.probe");
     return ok;
   } catch {
     return false;

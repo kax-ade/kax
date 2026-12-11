@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// TestMultiAccountRestSessionsAndArchivesIsolation is the `cadre-relay` half of the #203 relay
+// TestMultiAccountRestSessionsAndArchivesIsolation is the `kax-relay` half of the #203 relay
 // REST negative test: two distinct accounts on one relay (account A and account B) each hold a
 // machine, live session, and transcript archive on the same relay HTTP surface. Account A's user
 // token can read its own machine sessions and archive, and cannot list or read account B's

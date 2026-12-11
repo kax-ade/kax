@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair, verifyDetached } from "@cadre/crypto";
+import { generateSigningKeyPair, verifyDetached } from "@kax/crypto";
 import { approveDevice, defaultDeps, deviceKindFor, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
 
@@ -635,7 +635,7 @@ describe("defaultDeps().registerDevice", () => {
     const proof = registration.body.proof as { challengeId: string; signature: string };
     expect(proof.challengeId).toBe("ch-1");
     // #995 §2: over the device-register key-binding transcript, never the bare nonce.
-    const transcript = `cadre-key-binding:v1:device-register:${keys.publicKey}:${nonce}`;
+    const transcript = `kax-key-binding:v1:device-register:${keys.publicKey}:${nonce}`;
     expect(verifyDetached(Buffer.from(transcript, "utf8").toString("base64"), proof.signature, keys.publicKey)).toBe(true);
     expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(false);
   });

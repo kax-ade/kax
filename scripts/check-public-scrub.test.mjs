@@ -27,7 +27,7 @@ test("the real tree passes", () => {
 });
 
 test("GitHub Actions reports finding locations without logging matched values", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "cadre-scrub-log-"));
+  const fixture = mkdtempSync(join(tmpdir(), "kax-scrub-log-"));
   const script = fileURLToPath(new URL("./check-public-scrub.mjs", import.meta.url));
   const address = ip(10, 20, 30, 40);
   try {
@@ -107,21 +107,21 @@ test("synthetic home paths and browser versions are accepted in their fixture sc
 });
 
 test("script entry points run through an aliased directory", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "cadre-check-alias-"));
+  const fixture = mkdtempSync(join(tmpdir(), "kax-check-alias-"));
   const scripts = dirname(fileURLToPath(import.meta.url));
   const alias = join(fixture, "scripts");
   try {
     symlinkSync(scripts, alias, process.platform === "win32" ? "junction" : "dir");
     const cases = [
       ["check-official-relay-url.mjs", [], 0, /official relay URL is set once/],
-      ["check-plugins-submodule.mjs", [], 1, /CADRE_REQUIRE_PLUGINS/],
+      ["check-plugins-submodule.mjs", [], 1, /KAX_REQUIRE_PLUGINS/],
       ["mirror-liveness.mjs", ["summarize"], 0, /\[\]/],
       ["check-public-scrub.mjs", [], 0, /no undocumented addresses/],
     ];
     for (const [script, args, status, output] of cases) {
       const result = spawnSync(process.execPath, [join(alias, script), ...args], {
         cwd: dirname(scripts),
-        env: { ...process.env, CADRE_REQUIRE_PLUGINS: "invalid" },
+        env: { ...process.env, KAX_REQUIRE_PLUGINS: "invalid" },
         encoding: "utf8",
       });
       assert.equal(result.error, undefined, script);

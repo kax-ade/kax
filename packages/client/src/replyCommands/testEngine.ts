@@ -1,4 +1,4 @@
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 /** In-memory wire shared by reply-command unit tests and the browser scenario. */
 export function commandTestEngine() {

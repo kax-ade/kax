@@ -28,7 +28,7 @@ const SOURCES: Record<ServedDocument, string> = { privacy: privacyNotice, terms:
 const TITLES = { privacy: "legal.privacy", terms: "legal.terms", knownIssues: "legal.knownIssues" } as const;
 
 /** Where each document sits in the repository, which is what its relative links are relative to. */
-const REPOSITORY = "https://github.com/DASHUIBOJI/gear-cadre/blob/main/";
+const REPOSITORY = "https://github.com/kax-ade/kax/blob/main/";
 const DIRECTORIES: Record<ServedDocument, string> = {
   privacy: "docs/legal/",
   terms: "docs/legal/",
@@ -57,7 +57,7 @@ export default function Legal({
   const t = useT();
   useEffect(() => {
     const previous = document.title;
-    document.title = `${t(TITLES[doc])} - CADRE`;
+    document.title = `${t(TITLES[doc])} - KAX`;
     return () => {
       document.title = previous;
     };

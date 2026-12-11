@@ -33,7 +33,7 @@ for (const [theme, width, height] of [["dark", 1440, 1000], ["light", 430, 932]]
     const body = await readFile(path!, "utf8"); expect(body).toContain(`run ${NATIVE_RUN}`); expect(body).toContain("Camera follow; running"); expect(body).toContain("origin unverified");
     expect(body).not.toMatch(/game completed|phone passed|Started at/i);
     await expect(view.locator("img,video,meter")).toHaveCount(0);
-    expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+    expect(await page.evaluate(() => window.__kaxScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
     expect(await view.locator("body").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     mkdirSync("screenshots", { recursive: true }); await morning.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `screenshots/game-build-native-${theme}.png` });

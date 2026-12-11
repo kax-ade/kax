@@ -1,4 +1,4 @@
-import type { EventKind } from "@cadre/protocol";
+import type { EventKind } from "@kax/protocol";
 
 /**
  * One entry of a normalized session log: a protocol event kind plus its payload.
@@ -24,7 +24,7 @@ export type NormalizedEvent = {
    * see them for old session" reported.
    *
    * **An instant, never words.** Formatting needs the reader's locale and timezone, and both belong
-   * in the UI — see `CadreTimeDividerData` in the client's transcript converter.
+   * in the UI — see `KaxTimeDividerData` in the client's transcript converter.
    *
    * Optional, because absence is an ordinary state rather than a failure: Claude's seven metadata
    * record types carry no `timestamp` (all seven are records this package drops anyway), and a

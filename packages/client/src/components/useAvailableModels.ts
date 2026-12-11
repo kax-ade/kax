@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { MachineModel, Vendor } from "@cadre/protocol";
+import type { MachineModel, Vendor } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { LONG_CONTEXT_SUFFIX, modelIdentityOf, splitModifier } from "./modelIdentity.js";
 import { modelSourceTagOf, stampsOrigins, type ModelSourceTag } from "./modelSources.js";
@@ -81,7 +81,7 @@ const NONE: readonly ModelOption[] = Object.freeze([]);
  *   does list `value: "default"` first, so the fallback below and that advertised entry are *the same
  *   option*; labelling them differently would put two rows in one menu for one id.
  * - **A custom id is never promoted to advertised.** The daemon already drops a custom id the vendor
- *   also reported (`crates/cadred/src/models.rs`), so anything still marked `custom` here is one the
+ *   also reported (`crates/kaxd/src/models.rs`), so anything still marked `custom` here is one the
  *   vendor did not name — and a settings surface has to be able to say so, because that is the id
  *   whose spelling nothing has checked.
  * - **The vendor's order is preserved.** Claude lists its models best-first, and the daemon sorts by
@@ -202,7 +202,7 @@ export function withoutHiddenModels(
 
 /**
  * The models a machine can run a vendor with: what the daemon advertised, plus the ids the user added
- * to that machine's `~/.cadre/config.json`.
+ * to that machine's `~/.kax/config.json`.
  *
  * Both arrive in **one** field. The daemon merges its vendor harvest and the config's custom ids
  * before it advertises — locally on `daemon.info.result.models`, to the relay on
@@ -212,7 +212,7 @@ export function withoutHiddenModels(
  * **An absent advertisement means "unknown", and the fallback is the point.** A machine's
  * vendor-supplied list is harvested from the `initialize` response of a real session rather than
  * probed for, so a daemon that has never launched claude has nothing to say and sends no `models` at
- * all (see `MachineModelsField` in `@cadre/protocol`). Reading that silence as "no model can be run
+ * all (see `MachineModelsField` in `@kax/protocol`). Reading that silence as "no model can be run
  * here" would refuse every spawn on a freshly restarted machine. So it falls back to the vendor's own
  * `default` id — a real, spawnable value on both vendors that have a list, and the one a spawn
  * omitting `model` would have used anyway.
@@ -224,7 +224,7 @@ export function withoutHiddenModels(
  * The one other rule: **a machine that advertises vendors, but not this one, has no models for it.**
  * Offering a model for a vendor the machine cannot launch would produce a spawn that fails at the
  * daemon. An **empty** `capabilities` is not that case — per the uplink contract
- * (`crates/cadre-forwarder/src/forwarder.rs` and `binding.rs`), an empty advertisement is the
+ * (`crates/kax-forwarder/src/forwarder.rs` and `binding.rs`), an empty advertisement is the
  * *absence* of a statement rather than a statement of absence, so it is read as "unknown" and the
  * default is offered. Reading it as "runs nothing" would hide every model on every machine behind an
  * older daemon.

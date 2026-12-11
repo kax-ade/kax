@@ -21,12 +21,12 @@
  *   - **Leaked processes and their ports (#318).** `packages/client/playwright.config.ts` starts
  *     vite with `--strictPort`, and `reuseExistingServer` is off under CI, so the e2e job must be
  *     able to *bind* its port. A vite that outlives its job — cancelled run, dead runner, step
- *     timeout — wedges every later e2e run on that machine, exactly as a stranded `cadre-api`
+ *     timeout — wedges every later e2e run on that machine, exactly as a stranded `kax-api`
  *     container wedged `services-image.yml`. `ci.yml` even carried a comment asserting the
  *     collision "cannot happen here", written under `ubuntu-latest` and silently falsified by
  *     #298.
  *   - **Absolute `/tmp` paths (#322).** `services-image.yml` wrote its health documents and the
- *     JWKS it bind-mounts into `cadre-relay` to fixed `/tmp` paths. `/tmp` is not emptied between
+ *     JWKS it bind-mounts into `kax-relay` to fixed `/tmp` paths. `/tmp` is not emptied between
  *     jobs on a persistent machine, so a document a step fails to write is answered by the one
  *     the *previous* run left at the same path — and a stale JWKS gives a relay a key set that
  *     does not match its API, which reads as a signing bug in the product. `$RUNNER_TEMP` is
@@ -46,15 +46,15 @@
  * **Rule 2 — the scenarios server is scoped and reaped.** For each job that runs the Playwright
  * e2e suite, three structural facts, mirroring what the container guard requires of a container:
  *
- *   1. **A per-run port.** A step before it writes `CADRE_E2E_PORT` into `$GITHUB_ENV` from a
+ *   1. **A per-run port.** A step before it writes `KAX_E2E_PORT` into `$GITHUB_ENV` from a
  *      value that is *computed* — a literal there would be one fixed port again, which is the bug.
  *      A bare `$var` counts only where the same step assigns it, so a single-quoted
- *      `'CADRE_E2E_PORT=$fixed'` — a literal wearing a `$` — does not pass.
+ *      `'KAX_E2E_PORT=$fixed'` — a literal wearing a `$` — does not pass.
  *   2. **A pre-flight reap**, before it, that kills processes scoped to `$RUNNER_WORKSPACE`. This
  *      is the half that recovers a machine already holding a leaked server; a teardown added today
  *      does nothing about a vite that has been listening since yesterday, and `if: always()` never
  *      runs at all when the runner itself dies.
- *   3. **A teardown after it**, carrying `if: always()`, that kills matched on `CADRE_E2E_PORT`.
+ *   3. **A teardown after it**, carrying `if: always()`, that kills matched on `KAX_E2E_PORT`.
  *      Matching on the port is what keeps the kill off whatever else a shared machine is
  *      listening with; the workflow narrows it further with a cwd check this script does not
  *      require.
@@ -62,7 +62,7 @@
  * **Rule 3 — no sparse checkout on the persistent fleet.** No job that can land on a runner
  *   that outlives it gives `actions/checkout` a `sparse-checkout:` input. The checkout is machine
  *   state too: every workflow of this repository on one runner shares one working copy
- *   (`_work/gear-cadre/gear-cadre`), and in non-cone mode the action sets `core.sparseCheckout`
+ *   (`_work/kax/kax`), and in non-cone mode the action sets `core.sparseCheckout`
  *   in that copy's `.git/config`. The next job's ordinary checkout runs `git sparse-checkout
  *   disable` and then unsets `extensions.worktreeConfig` — which drops the very `false` that
  *   `disable` wrote and exposes the `true` beneath it again. So every later checkout on that
@@ -94,7 +94,7 @@
  * is the defect `check-test-env-gates.mjs` records in its own header — that check once accepted a
  * *comment* mentioning `NAME=1` as proof a workflow set it, so deleting the step and leaving the
  * prose behind still passed. Both files this script guards now carry comments that name `/tmp`,
- * `CADRE_E2E_PORT` and `kill` on purpose, so a regression in the strip fails this script on the
+ * `KAX_E2E_PORT` and `kill` on purpose, so a regression in the strip fails this script on the
  * repository's own workflows instead of waiting to be noticed. **Folded scalars (`run: >`) are
  * joined** before matching for the same class of reason: a probe workflow once hid two of three
  * `docker run`s from the container guard purely by being folded across lines.
@@ -148,8 +148,8 @@ const WORKFLOWS = join(ROOT, ".github", "workflows");
 const SHARED_TEMP = /(?<![\w$/.-])\/(?:var\/)?tmp(?![\w.-])(?:\/[\w.${}/-]*)?/;
 /** The e2e suite, in either spelling a workflow could invoke it with. */
 const E2E_SUITE = /\btest:e2e\b|\bplaywright\s+test\b/;
-/** `CADRE_E2E_PORT=<value>` on its way into `$GITHUB_ENV`. */
-const PORT_EXPORT = /CADRE_E2E_PORT=([^\s"']*)[^\n]*>>\s*"?\$(?:\{)?GITHUB_ENV/;
+/** `KAX_E2E_PORT=<value>` on its way into `$GITHUB_ENV`. */
+const PORT_EXPORT = /KAX_E2E_PORT=([^\s"']*)[^\n]*>>\s*"?\$(?:\{)?GITHUB_ENV/;
 /** `kill`, `pkill`, and their `/bin/` spellings, as the first word of a command. */
 const KILL_WORD = /^(?:\/\S*\/)?p?kill$/;
 /** Shell words that precede a command without being one, and `VAR=value` prefixes. */
@@ -560,7 +560,7 @@ for (const file of files) {
     /**
      * A value counts as computed when it is not a literal *and* the step works something out.
      * `$port` qualifies only where the same body assigns `port=`, which is what stops a
-     * single-quoted `'CADRE_E2E_PORT=$fixed'` - a literal wearing a `$` - from passing. Anything
+     * single-quoted `'KAX_E2E_PORT=$fixed'` - a literal wearing a `$` - from passing. Anything
      * more elaborate than a bare variable (an arithmetic expansion, a command substitution) is
      * taken at face value; recognising *which* arithmetic yields a per-run port is not a job for a
      * scanner, and this check's claim is only that the port is not one constant for every run.
@@ -581,13 +581,13 @@ for (const file of files) {
     if (exported.length === 0) {
       problems.push(
         `${where}: "${steps[first]?.name}" runs the e2e suite and no step before it writes ` +
-          `\`CADRE_E2E_PORT\` to \`$GITHUB_ENV\`.\n` +
+          `\`KAX_E2E_PORT\` to \`$GITHUB_ENV\`.\n` +
           `    Without it \`playwright.config.ts\` falls back to 3100 for every run on the fleet, ` +
           `and \`--strictPort\` turns one leaked server into a permanent failure for that machine.`,
       );
     } else if (!exported.some(({ value, body }) => computed(value, body))) {
       problems.push(
-        `${where}: "${exported[0]?.step.name}" exports \`CADRE_E2E_PORT=${exported[0]?.value}\`, ` +
+        `${where}: "${exported[0]?.step.name}" exports \`KAX_E2E_PORT=${exported[0]?.value}\`, ` +
           `which is a constant for every run on this machine as far as this check can tell.\n` +
           `    One fixed port is the bug in a new spelling. Compute it - from \`GITHUB_RUN_ID\` in ` +
           `that same step, and probe that nothing holds it.`,
@@ -613,12 +613,12 @@ for (const file of files) {
     const teardown = steps.find((step, index) => {
       if (index <= last) return false;
       const body = runBody(step.text);
-      return kills(body) && body.includes("CADRE_E2E_PORT");
+      return kills(body) && body.includes("KAX_E2E_PORT");
     });
     if (teardown === undefined) {
       problems.push(
         `${where}: "${steps[last]?.name}" runs the e2e suite and no step after it kills the server ` +
-          `on \`$CADRE_E2E_PORT\`.\n` +
+          `on \`$KAX_E2E_PORT\`.\n` +
           `    Playwright reaps its own web server on a normal exit; this is for the exits that are ` +
           `not normal, which are the ones that leak.`,
       );
@@ -659,7 +659,7 @@ if (reported.length > 0) {
 console.log(
   `workflow shared state: ${stepsScanned} step(s) in ${files.length} workflow(s) name no path ` +
     `under /tmp, and the ${suiteSteps} step(s) that run the e2e suite each take a computed ` +
-    `\`CADRE_E2E_PORT\`, reap \`$RUNNER_WORKSPACE\` servers first, and kill that port's server ` +
+    `\`KAX_E2E_PORT\`, reap \`$RUNNER_WORKSPACE\` servers first, and kill that port's server ` +
     `under \`if: always()\`; none of the ${jobsScanned} job(s) off a hosted image checks out ` +
     `sparsely, and the ${checkoutJobs} that check out each undo a sparse checkout first.`,
 );

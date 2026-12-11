@@ -3,7 +3,7 @@ import { openEnum, type OpenEnum } from "./open-enum.js";
 import type { Vendor } from "./primitives.js";
 
 /**
- * # Provider descriptors: what CADRE knows about an agent integration, in one record
+ * # Provider descriptors: what KAX knows about an agent integration, in one record
  *
  * Stage 4 of `docs/superpowers/specs/2026-10-13-plugin-composition-and-agent-providers.md`
  * ("Provider registry"). Before this file, the facts about Claude, Codex and Gemini were spread
@@ -41,17 +41,17 @@ import type { Vendor } from "./primitives.js";
  *
  * ## The Rust mirror
  *
- * `crates/cadre-protocol/src/providers.rs` is a hand-written copy (a data table cannot ride the
+ * `crates/kax-protocol/src/providers.rs` is a hand-written copy (a data table cannot ride the
  * zod → JSON Schema → Rust pipeline), and it is fenced: {@link PROVIDERS} is emitted verbatim as
  * `schema/generated/providers.json`, `schema/generated.test.ts` keeps that file current, and
- * `crates/cadre-protocol/tests/providers_fresh.rs` compares the Rust table against its bytes.
- * Edit this file first, run `pnpm --filter @cadre/protocol generate`, then mirror the change.
+ * `crates/kax-protocol/tests/providers_fresh.rs` compares the Rust table against its bytes.
+ * Edit this file first, run `pnpm --filter @kax/protocol generate`, then mirror the change.
  */
 
 /**
  * What a driver is for.
  *
- * - `session` — it executes a conversation CADRE starts or adopts (`session.spawn`, awaken, rebind).
+ * - `session` — it executes a conversation KAX starts or adopts (`session.spawn`, awaken, rebind).
  * - `mirror` — it **reads** a transcript the vendor wrote for its own resume feature, for discovery.
  *   Never spawnable: a mirror driver is handed to discovery, not registered with the spawn registry.
  *
@@ -65,9 +65,9 @@ export type ProviderDriverKind = OpenEnum<(typeof PROVIDER_DRIVER_KINDS)[number]
 /**
  * How a provider driver executes.
  *
- * - `daemon` — compiled into `cadred` (legacy built-ins, transcript mirrors, and Preview-gated PTY).
+ * - `daemon` — compiled into `kaxd` (legacy built-ins, transcript mirrors, and Preview-gated PTY).
  * - `native` — a supervised native executable inside the plugin package (`bin/<name>`, with `.exe`
- *   appended on Windows), driven over `cadre-provider-ipc`.
+ *   appended on Windows), driven over `kax-provider-ipc`.
  *
  * Absent defaults to `daemon` for backwards compatibility with older manifests.
  */
@@ -105,11 +105,11 @@ export const ProviderDriver = z.object({
 });
 export type ProviderDriver = z.infer<typeof ProviderDriver>;
 
-/** The program a provider launches, and the variable that overrides where CADRE finds it. */
+/** The program a provider launches, and the variable that overrides where KAX finds it. */
 export const ProviderExecutableSpec = z.object({
   /** The command a person types, without a platform extension (`claude`, `codex`, `gemini`). */
   command: z.string().min(1),
-  /** The `CADRE_*_PATH` variable the daemon's resolver reads. */
+  /** The `KAX_*_PATH` variable the daemon's resolver reads. */
   envVar: z.string().min(1),
 });
 export type ProviderExecutableSpec = z.infer<typeof ProviderExecutableSpec>;
@@ -147,7 +147,7 @@ export const ProviderCapabilities = z.object({
    * carries the caveat that an earlier rewind may not be visible.
    */
   rewindCaveat: z.boolean().optional(),
-  /** CADRE reads this vendor's own settings file (and so can report who it is signed in as). */
+  /** KAX reads this vendor's own settings file (and so can report who it is signed in as). */
   readsSettingsFile: z.boolean().optional(),
   /** The vendor runs a shared app-server the owner can restart from the Providers page. */
   appServerRestart: z.boolean().optional(),
@@ -165,22 +165,22 @@ export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>;
 export const ProviderModelCatalog = z.object({
   /** Short alias → the complete id it is believed to resolve to. A proposal, never a name. */
   aliases: z.record(z.string(), z.string()).optional(),
-  /** Floor ids CADRE claims a `[1m]` sibling for when the harvest has not said. */
+  /** Floor ids KAX claims a `[1m]` sibling for when the harvest has not said. */
   longContext: z.array(z.string().min(1)).optional(),
 });
 export type ProviderModelCatalog = z.infer<typeof ProviderModelCatalog>;
 
-/** The CLI build range CADRE was tested against, where one is recorded. */
+/** The CLI build range KAX was tested against, where one is recorded. */
 export const ProviderCliVersion = z.object({
   /**
-   * The oldest build this CADRE supports — the version its wire contract was recorded against
+   * The oldest build this KAX supports — the version its wire contract was recorded against
    * (`RECORDED_AGAINST` in the Rust driver). An older CLI still starts, with a warning.
    */
   minimum: z.string().min(1).optional(),
 });
 export type ProviderCliVersion = z.infer<typeof ProviderCliVersion>;
 
-/** Everything CADRE knows about one agent provider. See the file header. */
+/** Everything KAX knows about one agent provider. See the file header. */
 export const ProviderDescriptor = z.object({
   /** The integration's id. Equals the legacy `Vendor` value for the built-ins. */
   providerId: z.string().min(1),
@@ -197,7 +197,7 @@ export const ProviderDescriptor = z.object({
   newChat: z.boolean().optional(),
   drivers: z.array(ProviderDriver),
   executable: ProviderExecutableSpec.optional(),
-  /** The vendor's own install page, opened in the system browser. CADRE installs nothing. */
+  /** The vendor's own install page, opened in the system browser. KAX installs nothing. */
   installUrl: z.string().min(1).optional(),
   /** The command that signs the vendor in, handed to the user rather than run. */
   loginCommand: z.string().min(1).optional(),
@@ -216,7 +216,7 @@ export const ProviderDescriptor = z.object({
 export type ProviderDescriptor = z.infer<typeof ProviderDescriptor>;
 
 /**
- * A built-in descriptor: the wire shape with every field CADRE relies on made required, so the
+ * A built-in descriptor: the wire shape with every field KAX relies on made required, so the
  * table below cannot leave a capability unstated by accident. Assignable to
  * {@link ProviderDescriptor}.
  */
@@ -253,12 +253,12 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: false,
     newChat: true,
     drivers: [
-      { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/cadre-provider-claude" },
+      { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/kax-provider-claude" },
       // D9's Preview gate: the PTY wrapper is retained, not registered. Re-enabling it is this flag.
       { id: "claude-pty", kind: "session", mode: "pty", enabled: false },
       { id: "claude-tail", kind: "mirror", enabled: true },
     ],
-    executable: { command: "claude", envVar: "CADRE_CLAUDE_PATH" },
+    executable: { command: "claude", envVar: "KAX_CLAUDE_PATH" },
     installUrl: "https://docs.claude.com/en/docs/claude-code/setup",
     loginCommand: "claude auth login",
     endpointEnv: "ANTHROPIC_BASE_URL",
@@ -289,10 +289,10 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: false,
     newChat: true,
     drivers: [
-      { id: "codex-app-server", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/cadre-provider-codex" },
+      { id: "codex-app-server", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/kax-provider-codex" },
       { id: "codex-tail", kind: "mirror", enabled: true },
     ],
-    executable: { command: "codex", envVar: "CADRE_CODEX_PATH" },
+    executable: { command: "codex", envVar: "KAX_CODEX_PATH" },
     installUrl: "https://github.com/openai/codex",
     loginCommand: "codex login",
     endpointEnv: "OPENAI_BASE_URL",
@@ -319,10 +319,10 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     experimental: true,
     newChat: true,
     drivers: [
-      { id: "gemini-acp", kind: "session", mode: "acp", enabled: true, runtime: "native", entry: "bin/cadre-provider-gemini" },
+      { id: "gemini-acp", kind: "session", mode: "acp", enabled: true, runtime: "native", entry: "bin/kax-provider-gemini" },
       { id: "gemini-tail", kind: "mirror", enabled: true },
     ],
-    executable: { command: "agy", envVar: "CADRE_GEMINI_PATH" },
+    executable: { command: "agy", envVar: "KAX_GEMINI_PATH" },
     installUrl: "https://antigravity.google/docs/getting-started",
     // Antigravity prompts for login on first run, so the command is the binary.
     loginCommand: "agy",

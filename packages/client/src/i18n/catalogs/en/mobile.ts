@@ -37,7 +37,7 @@ export const mobile = {
     showMore: "Show more",
   },
   install: {
-    title: "Install Cadre",
+    title: "Install Kax",
     iosHint: "Tap Share, then Add to Home Screen.",
     androidHint: "Install the app for a full-screen chat.",
     install: "Install",

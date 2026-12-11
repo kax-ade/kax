@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { lifecycleKnown, sessionActivity } from "./activity.js";
 
 const SESSION = "s-1";
@@ -43,7 +43,7 @@ describe("lifecycleKnown", () => {
   });
 
   it("does not let an earlier round's edge speak for the newest one", () => {
-    // A conversation CADRE ran and a person then resumed in a terminal: edges up to the resume,
+    // A conversation KAX ran and a person then resumed in a terminal: edges up to the resume,
     // none after. The round in flight is as unknown as a mirror's, whatever came before it.
     expect(
       lifecycleKnown([running(1), idle(2), evt(3, "user_message", { text: "again" }), call(4, "t-2", "Bash", {})]),
@@ -86,7 +86,7 @@ describe("sessionActivity", () => {
     const activity = sessionActivity([
       evt(1, "user_message", { text: "go" }),
       running(2),
-      call(3, "t-1", "Read", { file_path: "D:\\cadre\\packages\\client\\src\\convert.ts" }),
+      call(3, "t-1", "Read", { file_path: "D:\\kax\\packages\\client\\src\\convert.ts" }),
     ]);
     expect(activity).toEqual({
       kind: "running",
@@ -166,7 +166,7 @@ describe("sessionActivity", () => {
 
   it("names a Codex shell call by its program, not its tool name (#1029)", () => {
     for (const [name, input] of [
-      ["exec_command", { cmd: "cargo build -p cadre-cli" }],
+      ["exec_command", { cmd: "cargo build -p kax-cli" }],
       ["shell_command", { command: "cargo build", workdir: "/x" }],
       ["commandExecution", { command: "cargo build" }],
     ] as const) {
@@ -412,8 +412,8 @@ describe("what the stall notice measures (#1396)", () => {
     expect(moved).not.toHaveProperty("after");
   });
 
-  it("maps Antigravity tools and ACP kinds onto CADRE activity verbs", () => {
-    expect(sessionActivity([running(1), call(2, "t-1", "read_file", { Path: "D:\\cadre\\AGENTS.md" })]))
+  it("maps Antigravity tools and ACP kinds onto KAX activity verbs", () => {
+    expect(sessionActivity([running(1), call(2, "t-1", "read_file", { Path: "D:\\kax\\AGENTS.md" })]))
       .toMatchObject({ verb: "reading", target: "AGENTS.md" });
     expect(sessionActivity([running(1), call(2, "t-1", "run_command", { CommandLine: "cargo test --workspace" })]))
       .toMatchObject({ verb: "running", target: "cargo" });

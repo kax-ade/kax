@@ -35,7 +35,7 @@ import (
 // One line was added later and it is the exception the rule below has to survive:
 //
 //	  org decisions    | best-effort, over Redis pub/sub  | the visibility sweep re-derives the same
-//	                   | (from cadre-api, orgbus.go)      | answer from Postgres on a timer
+//	                   | (from kax-api, orgbus.go)      | answer from Postgres on a timer
 //
 // It crosses the *process* boundary rather than the node boundary, and it carries something that
 // does gate delivery -- a workspace membership -- so it looks at first like exactly what the rule
@@ -72,7 +72,7 @@ import (
 // revoked sockets, tell B to sweep its own". That is the downgrade the rule forbids, and this relay
 // does not need it, because of how the three enforcement loops were already built:
 //
-//   - **Revocation.** Every node runs its own RevocationWatcher over `cadre-api`'s lifecycle outbox,
+//   - **Revocation.** Every node runs its own RevocationWatcher over `kax-api`'s lifecycle outbox,
 //     with its own cursor, and sweeps against `authorization_epoch` read live. The outbox is
 //     durable and each node reads all of it: a node that was down catches up on the events it
 //     missed, and one that never saw them still refuses the token at the next handshake because the

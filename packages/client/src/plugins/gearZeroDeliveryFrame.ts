@@ -1,1 +1,1 @@
-import "@cadre/gear-zero-help-plugin/delivery";
+import "@kax/gear-zero-help-plugin/delivery";

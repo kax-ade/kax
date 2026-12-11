@@ -5,14 +5,14 @@ import (
 	"encoding/base64"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // KeySource is what a Verifier reads on the request path: a `kid` in, a public key out.
 //
 // **Sealed** -- its one method is unexported, so the only implementations that can exist are the
 // two in this package: KeySet, which resolves in process, and RemoteKeySet, which fetches from
-// cadre-api and refreshes. That is not gatekeeping for its own sake; it is the same rule
+// kax-api and refreshes. That is not gatekeeping for its own sake; it is the same rule
 // `lookup` itself follows. An exported method handing out a public key would let a caller verify
 // a signature without any of the claim rules in verify.go, which is the shape of every "we
 // checked the signature" vulnerability. Widening this interface widens that hole.
@@ -22,8 +22,8 @@ type KeySource interface {
 
 // KeySet is the verification key material, indexed by `kid`.
 //
-// Built from the JWKS this service publishes, which is the point: what `cadre-api` serves at
-// /.well-known/jwks.json and what `cadre-api` verifies against are the same document, so they
+// Built from the JWKS this service publishes, which is the point: what `kax-api` serves at
+// /.well-known/jwks.json and what `kax-api` verifies against are the same document, so they
 // cannot drift. The relay resolves the same set over HTTP; this one resolves it in process.
 //
 // A map from a validated document, not a resolver over the network: there is no fetch, no

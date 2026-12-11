@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 func testContext(t *testing.T) context.Context {
@@ -290,7 +290,7 @@ func TestCanManageMirrorsTheRelay(t *testing.T) {
 
 // --- the payloads are opaque --------------------------------------------------------------
 
-// The blobs are sealed ciphertext. `cadre-api` must move them without interpreting them: the
+// The blobs are sealed ciphertext. `kax-api` must move them without interpreting them: the
 // relay applies no format validation beyond `z.string().min(1)`, so a stricter reader here
 // would reject data the relay accepted and wrote.
 //

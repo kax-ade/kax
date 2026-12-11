@@ -1,5 +1,5 @@
 /**
- * The host's confirmation for a plugin asking to open a web address (`cadre-plugin-bridge.openExternal`,
+ * The host's confirmation for a plugin asking to open a web address (`kax-plugin-bridge.openExternal`,
  * #1103), and the two exemptions it must not inherit from the ordinary confirm.
  *
  * What a person must be able to read before saying yes is the destination, so the cases here pin
@@ -23,7 +23,7 @@ const URL = "https://example.com/pulls/7?tab=files";
 
 function question(over: Partial<PluginConfirmRequest> = {}): PluginConfirmRequest {
   return {
-    nonce: "q-1", pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "i-1",
+    nonce: "q-1", pluginId: "kax.example", contributionId: "kax.example.section", instanceId: "i-1",
     machineId: "m-1", sessionId: "s-1", method: PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD, params: { url: URL }, effect: "gesture",
     ...over,
   };
@@ -41,14 +41,14 @@ function mount() {
 afterEach(() => { resetPluginConfirm(); });
 
 it('shows the complete Tripo request and financial source despite standing consent',()=>{
- mount();grantStandingConsent('cadre.tripo','s-1');const text='Account: original Tripo\nPUBLIC\n'+ '完整模型 '.repeat(1000)+'\nExact funding: original accepted message';
- act(()=>{void confirmPluginAction(question({pluginId:'cadre.tripo',method:'tripo.owner-review',params:{text}}),{pluginName:'Tripo Membership',effectLabel:TRIPO_CONFIRM_EFFECT});});
+ mount();grantStandingConsent('kax.tripo','s-1');const text='Account: original Tripo\nPUBLIC\n'+ '完整模型 '.repeat(1000)+'\nExact funding: original accepted message';
+ act(()=>{void confirmPluginAction(question({pluginId:'kax.tripo',method:'tripo.owner-review',params:{text}}),{pluginName:'Tripo Membership',effectLabel:TRIPO_CONFIRM_EFFECT});});
  expect(screen.getByText('Review Tripo account work')).toBeTruthy();expect(screen.getByText((_content,node)=>node?.tagName==='P'&&node.textContent===text)).toBeTruthy();expect(screen.getByRole('note').textContent).toContain('cannot approve Tripo credits');expect(screen.queryByRole('button',{name:'Allow for this chat'})).toBeNull();
 });
 
 it("describes a purchase and future-spending boundary in the host dialog", () => {
   mount();
-  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"assets.purchase",params:{text:"Spend exactly 6 Gear Zero coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectPurchase"}); });
+  act(() => { void confirmPluginAction(question({pluginId:"kax.gear-zero-assets",method:"assets.purchase",params:{text:"Spend exactly 6 Gear Zero coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectPurchase"}); });
   expect(screen.getByText("Confirm Gear Zero Assets purchase")).toBeTruthy();
   expect(screen.getByRole("note").textContent).toMatch(/does not approve future spending/);
   expect(screen.getByText("Buy account ownership of this asset at the exact coin price shown.")).toBeTruthy();
@@ -57,7 +57,7 @@ it("describes a purchase and future-spending boundary in the host dialog", () =>
 
 it("states that finite allowance grants permit future generation while keeping agent approvals", () => {
   mount();
-  act(() => { void confirmPluginAction(question({pluginId:"cadre.gear-zero-assets",method:"generation.grant",params:{text:"Set total to 50 coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectAllowance"}); });
+  act(() => { void confirmPluginAction(question({pluginId:"kax.gear-zero-assets",method:"generation.grant",params:{text:"Set total to 50 coins"}}), {pluginName:"Gear Zero Assets",effectLabel:"plugin.confirm.effectAllowance"}); });
   expect(screen.getByText("Confirm Gear Zero Assets generation allowance")).toBeTruthy();
   expect(screen.getByText("Authorize the finite total shown for the named generation budget and account.")).toBeTruthy();
   expect(screen.getByRole("button",{name:"Set allowance"})).toBeTruthy();
@@ -119,7 +119,7 @@ describe("the open-a-web-address confirmation", () => {
 
 describe("a gesture is never answered on a person's behalf", () => {
   it("is asked even when the plugin holds a standing grant for this chat", () => {
-    grantStandingConsent("cadre.example", "s-1");
+    grantStandingConsent("kax.example", "s-1");
     // The ordinary confirm is answered by the grant without a dialog ...
     void confirmPluginAction(question({ effect: "confirm", method: "host.sendAgent" }), OPEN_URL_LABEL);
     expect(pluginConfirmPending()).toBeUndefined();
@@ -149,8 +149,8 @@ describe("a declined address buys a quiet spell from that plugin", () => {
       await expect(confirmPluginAction(question({ nonce: "q-2" }), OPEN_URL_LABEL)).resolves.toBe(false);
       expect(pluginConfirmPending()).toBeUndefined();
       // Another plugin is not held to this one's refusal.
-      void confirmPluginAction(question({ nonce: "q-3", pluginId: "cadre.other" }), OPEN_URL_LABEL);
-      expect(pluginConfirmPending()?.pluginId).toBe("cadre.other");
+      void confirmPluginAction(question({ nonce: "q-3", pluginId: "kax.other" }), OPEN_URL_LABEL);
+      expect(pluginConfirmPending()?.pluginId).toBe("kax.other");
       pluginConfirmPending()!.finish(true);
       vi.advanceTimersByTime(PLUGIN_GESTURE_COOLDOWN_MS);
       void confirmPluginAction(question({ nonce: "q-4" }), OPEN_URL_LABEL);
@@ -189,7 +189,7 @@ describe("the build-and-preview confirmation", () => {
     expect(screen.getByText(quote).textContent).toBe(quote);
     expect(document.querySelector("[role=dialog] script")).toBeNull();
     expect(screen.getByText(/package manager may run lifecycle hooks/).textContent).toMatch(/install or download/);
-    expect(screen.getByRole("note").textContent).toBe("Cadre asks before every build. This approval applies only to the project, command and script shown above.");
+    expect(screen.getByRole("note").textContent).toBe("Kax asks before every build. This approval applies only to the project, command and script shown above.");
     expect(screen.queryByRole("button",{name:"Allow for this chat"})).toBeNull();
     await userEvent.click(screen.getByRole("button",{name:"Build and preview"}));
     await expect(answer).resolves.toBe(true);

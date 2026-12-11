@@ -1,5 +1,5 @@
 /**
- * What a CADRE command means, and what typing one should do.
+ * What a KAX command means, and what typing one should do.
  *
  * # One parser, at one place
  *
@@ -14,11 +14,11 @@
  *
  * Which commands *exist* — that is the daemon's advertisement (`session.commands`), because it
  * depends on the vendor's capabilities and on what the working directory holds. This module knows
- * only what to **do** with the ones CADRE implements, and answers `undefined` for everything else,
+ * only what to **do** with the ones KAX implements, and answers `undefined` for everything else,
  * which means "send it as text and let the vendor decide".
  */
 
-import type { LoopSchedule, SlashCommand, SlashCommandRefusal, Vendor } from "@cadre/protocol";
+import type { LoopSchedule, SlashCommand, SlashCommandRefusal, Vendor } from "@kax/protocol";
 
 /**
  * The longest objective the engine accepts, from the goal/loop design §5.
@@ -29,13 +29,13 @@ import type { LoopSchedule, SlashCommand, SlashCommandRefusal, Vendor } from "@c
 export const OBJECTIVE_LIMIT = 4_000;
 
 /**
- * Every command CADRE implements, and therefore every `cadre` name this build can dispatch.
+ * Every command KAX implements, and therefore every `kax` name this build can dispatch.
  *
  * Exported so the daemon's advertisement can be *checked* against it in a test rather than trusted:
  * a name in one list and not the other is the version-skew case {@link parseSlashInput} answers
  * with `unsupported`.
  */
-export const CADRE_COMMANDS = [
+export const KAX_COMMANDS = [
   "goal",
   "loop",
   "model",
@@ -49,7 +49,7 @@ export const CADRE_COMMANDS = [
   "review",
   "mcp",
 ] as const;
-export type CadreCommand = (typeof CADRE_COMMANDS)[number];
+export type KaxCommand = (typeof KAX_COMMANDS)[number];
 
 /**
  * The ones that take something after the name, and therefore have a grammar to show.
@@ -124,12 +124,12 @@ export type SlashIntent =
   | { kind: "surface"; surface: SlashSurface }
   /** Advertised, but not available on this session. Carries the daemon's reason to be localised. */
   | { kind: "refused"; name: string; refusal: SlashCommandRefusal }
-  /** Advertised as CADRE's, and this build has no idea what it is. See the module header. */
+  /** Advertised as KAX's, and this build has no idea what it is. See the module header. */
   | { kind: "unsupported"; name: string }
-  | { kind: "needsArgument"; name: CadreCommand }
+  | { kind: "needsArgument"; name: KaxCommand }
   /** `/loop <prompt>` with no period. See the `loop` arm for why this is refused rather than sent. */
   | { kind: "needsInterval"; name: "loop" }
-  | { kind: "tooLong"; name: CadreCommand; limit: number };
+  | { kind: "tooLong"; name: KaxCommand; limit: number };
 
 /** `clear` / `pause` / `resume`, as the protocol spells the states they ask for. */
 function statusWord(argument: string): "active" | "paused" | "cleared" | undefined {
@@ -166,7 +166,7 @@ function intervalSeconds(word: string): number | undefined {
  * What to do about `text`, or `undefined` to send it to the agent unchanged.
  *
  * `commands` is the session's advertisement. It decides two things this module cannot: whether a
- * name is CADRE's at all (a vendor's `/compact` must travel as text), and whether it is available
+ * name is KAX's at all (a vendor's `/compact` must travel as text), and whether it is available
  * here (`/model` is refused where the vendor cannot change model in place).
  */
 export function parseSlashInput(
@@ -184,13 +184,13 @@ export function parseSlashInput(
   const argument = (space === -1 ? "" : body.slice(space)).trim();
 
   const advertised = commands.find((command) => command.name === name);
-  // Fallback for older daemons that did not advertise `compact` as a CADRE command yet
+  // Fallback for older daemons that did not advertise `compact` as a KAX command yet
   // (either absent or passed through with `source: "vendor"`).
-  if (name === "compact" && advertised?.source !== "cadre") {
+  if (name === "compact" && advertised?.source !== "kax") {
     return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
   }
   // Not ours: an advertised vendor command, or one nobody advertised. Both are text.
-  if (advertised === undefined || advertised.source !== "cadre") return undefined;
+  if (advertised === undefined || advertised.source !== "kax") return undefined;
   // Available, but not here. The reason is the daemon's; the sentence is the client's.
   if (advertised.refusal !== undefined) {
     return { kind: "refused", name, refusal: advertised.refusal };
@@ -266,7 +266,7 @@ export function parseSlashInput(
 
     default:
       /*
-        Advertised as CADRE's, and unknown here — a newer daemon talking to an older GUI.
+        Advertised as KAX's, and unknown here — a newer daemon talking to an older GUI.
 
         **Refused rather than forwarded**, which is the whole reason this arm exists. Falling
         through to `undefined` would type `/diff` into the message and hand it to the agent, which

@@ -4,7 +4,7 @@
 # renewed, in the store coturn reads it from (coturn/turn-tls-entrypoint.sh). No HTTPS request
 # for this name ever reaches caddy - the edge sends that SNI to coturn - so what is served
 # here only matters on :80, where the ACME HTTP-01 challenge is answered before this runs.
-{$CADRE_TURN_DOMAIN} {
+{$KAX_TURN_DOMAIN} {
 	{$CADDY_TLS_DIRECTIVE}
 	respond "This name serves TURN over TLS, not HTTPS." 404
 }

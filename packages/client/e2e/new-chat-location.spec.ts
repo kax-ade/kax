@@ -26,7 +26,7 @@ test("location controls show action tooltips and clear only the chosen scope", a
   await expect(folder).toHaveText("Choose folder");
   await expect(folder).toBeFocused();
   await expect(page.getByRole("tooltip", { name: "Choose a folder for this chat", exact: true })).toBeVisible();
-  await expect(project).toHaveText("cadre");
+  await expect(project).toHaveText("kax");
 
   await page.getByRole("button", { name: "Clear project", exact: true }).click();
   await expect(project).toHaveText("Choose project");
@@ -42,8 +42,8 @@ test("project and folder open separate menus and changing projects clears the fo
   const folder = page.getByTestId("draft-folder-picker");
   const projects = page.getByRole("dialog", { name: "Choose project" });
   const folders = page.getByRole("dialog", { name: "Choose folder" });
-  await expect(project).toHaveText("cadre");
-  await expect(folder).toHaveText("C:/work/cadre");
+  await expect(project).toHaveText("kax");
+  await expect(folder).toHaveText("C:/work/kax");
   await project.click();
   await expect(projects.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
   await expect(folders).toHaveCount(0);
@@ -55,7 +55,7 @@ test("project and folder open separate menus and changing projects clears the fo
   await expect(folders).toHaveCount(0);
   await folder.click();
   await expect(projects).toHaveCount(0);
-  await expect(folders.getByRole("button", { name: "C:/work/cadre", exact: true })).toHaveCount(0);
+  await expect(folders.getByRole("button", { name: "C:/work/kax", exact: true })).toHaveCount(0);
   await expect(folders.getByRole("button", { name: "Add folder…" })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("choose-folder.png"), animations: "disabled" });
 
@@ -94,7 +94,7 @@ test("a draft can create a project and add a folder to that project", async ({ p
   await expect(add).toHaveCount(0);
   await expect(folderTrigger).toHaveText("C:/work/new-draft-notes");
   await expect(message).toHaveValue("keep this draft");
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toContainEqual(expect.objectContaining({
     type: "project.add", path: "C:/work/new-draft-notes", parentProjectId: expect.any(String),
   }));

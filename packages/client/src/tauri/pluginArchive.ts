@@ -4,7 +4,7 @@
  * # What this returns, and what it deliberately never touches
  *
  * A **path string**, or `null`. Not a `File`, not an `ArrayBuffer`, not a manifest — the page never
- * reads a byte of the archive. Whoever opens it is the daemon (`crates/cadred/src/plugins/install.rs`),
+ * reads a byte of the archive. Whoever opens it is the daemon (`crates/kaxd/src/plugins/install.rs`),
  * which unpacks it, validates the manifest and decides whether it becomes an installed package.
  *
  * That split is the point rather than a convenience. A plugin archive is **untrusted input from

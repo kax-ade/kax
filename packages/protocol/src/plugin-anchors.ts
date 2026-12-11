@@ -8,8 +8,8 @@
  * directory from the session itself and an older client sends `{machineId, sessionId}` alone.
  *
  * Zod-free on purpose: `plugins/frame-runtime` imports this into every sandboxed frame document
- * through the `@cadre/protocol/plugin-anchors` subpath, and must not pull the schema barrel in.
- * The Rust twin is `crates/cadre-protocol/src/plugin_anchors.rs`; keep the two in step. The zod
+ * through the `@kax/protocol/plugin-anchors` subpath, and must not pull the schema barrel in.
+ * The Rust twin is `crates/kax-protocol/src/plugin_anchors.rs`; keep the two in step. The zod
  * enum `PluginScopeLevel` in `plugins.ts` lists the same four values for the wire.
  */
 

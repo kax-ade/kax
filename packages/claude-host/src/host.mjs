@@ -1,24 +1,24 @@
 #!/usr/bin/env node
 /**
- * The Claude host: `cadred`'s child process, driving the Agent SDK over `cadre_plugin_ipc` frames.
+ * The Claude host: `kaxd`'s child process, driving the Agent SDK over `kax_plugin_ipc` frames.
  *
  * # What this process is, and what it is not
  *
  * It is **the SDK's process**. It owns one `query()` and relays what the SDK produces, verbatim, as
- * frames. It is not a second adapter: it knows nothing about CADRE's normalized event log, its
+ * frames. It is not a second adapter: it knows nothing about KAX's normalized event log, its
  * session model, or which tool call means what. Everything above the pipe is the Rust side's, which
  * is what keeps `normalize_claude(&Value)` unchanged and the daemon unaware that Claude now arrives
  * through Node.
  *
  * It is also **not** a resolver. It never searches for `claude`; the path arrives on `start` and
  * goes straight to `pathToClaudeCodeExecutable`. The SDK has no `PATH` fallback (its own error
- * message says so), and CADRE's Rust resolver already owns "which claude" — `CADRE_CLAUDE_PATH`,
+ * message says so), and KAX's Rust resolver already owns "which claude" — `KAX_CLAUDE_PATH`,
  * the PATH walk, and the npm-shim refusal. Two answers to that question is how the packaged engine
  * broke before.
  *
  * # JSON-RPC, so the Rust side can reuse its correlator
  *
- * The three shapes are the three `crates/cadre-adapter/src/jsonrpc/` already handles: a request
+ * The three shapes are the three `crates/kax-adapter/src/jsonrpc/` already handles: a request
  * (`start`/`input`/`control`/`close`, answered on their id), a notification (`event`/`closed`,
  * answered by nobody), and a **server request** (`permission`, which the daemon answers). Modelling
  * the permission as a plain request is what lets an approval arrive minutes later from another
@@ -113,7 +113,7 @@ async function main() {
           /*
             `permissionMode` is the mode the session was **launched** in, which is not always the
             one asked for: a bypass the CLI would refuse as root starts as `default`. The Rust side
-            reads it to know whether the vendor or CADRE's own gate is answering (#1417).
+            reads it to know whether the vendor or KAX's own gate is answering (#1417).
           */
           reply(id, { ok: true, init, permissionMode: session.permissionMode ?? null });
         } catch (err) {

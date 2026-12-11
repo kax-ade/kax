@@ -76,7 +76,7 @@ const RANGE_BOUNDS = [
  */
 const NOT_ADDRESSES = [
   ["services/api/internal/registry/store_test.go", "1.0.0.0", "a four-component version string the registry's semver check must refuse"],
-  ["crates/cadred/src/plugins/packages.rs", "1.0.0.0", "`^1.0.0.0`, a four-component agentProvider range the daemon's grammar must refuse"],
+  ["crates/kaxd/src/plugins/packages.rs", "1.0.0.0", "`^1.0.0.0`, a four-component agentProvider range the daemon's grammar must refuse"],
   ["packages/protocol/src/plugins.test.ts", "1.0.0.0", "`^1.0.0.0`, the same refused range, held in parity with the daemon's list"],
   ["packages/client/e2e/sandbox-uninstall.spec.ts", "130.0.0.0", "the Chrome version in a synthetic user agent"],
 ];
@@ -134,7 +134,7 @@ const RECORDED = [
     "Shared",
     "`Shared/Epic Games/UE_5.x` under `/Users`, the Epic Games Launcher's install root on macOS (#1355)",
   ],
-  // There was an `ADMIN` entry for `crates/cadre-claude-sdk/tests/fixtures/recorded/` here. #1182
+  // There was an `ADMIN` entry for `crates/kax-claude-sdk/tests/fixtures/recorded/` here. #1182
   // deleted that crate and its recordings, and a prefix that matches no tracked file exempts
   // nothing while reading as if it still guarded something, so it was removed rather than kept.
 ];

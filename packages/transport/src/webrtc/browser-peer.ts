@@ -39,7 +39,7 @@ export const createBrowserPeer: PeerFactory = (opts: PeerOptions): RtcDataPeer =
   return {
     async start() {
       if (opts.role !== "offerer") return;
-      wireChannel(pc.createDataChannel("cadre"));
+      wireChannel(pc.createDataChannel("kax"));
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       descCb?.(offer.sdp ?? "", "offer");

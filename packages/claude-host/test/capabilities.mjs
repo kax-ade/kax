@@ -1,7 +1,7 @@
 /**
  * The capability record, and the check a live `system/init` is held to.
  *
- * Ported from the deleted `crates/cadre-claude-sdk/tests/live.rs` (`check_capabilities`, #255),
+ * Ported from the deleted `crates/kax-claude-sdk/tests/live.rs` (`check_capabilities`, #255),
  * which `fe2c71c3` removed along with the only thing that ran it. The rules are that file's, and so
  * is the reasoning:
  *
@@ -21,7 +21,7 @@
  *
  * `observedOn` is the oldest build this record has seen the name advertised on, as `x.y.z` — not a
  * claim about when the vendor introduced it. The first three entries and their dates are carried
- * over from `crates/cadre-adapter/src/claude/wire.rs`'s `CAPABILITIES`; the last two were first
+ * over from `crates/kax-adapter/src/claude/wire.rs`'s `CAPABILITIES`; the last two were first
  * seen by this record on claude 2.1.280 (2026-10-03), and what they gate has **not** been examined,
  * which is what `reliance: "unexamined"` says.
  */

@@ -6,7 +6,7 @@ import type {
   OrgTree,
   ProjectInfo,
   SessionSummary,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { MachineSettingsDialog } from "./MachineSettingsDialog.js";
 import { resetMachineSettingsDialog } from "./machineSettingsDialogStore.js";
 import { useState } from "react";
@@ -52,8 +52,8 @@ function project(over: Partial<ProjectInfo> = {}): ProjectInfo {
   return {
     projectId: "p-1",
     machineId: "m-1",
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     vcs: {
       kind: "git",
       refKind: "branch",
@@ -247,7 +247,7 @@ const PROVIDERS: MachineProvider[] = [
       hasToken: true,
     },
   },
-  // No `reference` at all: CADRE reads none of gemini's own configuration, which is not the same
+  // No `reference` at all: KAX reads none of gemini's own configuration, which is not the same
   // statement as looking and finding nothing.
   { vendor: "gemini", mode: "cli", profiles: [] },
 ];
@@ -369,7 +369,7 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed({ projects: [project()] }), stubController());
     expect(screen.getByLabelText("machine name")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Local folders" })).toBeNull();
-    expect(screen.queryByText("C:/work/cadre")).toBeNull();
+    expect(screen.queryByText("C:/work/kax")).toBeNull();
   });
 
   /**
@@ -423,8 +423,8 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     renderProviders(seed(), withProviders());
     expect(await screen.findByText("a@example.com")).toBeTruthy();
     expect(screen.getByText("Acme")).toBeTruthy();
-    // The path, with the promise attached to it: this card is a display of a file CADRE reads.
-    expect(screen.getByText("Read from /home/u/.claude.json — CADRE never writes it.")).toBeTruthy();
+    // The path, with the promise attached to it: this card is a display of a file KAX reads.
+    expect(screen.getByText("Read from /home/u/.claude.json — KAX never writes it.")).toBeTruthy();
     // And nothing editable belongs to it: the account has no field, no button and no control.
     expect(screen.queryByLabelText("Signed in as")).toBeNull();
   });
@@ -519,7 +519,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     expect(screen.queryByLabelText("how Antigravity sessions authenticate")).toBeNull();
   });
 
-  it("offers every agent the same three ways to authenticate, in the order file / OAuth / CADRE", async () => {
+  it("offers every agent the same three ways to authenticate, in the order file / OAuth / KAX", async () => {
     renderProviders(seed(), withProviders());
     const claudeModes = await screen.findByLabelText("how Claude sessions authenticate");
     const labels = [...claudeModes.querySelectorAll("input[type=radio]")].map(
@@ -530,7 +530,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     expect(labels).toEqual(["settings-file", "cli", "profile"]);
     expect(claudeModes.textContent).toContain("Settings file");
     expect(claudeModes.textContent).toContain("OAuth / CLI login");
-    expect(claudeModes.textContent).toContain("CADRE config");
+    expect(claudeModes.textContent).toContain("KAX config");
 
     await selectProvider("Codex");
     const codexModes = screen.getByLabelText("how Codex sessions authenticate");
@@ -546,7 +546,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     // Offered and refused, never hidden: a mode absent from one agent's list and present on the
     // others reads as a bug, and a mode that is present and does nothing is worse than both.
     expect(file.disabled).toBe(true);
-    expect(modes.textContent).toContain("CADRE reads none of Antigravity's own configuration");
+    expect(modes.textContent).toContain("KAX reads none of Antigravity's own configuration");
   });
 
   it("writes the settings-file mode the moment it is chosen", async () => {
@@ -578,7 +578,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     }
   });
 
-  /** CADRE keeps no model table, so no row is CADRE's own and there is no "Built-in" source. */
+  /** KAX keeps no model table, so no row is KAX's own and there is no "Built-in" source. */
   it("lists only what a source reported, with no Built-in source at all", async () => {
     renderProviders(seed(), withProviders());
     expect(await screen.findByText("Sonnet")).toBeTruthy();
@@ -646,13 +646,13 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     expect(await screen.findByText(/does not say whether it has read Claude's list/)).toBeTruthy();
   });
 
-  it("says Gemini's list can never be read, and that CADRE reads none of its configuration", async () => {
+  it("says Gemini's list can never be read, and that KAX reads none of its configuration", async () => {
     renderProviders(seed(), withProviders());
     await selectProvider("Antigravity");
     // From the wire's `unsupported` outcome rather than from a hardcoded client-side set.
-    expect(screen.getByText(/CADRE cannot read Antigravity's model list/)).toBeTruthy();
+    expect(screen.getByText(/KAX cannot read Antigravity's model list/)).toBeTruthy();
     expect(screen.queryByText(/Nothing harvested yet\. Antigravity/)).toBeNull();
-    // And the auth card says CADRE looked at nothing, not that it looked and found nothing. The
+    // And the auth card says KAX looked at nothing, not that it looked and found nothing. The
     // same fact is said twice on this page and the two sentences must not be interchangeable: this
     // one is about the display, the one on the disabled `settings-file` row is about the injection.
     expect(screen.getByText(/own configuration, so there is nothing to show here/)).toBeTruthy();
@@ -730,7 +730,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
 
   it("picks a profile in the same write that picks profile mode", async () => {
     /*
-      Reachable and easy: add the first profile while still on CLI login, then choose "CADRE
+      Reachable and easy: add the first profile while still on CLI login, then choose "KAX
       config". Without this the machine stores a mode pointing at nothing, which is a state nobody
       asked for and the page can only render as emptiness. (Raised by an independent review.)
     */
@@ -744,7 +744,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
       writeMachineProviders: vi.fn(async () => snapshot({ providers: oneProfile })),
     });
     renderProviders(seed(), controller);
-    await userEvent.click(await screen.findByRole("radio", { name: /CADRE config/ }));
+    await userEvent.click(await screen.findByRole("radio", { name: /KAX config/ }));
     await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
     const [, , config] = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]!;
     expect(config.mode).toBe("profile");
@@ -933,7 +933,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
   });
 
   /**
-   * `default` is CADRE's sentinel rather than a model, and the empty row already means it. Offering
+   * `default` is KAX's sentinel rather than a model, and the empty row already means it. Offering
    * it twice would let somebody "choose" a default that stores nothing and reads back as the other
    * row — a control with two spellings of one state.
    */
@@ -1068,7 +1068,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
   /**
    * **Which binary, and which build** — the block the page could not render at all before.
    *
-   * `CADRE_CLAUDE_PATH` outranks the `PATH` search and `claude` updates itself in place, so neither
+   * `KAX_CLAUDE_PATH` outranks the `PATH` search and `claude` updates itself in place, so neither
    * half is something a reader can work out from anywhere else on this page.
    */
   it("names the executable this machine would launch, and its version", async () => {
@@ -1110,7 +1110,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
             provider.vendor === "claude"
               ? {
                   ...provider,
-                  executable: { detail: "CADRE cannot find claude: set CADRE_CLAUDE_PATH" },
+                  executable: { detail: "KAX cannot find claude: set KAX_CLAUDE_PATH" },
                 }
               : provider,
           ),
@@ -1118,8 +1118,8 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
       ),
     });
     renderProviders(seed(), controller);
-    expect(await screen.findByText("CADRE could not find Claude on this machine.")).toBeTruthy();
-    expect(screen.getByText("CADRE cannot find claude: set CADRE_CLAUDE_PATH")).toBeTruthy();
+    expect(await screen.findByText("KAX could not find Claude on this machine.")).toBeTruthy();
+    expect(screen.getByText("KAX cannot find claude: set KAX_CLAUDE_PATH")).toBeTruthy();
   });
 
   /**
@@ -1340,10 +1340,10 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     renderProviders(seed(), withProviders());
     const panel = await screen.findByRole("group", { name: "what Claude sessions will use" });
     expect(panel.textContent).toContain("a@example.com");
-    expect(panel.textContent).toContain("Read from /home/u/.claude.json — CADRE never writes it.");
+    expect(panel.textContent).toContain("Read from /home/u/.claude.json — KAX never writes it.");
   });
 
-  it("shows the selected profile, not the vendor's own endpoint, under CADRE config", async () => {
+  it("shows the selected profile, not the vendor's own endpoint, under KAX config", async () => {
     renderProviders(seed(), withProviders());
     await selectProvider("Codex");
     const panel = await screen.findByRole("group", { name: "what Codex sessions will use" });
@@ -1382,7 +1382,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     expect(document.body.textContent).not.toContain("ANTHROPIC_AUTH_TOKEN");
   });
 
-  it("refuses to guess what a mode a newer CADRE invented will supply", async () => {
+  it("refuses to guess what a mode a newer KAX invented will supply", async () => {
     const providers = PROVIDERS.map((entry) =>
       entry.vendor === "claude" ? { ...entry, mode: "vault" as MachineProvider["mode"] } : entry,
     );
@@ -1414,7 +1414,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
         ? {
             ...entry,
             mode: "settings-file" as const,
-            // Reachable, and fenced on the daemon side: a codex provider naming an `env_key` CADRE
+            // Reachable, and fenced on the daemon side: a codex provider naming an `env_key` KAX
             // does not hold gets the endpoint and *not* the key
             // (`a_codex_key_is_not_renamed_into_a_variable_another_provider_named`), and a claude
             // settings file may carry `ANTHROPIC_BASE_URL` on its own.
@@ -1457,7 +1457,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     const row = (modes.querySelector("input[value='settings-file']") as HTMLInputElement).closest("label");
     // A path invented client-side would be a guess about somebody else's `$HOME`, so the honest
     // fallback is the sentence that names no file.
-    expect(row?.textContent).toContain("Credentials CADRE reads out of Claude's own settings file.");
+    expect(row?.textContent).toContain("Credentials KAX reads out of Claude's own settings file.");
     expect(row?.textContent).not.toContain("settings.json");
   });
 });
@@ -1480,7 +1480,7 @@ describe("MachineSettingsPage - provider profiles", () => {
       ? { ...entry, mode: "toString" as MachineProvider["mode"] }
       : entry);
     renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
-    expect(await screen.findByText("Set by a newer version of CADRE (toString)")).toBeTruthy();
+    expect(await screen.findByText("Set by a newer version of KAX (toString)")).toBeTruthy();
   });
 
   it("shows a permanent provider picker with only provider names and logos", async () => {
@@ -1536,10 +1536,10 @@ describe("MachineSettingsPage - provider profiles", () => {
     expect(modes.textContent).toContain("OAuth / setup token login");
     expect(modes.textContent).toContain("Base URL + API key");
     expect(modes.textContent).not.toContain("Settings file");
-    expect(modes.textContent).not.toContain("CADRE config");
+    expect(modes.textContent).not.toContain("KAX config");
   });
 
-  it("allows an optional profile name and stores the base URL and API key in CADRE config", async () => {
+  it("allows an optional profile name and stores the base URL and API key in KAX config", async () => {
     const controller = withProviders({
       writeMachineProviders: vi.fn(async () => snapshot()),
     });

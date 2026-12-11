@@ -5,7 +5,7 @@ import {
   type MachineCapability,
   type Vendor,
   type VendorUnavailable,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { Trans } from "react-i18next";
 import { providerPluginOff } from "../store/providerPlugins.js";
 import { RadioRow } from "./RadioRow.js";
@@ -34,7 +34,7 @@ import { useT, type MessageKey } from "../i18n/index.js";
  * The argument was that `pty` mode produced no `permission_request` at all — only
  * `claude/adapter.ts` and `codex-app-server/adapter.ts` emitted one, a PTY session's structure
  * channel is the transcript tail, and `manager.ts` gates both `trackPendingRequest` and
- * `scheduleEscalation` on that event — so CADRE's whole approval apparatus was **inert, not
+ * `scheduleEscalation` on that event — so KAX's whole approval apparatus was **inert, not
  * degraded**. Remote approvals now restore it through a `PreToolUse` hook (`pty/approval-hook.ts`),
  * on the same `tool_use_id`, so multi-viewer routing and async escalation work in a terminal
  * session exactly as they do in an SDK one.
@@ -49,7 +49,7 @@ import { useT, type MessageKey } from "../i18n/index.js";
  * - `pty` exists for `claude` only, so it cannot be the default for `codex` and a default that changes
  *   meaning per vendor is not one;
  * - `permissionMode` is not in `PtyArgs` and maps to no CLI flag, so a `pty` default would put every
- *   session on the CLI's own approval configuration rather than CADRE's. (No caller sends the key any
+ *   session on the CLI's own approval configuration rather than KAX's. (No caller sends the key any
  *   more - the deleted `SpawnFlow` carried the measurement - but the asymmetry is unchanged.)
  * - a daemon whose `node-pty` fails to load registers no PTY adapter at all (`cli/src/host.ts` probes
  *   and warns), so a `pty` default would make the *first spawn* fail on installs where it works today.
@@ -144,7 +144,7 @@ export interface TerminalAvailability {
  * cannot tell "no PTY adapter here" from "no CLI here" even though the daemon sent both answers.
  */
 export interface MachineAdvertisement {
-  plugins?: readonly import("@cadre/protocol").MachinePluginStateMsg[];
+  plugins?: readonly import("@kax/protocol").MachinePluginStateMsg[];
   /**
    * The vendors this machine can **actually launch** - a registered adapter *and* an executable it
    * resolved. Required rather than optional: it is the field that separates a missing CLI from a
@@ -342,7 +342,7 @@ export function spawnModeArgs(
 
 /**
  * The vendor as this note names it — a proper noun, read off the provider descriptor
- * (`@cadre/protocol`'s `PROVIDERS`) so the map cannot drift. Untranslated for that reason.
+ * (`@kax/protocol`'s `PROVIDERS`) so the map cannot drift. Untranslated for that reason.
  *
  * `gemini` is deliberately **absent**, exactly as it always was: the note prints the raw vendor id
  * for a provider this map does not cover, and widening it changes what a reader sees.
@@ -378,7 +378,7 @@ const VENDOR_CLI: Partial<Record<string, { exe: string; env: string }>> = {
  * **`cli-missing` is labelled "no usable cli" rather than "cli not installed", and the distinction
  * is the same one that rewrote the sentence below.** `unavailable[].reason` is whatever the resolver
  * refused with, and only one of its forms is an absence: it also reports a `.cmd` shim on `PATH`
- * that Node cannot spawn, and a `CADRE_CLAUDE_PATH` that is set but not absolute. Both of those are
+ * that Node cannot spawn, and a `KAX_CLAUDE_PATH` that is set but not absolute. Both of those are
  * CLIs that *are* installed, so a label promising otherwise would hand a screen-reader user the
  * wrong diagnosis while the visible text - the daemon's own - had the right one.
  *
@@ -404,13 +404,13 @@ const UNAVAILABLE_LABEL_KEYS = {
  * machine - **one sentence, in one place**, because three surfaces say it (this control, the session
  * pane's standing note and the terminal view's placeholder) and three hand-written versions of one
  * fact is how a reader comes to believe they are three different problems. The daemon says it too,
- * from `modeRefusal(vendor, "pty", …)` in `@cadre/protocol`; that one is the refusal on the wire and
+ * from `modeRefusal(vendor, "pty", …)` in `@kax/protocol`; that one is the refusal on the wire and
  * this one is the copy that stops the click from being made at all.
  *
  * Three clauses, and each of them is load-bearing:
  *
- * - **"gated off for the CADRE Preview"** - a decision, not breakage. The sentence this replaced
- *   ("CADRE has no terminal adapter for it … a known limitation of CADRE") was written when the arm
+ * - **"gated off for the KAX Preview"** - a decision, not breakage. The sentence this replaced
+ *   ("KAX has no terminal adapter for it … a known limitation of KAX") was written when the arm
  *   meant Codex alone, and read to a Claude user as a permanent boundary of the product. It is not
  *   one: the adapter exists, compiles and is tested.
  * - **"retained rather than removed"** - so nobody files the feature as deleted, and so the sentence
@@ -569,10 +569,10 @@ export function SpawnModeChoice({
               only that the terminal is missing would pick Chat and fail again.
 
               **The lead-in does not say what went wrong, and that is deliberate** - it was drafted
-              as "CADRE cannot find the `claude` executable" and the first render showed why that is
+              as "KAX cannot find the `claude` executable" and the first render showed why that is
               wrong. `unavailable.reason` is whatever the resolver refused with, and "not found on
               PATH" is only one of them: it also reports a `.cmd` shim Node cannot spawn, and a
-              `CADRE_CLAUDE_PATH` that is set but not absolute. Both are executables CADRE *found*.
+              `KAX_CLAUDE_PATH` that is set but not absolute. Both are executables KAX *found*.
               So this sentence states the consequence, which is true of all of them, and the
               daemon's own words state the cause - verbatim, because a paraphrase would be this
               client guessing at a search it did not perform.
@@ -612,7 +612,7 @@ export function SpawnModeChoice({
           ) : (
             /*
               The product-wide gate (D9), and the arm every vendor reaches while it stands. It used to
-              read "Only Claude can run in a terminal. {vendor} gives CADRE no way to tie its CLI to a
+              read "Only Claude can run in a terminal. {vendor} gives KAX no way to tie its CLI to a
               known conversation" - a per-vendor sentence that is now false of the only vendor it
               exempted, which is why the copy moved to the shared catalog key rather than being
               re-pointed at a different vendor.
@@ -649,7 +649,7 @@ export function SpawnModeChoice({
             {/*
               **This bullet said the opposite until remote approvals landed, and the history matters.**
 
-              It used to read "No Allow / Deny prompt appears in CADRE … approval requests are never
+              It used to read "No Allow / Deny prompt appears in KAX … approval requests are never
               routed or escalated", and that was correct: `permission_request` was emitted by exactly
               two adapters (`claude/adapter.ts`, `codex-app-server/adapter.ts`), a PTY session's
               structure channel is the transcript tail, and `manager.ts` gates *both*
@@ -762,7 +762,7 @@ export function VendorUnavailableNote({
           {" "}
           {detail ?? (
             <>
-              CADRE found no usable <code>{cli?.exe ?? vendor}</code> executable on it: install{" "}
+              KAX found no usable <code>{cli?.exe ?? vendor}</code> executable on it: install{" "}
               {vendorName} there, or point <code>{cli?.env ?? "the path variable"}</code> at the
               executable.
             </>

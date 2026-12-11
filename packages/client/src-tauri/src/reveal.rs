@@ -25,16 +25,16 @@ pub fn contained_path(state_dir: &Path, candidate: &Path) -> Result<PathBuf, Str
         .components()
         .any(|part| matches!(part, Component::Prefix(prefix) if is_unc_or_device(prefix.kind())))
     {
-        return Err("path is not inside the CADRE state directory".into());
+        return Err("path is not inside the KAX state directory".into());
     }
     let root = state_dir
         .canonicalize()
-        .map_err(|err| format!("cannot resolve the CADRE state directory: {err}"))?;
+        .map_err(|err| format!("cannot resolve the KAX state directory: {err}"))?;
     let target = candidate
         .canonicalize()
         .map_err(|err| format!("cannot resolve {}: {err}", candidate.display()))?;
     if !target.starts_with(&root) {
-        return Err("path is not inside the CADRE state directory".into());
+        return Err("path is not inside the KAX state directory".into());
     }
     Ok(target)
 }
@@ -102,7 +102,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let dir = std::env::temp_dir().join(format!("cadre-reveal-{tag}-{nanos}"));
+            let dir = std::env::temp_dir().join(format!("kax-reveal-{tag}-{nanos}"));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -230,7 +230,7 @@ mod tests {
         // A short name is a different byte string for the same file; canonicalize expands it, so the
         // comparison cannot be fooled either into accepting an outsider or rejecting an insider.
         let scratch = Scratch::new("shortname");
-        let state_dir = scratch.path().join("cadre state dir");
+        let state_dir = scratch.path().join("kax state dir");
         std::fs::create_dir_all(&state_dir).unwrap();
         let outside = scratch.path().join("another long directory");
         std::fs::create_dir_all(&outside).unwrap();

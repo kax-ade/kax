@@ -37,7 +37,7 @@ the triage owner too.
 **The bug template** asks for the **diagnostics bundle** ("Copy diagnostics" in Settings →
 About, or on an error screen), with the three-command output from
 [onboarding.md](./onboarding.md#sending-diagnostics) as the fallback for command-line-only
-reporters, for the full text of a `cadre` crash report when there is one, and for the transport
+reporters, for the full text of a `kax` crash report when there is one, and for the transport
 chip's reading on connection problems. It has no
 component dropdown (an outside reporter cannot know our component names; the triage owner labels
 the component) and no `git rev-parse` field (the bundle carries the build commit) [#750].

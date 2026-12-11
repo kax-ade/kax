@@ -4,7 +4,7 @@ import { useT } from "../i18n/index.js";
 import type { PluginTabState } from "../workbench/pluginRestore.js";
 import type { PluginFrameTarget } from "../workbench/pluginPane.js";
 import { contributionScope } from "../workbench/pluginScope.js";
-import { pluginLevelAtLeast } from "@cadre/protocol";
+import { pluginLevelAtLeast } from "@kax/protocol";
 import { openPlugin } from "./openPlugin.js";
 import { openPluginStore } from "./workspacePages/route.js";
 import { Button } from "./ui/button.js";
@@ -57,7 +57,7 @@ export function PluginTabPlaceholder({ state, target, title, onClose }: PluginTa
   };
 
   return (
-    <div role={state.kind === "waiting" ? "status" : "alert"} data-cadre-plugin-placeholder={state.kind} data-cadre-plugin-reason={state.reason}
+    <div role={state.kind === "waiting" ? "status" : "alert"} data-kax-plugin-placeholder={state.kind} data-kax-plugin-reason={state.reason}
       className="flex h-full w-full flex-col items-center gap-3 overflow-y-auto p-6 text-center text-sm text-muted-foreground [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto">
       {/* A failure reads as one; waiting and an ordinary ended session stay neutral. */}
       <p className={`w-full min-w-0 max-w-md [overflow-wrap:anywhere] ${state.kind === "gone" && (state.reason === "no-document" || state.reason === "no-loader") ? "text-destructive" : ""}`}>{message}</p>

@@ -4,7 +4,7 @@
  * The grammar, the scope classification and what the link *calls* are all settled by unit tests
  * (`filePaths.test.ts`, `pathScope.test.ts`, `fileLinks.test.ts`). What only this can settle is the
  * seam none of them load: that a press resolves the path against the session's cwd, registers the
- * folder, gets it past the `cadre://` provider, and lands the editor in **buddy mode's right
+ * folder, gets it past the `kax://` provider, and lands the editor in **buddy mode's right
  * group** — a group that does not exist until the click makes one (I2).
  *
  * Its own file because CI shards by file, and `serial` because the two cases share the scenario's
@@ -22,13 +22,13 @@ test.describe.serial("file paths in a conversation", () => {
     // about the *click* rather than about a layout that was already arranged.
     await expect(page.locator(".editor-group-container")).toHaveCount(1);
 
-    const link = page.locator('[data-cadre-file-link$="/packages/client/src/sample.ts"]');
+    const link = page.locator('[data-kax-file-link$="/packages/client/src/sample.ts"]');
     await expect(link).toHaveCount(1);
     // Resolved against the session's cwd, which is the whole of what a relative path needs.
-    await expect(link).toHaveAttribute("data-cadre-file-link", "C:/work/cadre/packages/client/src/sample.ts");
+    await expect(link).toHaveAttribute("data-kax-file-link", "C:/work/kax/packages/client/src/sample.ts");
     // Inside the project, so it carries no "outside" mark.
-    await expect(link).toHaveAttribute("data-cadre-file-scope", "cwd");
-    await expect(link.locator("[data-cadre-file-outside]")).toHaveCount(0);
+    await expect(link).toHaveAttribute("data-kax-file-scope", "cwd");
+    await expect(link.locator("[data-kax-file-outside]")).toHaveCount(0);
 
     await link.click();
 
@@ -41,7 +41,7 @@ test.describe.serial("file paths in a conversation", () => {
 
   test("a second press focuses the file rather than opening a twin", async ({ page }) => {
     await gotoScenario(page, "buddy-file-link");
-    const link = page.locator('[data-cadre-file-link$="/packages/client/src/sample.ts"]');
+    const link = page.locator('[data-kax-file-link$="/packages/client/src/sample.ts"]');
     await link.click();
     await expect(page.locator(".tabs-container .tab", { hasText: /sample\.ts/ })).toHaveCount(1);
 
@@ -56,13 +56,13 @@ test.describe.serial("file paths in a conversation", () => {
   test("a file:// filename link keeps filename-only display, shows the full path on hover, and opens in the right group", async ({ page }) => {
     await gotoScenario(page, "buddy-file-link");
 
-    const link = page.locator('[data-cadre-file-link="C:/work/cadre/docs/BUDGETS.md"]');
+    const link = page.locator('[data-kax-file-link="C:/work/kax/docs/BUDGETS.md"]');
     await expect(link).toHaveCount(1);
     await expect(link).toHaveText("BUDGETS.md");
-    await expect(link.locator("[data-cadre-file-destination]")).toHaveCount(0);
+    await expect(link.locator("[data-kax-file-destination]")).toHaveCount(0);
 
     await link.hover();
-    const tooltip = page.locator('[role="tooltip"]', { hasText: "C:/work/cadre/docs/BUDGETS.md:1" });
+    const tooltip = page.locator('[role="tooltip"]', { hasText: "C:/work/kax/docs/BUDGETS.md:1" });
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveAttribute("data-side", "top");
     // Pausing inside the 6px gap bridge between link and tooltip keeps it open, and moving onto
@@ -83,13 +83,13 @@ test.describe.serial("file paths in a conversation", () => {
     await expect(tooltip).toBeVisible();
     expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toContain("BUDGETS.md");
     // No floating hover icons; actions live in the right-click context menu.
-    await expect(page.locator("[data-cadre-file-actions]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-file-actions]")).toHaveCount(0);
 
     await link.click({ button: "right" });
-    const menu = page.locator('[data-cadre-file-actions="C:/work/cadre/docs/BUDGETS.md"]');
+    const menu = page.locator('[data-kax-file-actions="C:/work/kax/docs/BUDGETS.md"]');
     await expect(menu).toBeVisible();
-    await expect(menu.locator('[data-cadre-file-action="cadre"]')).toBeVisible();
-    await expect(menu.locator('[data-cadre-file-action="copy"]')).toBeVisible();
+    await expect(menu.locator('[data-kax-file-action="kax"]')).toBeVisible();
+    await expect(menu.locator('[data-kax-file-action="copy"]')).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 

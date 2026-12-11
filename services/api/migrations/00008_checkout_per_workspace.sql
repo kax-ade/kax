@@ -64,12 +64,12 @@
 -- # What this assumes about deployment, because it is not an online migration
 --
 -- Raised by an independent review, and true: `workspaceId` becomes NOT NULL in the same transaction
--- that adds it, so a *previous* `cadre-api` -- whose `CreateCheckout` does not write the column --
+-- that adds it, so a *previous* `kax-api` -- whose `CreateCheckout` does not write the column --
 -- would fail against this schema. The backfill, the NOT NULL scan, the foreign key validation and
 -- the index build also all happen under the `ACCESS EXCLUSIVE` lock the first `ALTER TABLE` takes.
 --
 -- Both are fine **here**, and only here, for a reason worth writing down rather than re-deriving:
--- migrations run inside `cadre-api`, *before it listens*, and `cadre-relay` does not migrate at all
+-- migrations run inside `kax-api`, *before it listens*, and `kax-relay` does not migrate at all
 -- (deploy/README.md, "Migrations"). There is one migrating process, it is not serving while it
 -- migrates, and compose recreates it rather than running two versions side by side -- so there is no
 -- window in which an old writer meets this schema, and no traffic to block. `ProjectCheckout` holds

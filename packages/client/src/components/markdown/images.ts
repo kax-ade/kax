@@ -5,7 +5,7 @@
  *
  * **Local.** A `.md` file in the user's own project refers to its diagrams relatively
  * (`![](img/flow.png)`), and a preview that cannot draw them is not a preview. The `src` is
- * resolved against the document's own `cadre://` URI and handed to a loader - which is the
+ * resolved against the document's own `kax://` URI and handed to a loader - which is the
  * filesystem provider, whose reads the daemon's `FsAuthorizer` already confines to the granted
  * roots, resolving `realpath` after every symlink. **No containment check is repeated here.** A
  * second, lexical check in the client would be weaker than the one that actually decides, and two
@@ -13,7 +13,7 @@
  * trusted and the daemon's would be the one enforcing.
  *
  * The one thing this file *does* insist on is that the resolved URI stays on the **document's own
- * machine** - `cadre://` addresses by authority, so `![](//other-machine/etc/hosts)` would resolve
+ * machine** - `kax://` addresses by authority, so `![](//other-machine/etc/hosts)` would resolve
  * to a different host's filesystem. That is an identity check, not a containment check: whatever
  * machine is addressed still enforces its own roots.
  *
@@ -120,7 +120,7 @@ export function chatMediaMimeType(path: string): string | undefined {
  * `data:` string a third larger than the file - and a screen recording or a long GIF is routinely
  * past 16 MiB. An image still keeps its bytes beside the blob, for the lightbox's download, so a
  * large GIF costs about twice its size while shown; a video keeps only the blob (`source.ts`). It is the daemon's own `max_read_bytes`
- * (`crates/cadre-fs/src/manager.rs`) and the client's `DEFAULT_MAX_READ_BYTES` (`fs/daemonClient.ts`):
+ * (`crates/kax-fs/src/manager.rs`) and the client's `DEFAULT_MAX_READ_BYTES` (`fs/daemonClient.ts`):
  * a larger file would be refused by the read anyway, so it is refused up front by its stat instead.
  */
 export const MAX_CHAT_MEDIA_BYTES = 64 * 1024 * 1024;
@@ -150,7 +150,7 @@ export function classifyImage(src: string, base?: string): ImageTarget {
   if (!value) return { kind: "inert" };
 
   // Absolute with a scheme of its own. Only the two web schemes are offered a click-to-load; the
-  // rest are inert even when the base would have accepted them, because a `cadre:` URI written by
+  // rest are inert even when the base would have accepted them, because a `kax:` URI written by
   // an agent addresses a machine the document never named.
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
     let absolute: URL;
@@ -166,7 +166,7 @@ export function classifyImage(src: string, base?: string): ImageTarget {
   }
 
   // A network-path reference (`//machine/c:/x.png`) names an absolute authority and path with the
-  // scheme left implicit - the same thing `cadre://machine/c:/x.png` says, which is inert two
+  // scheme left implicit - the same thing `kax://machine/c:/x.png` says, which is inert two
   // lines up. Refused here so the two spellings cannot disagree.
   if (value.startsWith("//")) return { kind: "inert" };
 
@@ -198,7 +198,7 @@ export function classifyImage(src: string, base?: string): ImageTarget {
  * read through a filesystem provider" is the same question in both places. Kept as a literal
  * rather than imported so this module stays free of the workbench graph.
  */
-const FILESYSTEM_BASE_SCHEMES = new Set(["cadre:", "file:", "vscode-remote:"]);
+const FILESYSTEM_BASE_SCHEMES = new Set(["kax:", "file:", "vscode-remote:"]);
 
 /** Base64, from bytes, without a dependency and without a 100k-argument spread. */
 function toBase64(bytes: Uint8Array): string {

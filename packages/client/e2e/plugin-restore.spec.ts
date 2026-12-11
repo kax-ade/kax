@@ -12,32 +12,32 @@ test.describe.serial("plugin tab restore", () => {
   test("a project tab waits for its machine, naming it, and loads when the machine is back", async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
     await openAssetStudio(page);
-    const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
+    const frame = page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
 
     // The machine goes away: the frame's authority goes with it, the tab stays and explains.
-    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachineOnline(false));
     await expect(frame).toHaveCount(0);
-    const waiting = page.locator('[data-cadre-plugin-placeholder="waiting"][data-cadre-plugin-reason="machine-offline"]');
+    const waiting = page.locator('[data-kax-plugin-placeholder="waiting"][data-kax-plugin-reason="machine-offline"]');
     await expect(waiting).toBeVisible();
     await expect(waiting).toContainText("Studio Workstation");
-    expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).some((g) => g.typeIds.includes("cadre.pluginEditor"))).toBe(true);
+    expect((await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).some((g) => g.typeIds.includes("kax.pluginEditor"))).toBe(true);
 
     // Back online: the frame returns without a click.
-    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(true));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachineOnline(true));
     await expect(frame).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
   });
 
   test("a project tab comes back from a reload with its checkout label and its frame", async ({ page }) => {
     await gotoScenario(page, "plugin-sidebar-standalone");
     await openAssetStudio(page);
-    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await expect(page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
 
     await reloadWorkbenchForRestore(page);
-    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
-    expect((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).filter((g) => g.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
+    await expect(page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await expect(page.locator("[data-kax-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/kax");
+    expect((await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).filter((g) => g.typeIds.includes("kax.pluginEditor"))).toHaveLength(1);
   });
 
   /**
@@ -52,54 +52,54 @@ test.describe.serial("plugin tab restore", () => {
    */
   test("a chat's tab says the chat ended rather than vanishing with it", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     // Restore a legacy session-bound tab. The Store now opens project-capable
     // editors for the checkout, so using it here would never exercise session expiry.
     await page.evaluate(async () => {
       const modulePath = "/src/workbench/pluginPane.tsx";
       const api = await (await import(modulePath)).registerPluginEditor();
-      await api.open({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor",
-        machineId: "machine-studio", workspacePath: "C:/work/cadre",
+      await api.open({ pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor",
+        machineId: "machine-studio", workspacePath: "C:/work/kax",
         sessionId: "session-editor", contextId: "local" }, "machine-studio", "2D Asset Studio");
     });
-    const frame = page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]');
+    const frame = page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]');
     await expect(frame).toBeVisible();
-    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    const groupOf = (layout: { typeIds: string[] }[]) => layout.findIndex((group) => group.typeIds.includes("cadre.pluginEditor"));
+    const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    const groupOf = (layout: { typeIds: string[] }[]) => layout.findIndex((group) => group.typeIds.includes("kax.pluginEditor"));
     expect(groupOf(before)).toBeGreaterThanOrEqual(0);
 
-    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.endSession("session-editor"));
     await expect(frame).toHaveCount(0);
-    const gone = page.locator('[data-cadre-plugin-placeholder="gone"][data-cadre-plugin-reason="session-ended"]');
+    const gone = page.locator('[data-kax-plugin-placeholder="gone"][data-kax-plugin-reason="session-ended"]');
     await expect(gone).toBeVisible();
-    await expect(gone).toContainText("C:/work/cadre");
+    await expect(gone).toContainText("C:/work/kax");
 
     // **The same tab, where it already was** -- not an equivalent one somewhere else. Asserting
     // only that a placeholder exists and that some group holds one plugin editor would also pass if
     // the pane were closed and a replacement inserted elsewhere, which is the silent drop this case
     // exists to catch (found by an outside review).
-    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(after.flatMap((group) => group.typeIds).filter((id) => id === "cadre.pluginEditor")).toHaveLength(1);
+    const after = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(after.flatMap((group) => group.typeIds).filter((id) => id === "kax.pluginEditor")).toHaveLength(1);
     expect(groupOf(after)).toBe(groupOf(before));
     expect(after[groupOf(after)]!.typeIds).toEqual(before[groupOf(before)]!.typeIds);
 
-    await gone.getByRole("button", { name: "Reopen for C:/work/cadre", exact: true }).click();
+    await gone.getByRole("button", { name: "Reopen for C:/work/kax", exact: true }).click();
     await expect(frame).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/kax");
     await expect(frame.contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
     await page.screenshot({ path: "screenshots/plugin-ended-chat-reopened.png" });
   });
 
   test("the store opens a project-capable plugin after the active chat has ended", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane-chat-anchored");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.endSession("session-editor"));
     await openAssetStudio(page);
-    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
-    await expect(page.locator("[data-cadre-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/cadre");
-    await expect(page.locator('[data-cadre-plugin-pane] iframe').contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
+    await expect(page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-context]:visible")).toHaveText("Studio Workstation · C:/work/kax");
+    await expect(page.locator('[data-kax-plugin-pane] iframe').contentFrame().locator(".studio2d-footer")).toContainText(/Workspace ready|Source loaded/);
     await page.screenshot({ path: "screenshots/plugin-store-ended-chat.png" });
   });
 });

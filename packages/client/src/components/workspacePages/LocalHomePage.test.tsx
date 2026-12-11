@@ -228,7 +228,7 @@ it("confirms a vendor-file edit, makes it through the daemon, and offers Undo", 
     file: "/home/me/.codex/config.toml", key: "mcp_servers.unityMCP.enabled", after: "false",
   };
   const issue = { id: "mcp-unreachable:codex:unityMCP", kind: "mcp-unreachable", vendor: "codex", subject: "unityMCP", target: "http://127.0.0.1:8080/mcp", edit };
-  const undo = { target: "codex-config", path: ["mcp_servers", "unityMCP", "enabled"], backup: "config.toml.cadre-backup-20261022T000000000Z", written: "a".repeat(64) };
+  const undo = { target: "codex-config", path: ["mcp_servers", "unityMCP", "enabled"], backup: "config.toml.kax-backup-20261022T000000000Z", written: "a".repeat(64) };
   let issues: unknown[] = [issue];
   const checkMachineEnvironment = vi.fn(async () => issues);
   const fixMachineEnvironment = vi.fn(async () => {
@@ -256,7 +256,7 @@ it("confirms a vendor-file edit, makes it through the daemon, and offers Undo", 
   expect((await screen.findByTestId("environment-change")).textContent).toContain("Restored");
 });
 
-it("hides the models the endpoint does not serve in CADRE's pickers, and Undo brings them back", async () => {
+it("hides the models the endpoint does not serve in KAX's pickers, and Undo brings them back", async () => {
   const issue = { id: "model-not-served:codex:http://proxy", kind: "model-not-served", vendor: "codex", subject: "http://proxy", models: ["o3", "gpt-5-codex"] };
   const { store } = home(true, { checkMachineEnvironment: vi.fn(async () => [issue]) });
   store.getState().setHiddenModels("local", "codex", ["kept"]);

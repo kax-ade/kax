@@ -12,7 +12,7 @@ import (
 )
 
 // Fixed deterministic Ed25519 seed (32 bytes of 0x07) used as a cross-language golden vector
-// across Go (`share_manifest_test.go`), Rust (`cadre-forwarder/src/share_manifest.rs`), and
+// across Go (`share_manifest_test.go`), Rust (`kax-forwarder/src/share_manifest.rs`), and
 // TypeScript (`packages/client/src/crypto/share-manifest.test.ts`).
 func goldenOwnerKeypair() (ed25519.PublicKey, ed25519.PrivateKey) {
 	seed := make([]byte, ed25519.SeedSize)
@@ -65,7 +65,7 @@ func TestShareManifestCanonicalBytesGoldenVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CanonicalShareManifestBytes: %v", err)
 	}
-	want := `cadre-share-manifest:v1:{"machineId":"m-1","ownerUserId":"u-owner","ownerUpk":"` +
+	want := `kax-share-manifest:v1:{"machineId":"m-1","ownerUserId":"u-owner","ownerUpk":"` +
 		ownerUPK + `","version":1,"issuedAt":"2026-12-08T00:00:00.000Z","entries":[{"userId":"u-sharee","role":"observer","upk":"` +
 		shareeUPK + `"}]}`
 	if string(canonical) != want {
@@ -78,7 +78,7 @@ func TestShareManifestCanonicalBytesGoldenVector(t *testing.T) {
 	// Pin exact golden ownerUpk, shareeUpk and signature so TS, Rust, and Go assert the identical bytes.
 	const wantOwnerUPK = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw="
 	const wantShareeUPK = "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc="
-	const wantSig = "UcRSqpvMCSVEOWeQWfVPPin63ctfxrQkgtTzjoKXIv545xzQ1U/S3/64Ocj23g5GWg69ODABp9Rqh+CxB7msBg=="
+	const wantSig = "maD41tHBw0oWa5AVYmXAd/9q/LCyKbY3EtEekwkvyg9XhtHxUhjBNRICUoYD3BogmAvTFaz4wUkBZT+eGfHzDA=="
 	if ownerUPK != wantOwnerUPK || shareeUPK != wantShareeUPK || signed.Sig != wantSig {
 		t.Fatalf("golden vector drifted:\nownerUpk=%s\nshareeUpk=%s\nsig=%s", ownerUPK, shareeUPK, signed.Sig)
 	}

@@ -1,13 +1,13 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 /**
  * Sessions a script or an agent started — `claude -p`, an Agent SDK job, `codex exec` — and which
  * the list hides unless asked (#977).
  *
  * **The daemon decides**, from the transcript's own metadata, and withdraws the flag from anything it
- * tracks (a CADRE spawn, a take-over). The `tracked` check here is the same rule restated on the
+ * tracks (a KAX spawn, a take-over). The `tracked` check here is the same rule restated on the
  * client, for a daemon's row that raced a take-over: a conversation somebody is running through
- * CADRE is never hidden, whatever the file says. Absent is **not** automated, so a session nobody
+ * KAX is never hidden, whatever the file says. Absent is **not** automated, so a session nobody
  * could classify is always shown.
  */
 export function isAutomatedSession(session: Pick<SessionSummary, "automated" | "tracked" | "spawnSource">): boolean {

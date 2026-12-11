@@ -12,7 +12,7 @@
  */
 
 import { useEffect, useMemo, useState, type JSX } from "react";
-import type { QueueEntry } from "@cadre/protocol";
+import type { QueueEntry } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Button } from "../ui/button.js";

@@ -158,7 +158,7 @@ function enforceMonotonic(entries: CodeLineEntry[]): CodeLineEntry[] {
   }
   if (dropped > 0) {
     console.error(
-      `[cadre] markdown line map: dropped ${dropped} element(s) whose source line went backwards; ` +
+      `[kax] markdown line map: dropped ${dropped} element(s) whose source line went backwards; ` +
         "scroll sync will skip them",
     );
   }

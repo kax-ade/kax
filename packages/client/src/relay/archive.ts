@@ -13,7 +13,7 @@ import {
   type KeyGrant,
   type MachineDecommissionResponse as MachineDecommissionResponseType,
   type WorkspaceArchivesResponse as WorkspaceArchivesResponseType,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 
 function archiveUrl(base: string, sessionId: string, suffix = ""): string {

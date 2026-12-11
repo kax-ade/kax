@@ -4,11 +4,11 @@
  *
  * # Three sources, in this order
  *
- * Ahead of all three, a built-in agent provider (`cadre.claude`, …) is drawn as that agent's own
+ * Ahead of all three, a built-in agent provider (`kax.claude`, …) is drawn as that agent's own
  * logo, the art the rest of the app already uses for it (`builtinProviderVendor`).
  *
  * 1. **The manifest's `icon`** -- a `glyph` and a `tone`, two *names* into sets this build ships
- *    (`PluginIcon` in `@cadre/protocol`). Nothing is fetched: the bundled plugins name a glyph, and
+ *    (`PluginIcon` in `@kax/protocol`). Nothing is fetched: the bundled plugins name a glyph, and
  *    a glyph is drawn from art the client already has, so their artwork does not depend on a daemon
  *    being in reach at all. A manifest cannot bring its own bytes, for the same reason `entry` is
  *    never read as a URL: data must not pick which bytes the host loads.
@@ -27,7 +27,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { AppWindow, Blocks, Bot, Cog, Columns3, HandHelping, Plug, LayoutPanelLeft, LibraryBig, Paintbrush, PanelsTopLeft, Puzzle, RefreshCw, createLucideIcon, type LucideIcon } from "lucide-react";
-import { BUILTIN_PROVIDER_IDS, type MachinePluginStateMsg, type PluginContributionMsg, type PluginIconGlyphMsg, type PluginIconToneMsg, type PluginManifestMsg, type Vendor } from "@cadre/protocol";
+import { BUILTIN_PROVIDER_IDS, type MachinePluginStateMsg, type PluginContributionMsg, type PluginIconGlyphMsg, type PluginIconToneMsg, type PluginManifestMsg, type Vendor } from "@kax/protocol";
 import { pluginAssetRouteVersion, readPluginAsset, subscribePluginAssetRoutes } from "../workbench/pluginAssets.js";
 import { cn } from "../lib/utils.js";
 import { ProviderIcon } from "./ProviderIcon.js";
@@ -194,7 +194,7 @@ export function PluginIcon({ machineId, plugin, className, src }: { machineId?: 
   // ships for the rest of the app, and a gradient glyph would make Claude look like any other plugin.
   const vendor = builtinProviderVendor(plugin.manifest);
   if (vendor !== undefined) {
-    return <span aria-hidden data-cadre-icon="provider" className={cn(
+    return <span aria-hidden data-kax-icon="provider" className={cn(
       "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-background shadow-sm ring-1 ring-inset ring-border",
       className,
     )}>
@@ -209,7 +209,7 @@ export function builtinProviderVendor(manifest: PluginManifestMsg): Vendor | und
   for (const contribution of manifest.contributions) {
     if (contribution.kind !== "agentProvider") continue;
     const id = contribution.provider.providerId;
-    if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id) && manifest.id === `cadre.${id}`) return id as Vendor;
+    if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id) && manifest.id === `kax.${id}`) return id as Vendor;
   }
   return undefined;
 }
@@ -228,7 +228,7 @@ function ContributedPluginIcon({ machineId, plugin, className, src }: { machineI
   const drawn = source === "glyph" || source === "kind"
     ? source
     : !settled ? "pending" : url !== undefined && broken !== url ? source : "failed";
-  return <span aria-hidden data-cadre-icon={drawn} className={cn(
+  return <span aria-hidden data-kax-icon={drawn} className={cn(
     "flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br text-white shadow-sm ring-1 ring-inset ring-black/10 dark:ring-white/20",
     pluginTone(plugin.manifest), className,
   )}>

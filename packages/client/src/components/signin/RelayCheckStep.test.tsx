@@ -14,7 +14,7 @@ import { RelayCheckStep } from "./RelayCheckStep.js";
  * shows them.
  */
 
-const CADRE = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+const KAX = { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
 
 /** A `fetch` that answers `/version` from a table, and counts what was asked for. */
 function stubFetch(routes: Record<string, unknown>): { fetch: typeof fetch; calls: string[] } {
@@ -36,7 +36,7 @@ function stubFetch(routes: Record<string, unknown>): { fetch: typeof fetch; call
 describe("RelayCheckStep", () => {
   it("probes on mount and resolves without anything being pressed", async () => {
     const onResolved = vi.fn();
-    const { fetch, calls } = stubFetch({ "https://official.test/version": CADRE });
+    const { fetch, calls } = stubFetch({ "https://official.test/version": KAX });
 
     render(<RelayCheckStep relayUrl="https://official.test" fetchImpl={fetch} onResolved={onResolved} />);
 
@@ -63,7 +63,7 @@ describe("RelayCheckStep", () => {
     render(<RelayCheckStep relayUrl="https://official.test" fetchImpl={fetch} onResolved={onResolved} />);
 
     // The sentence names the host either way, because the remedy is out there rather than in here.
-    await screen.findByText("official.test answered, but it isn't a CADRE relay.");
+    await screen.findByText("official.test answered, but it isn't a KAX relay.");
     expect(onResolved).not.toHaveBeenCalled();
     // And there is a way forward from it. Without this the official path would open on an error
     // with nothing on it to press.
@@ -79,7 +79,7 @@ describe("RelayCheckStep", () => {
         ok: up,
         status: up ? 200 : 503,
         url,
-        json: async () => CADRE,
+        json: async () => KAX,
       } as unknown as Response;
     }) as unknown as typeof fetch;
 
@@ -101,7 +101,7 @@ describe("RelayCheckStep", () => {
    */
   it("still asks before contacting a cleartext relay it was handed", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "http://relay.internal/version": CADRE });
+    const { fetch } = stubFetch({ "http://relay.internal/version": KAX });
 
     render(<RelayCheckStep relayUrl="http://relay.internal" fetchImpl={fetch} onResolved={onResolved} />);
 
@@ -114,7 +114,7 @@ describe("RelayCheckStep", () => {
 
   it("probes once, not once per render", async () => {
     const onResolved = vi.fn();
-    const { fetch, calls } = stubFetch({ "https://official.test/version": CADRE });
+    const { fetch, calls } = stubFetch({ "https://official.test/version": KAX });
 
     const view = render(
       <RelayCheckStep relayUrl="https://official.test" fetchImpl={fetch} onResolved={onResolved} />,
@@ -147,7 +147,7 @@ describe("RelayCheckStep", () => {
    */
   it("still probes after StrictMode has rehearsed the unmount", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "https://official.test/version": CADRE });
+    const { fetch } = stubFetch({ "https://official.test/version": KAX });
 
     render(
       <React.StrictMode>
@@ -175,7 +175,7 @@ describe("RelayCheckStep", () => {
         ok: true,
         status: 200,
         url: String(input),
-        json: async () => CADRE,
+        json: async () => KAX,
       } as unknown as Response;
     }) as unknown as typeof fetch;
 

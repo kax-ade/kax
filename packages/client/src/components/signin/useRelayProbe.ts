@@ -96,7 +96,7 @@ export function useRelayProbe({
     setInsecure(null);
     try {
       // The invite link is unwrapped before the probe, not after: `probeRelay` refuses a query or a
-      // fragment outright (a base url with either is not a base url), so `cadre://join?relay=...`
+      // fragment outright (a base url with either is not a base url), so `kax://join?relay=...`
       // would be rejected as malformed rather than followed to the server it names.
       const invite = parseServerInvite(target);
       if ("problem" in invite) {
@@ -133,7 +133,7 @@ export function useRelayProbe({
    *
    * Re-probed rather than resolved straight from the warning, because the first probe stopped
    * at the cleartext check and never read the body -- so nothing yet knows whether the thing
-   * on the other end is a CADRE relay at all. Everything else it refuses, it still refuses.
+   * on the other end is a KAX relay at all. Everything else it refuses, it still refuses.
    */
   async function continueInsecure(): Promise<void> {
     const accepted = insecure;
@@ -186,8 +186,8 @@ function explain(
       return t("signin.relayStep.errorInsecure", { host });
     case "unreachable":
       return t("signin.relayStep.errorUnreachable", { host });
-    case "not-cadre":
-      return t("signin.relayStep.errorNotCadre", { host });
+    case "not-kax":
+      return t("signin.relayStep.errorNotKax", { host });
     case "incompatible":
       return t("signin.relayStep.errorIncompatible", {
         host,

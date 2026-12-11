@@ -18,7 +18,7 @@ describe("openEnum", () => {
    */
   it("preserves a value it does not know", () => {
     expect(Kind.parse("switch_mode")).toBe("switch_mode");
-    expect(Kind.parse("_cadre_terminal")).toBe("_cadre_terminal");
+    expect(Kind.parse("_kax_terminal")).toBe("_kax_terminal");
   });
 
   it("still refuses a non-string and an empty string", () => {

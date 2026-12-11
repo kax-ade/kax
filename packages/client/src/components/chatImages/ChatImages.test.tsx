@@ -360,7 +360,7 @@ describe("consecutive images in one answer (#1381)", () => {
 
   it("does not group images in a document, whose author lays it out", () => {
     const { container } = render(<MarkdownContent variant="document" text={"![a](a.png)\n\n![b](b.png)"} />);
-    expect(container.querySelector("cadre-image-row, [data-image-strip]")).toBeNull();
+    expect(container.querySelector("kax-image-row, [data-image-strip]")).toBeNull();
     expect(container.querySelectorAll("p")).toHaveLength(2);
   });
 });

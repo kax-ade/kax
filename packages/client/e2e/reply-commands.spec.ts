@@ -11,7 +11,7 @@ test("runs only on request and keeps output folded until opened", async ({page})
   await expect(output).not.toHaveAttribute("open");
   await output.locator("summary").click();
   await expect(output.locator("textarea")).toBeVisible();
-  await expect(output.locator("textarea")).toHaveValue("Hello from Cadre\n");
+  await expect(output.locator("textarea")).toHaveValue("Hello from Kax\n");
   await page.getByRole("button",{name:"Run again",exact:true}).click();
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
 });
@@ -22,7 +22,7 @@ test("Open terminal uses the same running command and accepts input",async({page
   const terminal = page.locator("[data-reply-command-terminal]");
   await expect(terminal.locator(".xterm")).toBeVisible();
   await terminal.locator("textarea").focus();
-  await page.keyboard.type("Cadre"); await page.keyboard.press("Enter");
+  await page.keyboard.type("Kax"); await page.keyboard.press("Enter");
   await expect(terminal).toContainText("Hello, terminal!");
   await page.getByRole("button",{name:"Close",exact:true}).click();
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
@@ -63,7 +63,7 @@ test("Windows host reply actions run, retain output and stop the same command", 
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
   await page.getByText("Command output",{exact:true}).click();
   await expect(page.locator("[data-reply-command] details textarea")).toBeVisible();
-  await expect(page.locator("[data-reply-command] details textarea")).toHaveValue("Hello from Cadre\n");
+  await expect(page.locator("[data-reply-command] details textarea")).toHaveValue("Hello from Kax\n");
   await page.getByRole("button",{name:"Run",exact:true}).click();
   await page.getByRole("button",{name:"Stop",exact:true}).click();
   await expect(page.getByText("Stopped",{exact:true})).toBeVisible();

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/db"
 )
 
-// The consumer that owns the dependents. `cadre-relay` owns `KeyGrant` and `SessionArchive`,
+// The consumer that owns the dependents. `kax-relay` owns `KeyGrant` and `SessionArchive`,
 // the two tables whose references to `User`/`Device`/`Machine` carry no foreign key at all
 // (constraint inventory §4), so it is the service that has to say a hard delete is safe.
-const relayConfirmer = "cadre-relay"
+const relayConfirmer = "kax-relay"
 
 // identityProbe stands in for the identity row in `public` that the reap would delete. The
 // tests below assert that a refused reap leaves it *in place*, which is the property that
@@ -104,7 +104,7 @@ func TestHardDeleteRefusesUntilDependentsAreConfirmed(t *testing.T) {
 		t.Error("the first tombstone reported itself as pre-existing")
 	}
 	// §4.3: machine deletion is one of the lifecycle causes that must bump the epoch. "A machine
-	// deleted in `cadre-api` while the relay still holds its fence, socket, and archive state is
+	// deleted in `kax-api` while the relay still holds its fence, socket, and archive state is
 	// exactly the case a role-only signal misses."
 	if tombstoned.EpochBumped.Epoch != 1 {
 		t.Errorf("the tombstone bumped the epoch to %d, want 1", tombstoned.EpochBumped.Epoch)

@@ -1,12 +1,12 @@
 import { useState } from "react";
-import type { ConfigEditMsg, MachineEnvironmentFixResultMsg } from "@cadre/protocol";
+import type { ConfigEditMsg, MachineEnvironmentFixResultMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { useController } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
 
 /**
- * **The confirmation before CADRE changes a vendor's config file** (#1380, owner decision 2026-10-22).
+ * **The confirmation before KAX changes a vendor's config file** (#1380, owner decision 2026-10-22).
  *
  * It shows exactly what will change — the file, the key, the value now and after — and that a backup
  * is written beside the file first. Nothing is sent until the person presses Change; the daemon then

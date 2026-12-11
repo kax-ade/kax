@@ -10,7 +10,7 @@ import { gotoScenario } from "./_ready.js";
 
 const RUNNING = "agent-a1d1f8561a527f516";
 const CODEX = "019ed048-1212-75e2-b6b0-7417d7c26b7f";
-const PARENT_COMPOSER = "[data-session-panel='session-editor'] textarea[data-cadre-composer]";
+const PARENT_COMPOSER = "[data-session-panel='session-editor'] textarea[data-kax-composer]";
 
 test.describe.serial("a subagent asks its parent to message it", () => {
   test("a Claude child drafts a SendMessage request in the parent's focused composer", async ({ page }) => {
@@ -20,15 +20,15 @@ test.describe.serial("a subagent asks its parent to message it", () => {
     await expect(composer).toHaveValue(/Refactor the parser tests/);
     await expect(composer).toHaveValue(/a1d1f8561a527f516/);
     await expect(composer).toBeFocused();
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
     // Unsent, checked at the transport boundary: no `session.input` left the client at all. Given
     // time to arrive first, so a send started asynchronously by the seeding cannot slip past.
     await page.waitForTimeout(500);
     const inputs = await page.evaluate(() =>
-      (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "session.input").length);
+      (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "session.input").length);
     expect(inputs).toBe(0);
     // The button sits in the child's header, enabled for a writer of a live parent.
-    const button = page.locator(`[data-cadre-subagent-pane][data-session-id='${RUNNING}'] [data-testid='subagent-ask-parent']`);
+    const button = page.locator(`[data-kax-subagent-pane][data-session-id='${RUNNING}'] [data-testid='subagent-ask-parent']`);
     await expect(button).not.toHaveAttribute("aria-disabled", "true");
   });
 

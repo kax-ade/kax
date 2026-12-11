@@ -30,7 +30,7 @@ test.describe.serial("the MCP column", () => {
 
     // The old full-width status box is gone. In the composer toolbar, the plug sits directly after
     // Attach while the model controls form the right-aligned cluster immediately before Send.
-    const composer = page.locator("[data-cadre-composer-root]").filter({ has: strip });
+    const composer = page.locator("[data-kax-composer-root]").filter({ has: strip });
     await expect(composer).toHaveCount(1);
     const attach = composer.getByRole("button", { name: /attach/i });
     const model = composer.getByTestId("composer-model");
@@ -54,7 +54,7 @@ test.describe.serial("the MCP column", () => {
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
     const tab = page.locator(".tabs-container .tab", { hasText: /^MCP$/ });
     await expect(tab).toHaveCount(1);
-    const pane = page.locator("[data-cadre-mcp-pane]");
+    const pane = page.locator("[data-kax-mcp-pane]");
     await expect(pane).toHaveCount(1);
     await expect(pane.getByTestId("mcp-server")).toHaveCount(3);
     // Problems first: the failed one leads, with the vendor's own words.
@@ -71,9 +71,9 @@ test.describe.serial("the MCP column", () => {
 
   test("the palette opens it too", async ({ page }) => {
     await gotoScenario(page, "buddy-mcp-strip");
-    await expect(page.locator("[data-cadre-mcp-pane]")).toHaveCount(0);
-    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.mcp.open"));
-    await expect(page.locator("[data-cadre-mcp-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-mcp-pane]")).toHaveCount(0);
+    await page.evaluate(() => window.__kaxWorkbench!.runCommand("kax.mcp.open"));
+    await expect(page.locator("[data-kax-mcp-pane]")).toHaveCount(1);
     await expect(page.locator(".tabs-container .tab", { hasText: /^MCP$/ })).toHaveCount(1);
   });
 });

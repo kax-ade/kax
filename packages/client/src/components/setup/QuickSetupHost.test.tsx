@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
 import type { Controller } from "../../store/controller.js";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { QuickSetupHost } from "./QuickSetupHost.js";
 import type { QuickSetupTarget } from "../../store/quickSetup.js";
 import { StrictMode } from "react";
@@ -46,12 +46,12 @@ function sandboxDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   const stopped = { state: "stopped" as const, url: "ws://127.0.0.1:7878", canStart: true };
   const mirror = { enabled: false, explicit: true, changed: false, file: "C:/state/config.json" };
   return {
-    paths: async () => ({ nativeCli: "C:/Program Files/Cadre/cadre.exe", stateDir: "C:/state", isDev: false }),
+    paths: async () => ({ nativeCli: "C:/Program Files/Kax/kax.exe", stateDir: "C:/state", isDev: false }),
     status: async () => stopped, start: async () => stopped, stop: async () => stopped,
     logs: async () => [], reveal: async () => {}, loopbackToken: async () => null,
     mirror: async () => mirror, setMirror: async () => mirror,
     machineAdd: async () => { throw new Error("unexpected machineAdd"); },
-    sandbox: vi.fn(async () => ({ enabled: true, ready: true, runtime: "C:/Program Files/Cadre/runtime/cli.js" })),
+    sandbox: vi.fn(async () => ({ enabled: true, ready: true, runtime: "C:/Program Files/Kax/runtime/cli.js" })),
     setupSandbox: vi.fn(async () => {}), uninstallSandbox: vi.fn(async () => {}),
     ...overrides,
   };

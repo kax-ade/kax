@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import type { DeviceCertBody } from "@cadre/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import type { DeviceCertBody } from "@kax/protocol";
 import { issueDeviceCert, verifyDeviceCert } from "./device-cert.js";
 
 /**

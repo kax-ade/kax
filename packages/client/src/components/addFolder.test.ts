@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
+import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@kax/protocol";
 import { RelayOrgError } from "../relay/org.js";
 import { addFolder, type AddFolderController } from "./addFolder.js";
 import type { ClaimSources } from "./folderClaims.js";
@@ -214,7 +214,7 @@ describe("addFolder against a relay that refuses the checkout", () => {
   function held(body: Record<string, unknown> = {
     error: "folder already checked out",
     projectId: "op-holder",
-    projectName: "Cadre",
+    projectName: "Kax",
     checkoutId: "co-holder",
   }): RelayOrgError {
     return new RelayOrgError("create checkout", 409, body);
@@ -246,7 +246,7 @@ describe("addFolder against a relay that refuses the checkout", () => {
     expect(confirm).toHaveBeenCalledWith({
       kind: "relay",
       projectId: "op-holder",
-      projectName: "Cadre",
+      projectName: "Kax",
       checkoutId: "co-holder",
     });
     expect(c.deleteCheckout).toHaveBeenCalledWith("co-holder");
@@ -407,14 +407,14 @@ describe("addFolder against a relay that refuses the checkout", () => {
 });
 
 describe("addFolder into a local project (#914)", () => {
-  const cadre = project("p-cadre", "/work/cadre");
-  const target = { projectId: "p-cadre", path: "/work/cadre" };
-  const sources = (...projects: ProjectInfo[]): ClaimSources => ({ projects: [cadre, ...projects], org: undefined });
+  const kax = project("p-kax", "/work/kax");
+  const target = { projectId: "p-kax", path: "/work/kax" };
+  const sources = (...projects: ProjectInfo[]): ClaimSources => ({ projects: [kax, ...projects], org: undefined });
 
   it("files a free folder under the project", async () => {
     const c = stub();
     const out = await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(), c, no);
-    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-cadre");
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-kax");
     expect(out).toEqual({ kind: "added", projectId: "p-new", path: "/work/docs" });
   });
 
@@ -428,7 +428,7 @@ describe("addFolder into a local project (#914)", () => {
       confirm,
     );
     expect(confirm).not.toHaveBeenCalled();
-    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/scratch/api", "p-cadre");
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/scratch/api", "p-kax");
     expect(out.kind).toBe("added");
   });
 
@@ -445,17 +445,17 @@ describe("addFolder into a local project (#914)", () => {
     expect(c.addDaemonProject).not.toHaveBeenCalled();
 
     const moved = await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(notes, docs), c, yes);
-    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-cadre");
+    expect(c.addDaemonProject).toHaveBeenCalledWith("m-1", "/work/docs", "p-kax");
     expect(moved.kind).toBe("added");
   });
 
   it("is a no-op for a folder already in the project", async () => {
     const c = stub();
-    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-cadre" };
+    const docs = { ...project("p-docs", "/work/docs"), parentProjectId: "p-kax" };
     expect(await addFolder({ machineId: "m-1", path: "/work/docs", localProject: target }, sources(docs), c, yes))
       .toEqual({ kind: "already", projectId: "p-docs" });
-    expect(await addFolder({ machineId: "m-1", path: "/work/cadre", localProject: target }, sources(), c, yes))
-      .toEqual({ kind: "already", projectId: "p-cadre" });
+    expect(await addFolder({ machineId: "m-1", path: "/work/kax", localProject: target }, sources(), c, yes))
+      .toEqual({ kind: "already", projectId: "p-kax" });
     expect(c.addDaemonProject).not.toHaveBeenCalled();
   });
 

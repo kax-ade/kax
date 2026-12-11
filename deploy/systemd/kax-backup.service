@@ -1,0 +1,44 @@
+# Runs deploy/backup-offsite.sh once: a backup, then the off-host copy (#748).
+#
+#   sudo cp deploy/systemd/kax-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl edit kax-backup.service     # only if the checkout is not /opt/kax
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kax-backup.timer
+#   systemctl list-timers kax-backup.timer     # when it runs next
+#   journalctl -u kax-backup.service           # what the last run said
+#
+# The paths below assume the repository is checked out at /opt/kax. Override them with a
+# drop-in (`systemctl edit`) rather than editing this file, so a `git pull` does not fight you.
+# A drop-in must **clear ExecStart before setting it** - a oneshot unit runs every ExecStart
+# line in turn, so a drop-in that only adds one runs the /opt/kax path first, which fails:
+#
+#   [Service]
+#   WorkingDirectory=/srv/kax/deploy
+#   ExecStart=
+#   ExecStart=/srv/kax/deploy/backup-offsite.sh
+#   # only if the stack runs with an override, e.g. docker-compose.turn-tls.yml:
+#   Environment="KAX_COMPOSE_FILES=-f docker-compose.yml -f docker-compose.turn-tls.yml"
+#
+# Get told when it fails: add `OnFailure=` pointing at a unit that alerts, or ping a
+# dead-man's switch at the end of ExecStart's script.
+[Unit]
+Description=KAX backup, shipped off-host
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kax/deploy
+ExecStart=/opt/kax/deploy/backup-offsite.sh
+# backup.sh talks to the Docker daemon, so this runs as a user in the `docker` group - which
+# is root-equivalent on the host, so do not pretend otherwise by picking an unprivileged name.
+# Root is the honest default; a dedicated account in the docker group is the same power.
+User=root
+# De-prioritises the work this unit does itself - the tar, the encryption, the upload.
+# pg_dump and the volume tars run inside containers (`docker compose exec`, `docker run`),
+# which are children of containerd rather than of this unit, so these settings do not reach
+# them; on a host where the dump's I/O hurts, schedule the timer for the quiet hour instead.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# A wedged upload must not hold the next night's run hostage.
+TimeoutStartSec=4h

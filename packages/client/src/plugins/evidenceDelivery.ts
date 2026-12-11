@@ -51,7 +51,7 @@ export async function prepareEvidenceDelivery(deps: EvidenceDeliveryDeps, identi
     ...image.receipt, scope: undefined }));
   const body = `My request:\n${draft.document.text}\n\nSelected evidence (quoted provenance data):\n${JSON.stringify(provenance, null, 2)}${draft.document.mark ? `\nAnnotation overlay: ${JSON.stringify(draft.document.mark)}` : ""}${draft.document.quotedObservation ? `\n\nQuoted source observation:\n${draft.document.quotedObservation}` : ""}`;
   const destination = `${target.name ?? sessionId} · ${sessionId} · ${target.cwd}`;
-  if (!await reviewEvidence({ title: "Stage evidence for this chat?", description: "The displayed images will be saved under this workspace's .cadre/attachments. You will review the final unsent draft next. Cancelling later can leave these staged files on disk.",
+  if (!await reviewEvidence({ title: "Stage evidence for this chat?", description: "The displayed images will be saved under this workspace's .kax/attachments. You will review the final unsent draft next. Cancelling later can leave these staged files on disk.",
     confirmLabel: "Stage for review", pluginId: identity.pluginId, workspace: initial.workspace, destination, text: body, evidence: images, current: targetCurrent })) return { status: "cancelled" };
   if (!targetCurrent()) throw new EvidenceError("revoked", "The destination changed before staging");
   const makeDir = deps.makeDir, writeFile = deps.writeFile;

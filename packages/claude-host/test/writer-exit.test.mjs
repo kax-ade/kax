@@ -30,7 +30,7 @@ describe("managed writer exit evidence", () => {
   it("retains uncertainty when no process receipt exists", async () => {
     expect(await new WriterExitTracker().observed()).toBe(false);
     const tracker = new WriterExitTracker();
-    const child = tracker.spawn({ command: "/cadre-missing-writer", args: [], env: process.env });
+    const child = tracker.spawn({ command: "/kax-missing-writer", args: [], env: process.env });
     await once(child, "error");
     expect(await tracker.observed()).toBe(false);
   });

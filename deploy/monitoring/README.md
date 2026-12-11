@@ -5,7 +5,7 @@ the server side. Four pieces, from inside the stack out:
 
 | piece | where | what it answers |
 | --- | --- | --- |
-| JSON logs with request ids | `docker compose logs cadre-api cadre-relay` (and `cadre-registry` when enabled) | "what happened to *this* request" |
+| JSON logs with request ids | `docker compose logs kax-api kax-relay` (and `kax-registry` when enabled) | "what happened to *this* request" |
 | `/metrics` on each service's internal listener (`:9464`) | scraped by the overlay below | "how much, how often, how slow" |
 | `/ready` (per service, public as `/ready/api` and `/ready/relay`) | an external uptime monitor | "is it serving right now" |
 | Paging + a public status page | a hosted service (**OWNER**) | "who gets woken, and what users are told" |
@@ -32,7 +32,7 @@ docker compose --profile registry -f docker-compose.yml -f docker-compose.monito
 The base monitoring overlay has no registry target. Keep any object-store profiles already
 required by your registry configuration enabled as well.
 
-Grafana (`http://127.0.0.1:3000`, user `admin`) comes provisioned with the **CADRE relay
+Grafana (`http://127.0.0.1:3000`, user `admin`) comes provisioned with the **KAX relay
 overview** dashboard: sockets by principal kind, error rate, p95 latency by route, requests by
 status, relay message rate, rate-limit rejections and auth failures, database pool saturation,
 dependency probe latency, and the visibility sweep's duration.
@@ -43,7 +43,7 @@ receiver is configured** in `alertmanager.yml`; that is an owner step.
 
 ## Why the metrics port is not authenticated
 
-`CADRE_METRICS_ADDR` is a second listener rather than a token on the public one. A token can leak
+`KAX_METRICS_ADDR` is a second listener rather than a token on the public one. A token can leak
 or be left at its example value, and a proxy matcher that is one line too broad publishes
 whatever the process serves. A port that caddy does not route and compose does not publish has to
 be exposed *on purpose* to be reachable. So: never add `9464` to `ports:`, and never route it.
@@ -57,21 +57,21 @@ Common metric names are shared across services. Prometheus's `job` label tells t
 
 | metric | type | labels |
 | --- | --- | --- |
-| `cadre_http_requests_total` | counter | `route` (ServeMux pattern, `unmatched` for a 404 or a 429), `method`, `code` |
-| `cadre_http_request_duration_seconds` | histogram | `route`, `method` (WebSocket upgrades excluded) |
-| `cadre_ratelimit_rejections_total` | counter | `bucket` (`global`, `credential`) |
-| `cadre_auth_failures_total` | counter | `surface` (`http` = any 401, `ws` = refused relay handshake) |
-| `cadre_dependency_up`, `cadre_dependency_probe_seconds` | gauge | `dependency` (`postgres`, `redis`, or registry `objectstore`), probed at scrape time |
-| `cadre_db_pool_connections` | gauge | `pool`, `state` (`in_use`, `idle`, `max_open`) |
-| `cadre_db_pool_wait_total`, `cadre_db_pool_wait_seconds_total` | counter | `pool` |
-| `cadre_relay_sockets` | gauge | `principal_kind` (`pending` before `hello`, `user`, `machine`) |
-| `cadre_relay_rooms` | gauge | |
-| `cadre_relay_messages_total`, `cadre_relay_message_bytes_total` | counter | `direction` (`in`, `out`) |
-| `cadre_relay_room_requests_total` | counter | `type`, `outcome` (`granted`, `denied`) |
-| `cadre_relay_socket_closes_total` | counter | `code` (the relay's close code, `peer_<code>`, or `abort`) |
-| `cadre_relay_socket_refusals_total` | counter | `bound` (the connection cap that refused the upgrade) |
-| `cadre_relay_turn_credentials_issued_total` | counter | |
-| `cadre_relay_targeted_undelivered_total` | counter | |
-| `cadre_relay_visibility_sweep_seconds` | histogram | |
-| `cadre_build_info` | gauge | `service`, `version` |
+| `kax_http_requests_total` | counter | `route` (ServeMux pattern, `unmatched` for a 404 or a 429), `method`, `code` |
+| `kax_http_request_duration_seconds` | histogram | `route`, `method` (WebSocket upgrades excluded) |
+| `kax_ratelimit_rejections_total` | counter | `bucket` (`global`, `credential`) |
+| `kax_auth_failures_total` | counter | `surface` (`http` = any 401, `ws` = refused relay handshake) |
+| `kax_dependency_up`, `kax_dependency_probe_seconds` | gauge | `dependency` (`postgres`, `redis`, or registry `objectstore`), probed at scrape time |
+| `kax_db_pool_connections` | gauge | `pool`, `state` (`in_use`, `idle`, `max_open`) |
+| `kax_db_pool_wait_total`, `kax_db_pool_wait_seconds_total` | counter | `pool` |
+| `kax_relay_sockets` | gauge | `principal_kind` (`pending` before `hello`, `user`, `machine`) |
+| `kax_relay_rooms` | gauge | |
+| `kax_relay_messages_total`, `kax_relay_message_bytes_total` | counter | `direction` (`in`, `out`) |
+| `kax_relay_room_requests_total` | counter | `type`, `outcome` (`granted`, `denied`) |
+| `kax_relay_socket_closes_total` | counter | `code` (the relay's close code, `peer_<code>`, or `abort`) |
+| `kax_relay_socket_refusals_total` | counter | `bound` (the connection cap that refused the upgrade) |
+| `kax_relay_turn_credentials_issued_total` | counter | |
+| `kax_relay_targeted_undelivered_total` | counter | |
+| `kax_relay_visibility_sweep_seconds` | histogram | |
+| `kax_build_info` | gauge | `service`, `version` |
 | `process_start_time_seconds`, `go_goroutines`, `go_memstats_heap_alloc_bytes` | gauge | |

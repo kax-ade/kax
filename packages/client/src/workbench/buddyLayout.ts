@@ -31,7 +31,7 @@
 /**
  * The cap from §5, in editors per session.
  *
- * Reopening a session's references costs a read through the `cadre://` provider
+ * Reopening a session's references costs a read through the `kax://` provider
  * each, on every switch, so the list cannot be allowed to grow without bound. When
  * it bites it **says so** ({@link capBuddyReferences} hands back what it dropped):
  * a silent truncation reads as "we remembered everything" when it did not.
@@ -339,7 +339,7 @@ export function isVsCodePreferredGroup(value: unknown): boolean {
 export const BUDDY_UNDIRECTED = "Buddy mode could not open files straight into their group";
 
 /** Set on the wrapper, so a second install can refuse rather than stack. */
-const DIRECTED = Symbol.for("cadre.buddyDirectedOpenEditor");
+const DIRECTED = Symbol.for("kax.buddyDirectedOpenEditor");
 
 /**
  * Send an open to the group buddy mode wants, instead of moving it afterwards.
@@ -767,7 +767,7 @@ export function createBuddyLayout(options: BuddyLayoutOptions): BuddyLayoutHandl
         // not stop enforcement: the outgoing session's editors are already closed, so
         // a throw that escaped here would degrade buddy mode at precisely the moment
         // the user has nothing on screen and no way back.
-        console.warn("[cadre] buddy mode could not reopen a remembered file", resource, error);
+        console.warn("[kax] buddy mode could not reopen a remembered file", resource, error);
         missing.push(resource);
       }
     }

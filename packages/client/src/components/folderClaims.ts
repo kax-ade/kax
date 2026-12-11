@@ -1,4 +1,4 @@
-import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@cadre/protocol";
+import type { OrgCheckoutInfo, OrgProjectNode, OrgTree, ProjectInfo } from "@kax/protocol";
 import { RelayOrgError } from "../relay/org.js";
 import { normalizePath } from "./machine-overview.js";
 

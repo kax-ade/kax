@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useMemo } from "react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { useOptionalSessionState } from "../react/context.js";
 import { liveActivity, liveSubagents, subagentsOf, type LiveSubagents } from "../store/subagents.js";
 import { openSubagent } from "../components/openSubagent.js";
@@ -241,7 +241,7 @@ export function openSubagentInPanel(sessionId: string): Promise<void> {
  * `openSubagentInPanel`, bound to one parent: it opens only a session the roster holds **as a child
  * of that parent**, and answers `false` for anything else.
  *
- * Reads are machine-scoped on the daemon (`cadred/src/history.rs`), so whoever can read the parent
+ * Reads are machine-scoped on the daemon (`kaxd/src/history.rs`), so whoever can read the parent
  * can read its children and nobody else can reach either. This guard is the client's half of the same
  * rule: an id that came out of model output (a result naming an `agentId`) opens nothing unless
  * discovery adopted that very file under this parent.

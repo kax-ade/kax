@@ -1,11 +1,11 @@
 /**
- * The scope an open plugin instance is bound to: the anchors of the scope chain (`@cadre/protocol`'s
+ * The scope an open plugin instance is bound to: the anchors of the scope chain (`@kax/protocol`'s
  * `plugin-anchors`) plus the connection they were resolved through. Scope is host-bound -- a frame
  * cannot choose another connection or anchor in its payload -- and the chain rule lives in one place,
  * `pluginLevelOf`, rather than being re-derived from which fields happen to be present.
  */
 
-import { pluginLevelOf, samePluginAnchors, type PluginAnchors } from "@cadre/protocol";
+import { pluginLevelOf, samePluginAnchors, type PluginAnchors } from "@kax/protocol";
 
 export interface PluginScope extends PluginAnchors {
   /** The connection (`local`, or a relay context id) the anchors belong to. Client-side only. */

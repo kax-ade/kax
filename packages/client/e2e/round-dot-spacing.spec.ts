@@ -104,7 +104,7 @@ for (const width of [390, 1280]) {
       const dotBox = await dots.first().boundingBox();
       const roundBox = await page.locator("[data-transcript-viewport] > [data-round]").first().boundingBox();
       expect(roundBox!.x - (dotBox!.x + dotBox!.width)).toBeGreaterThanOrEqual(16);
-      const cardBox = await page.locator(".cadre-composer-card").boundingBox();
+      const cardBox = await page.locator(".kax-composer-card").boundingBox();
       expect(cardBox!.x).toBeCloseTo(roundBox!.x, 0);
       const key = await dots.first().getAttribute("data-round-dot");
       await dots.first().click();

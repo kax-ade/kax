@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { SelectGroup, SelectLabel, SelectSeparator } from "./ui/select.js";
 import { groupModelOptions } from "./modelFamily.js";

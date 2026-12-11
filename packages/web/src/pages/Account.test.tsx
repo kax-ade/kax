@@ -175,11 +175,11 @@ describe("downloading my data (#992)", () => {
     setToken(LIVE);
     const fetchMock = stubFetch(
       () =>
-        new Response(JSON.stringify({ format: "cadre.account-export", version: 1 }), {
+        new Response(JSON.stringify({ format: "kax.account-export", version: 1 }), {
           status: 200,
           headers: {
             "content-type": "application/json",
-            "content-disposition": 'attachment; filename="cadre-account-export-2026-10-26.json"',
+            "content-disposition": 'attachment; filename="kax-account-export-2026-10-26.json"',
           },
         }),
     );
@@ -193,8 +193,8 @@ describe("downloading my data (#992)", () => {
     expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${LIVE}`);
     expect(init?.method ?? "GET").toBe("GET");
     const [filename, blob] = saveImpl.mock.calls[0] as [string, Blob];
-    expect(filename).toBe("cadre-account-export-2026-10-26.json");
-    expect(JSON.parse(await readBlob(blob))).toEqual({ format: "cadre.account-export", version: 1 });
+    expect(filename).toBe("kax-account-export-2026-10-26.json");
+    expect(JSON.parse(await readBlob(blob))).toEqual({ format: "kax.account-export", version: 1 });
     expect(screen.getByText("Your data was handed to the browser to download.").getAttribute("role")).toBe("status");
     // A download deletes nothing and keeps the session.
     expect(getToken()).toBe(LIVE);

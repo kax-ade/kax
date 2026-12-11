@@ -47,7 +47,7 @@ export function NotificationInbox({ openEditor }: { openEditor?: (sessionId: str
     // Serialize badge writes: a slow old nonzero update cannot arrive after a clear.
     let disposed = false;
     void writeAppBadge(platform.notifications, count).catch((reason: unknown) => {
-      if (!disposed) console.warn("[cadre] could not update app badge", reason);
+      if (!disposed) console.warn("[kax] could not update app badge", reason);
     });
     return () => { disposed = true; };
   }, [count, platform.notifications]);

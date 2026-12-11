@@ -75,7 +75,7 @@ inference and tool execution.
 Windows debug build, December 2, 2026. These are transport tests, not UI first-paint timings.
 The fixture used real TCP/WebSocket connections and an in-process relay stub on the same PC.
 Run from `crates/` with
-`cargo test --locked -p cadre-forwarder --test channel -- --nocapture`.
+`cargo test --locked -p kax-forwarder --test channel -- --nocapture`.
 
 | Measurement | Relay stub | Scoped loopback |
 | --- | ---: | ---: |
@@ -110,7 +110,7 @@ in for the canonical round index. The CLI still reads its ordinary history page.
 | Long, about 124 MiB | 76 ms | 1,682 ms | 1,026 ms | 784 ms | 691 ms |
 | Long, about 77 MiB | 79 ms | 1,664 ms | 1,191 ms | 892 ms | 894 ms |
 
-CLI: median of three fresh `cadre session history` processes, from launch to the first stdout
+CLI: median of three fresh `kax session history` processes, from launch to the first stdout
 bytes of the JSON page. All 24 post-change invocations returned a page. Desktop: one open of
 each session per route, from the open action to the first visible user or assistant text. Client
 profiles were fresh and the machine connection was established before desktop timing. The

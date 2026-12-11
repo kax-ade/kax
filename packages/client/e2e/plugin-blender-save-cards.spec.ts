@@ -22,12 +22,12 @@ for(const width of [390,1280]){
   await expect(evidence.getByRole('status')).toContainText('Reviewed edits put back');await expect(card).toContainText('imported asset assets/imported/models/blender-fixture.glb');
   await expect(card.getByRole('checkbox')).not.toBeChecked();await expect(card.getByRole('button',{name:'Close inspected review',exact:true})).toBeDisabled();await card.getByRole('checkbox').check();
   await card.getByRole('button',{name:'Close inspected review',exact:true}).click();await confirm(page);await expect(card).toContainText('review closed (imported)');
-  expect(await page.evaluate(()=>(window as unknown as {__cadreBlenderSaveSends:number}).__cadreBlenderSaveSends)).toBe(0);
+  expect(await page.evaluate(()=>(window as unknown as {__kaxBlenderSaveSends:number}).__kaxBlenderSaveSends)).toBe(0);
  });
 }
 test('Not now dismisses the selected observation without export or agent input',async({page})=>{
  await gotoScenario(page,'buddy-blender-save-cards');const evidence=page.getByRole('region',{name:'Blender save evidence'}),card=evidence.getByRole('article',{name:'Blender save 3 for hero'});
  await card.getByRole('button',{name:'Not now',exact:true}).click();await confirm(page);await expect(card).toContainText('dismissed');
- const calls=await page.evaluate(()=>(window as unknown as {__cadreBlenderSaveCalls:{method:string}[]}).__cadreBlenderSaveCalls);
- expect(calls.some(call=>['blender.editor.export','blender.importing','model.replace'].includes(call.method))).toBe(false);expect(await page.evaluate(()=>(window as unknown as {__cadreBlenderSaveSends:number}).__cadreBlenderSaveSends)).toBe(0);
+ const calls=await page.evaluate(()=>(window as unknown as {__kaxBlenderSaveCalls:{method:string}[]}).__kaxBlenderSaveCalls);
+ expect(calls.some(call=>['blender.editor.export','blender.importing','model.replace'].includes(call.method))).toBe(false);expect(await page.evaluate(()=>(window as unknown as {__kaxBlenderSaveSends:number}).__kaxBlenderSaveSends)).toBe(0);
 });

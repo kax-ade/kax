@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { eventsToMessages } from "./convert.js";
 import { planAntigravityTaskResults, parseAntigravityDuration } from "./agyTasks.js";
 import { toolOutcome } from "./tool-kind.js";
@@ -73,14 +73,14 @@ describe("planAntigravityTaskResults & eventsToMessages integration", () => {
           "2026-12-08T05:40:05Z",
         ),
       }, "2026-12-08T05:40:06Z"),
-      ev(6, "tool_call", { toolCallId: "agy-step-47", name: "read_file", input: { Path: "D:\\cadre\\AGENTS.md" } }, "2026-12-08T05:40:07Z"),
+      ev(6, "tool_call", { toolCallId: "agy-step-47", name: "read_file", input: { Path: "D:\\kax\\AGENTS.md" } }, "2026-12-08T05:40:07Z"),
       ev(7, "tool_result", { toolCallId: "agy-step-47", output: "# AGENTS.md", isError: false }, "2026-12-08T05:40:08Z"),
     ];
 
     const messages = eventsToMessages(events, "s-agy");
     // No log rows emitted at default info level — the two tool calls stay adjacent without being split.
     const logRows = messages.filter((m) =>
-      m.role === "assistant" && Array.isArray(m.content) && m.content.some((p) => p.type === "data-cadre-log"));
+      m.role === "assistant" && Array.isArray(m.content) && m.content.some((p) => p.type === "data-kax-log"));
     expect(logRows).toHaveLength(0);
 
     const callPart = findCallPart(messages, "agy-step-34");
@@ -101,7 +101,7 @@ describe("planAntigravityTaskResults & eventsToMessages integration", () => {
     // At trace level, the raw system_message rows remain reachable with their label key.
     const traceMessages = eventsToMessages(events, "s-agy", "trace");
     const traceLogs = traceMessages.filter((m) =>
-      m.role === "assistant" && Array.isArray(m.content) && m.content.some((p) => p.type === "data-cadre-log"));
+      m.role === "assistant" && Array.isArray(m.content) && m.content.some((p) => p.type === "data-kax-log"));
     expect(traceLogs).toHaveLength(2);
   });
 

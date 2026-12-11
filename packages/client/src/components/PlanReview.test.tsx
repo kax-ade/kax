@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
-import type { PromptEnhanceResultMsg } from "@cadre/protocol";
+import type { PromptEnhanceResultMsg } from "@kax/protocol";
 import { usePlanReview } from "./PlanReview.js";
 
 const READY = { settings: { enabled: true, vendor: "claude" as const, model: "sonnet" }, version: "v1", ready: true, planReview: true };

@@ -13,7 +13,7 @@
           "mode": "sdk",
           "enabled": true,
           "runtime": "native",
-          "entry": "bin/cadre-provider-claude"
+          "entry": "bin/kax-provider-claude"
         },
         {
           "id": "claude-pty",
@@ -29,7 +29,7 @@
       ],
       "executable": {
         "command": "claude",
-        "envVar": "CADRE_CLAUDE_PATH"
+        "envVar": "KAX_CLAUDE_PATH"
       },
       "installUrl": "https://docs.claude.com/en/docs/claude-code/setup",
       "loginCommand": "claude auth login",
@@ -70,7 +70,7 @@
           "mode": "sdk",
           "enabled": true,
           "runtime": "native",
-          "entry": "bin/cadre-provider-codex"
+          "entry": "bin/kax-provider-codex"
         },
         {
           "id": "codex-tail",
@@ -80,7 +80,7 @@
       ],
       "executable": {
         "command": "codex",
-        "envVar": "CADRE_CODEX_PATH"
+        "envVar": "KAX_CODEX_PATH"
       },
       "installUrl": "https://github.com/openai/codex",
       "loginCommand": "codex login",
@@ -121,7 +121,7 @@
           "mode": "acp",
           "enabled": true,
           "runtime": "native",
-          "entry": "bin/cadre-provider-gemini"
+          "entry": "bin/kax-provider-gemini"
         },
         {
           "id": "gemini-tail",
@@ -131,7 +131,7 @@
       ],
       "executable": {
         "command": "agy",
-        "envVar": "CADRE_GEMINI_PATH"
+        "envVar": "KAX_GEMINI_PATH"
       },
       "installUrl": "https://antigravity.google/docs/getting-started",
       "loginCommand": "agy",

@@ -2,7 +2,7 @@ import type { NormalizedEvent } from "../types.js";
 
 /**
  * The structured tool items a rollout persists, as the tool calls a live session already draws —
- * the TypeScript twin of `crates/cadre-adapter/src/codex_tail/items.rs`, and kept in step with it
+ * the TypeScript twin of `crates/kax-adapter/src/codex_tail/items.rs`, and kept in step with it
  * for the reason this package exists: a browser renders an end-to-end encrypted archive with this
  * code, where no Rust runs.
  *

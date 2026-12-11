@@ -1,4 +1,4 @@
-import { PLUGIN_ID, EDITOR_ID } from "@cadre/game-export-plugin/contract";
+import { PLUGIN_ID, EDITOR_ID } from "@kax/game-export-plugin/contract";
 import { registerMachinePluginBridgeMethod, pluginBridgeBinaryResult, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { saveStudioExport } from "../platform/studio-export.js";

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 import { LocalDaemonProvider } from "../../daemon/context.js";
 import type { LocalDaemon } from "../../platform/localDaemon.js";
 import { AppProvider } from "../../react/context.js";
@@ -41,15 +41,15 @@ const BROKEN_CONFIGURED: NodeRuntimeResolutionMsg = {
 
 const MANAGED: NodeRuntimeResolutionMsg = {
   ...NOTHING,
-  node: { path: "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node", version: "22.12.0", source: "managed" },
-  managed: { path: "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node", version: "22.12.0", source: "managed" },
+  node: { path: "/home/me/.kax/node/node-v22.12.0-linux-x64/bin/node", version: "22.12.0", source: "managed" },
+  managed: { path: "/home/me/.kax/node/node-v22.12.0-linux-x64/bin/node", version: "22.12.0", source: "managed" },
 };
 
 const snapshot = (resolution: NodeRuntimeResolutionMsg, version = "v1"): MachineNodeSnapshot => ({ resolution, version, installing: false });
 
 function daemonStub(): LocalDaemon {
   return {
-    async paths() { return { nativeCli: "cadre", stateDir: "/state", isDev: false }; },
+    async paths() { return { nativeCli: "kax", stateDir: "/state", isDev: false }; },
     async status() { return { state: "running" as const, url: "ws://127.0.0.1:7878", canStop: true }; },
     async start() { return { state: "running" as const, url: "ws://127.0.0.1:7878", canStop: true }; },
     async stop() { return { state: "stopped" as const, url: "ws://127.0.0.1:7878", canStart: true }; },
@@ -409,7 +409,7 @@ describe("the Node runtime section", () => {
   /**
    * **Choosing Bundled writes the managed binary's own path** (§D6).
    *
-   * This is the whole reason the redesign needed no protocol change. `cadred` resolves configured →
+   * This is the whole reason the redesign needed no protocol change. `kaxd` resolves configured →
    * system → managed, so clearing can never *reach* the bundled runtime while a system Node exists;
    * pointing the configured path at it is what selects it, and `selectedNodeSource` reads that back.
    */
@@ -422,7 +422,7 @@ describe("the Node runtime section", () => {
     await waitFor(() => {
       expect(controller.writeMachineNode).toHaveBeenLastCalledWith(
         "local",
-        "/home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node",
+        "/home/me/.kax/node/node-v22.12.0-linux-x64/bin/node",
         "v1",
       );
     });
@@ -431,7 +431,7 @@ describe("the Node runtime section", () => {
   /**
    * The Custom box holds a **custom** path.
    *
-   * Under a Bundled selection the configured path is CADRE's own downloaded binary; prefilling the
+   * Under a Bundled selection the configured path is KAX's own downloaded binary; prefilling the
    * box with it presented that file as something the reader had typed, and left a Save that would
    * rewrite the identical value.
    */
@@ -499,7 +499,7 @@ describe("the Node runtime section", () => {
    * a re-download reachable by accident; gating it on "nothing installed" removed the only route to
    * a newer bundled Node once an older one was on disk.
    */
-  it("offers an update when the installed bundled Node is not the version CADRE ships", async () => {
+  it("offers an update when the installed bundled Node is not the version KAX ships", async () => {
     await mount({
       readMachineNode: vi.fn(async () =>
         snapshot({ ...SYSTEM, managed: MANAGED.managed, managedVersion: "22.20.0" })),
@@ -507,7 +507,7 @@ describe("the Node runtime section", () => {
     expect((await screen.findByLabelText("download node runtime")).textContent).toBe("Update");
   });
 
-  it("offers nothing on the Bundled row once it holds the version CADRE ships", async () => {
+  it("offers nothing on the Bundled row once it holds the version KAX ships", async () => {
     await mount({ readMachineNode: vi.fn(async () => snapshot({ ...SYSTEM, managed: MANAGED.managed })) });
     // Await the resolved section first: the rows do not exist until the read lands, so a `waitFor`
     // on the radio itself dereferences `null` rather than waiting for it.
@@ -535,7 +535,7 @@ describe("the Node runtime section", () => {
     await waitFor(() => { expect(controller.installMachineNode).toHaveBeenCalledWith("local"); });
     await waitFor(() => {
       expect(screen.getByTestId("node-runtime-status").getAttribute("aria-label"))
-        .toBe("Using the downloaded Node v22.12.0 at /home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node");
+        .toBe("Using the downloaded Node v22.12.0 at /home/me/.kax/node/node-v22.12.0-linux-x64/bin/node");
     });
     expect(screen.getByText("Downloaded Node v22.12.0.")).toBeDefined();
     expect(screen.queryByLabelText("download node runtime")).toBeNull();
@@ -589,7 +589,7 @@ describe("the Node runtime section", () => {
     await waitFor(() => { expect(reads.mock.calls.length).toBe(before + 1); });
     await waitFor(() => {
       expect(screen.getByTestId("node-runtime-status").getAttribute("aria-label"))
-        .toBe("Using the downloaded Node v22.12.0 at /home/me/.cadre/node/node-v22.12.0-linux-x64/bin/node");
+        .toBe("Using the downloaded Node v22.12.0 at /home/me/.kax/node/node-v22.12.0-linux-x64/bin/node");
     });
   });
 

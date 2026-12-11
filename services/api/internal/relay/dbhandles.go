@@ -10,7 +10,7 @@ import (
 //
 // # The ownership split this encodes
 //
-// §10.1's transfer sends **identity** to `cadre-api` -- `User`, `Device`, `RefreshToken`, the
+// §10.1's transfer sends **identity** to `kax-api` -- `User`, `Device`, `RefreshToken`, the
 // machine's identity half and the org model -- and leaves the **registry** with the relay:
 // `public."Session"`, and the machine's liveness half plus `public."MachineFence"` (the `Machine`
 // model was split in §10.1.2 for exactly this, which is why the fence has a table of its own).
@@ -50,7 +50,7 @@ import (
 // one that was always read-write. The change is not "the relay may now write"; it is "the relay may
 // now write, through a handle that cannot reach the lattice".
 
-// IdentityReader is a read-only handle on the tables §10.1 hands to `cadre-api` (plus the registry
+// IdentityReader is a read-only handle on the tables §10.1 hands to `kax-api` (plus the registry
 // tables the lattice *reads*, which is not the same as writing them).
 //
 // It wraps `internal/db.DB.Reader` and exposes no method that could write. Constructed only by

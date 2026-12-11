@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MachinePluginState, validatePluginManifest } from "@cadre/protocol";
+import { MachinePluginState, validatePluginManifest } from "@kax/protocol";
 import { BUILTIN_PROVIDER_ROSTER, BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 
 /**
@@ -11,11 +11,11 @@ import { BUILTIN_PROVIDER_ROSTER, BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.j
 describe("BUNDLED_PLUGIN_ROSTER", () => {
   it("lists the bundled packages once each, by id", () => {
     // **The roster is the daemon's own list, so it moves when the submodule does.** It carried nine
-    // packages until `cadre.git-panel` was added to `plugins/` (#1095) and this list was not — which
+    // packages until `kax.git-panel` was added to `plugins/` (#1095) and this list was not — which
     // is why no scenario or screenshot could show the git section the plugin contributes, and
     // why the built-in-vs-plugin duplication went unseen. The two are kept level now.
     expect(BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.id).sort()).toEqual([
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.core", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-export", "cadre.game-ideas", "cadre.game-library", "cadre.game-preview", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.git-panel", "cadre.github", "cadre.gitlab", "cadre.godot-play", "cadre.perforce", "cadre.phone-check", "cadre.project-coordinator", "cadre.remote-file-manager", "cadre.tripo", "cadre.ui-studio", "cadre.zero-theme",
+      "kax.3d-previewer", "kax.asset-studio", "kax.core", "kax.desktop-pet", "kax.game-build", "kax.game-design", "kax.game-export", "kax.game-ideas", "kax.game-library", "kax.game-preview", "kax.gear-zero-assets", "kax.gear-zero-help", "kax.gear-zero-sync", "kax.git-panel", "kax.github", "kax.gitlab", "kax.godot-play", "kax.perforce", "kax.phone-check", "kax.project-coordinator", "kax.remote-file-manager", "kax.tripo", "kax.ui-studio", "kax.zero-theme",
     ]);
   });
 
@@ -28,7 +28,7 @@ describe("BUNDLED_PLUGIN_ROSTER", () => {
   });
 
   it("has a separate, enabled roster of the built-in providers that parses as the wire does", () => {
-    expect(BUILTIN_PROVIDER_ROSTER.map((plugin) => plugin.manifest.id)).toEqual(["cadre.claude", "cadre.codex", "cadre.gemini"]);
+    expect(BUILTIN_PROVIDER_ROSTER.map((plugin) => plugin.manifest.id)).toEqual(["kax.claude", "kax.codex", "kax.gemini"]);
     for (const plugin of BUILTIN_PROVIDER_ROSTER) {
       expect(MachinePluginState.safeParse(plugin).success, plugin.manifest.id).toBe(true);
       expect(validatePluginManifest(plugin.manifest), plugin.manifest.id).toEqual([]);

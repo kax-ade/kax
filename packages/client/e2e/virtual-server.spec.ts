@@ -25,7 +25,7 @@ test("a virtual server can be joined from the corner, and the rail fills", async
    * Straight onto the password form, with no chooser and no `Continue` in between.
    *
    * This walk used to check a radio and press a button first. The dev server defines an official
-   * relay (`http://localhost:3000` — see CADRE_OFFICIAL_RELAY_URL in vite.config.ts, and note the
+   * relay (`http://localhost:3000` — see KAX_OFFICIAL_RELAY_URL in vite.config.ts, and note the
    * fake relay below is what answers it), so the dialog probes it on open and lands here itself.
    * That the tab is visible at all is the assertion: it means the auto-probe ran and passed.
    */

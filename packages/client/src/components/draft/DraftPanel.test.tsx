@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineInfo, ProjectInfo, SlashCommand } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SlashCommand } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { MAX_DRAFT_TEXT } from "../../store/drafts.js";
@@ -32,8 +32,8 @@ const locationKey = draftLocationKey({ contextId: "local" }, "m-1");
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -73,9 +73,9 @@ function stubController(over: Partial<Controller> = {}): Controller {
     // nothing is the ordinary case — a machine on CLI login has no profile to report — and it is
     // what keeps these cases about drafts rather than about providers.
     readMachineProviders: vi.fn(async () => undefined),
-    // The `/` menu asks the machine what it offers. CADRE's six is the honest stand-in for a daemon
+    // The `/` menu asks the machine what it offers. KAX's six is the honest stand-in for a daemon
     // with nothing of the user's on disk, and keeps these cases about drafts rather than commands.
-    listCommands: vi.fn(async () => CADRE_SIX),
+    listCommands: vi.fn(async () => KAX_SIX),
     // Prompt enhancement's read (#1001): switched off, the answer a machine that never opened the
     // page gives, so the composer's Enhance action stays out of these cases.
     readPromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" as const })),
@@ -83,8 +83,8 @@ function stubController(over: Partial<Controller> = {}): Controller {
   } as unknown as Controller;
 }
 
-const CADRE_SIX: SlashCommand[] = ["goal", "loop", "model", "diff", "review", "mcp"]
-  .map((name) => ({ name, source: "cadre" as const }));
+const KAX_SIX: SlashCommand[] = ["goal", "loop", "model", "diff", "review", "mcp"]
+  .map((name) => ({ name, source: "kax" as const }));
 
 function setup(options: { projects?: ProjectInfo[]; controller?: Controller; machine?: MachineInfo } = {}) {
   const store = createSessionStore();
@@ -234,14 +234,14 @@ describe("the strip gates Send", () => {
   });
 
   it("does not use a legacy folder choice that may have come from an unsent draft", () => {
-    const original = localStorage.getItem("cadre.settings");
+    const original = localStorage.getItem("kax.settings");
     try {
-      localStorage.setItem("cadre.settings", JSON.stringify({ lastFolders: { "m-1": NOTES.path } }));
+      localStorage.setItem("kax.settings", JSON.stringify({ lastFolders: { "m-1": NOTES.path } }));
       setup({ projects: [PROJECT, NOTES] });
       expect(folderPicker().textContent).toContain(PROJECT.path);
     } finally {
-      if (original === null) localStorage.removeItem("cadre.settings");
-      else localStorage.setItem("cadre.settings", original);
+      if (original === null) localStorage.removeItem("kax.settings");
+      else localStorage.setItem("kax.settings", original);
     }
   });
 
@@ -273,7 +273,7 @@ describe("the strip gates Send", () => {
     const user = userEvent.setup();
     setup();
 
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     expect(send().disabled).toBe(true);
     expect(screen.getByText("Choose a provider.")).toBeDefined();
 
@@ -300,7 +300,7 @@ describe("the strip gates Send", () => {
     await choose(user, /folder/i, "C:/work/notes");
     expect(screen.queryByLabelText(/run in/i)).toBeNull();
 
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     expect(screen.queryByLabelText(/run in/i)).toBeNull();
     expect(screen.queryByText(/new branch from/i)).toBeNull();
   });
@@ -335,7 +335,7 @@ describe("send", () => {
     const user = userEvent.setup();
     const { controller } = setup();
 
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
     await user.type(message(), "port the shell subsystem");
@@ -367,7 +367,7 @@ describe("send", () => {
     const user = userEvent.setup();
     const { controller } = setup();
 
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
     await user.click(screen.getByTestId("composer-permission-mode"));
@@ -466,16 +466,16 @@ describe("send", () => {
       workspaces: [{
         workspaceId: "ws-1", name: "core", role: "owner", createdAt: "2026-08-10T00:00:00.000Z",
         projects: [{
-          projectId: "org-1", workspaceId: "ws-1", name: "cadre", createdAt: "2026-08-10T00:00:00.000Z",
+          projectId: "org-1", workspaceId: "ws-1", name: "kax", createdAt: "2026-08-10T00:00:00.000Z",
           checkouts: [{
-            checkoutId: "co-1", projectId: "org-1", machineId: "m-1", path: "C:/work/cadre",
+            checkoutId: "co-1", projectId: "org-1", machineId: "m-1", path: "C:/work/kax",
             daemonProjectId: null, createdAt: "2026-08-10T00:00:00.000Z",
           }],
         }],
       }],
     });
     store.getState().setDraft("m-1", {
-      path: "C:/work/cadre", vendor: "claude", model: "default", text: "words worth keeping",
+      path: "C:/work/kax", vendor: "claude", model: "default", text: "words worth keeping",
     });
     render(
       <AppProvider value={{ store, controller }}>
@@ -488,7 +488,7 @@ describe("send", () => {
     expect(controller.spawnTo).not.toHaveBeenCalled();
     // The draft, whole: the selections and the message are all still there.
     expect(store.getState().drafts["m-1"]).toMatchObject({
-      path: "C:/work/cadre", vendor: "claude", model: "default", text: "words worth keeping",
+      path: "C:/work/kax", vendor: "claude", model: "default", text: "words worth keeping",
     });
     // And still on screen, in the field, which is where the reader can act on it.
     expect(message().value).toBe("words worth keeping");
@@ -532,7 +532,7 @@ describe("the draft itself", () => {
     const user = userEvent.setup();
     const { store } = setup();
     await user.type(message(), "never mind");
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
 
     expect(screen.queryByLabelText("discard this draft")).toBeNull();
 
@@ -552,7 +552,7 @@ describe("the draft itself", () => {
     const user = userEvent.setup();
     const { store, controller } = setup();
 
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
     await user.type(message(), "off we go");
@@ -686,12 +686,12 @@ describe("a folder on another machine", () => {
 
     await user.click(projectPicker());
     const projects = within(await screen.findByRole("dialog", { name: "Choose project" }));
-    expect(projects.queryByRole("button", { name: "C:/work/cadre" })).toBeNull();
-    await user.click(projects.getByRole("button", { name: "cadre" }));
+    expect(projects.queryByRole("button", { name: "C:/work/kax" })).toBeNull();
+    await user.click(projects.getByRole("button", { name: "kax" }));
     await user.click(folderPicker());
 
     const folders = within(await screen.findByRole("dialog", { name: "Choose folder" }));
-    expect(await folders.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
+    expect(await folders.findByRole("button", { name: "C:/work/kax" })).toBeDefined();
     expect(folders.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
     // The heading too: a machine named in this menu is a machine the reader can send work to.
     expect(screen.queryByText("Laptop")).toBeNull();
@@ -792,11 +792,11 @@ describe("recent folders", () => {
 describe("attachments", () => {
   const WORKTREES = [
     {
-      worktreeId: "wt-main", projectId: "p-1", ref: "main", path: "C:/work/cadre", isPrimary: true,
+      worktreeId: "wt-main", projectId: "p-1", ref: "main", path: "C:/work/kax", isPrimary: true,
       status: { state: "clean" as const, changedFiles: 0 }, lastActivityAt: "2026-06-15T09:00:00.000Z",
     },
     {
-      worktreeId: "wt-side", projectId: "p-1", ref: "feat/side", path: "C:/work/cadre-side", isPrimary: false,
+      worktreeId: "wt-side", projectId: "p-1", ref: "feat/side", path: "C:/work/kax-side", isPrimary: false,
       status: { state: "clean" as const, changedFiles: 0 }, lastActivityAt: "2026-06-15T09:10:00.000Z",
     },
   ];
@@ -903,7 +903,7 @@ describe("attachments", () => {
     const written = writeFile.mock.calls.map((call) => (call as unknown as string[])[1]);
     expect(written.some((path) => path.endsWith("/.gitignore"))).toBe(true);
     const staged = written.find((path) => path.includes("notes")) as string;
-    expect(staged.startsWith("C:/work/cadre/.cadre/attachments/")).toBe(true);
+    expect(staged.startsWith("C:/work/kax/.kax/attachments/")).toBe(true);
 
     const message = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as { text: string };
     expect(message.text.split("\n")[0]).toBe("look at this");
@@ -1008,28 +1008,28 @@ describe("the / menu in a draft", () => {
   async function ready(over: Partial<Controller> = {}) {
     const user = userEvent.setup();
     const { store, controller } = setup({ controller: stubController(over) });
-    await choose(user, /folder/i, "C:/work/cadre");
+    await choose(user, /folder/i, "C:/work/kax");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
     return { user, store, controller };
   }
 
-  it("opens on / with what the machine offers, vendor rows after CADRE's", async () => {
+  it("opens on / with what the machine offers, vendor rows after KAX's", async () => {
     const listCommands = vi.fn(async () => [
-      ...CADRE_SIX,
+      ...KAX_SIX,
       { name: "compact", source: "vendor" as const, description: "Free up context" },
     ]);
     const { user } = await ready({ listCommands });
     await user.click(message());
     await user.type(message(), "/");
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(7));
-    expect(listCommands).toHaveBeenCalledWith("m-1", "claude", "C:/work/cadre");
+    expect(listCommands).toHaveBeenCalledWith("m-1", "claude", "C:/work/kax");
     const rows = screen.getAllByRole("option").map((row) => row.textContent ?? "");
     expect(rows[0]).toContain("/goal");
     expect(rows[6]).toContain("/compact");
   });
 
-  it("offers CADRE's own commands when the machine does not answer", async () => {
+  it("offers KAX's own commands when the machine does not answer", async () => {
     const { user } = await ready({ listCommands: vi.fn(async () => { throw new Error("timeout"); }) });
     await user.click(message());
     await user.type(message(), "/");
@@ -1152,7 +1152,7 @@ describe("the / menu in a draft", () => {
   });
 
   it("refuses compaction before a live session exists, even when the vendor advertises it", async () => {
-    const listCommands = vi.fn(async () => [...CADRE_SIX, { name: "compact", source: "vendor" as const }]);
+    const listCommands = vi.fn(async () => [...KAX_SIX, { name: "compact", source: "vendor" as const }]);
     const { user, controller } = await ready({ listCommands });
     await user.click(message());
     await user.type(message(), "/compact");
@@ -1161,9 +1161,9 @@ describe("the / menu in a draft", () => {
     expect(controller.spawnTo).not.toHaveBeenCalled();
   });
 
-  /** A vendor's command is text to CADRE: it goes where the first message goes. */
+  /** A vendor's command is text to KAX: it goes where the first message goes. */
   it("a vendor command travels as the first message", async () => {
-    const listCommands = vi.fn(async () => [...CADRE_SIX, { name: "cost", source: "vendor" as const }]);
+    const listCommands = vi.fn(async () => [...KAX_SIX, { name: "cost", source: "vendor" as const }]);
     const { user, controller } = await ready({ listCommands });
     await user.click(message());
     await user.type(message(), "/cost");

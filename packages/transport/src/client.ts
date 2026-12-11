@@ -1,4 +1,4 @@
-import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type DaemonProtocolMismatchMsg } from "@cadre/protocol";
+import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type DaemonProtocolMismatchMsg } from "@kax/protocol";
 import { decodeBinaryFrame, encodeBinaryFrame, toBytes, toBytesAsync } from "./binary-frame.js";
 import { decodeDaemonFrame, encodeFrame } from "./frame.js";
 import {
@@ -215,7 +215,7 @@ export class TransportClient {
           /*
             A hello carrying the loopback token goes only to a listener that proved it holds that
             token (#995 §1). Without a token there is nothing to protect, and the dial is what it
-            always was: a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts it, and every other
+            always was: a daemon started with `KAX_REQUIRE_TOKEN=0` accepts it, and every other
             listener refuses it.
           */
           // The handshake's own token, or one a command queued during the connect carries.

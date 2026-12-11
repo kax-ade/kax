@@ -59,7 +59,7 @@ test("Cmd/Ctrl+B from the composer hides the column and brings it back, laid out
   const sidebarBefore = await width(page, SIDEBAR_PART);
   const editorBefore = await width(page, EDITOR_PART);
 
-  await page.locator("[data-cadre-session-pane] textarea").first().click();
+  await page.locator("[data-kax-session-pane] textarea").first().click();
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.locator(FRAME)).toBeHidden();
   await expect.poll(() => width(page, EDITOR_PART)).toBeGreaterThan(editorBefore + 300);

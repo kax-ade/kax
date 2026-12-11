@@ -4,7 +4,7 @@
  */
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Transcript.js";
 import type { FileLinkHost } from "../transcript/fileLinks.js";

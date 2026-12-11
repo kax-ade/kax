@@ -30,11 +30,11 @@ function SyncNoticeView({ notice }: { notice: SyncNotice }) {
   const [error, setError] = useState("");
   useEffect(() => setError(""), [notice?.key]);
   return <div role="status" data-testid={notice.expiresAt ? "gear-zero-sync-toast" : "gear-zero-sync-notice"} className={`flex flex-wrap items-center gap-3 border-border bg-card px-4 py-3 text-sm ${notice.expiresAt ? "surface-pop fixed bottom-4 right-4 z-[45] w-[28rem] max-w-[calc(100vw-2rem)] rounded-lg shadow-lg" : "border-b"}`}>
-    <span className="min-w-0 flex-1 break-words">Gear Zero {notice.identity.pluginId === "cadre.gear-zero-help" ? "Assistant" : "Sync"} · {t("{0}：{1}", notice.title, t(notice.message, ...(notice.messageValues ?? [])))}</span>
+    <span className="min-w-0 flex-1 break-words">Gear Zero {notice.identity.pluginId === "kax.gear-zero-help" ? "Assistant" : "Sync"} · {t("{0}：{1}", notice.title, t(notice.message, ...(notice.messageValues ?? [])))}</span>
     <Button type="button" size="xs" variant="outline" onClick={() => {
       focusSyncEnvironment(notice.identity, notice.server);
       const request = focusSyncProject(notice.identity, notice.project, notice.flow, notice.operation);
-      void openPlugin({ store }, { pluginId: notice.identity.pluginId, contributionId: notice.identity.pluginId === "cadre.gear-zero-help" ? "cadre.gear-zero-help.delivery" : "cadre.gear-zero-sync.editor", title: notice.identity.pluginId === "cadre.gear-zero-help" ? "Gear Zero Assistant · Delivery" : "Gear Zero Sync" },
+      void openPlugin({ store }, { pluginId: notice.identity.pluginId, contributionId: notice.identity.pluginId === "kax.gear-zero-help" ? "kax.gear-zero-help.delivery" : "kax.gear-zero-sync.editor", title: notice.identity.pluginId === "kax.gear-zero-help" ? "Gear Zero Assistant · Delivery" : "Gear Zero Sync" },
         notice.identity, { contextId: notice.identity.contextId }).then(result => {
           if (result === "opened") { dismissSyncNotice(notice.key); setError(""); }
           else { clearSyncFocus(notice.identity, request); setError(t("请切回该项目并打开对应插件查看结果。")); }

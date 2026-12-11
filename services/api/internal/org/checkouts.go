@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 // checkoutDaemonProjectIndex is the partial unique index migration 00006 creates:
@@ -241,7 +241,7 @@ func (r *Repository) ListCheckoutsForUser(ctx context.Context, userID string) ([
 
 // CheckoutPathCollision is one `(machineId, path, workspaceId)` tuple that already has more than
 // one `ProjectCheckout` row — left untouched by migration 00027 so operators can decide which row
-// to keep, and reported on every `cadre-api` startup (#203 §C).
+// to keep, and reported on every `kax-api` startup (#203 §C).
 type CheckoutPathCollision struct {
 	MachineID   string
 	Path        string

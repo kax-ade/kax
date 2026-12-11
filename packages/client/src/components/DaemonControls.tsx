@@ -16,7 +16,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 import { Loader2 } from "lucide-react";
-import { DAEMON_NODE_VERSION_NONE } from "@cadre/protocol";
+import { DAEMON_NODE_VERSION_NONE } from "@kax/protocol";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { t, useT } from "../i18n/index.js";
 import {
@@ -136,7 +136,7 @@ function Note({ label, children, tone = "muted" }: { label: string; children: Re
  * controls sit beside Retry and any explanatory block takes a full-width line under it.
  *
  * `onOpenSettings` is 7.7's "change the daemon URL/port" action: the only sanctioned answer to a
- * port held by something that is not a CADRE daemon, alongside Retry. Starting is never offered
+ * port held by something that is not a KAX daemon, alongside Retry. Starting is never offered
  * there.
  */
 export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void } = {}): ReactElement | null {
@@ -213,7 +213,7 @@ export function mirrorStatus(
    *
    * It is what separates a sentence about a *process* from a sentence about a *file*. For a daemon
    * this app started, the value it booted with is known: this app started it, with no `--no-mirror`
-   * on argv, from this same file. For any other daemon it is not - `cadre up --no-mirror` beats the
+   * on argv, from this same file. For any other daemon it is not - `kax up --no-mirror` beats the
    * file and nothing in `daemon.info` reports which won - so the copy drops to what is known.
    */
   ours: boolean,
@@ -308,31 +308,31 @@ function stateLine(status: DaemonStatus | null): string {
 }
 
 /**
- * `cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex` - what the daemon is, from the
+ * `kaxd 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex` - what the daemon is, from the
  * daemon.
  *
  * Two things this is careful about, both of which it used to get wrong:
  *
- * - **`cadreVersion` is the daemon's own version**, so it is labelled `cadred`. There is no second
- *   field carrying it and none is needed; a `cadred` segment beside a `cadre` one would print the
+ * - **`kaxVersion` is the daemon's own version**, so it is labelled `kaxd`. There is no second
+ *   field carrying it and none is needed; a `kaxd` segment beside a `kax` one would print the
  *   same number twice and imply they can differ.
  * - **`nodeVersion` is the Node the daemon spawns Node-based *adapters* with**, never the daemon's
- *   runtime. `cadred` spawns `claude`/`codex` directly and reports `DAEMON_NODE_VERSION_NONE`, so
+ *   runtime. `kaxd` spawns `claude`/`codex` directly and reports `DAEMON_NODE_VERSION_NONE`, so
  *   the segment is dropped rather than rendered as `node none`. It used to arrive as
- *   `none (rust cadred 0.0.0)` - the daemon's version smuggled into the Node field - which is the
+ *   `none (rust kaxd 0.0.0)` - the daemon's version smuggled into the Node field - which is the
  *   defect this replaces.
  *
- * `status.info` is a cast over `cadre daemon status --json`, never a validated message, so the
+ * `status.info` is a cast over `kax daemon status --json`, never a validated message, so the
  * Node segment is written for what can actually turn up rather than for the declared type: a
  * value that is not a string at all (an older or foreign engine omitting the field) is the same
  * "no Node to name" case, and the sentinel is matched by *prefix* because a daemon started before
- * this fix is still answering `none (rust cadred <version>)` and this app adopts running daemons.
+ * this fix is still answering `none (rust kaxd <version>)` and this app adopts running daemons.
  * No Node version begins with `none`.
  */
 function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
   const node: unknown = info.nodeVersion;
   const spawnsNode = typeof node === "string" && node !== "" && !node.startsWith(DAEMON_NODE_VERSION_NONE);
-  const segments = [`cadred ${info.cadreVersion}`, `protocol ${info.protocolVersion}`];
+  const segments = [`kaxd ${info.kaxVersion}`, `protocol ${info.protocolVersion}`];
   if (spawnsNode) {
     segments.push(`node ${node}`);
   }
@@ -351,7 +351,7 @@ function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
 /**
  * The Connection-settings block for the daemon on this machine. This is where a *running* daemon is
  * managed, because `DaemonUnavailable` only exists while the connection is broken - an adopted
- * `cadre up` is a healthy, connected state and still needs to explain that the app will not stop it.
+ * `kax up` is a healthy, connected state and still needs to explain that the app will not stop it.
  */
 export function LocalDaemonSettings({
   /** Injectable for the same reason `StaleEngineNotice`'s is: a test must not depend on HEAD. */

@@ -1,4 +1,4 @@
-// Package schema holds one rule: what a schema name `cadre-api` will interpolate into SQL may
+// Package schema holds one rule: what a schema name `kax-api` will interpolate into SQL may
 // look like.
 //
 // # Why a package for eleven lines of validation
@@ -29,8 +29,8 @@ import (
 
 // Reserved is Prisma's schema, and the one name this service must never own.
 //
-// The whole reason `cadre-api` owns a *separate* schema is that Prisma's drift detection
-// inspects only the schema named in its datasource. Point `cadre-api` at `public` and every
+// The whole reason `kax-api` owns a *separate* schema is that Prisma's drift detection
+// inspects only the schema named in its datasource. Point `kax-api` at `public` and every
 // goose-created table becomes drift, which is what makes `prisma migrate dev` offer to reset the
 // database.
 const Reserved = "public"
@@ -76,7 +76,7 @@ func Validate(name string) error {
 			"the server's default search_path is, which is `" + Reserved + "`")
 	}
 	if name == Reserved {
-		return fmt.Errorf("is %q, the schema Prisma manages; cadre-api must own a separate one "+
+		return fmt.Errorf("is %q, the schema Prisma manages; kax-api must own a separate one "+
 			"or every goose-created table becomes Prisma drift", Reserved)
 	}
 	if _, system := systemSchemas[name]; system {

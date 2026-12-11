@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { providerLabel, type SessionEventMsg } from "@cadre/protocol";
+import { providerLabel, type SessionEventMsg } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { BrowsePath } from "./BrowsePath.js";
@@ -29,7 +29,7 @@ const NO_EVENTS: SessionEventMsg[] = [];
 
 /** The two calls opening a picked file takes, injected so the order below can be tested. */
 export interface PreviewOpen {
-  /** `registerWorkspaceRoot` - the `cadre://` provider refuses anything outside a root. */
+  /** `registerWorkspaceRoot` - the `kax://` provider refuses anything outside a root. */
   registerRoot(machineId: string, root: string): Promise<string | undefined>;
   openFile(machineId: string, path: string): Promise<void>;
 }
@@ -53,7 +53,7 @@ export function parentDirectory(path: string): string {
 /**
  * Register the folder, **then** open the file. Never the other way round.
  *
- * `CadreFileSystemProvider` answers `NoPermissions` for anything outside a registered root, and the
+ * `KaxFileSystemProvider` answers `NoPermissions` for anything outside a registered root, and the
  * picker can walk anywhere on the machine - so a file chosen outside the project opens as an error
  * page unless its folder is registered first. The registration is not a grant: the daemon's own
  * sandbox is what decides, and it is unmoved by anything this client says (`services.ts`).
@@ -168,7 +168,7 @@ export function PreviewEmpty({
 
   return (
     <div
-      data-cadre-preview-empty
+      data-kax-preview-empty
       // Scrolls, and centres only what fits: auto margins on the first and last child centre a short
       // group, and a tall one (many subagents, a short split) starts at the top and scrolls, where
       // `justify-center` pushed its head, and its actions, out of the clipped pane.
@@ -230,7 +230,7 @@ export function PreviewEmpty({
       <Button
         variant="ghost"
         size="sm"
-        data-cadre-preview-search
+        data-kax-preview-search
         onClick={() =>
           void search().catch((failure: unknown) => {
             setError(failure instanceof Error ? failure.message : String(failure));
