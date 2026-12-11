@@ -1,0 +1,19 @@
+[package]
+name = "kax-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.9.0"
+kax-protocol = { path = "../../../crates/kax-protocol" }
+kax-transport = { path = "../../../crates/kax-transport" }
+kax-archive = { path = "../../../crates/kax-archive" }
+kax-forwarder = { path = "../../../crates/kax-forwarder" }
+kaxd = { path = "../../../crates/kaxd" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

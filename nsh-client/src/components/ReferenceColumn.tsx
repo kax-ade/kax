@@ -1,0 +1,459 @@
+import { cleanup, effect, List, Scroll, Text, View } from "nsh";
+import {
+  Button,
+  DiffView,
+  Editor,
+  Terminal,
+  TextView,
+  type EditorRef,
+  type TerminalRef,
+} from "nsh/base";
+import { FONT_MONO } from "../fonts";
+import type { KaxStore } from "../store";
+import { emptyTranscriptState } from "../transcript";
+import type { TranscriptEntry } from "../types";
+import { Icon } from "../ui/icons";
+import { ICON_BTN_24 } from "../ui/tokens";
+import { WindowControls } from "./chrome/WindowControls";
+import {
+  isTabDirty,
+  type DiffReferenceTab,
+  type FileReferenceTab,
+  type SubagentReferenceTab,
+  type TerminalReferenceTab,
+} from "../workspace";
+
+function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
+  const { store, tab } = props;
+  const dirty = () => isTabDirty(tab());
+  const saving = () => store.savingFileId() === tab().id;
+  let editorRef: EditorRef | undefined;
+
+  effect(() => {
+    const line = tab().targetLine;
+    const loaded = !tab().loading && !tab().error;
+    if (loaded && editorRef && typeof line === "number" && line > 0) {
+      editorRef.goToLine(line - 1);
+    }
+  });
+
+  return (
+    <View class="flex-1 flex-col bg-background">
+      <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
+        <Text class="text-muted-foreground text-xs truncate flex-1">
+          {tab().targetLine ? `${tab().path}:${tab().targetLine}` : tab().path}
+        </Text>
+        <View class="flex-row items-center gap-1.5">
+          {tab().origin === "relay" ? (
+            <View class="px-1.5 py-0.5 rounded bg-accent">
+              <Text class="text-primary-ink text-[11px] font-medium">E2E Remote</Text>
+            </View>
+          ) : null}
+          <View class="px-1.5 py-0.5 rounded bg-muted">
+            <Text class="text-muted-foreground text-[11px] font-mono">{tab().language}</Text>
+          </View>
+          {store.fileStatusMessage() ? (
+            <Text class="text-muted-foreground text-xs">{store.fileStatusMessage()}</Text>
+          ) : null}
+          {!tab().isBinary ? (
+            <Button
+              testID="save-file-btn"
+              class={
+                dirty()
+                  ? "px-2.5 py-1 rounded-md bg-primary hover:bg-primary/90"
+                  : "px-2.5 py-1 rounded-md bg-muted"
+              }
+              disabled={!dirty() || saving()}
+              onPress={() => void store.saveFileTab(tab().id)}
+            >
+              <Text
+                class={
+                  dirty()
+                    ? "text-primary-foreground text-xs font-medium"
+                    : "text-muted-foreground text-xs"
+                }
+              >
+                {saving() ? "Saving..." : dirty() ? "Save *" : "Saved"}
+              </Text>
+            </Button>
+          ) : null}
+        </View>
+      </View>
+
+      {tab().loading ? (
+        <View class="flex-1 items-center justify-center">
+          <Text class="text-muted-foreground text-xs">Reading file via CDR1...</Text>
+        </View>
+      ) : tab().error ? (
+        <View class="flex-1 items-center justify-center p-6">
+          <Text class="text-destructive text-xs">{tab().error}</Text>
+        </View>
+      ) : (
+        <Editor
+          testID="reference-code-editor"
+          ref={(r) => {
+            editorRef = r;
+          }}
+          class="flex-1"
+          value={tab().content}
+          language={tab().language}
+          readOnly={tab().isBinary}
+          lineNumbers
+          folding
+          activeLine
+          indentGuides
+          softWrap={store.settings().editorSoftWrap}
+          fontFamily={FONT_MONO}
+          fontSize={store.settings().editorFontSize}
+          lineHeight={store.settings().editorFontSize + 7}
+          onChange={(e) => store.updateFileTabContent(tab().id, e.value)}
+        />
+      )}
+    </View>
+  );
+}
+
+function DiffTabView(props: { store: KaxStore; tab: () => DiffReferenceTab }) {
+  const { store, tab } = props;
+
+  return (
+    <View class="flex-1 flex-col bg-background">
+      <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
+        <Text class="text-muted-foreground text-xs truncate flex-1">
+          {tab().path ? `${tab().path} (${tab().cwd})` : `All changes in ${tab().cwd}`}
+        </Text>
+        <View class="flex-row items-center gap-1.5">
+          <Button
+            testID="diff-layout-toggle-btn"
+            class="px-2 py-1 rounded bg-muted hover:bg-muted/80"
+            onPress={() => store.toggleDiffLayout(tab().id)}
+          >
+            <Text class="text-foreground text-xs">
+              {tab().layout === "split" ? "Split" : "Unified"}
+            </Text>
+          </Button>
+          <Button
+            testID="diff-refresh-btn"
+            class="px-2 py-1 rounded bg-muted hover:bg-muted/80"
+            onPress={() => store.refreshDiffTab(tab().id)}
+          >
+            <Text class="text-foreground text-xs">Refresh</Text>
+          </Button>
+        </View>
+      </View>
+
+      {tab().loading ? (
+        <View class="flex-1 items-center justify-center">
+          <Text class="text-muted-foreground text-xs">Loading diff...</Text>
+        </View>
+      ) : tab().error ? (
+        <View class="flex-1 items-center justify-center p-6">
+          <Text class="text-destructive text-xs">{tab().error}</Text>
+        </View>
+      ) : !tab().patch.trim() ? (
+        <View class="flex-1 items-center justify-center p-6 gap-1">
+          <Text class="text-foreground text-sm font-medium">Working tree clean</Text>
+          <Text class="text-muted-foreground text-xs">No diff hunks to display.</Text>
+        </View>
+      ) : (
+        <DiffView
+          testID="reference-diff-view"
+          class="flex-1"
+          patch={tab().patch}
+          language={tab().language}
+          layout={tab().layout}
+          lineNumbers
+          background
+          fontSize={store.settings().editorFontSize}
+          lineHeight={store.settings().editorFontSize + 7}
+        />
+      )}
+    </View>
+  );
+}
+
+function TerminalTabView(props: { store: KaxStore; tab: () => TerminalReferenceTab }) {
+  const { store, tab } = props;
+  let termRef: TerminalRef | undefined;
+
+  effect(() => {
+    const tid = tab().terminalId;
+    const unsub = store.subscribeTerminal(tid, (data, isSnapshot) => {
+      if (!termRef) return;
+      if (isSnapshot) {
+        termRef.reset();
+      }
+      termRef.write(data);
+    });
+    cleanup(unsub);
+  });
+
+  return (
+    <View class="flex-1 flex-col bg-background">
+      <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
+        <Text class="text-muted-foreground text-xs truncate flex-1">
+          {`${tab().shell || "shell"} · ${tab().cwd}`}
+        </Text>
+        {tab().closed ? (
+          <View class="px-1.5 py-0.5 rounded bg-destructive/15">
+            <Text class="text-destructive text-[11px]">
+              {tab().exitCode !== null && tab().exitCode !== undefined
+                ? `Exited (${tab().exitCode})`
+                : "Closed"}
+            </Text>
+          </View>
+        ) : (
+          <View class="px-1.5 py-0.5 rounded bg-ok/15">
+            <Text class="text-ok text-[11px]">
+              {tab().origin === "relay" ? "Remote PTY" : "Live PTY"}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <Terminal
+        testID="reference-terminal"
+        ref={(r) => {
+          termRef = r;
+        }}
+        class="flex-1 p-2 bg-background"
+        fontSize={store.settings().editorFontSize}
+        lineHeight={store.settings().editorFontSize + 5}
+        scrollback={2000}
+        onData={(e) => store.sendTerminalInput(tab().origin, tab().terminalId, e.data)}
+        onResize={(e) => store.resizeTerminal(tab().origin, tab().terminalId, e.cols, e.rows)}
+      />
+    </View>
+  );
+}
+
+function SubagentEntryRow(props: { store: KaxStore; entry: () => TranscriptEntry }) {
+  const { store, entry } = props;
+  return (
+    <View class="px-3 py-1">
+      {entry().kind === "assistant" ? (
+        <View class="p-2.5 rounded bg-card border border-border">
+          <TextView
+            markdown={entry().text}
+            options={{ streaming: true }}
+            selectable
+            onLinkPress={(e) => store.openLinkInReference(e.url)}
+          />
+        </View>
+      ) : entry().kind === "tool_call" ? (
+        <View class="p-2 rounded bg-muted/60 border border-border gap-1">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-foreground text-xs font-mono font-semibold">
+              {`Tool: ${entry().toolName || "call"}`}
+            </Text>
+            {entry().filePath ? (
+              <Button
+                class="px-2 py-0.5 rounded bg-primary/15"
+                onPress={() => void store.openFileInReference(entry().filePath!, entry().fileLine)}
+              >
+                <Text class="text-primary text-[10px]">Open File</Text>
+              </Button>
+            ) : null}
+          </View>
+          <Text class="text-muted-foreground text-xs font-mono line-clamp-8">{entry().text}</Text>
+        </View>
+      ) : (
+        <View class="p-2 rounded bg-muted/30">
+          <Text class="text-foreground/90 text-xs">{entry().text}</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function SubagentTabView(props: { store: KaxStore; tab: () => SubagentReferenceTab }) {
+  const { store, tab } = props;
+  const entries = () =>
+    (store.transcripts()[tab().sessionId] ?? emptyTranscriptState()).entries;
+
+  return (
+    <View testID="reference-subagent-view" class="flex-1 flex-col bg-background">
+      <View class="px-3 py-1.5 border-b border-border bg-card/60 flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2 flex-1">
+          <View class="px-1.5 py-0.5 rounded bg-primary/15">
+            <Text class="text-primary text-[10px] font-semibold">SUBAGENT</Text>
+          </View>
+          <Text class="text-foreground text-xs font-medium truncate flex-1">{tab().title}</Text>
+        </View>
+        <View class="px-1.5 py-0.5 rounded bg-muted">
+          <Text class="text-muted-foreground text-[10px]">{tab().vendor}</Text>
+        </View>
+      </View>
+
+      <List
+        class="flex-1"
+        contentClass="py-2"
+        each={entries()}
+        keyExtractor={(item) => item.id}
+        initialScrollAtEnd
+        empty={
+          <View class="flex-1 items-center justify-center p-6">
+            <Text class="text-muted-foreground text-xs">
+              Attached to subagent — waiting for output...
+            </Text>
+          </View>
+        }
+      >
+        {(item) => <SubagentEntryRow store={store} entry={item} />}
+      </List>
+    </View>
+  );
+}
+
+function PlaceholderTabView(props: { store: KaxStore }) {
+  const { store } = props;
+
+  return (
+    <View
+      testID="reference-placeholder-pane"
+      class="flex-1 items-center justify-center p-8 gap-3 bg-background"
+    >
+      <Text class="text-foreground text-sm font-semibold">Reference beside your chat</Text>
+      <Text class="text-muted-foreground text-xs">
+        Open a file in Editor, inspect git changes in DiffView, attach a live Terminal, or inspect a subagent.
+      </Text>
+      <View class="flex-row items-center gap-2 pt-1">
+        <Button
+          testID="placeholder-browse-files-btn"
+          class="px-3 py-1.5 rounded bg-muted hover:bg-muted/80"
+          onPress={() => store.sidebarTab.set("files")}
+        >
+          <Text class="text-foreground text-xs font-medium">Browse Files</Text>
+        </Button>
+        <Button
+          testID="placeholder-open-diff-btn"
+          class="px-3 py-1.5 rounded bg-muted hover:bg-muted/80"
+          onPress={() => store.openDiffInReference(null)}
+        >
+          <Text class="text-foreground text-xs font-medium">Git Diff</Text>
+        </Button>
+        <Button
+          testID="placeholder-open-terminal-btn"
+          class="px-3 py-1.5 rounded bg-primary hover:bg-primary/90"
+          disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
+          onPress={() => void store.openTerminalInReference()}
+        >
+          <Text class="text-primary-foreground text-xs font-medium">+ Terminal</Text>
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Reference Column (I2):
+ * Holds all non-session reference tabs (files in `Editor`, diffs in `DiffView`,
+ * live shells in `Terminal`, subagent transcript inspections, or the transient
+ * placeholder). Collapses completely when the last tab closes (I3).
+ */
+export function ReferenceColumn(props: { store: KaxStore }) {
+  const { store } = props;
+
+  return (
+    <View
+      testID="workspace-reference-column"
+      class="flex-1 bg-card rounded-lg flex-col overflow-hidden"
+    >
+      {/* Reference Tab Bar (40px tall, matching SessionHeader + right-hand WindowControls) */}
+      <View class="h-10 pl-2 border-b border-divider bg-card flex-row items-center gap-1">
+        <Scroll horizontal class="flex-1 h-full" contentClass="flex-row items-end gap-1 h-full">
+          {store.referenceState().tabs.map((tab) => {
+            const active = () => store.activeReferenceTab()?.id === tab.id;
+            const dirty = () => isTabDirty(tab);
+            return (
+              <View
+                class={
+                  active()
+                    ? "h-9 px-2.5 rounded-t-md bg-background flex-row items-center gap-1.5"
+                    : "h-8 px-2.5 rounded-t-md hover:bg-accent/60 flex-row items-center gap-1.5"
+                }
+              >
+                <Button
+                  testID={`ref-tab-${tab.id}`}
+                  class="flex-row items-center gap-1.5"
+                  onPress={() => store.selectReferenceTab(tab.id)}
+                >
+                  <Icon
+                    name={
+                      tab.kind === "file"
+                        ? "fileCode"
+                        : tab.kind === "diff"
+                          ? "gitBranch"
+                          : tab.kind === "terminal"
+                            ? "terminal"
+                            : tab.kind === "subagent"
+                              ? "cpu"
+                              : "split"
+                    }
+                    size={12}
+                    tone={active() ? "foreground" : "muted"}
+                  />
+                  <Text
+                    class={
+                      active()
+                        ? "text-foreground text-xs font-medium max-w-[180px] truncate"
+                        : "text-muted-foreground text-xs max-w-[160px] truncate"
+                    }
+                  >
+                    {dirty() ? `${tab.title} *` : tab.title}
+                  </Text>
+                </Button>
+                <Button
+                  testID={`ref-close-${tab.id}`}
+                  accessibilityLabel="Close tab"
+                  class="w-5 h-5 rounded items-center justify-center hover:bg-accent"
+                  onPress={() => store.closeTab(tab.id)}
+                >
+                  <Icon name="x" size={11} tone="muted" />
+                </Button>
+              </View>
+            );
+          })}
+        </Scroll>
+
+        {/* Window DragSpacer in tab strip */}
+        <View class="min-w-[32px] h-full" desktop={{ windowDrag: true }} />
+
+        <View class="pr-2 flex-row items-center gap-1">
+          <Button
+            testID="ref-new-terminal-btn"
+            accessibilityLabel="New terminal"
+            class={ICON_BTN_24}
+            disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
+            onPress={() => void store.openTerminalInReference()}
+          >
+            <Icon name="terminal" size={14} tone="muted" />
+          </Button>
+        </View>
+
+        <WindowControls />
+      </View>
+
+      {/* Active Reference Body */}
+      <View class="flex-1">
+        {(() => {
+          const active = store.activeReferenceTab();
+          if (!active) return null;
+          if (active.kind === "placeholder") {
+            return <PlaceholderTabView store={store} />;
+          }
+          if (active.kind === "file") {
+            return <FileTabView store={store} tab={() => active} />;
+          }
+          if (active.kind === "diff") {
+            return <DiffTabView store={store} tab={() => active} />;
+          }
+          if (active.kind === "subagent") {
+            return <SubagentTabView store={store} tab={() => active} />;
+          }
+          return <TerminalTabView store={store} tab={() => active} />;
+        })()}
+      </View>
+    </View>
+  );
+}

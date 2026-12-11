@@ -1,0 +1,243 @@
+//! Native plugin discovery & `.nshpkg` extension package inspection (Phase 6).
+//!
+//! Kax's daemon plugins run natively in Rust/out-of-process (`kaxd` +
+//! `kax-plugin-host`). On the desktop shell side, native UI extensions can ship
+//! as signed `.nshpkg` bundles alongside daemon plugins in `<stateDir>/plugins`.
+//! This module discovers installed daemon plugin manifests and `.nshpkg` UI
+//! packages without touching QuickJS filesystem privileges.
+
+use std::path::Path;
+
+use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::resolve_state_dir;
+
+#[derive(Clone, Debug, Deserialize)]
+struct MinimalPluginManifest {
+    id: Option<String>,
+    name: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstalledDaemonPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub path: String,
+    pub has_native_ui_package: bool,
+    pub native_ui_package_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstalledNshPackage {
+    pub file_name: String,
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NativePluginInventory {
+    pub plugins_dir: String,
+    pub exists: bool,
+    pub daemon_packages: Vec<InstalledDaemonPlugin>,
+    pub nsh_packages: Vec<InstalledNshPackage>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PackageInspection {
+    pub header_recognized: bool,
+    pub signature_verified: bool,
+    pub path: String,
+    pub bytes: u64,
+    pub format: String,
+    pub note: String,
+    pub error: Option<String>,
+}
+
+pub(crate) fn scan_plugins_dir(plugins_dir: &Path) -> NativePluginInventory {
+    if !plugins_dir.exists() {
+        return NativePluginInventory {
+            plugins_dir: plugins_dir.to_string_lossy().into_owned(),
+            exists: false,
+            daemon_packages: Vec::new(),
+            nsh_packages: Vec::new(),
+        };
+    }
+
+    let mut daemon_packages = Vec::new();
+    let mut nsh_packages = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir(plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_file() && file_name.ends_with(".nshpkg") {
+                let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                nsh_packages.push(InstalledNshPackage {
+                    file_name,
+                    path: path.to_string_lossy().into_owned(),
+                    bytes,
+                });
+                continue;
+            }
+            if !path.is_dir() {
+                continue;
+            }
+
+            // Look for Kax daemon manifest in `<dir>/manifest.json` or `<dir>/dist/manifest.json`.
+            let manifest_path = if path.join("manifest.json").is_file() {
+                Some(path.join("manifest.json"))
+            } else if path.join("dist").join("manifest.json").is_file() {
+                Some(path.join("dist").join("manifest.json"))
+            } else {
+                None
+            };
+
+            let ui_pkg = find_nshpkg_in_dir(&path);
+
+            if let Some(mpath) = manifest_path {
+                if let Ok(raw) = std::fs::read_to_string(&mpath) {
+                    if let Ok(parsed) = serde_json::from_str::<MinimalPluginManifest>(&raw) {
+                        let id = parsed.id.unwrap_or_else(|| file_name.clone());
+                        let name = parsed.name.unwrap_or_else(|| id.clone());
+                        let version = parsed.version.unwrap_or_else(|| "0.0.0".to_owned());
+                        daemon_packages.push(InstalledDaemonPlugin {
+                            id,
+                            name,
+                            version,
+                            description: parsed.description,
+                            path: path.to_string_lossy().into_owned(),
+                            has_native_ui_package: ui_pkg.is_some(),
+                            native_ui_package_path: ui_pkg
+                                .as_ref()
+                                .map(|p| p.to_string_lossy().into_owned()),
+                        });
+                    }
+                }
+            } else if let Some(pkg_path) = ui_pkg {
+                let bytes = std::fs::metadata(&pkg_path).map(|m| m.len()).unwrap_or(0);
+                let pkg_name = pkg_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(file_name);
+                nsh_packages.push(InstalledNshPackage {
+                    file_name: pkg_name,
+                    path: pkg_path.to_string_lossy().into_owned(),
+                    bytes,
+                });
+            }
+        }
+    }
+
+    daemon_packages.sort_by(|a, b| a.id.cmp(&b.id));
+    nsh_packages.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+
+    NativePluginInventory {
+        plugins_dir: plugins_dir.to_string_lossy().into_owned(),
+        exists: true,
+        daemon_packages,
+        nsh_packages,
+    }
+}
+
+fn find_nshpkg_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
+    let candidates = [dir.to_path_buf(), dir.join("ui"), dir.join("dist")];
+    for candidate in candidates {
+        if let Ok(entries) = std::fs::read_dir(candidate) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("nshpkg"))
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn inspect_nshpkg_file(path: &Path) -> PackageInspection {
+    let path_str = path.to_string_lossy().into_owned();
+    let note = "Header-only inspection; run `nsh verify` for Ed25519 signature verification.".to_owned();
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(err) => {
+            return PackageInspection {
+                header_recognized: false,
+                signature_verified: false,
+                path: path_str,
+                bytes: 0,
+                format: "unknown".to_owned(),
+                note,
+                error: Some(format!("failed to read package: {err}")),
+            };
+        }
+    };
+
+    if bytes.len() < 4 {
+        return PackageInspection {
+            header_recognized: false,
+            signature_verified: false,
+            path: path_str,
+            bytes: bytes.len() as u64,
+            format: "truncated".to_owned(),
+            note,
+            error: Some("package file is smaller than minimum header size".to_owned()),
+        };
+    }
+
+    let (header_recognized, format, error) = if bytes.starts_with(b"NSHP") {
+        (true, "nshpkg-v1".to_owned(), None)
+    } else if bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        (true, "zip-container".to_owned(), None)
+    } else if bytes.starts_with(&[0x1F, 0x8B]) {
+        (true, "gzip-archive".to_owned(), None)
+    } else {
+        (
+            false,
+            "unknown".to_owned(),
+            Some("unrecognized .nshpkg archive header".to_owned()),
+        )
+    };
+
+    PackageInspection {
+        header_recognized,
+        signature_verified: false,
+        path: path_str,
+        bytes: bytes.len() as u64,
+        format,
+        note,
+        error,
+    }
+}
+
+/// Discovery & inspection of local Kax plugin packages and native `.nshpkg` UI extensions.
+#[module]
+pub struct NativePlugins;
+
+#[module]
+impl NativePlugins {
+    /// Scans `<stateDir>/plugins` for daemon manifests and `.nshpkg` UI extension bundles.
+    pub fn list_installed_packages(state_dir: Option<String>) -> String {
+        let dir = resolve_state_dir(state_dir.as_deref()).join("plugins");
+        let inventory = scan_plugins_dir(&dir);
+        serde_json::to_string(&inventory).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    /// Inspects a `.nshpkg` archive header and size without executing it.
+    pub fn inspect_package(path: String) -> String {
+        let inspection = inspect_nshpkg_file(Path::new(&path));
+        serde_json::to_string(&inspection).unwrap_or_else(|_| "{}".to_owned())
+    }
+}

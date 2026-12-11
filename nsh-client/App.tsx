@@ -1,0 +1,137 @@
+import { computed, effect, mount, View, windowSize } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { currentWindow, Window } from "nsh/desktop";
+import { CommandPalette } from "./src/components/CommandPalette";
+import { MachineSettingsDialog } from "./src/components/MachineSettingsDialog";
+import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
+import { PluginsModal } from "./src/components/PluginsModal";
+import { ReferenceColumn } from "./src/components/ReferenceColumn";
+import { SessionColumn } from "./src/components/SessionColumn";
+import { SettingsModal } from "./src/components/SettingsModal";
+import { Sidebar } from "./src/components/Sidebar";
+import { WorkspaceRail } from "./src/components/WorkspaceRail";
+import { setupDesktopIntegration } from "./src/desktop";
+import "./src/fonts";
+import { createKaxStore } from "./src/store";
+import { shouldStackReference } from "./src/workspace";
+
+const RAIL_WIDTH = 60;
+
+export function KaxApp() {
+  const store = createKaxStore();
+  let bootAttempted = false;
+
+  setupDesktopIntegration(store);
+
+  effect(() => {
+    if (!bootAttempted) {
+      bootAttempted = true;
+      void store.loadSettings();
+      void store.connect();
+    }
+  });
+
+  const sidebarWidth = () => store.settings().sidebarWidth;
+  const isMaximized = () => currentWindow()?.state()?.mode === "maximized";
+
+  // Below 1200px workspace width, Reference stacks ABOVE Session.
+  const isStacked = computed(() => {
+    const sbW = store.sidebarHidden() ? 0 : sidebarWidth();
+    const wsWidth = Math.max(0, windowSize().width - RAIL_WIDTH - sbW);
+    return shouldStackReference(wsWidth);
+  });
+
+  const workspaceArea = () => (
+    <View class="flex-1 bg-background">
+      {store.activeWorkspacePage() !== null ? (
+        <WorkspacePageHost store={store} />
+      ) : !store.hasReferenceColumn() ? (
+        /* I3: With no reference tabs open, Session takes 100% width. */
+        <SessionColumn store={store} />
+      ) : isStacked() ? (
+        /* Stacked (< 1200px): Reference on TOP, Session on BOTTOM. */
+        <ResizablePanelGroup
+          axis="vertical"
+          class="flex-1"
+          handleClass="bg-transparent h-[6px] group-hover:bg-primary/40"
+        >
+          <ResizablePanel minSize={220}>
+            <ReferenceColumn store={store} />
+          </ResizablePanel>
+          <ResizablePanel minSize={240}>
+            <SessionColumn store={store} />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      ) : (
+        /* Wide (>= 1200px): Session on LEFT (I1), Reference on RIGHT (I2). */
+        <ResizablePanelGroup
+          axis="horizontal"
+          class="flex-1"
+          handleClass="bg-transparent w-[6px] group-hover:bg-primary/40"
+        >
+          <ResizablePanel minSize={380}>
+            <SessionColumn store={store} />
+          </ResizablePanel>
+          <ResizablePanel size={560} minSize={320}>
+            <ReferenceColumn store={store} />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      )}
+    </View>
+  );
+
+  return (
+    <View
+      class={
+        isMaximized()
+          ? "flex-1 bg-background flex-row pl-1.5 pb-1.5 gap-1.5"
+          : "flex-1 bg-background flex-row p-1.5 gap-1.5"
+      }
+    >
+      {/* Far-left 60px transparent Workspace Rail (`AppShell.tsx:940`) */}
+      <WorkspaceRail store={store} />
+
+      {store.sidebarHidden() ? (
+        workspaceArea()
+      ) : (
+        <ResizablePanelGroup
+          axis="horizontal"
+          class="flex-1"
+          handleClass="bg-transparent w-[6px] group-hover:bg-primary/40"
+        >
+          <ResizablePanel
+            size={sidebarWidth()}
+            minSize={220}
+            maxSize={460}
+            fixed
+            onResize={(e) => store.updateSettings({ sidebarWidth: e.size })}
+          >
+            <Sidebar store={store} />
+          </ResizablePanel>
+
+          <ResizablePanel minSize={380}>{workspaceArea()}</ResizablePanel>
+        </ResizablePanelGroup>
+      )}
+
+      {/* Native Dialog Overlays */}
+      <CommandPalette store={store} />
+      <SettingsModal store={store} />
+      <MachineSettingsDialog store={store} />
+      <PluginsModal store={store} />
+    </View>
+  );
+}
+
+mount(() => (
+  <Window
+    id="main"
+    title="Kax"
+    titleBar={{ style: "hidden", height: 40 }}
+    defaultSize={{ width: 1440, height: 880 }}
+    minSize={{ width: 800, height: 500 }}
+    defaultPosition="center"
+    restoreBounds
+  >
+    {KaxApp}
+  </Window>
+));

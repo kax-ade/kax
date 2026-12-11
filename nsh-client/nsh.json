@@ -1,0 +1,83 @@
+{
+  "name": "Kax",
+  "id": "dev.kax.desktop",
+  "version": "0.2.25",
+  "build": 1,
+  "singleInstance": true,
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "0.5rem"
+      },
+      "light": {
+        "background": "#f3f7f7",
+        "foreground": "#131d20",
+        "card": "#ffffff",
+        "card-foreground": "#131d20",
+        "popover": "#e2e4e4",
+        "popover-foreground": "#131d20",
+        "primary": "#80eaff",
+        "primary-foreground": "#131d20",
+        "primary-ink": "#066b80",
+        "secondary": "#e2e4e4",
+        "secondary-foreground": "#131d20",
+        "muted": "#e2e4e4",
+        "muted-foreground": "#4b6064",
+        "accent": "#131d2014",
+        "accent-foreground": "#131d20",
+        "destructive": "#bd3428",
+        "destructive-foreground": "#ffffff",
+        "ok": "#186f45",
+        "warn": "#855700",
+        "border": "#d3d9dc",
+        "divider": "#131d200f",
+        "input": "#7f8b8f",
+        "ring": "#066b80",
+        "row-hover": "#131d2014",
+        "row-selected": "#131d2026",
+        "sidebar": "#ffffff",
+        "sidebar-foreground": "#131d20",
+        "sidebar-accent": "#131d2014",
+        "sidebar-accent-foreground": "#131d20",
+        "sidebar-border": "#d3d9dc"
+      },
+      "dark": {
+        "background": "#131d20",
+        "foreground": "#d4e2e5",
+        "card": "#202e31",
+        "card-foreground": "#d4e2e5",
+        "popover": "#2e3c3f",
+        "popover-foreground": "#d4e2e5",
+        "primary": "#80eaff",
+        "primary-foreground": "#131d20",
+        "primary-ink": "#80eaff",
+        "secondary": "#2e3c3f",
+        "secondary-foreground": "#d4e2e5",
+        "muted": "#2e3c3f",
+        "muted-foreground": "#a5babe",
+        "accent": "#d4e2e514",
+        "accent-foreground": "#d4e2e5",
+        "destructive": "#f28276",
+        "destructive-foreground": "#131d20",
+        "ok": "#3ecb8a",
+        "warn": "#e0a84a",
+        "border": "#364447",
+        "divider": "#d4e2e50d",
+        "input": "#667f85",
+        "ring": "#80eaff",
+        "row-hover": "#d4e2e514",
+        "row-selected": "#d4e2e529",
+        "sidebar": "#202e31",
+        "sidebar-foreground": "#d4e2e5",
+        "sidebar-accent": "#d4e2e514",
+        "sidebar-accent-foreground": "#d4e2e5",
+        "sidebar-border": "#364447"
+      }
+    }
+  },
+  "dependencies": {
+    "kax-native": {
+      "path": "ext/kax-native"
+    }
+  }
+}

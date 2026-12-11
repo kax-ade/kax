@@ -1,0 +1,1107 @@
+//! Multi-machine E2E encrypted relay fleet client (`RelayAccounts` + `RelayFleetClient`).
+//!
+//! Uses Kax's real Rust relay stack directly:
+//! - `kaxd::paths::read_accounts` / `resolve_named_account` (OS-vault-hydrated credentials;
+//!   secret keys never cross into QuickJS)
+//! - `kaxd::http::DaemonHttpTransport` (single TLS/CA trust policy)
+//! - `kax_forwarder::rest::RelayRest` (Ed25519 challenge/verify bearer token minting)
+//! - `kax_forwarder::multi_machine::MultiMachineTransport` +
+//!   `kax_forwarder::relay_transport::RelayTransportClient` +
+//!   `kax_forwarder::relay_transport::FileMachineKeyPins` (E2E secretbox sealing,
+//!   KeyGrant unwrapping, and machine-key pinning).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kax_archive::{HttpRequest, HttpTransport};
+use kax_forwarder::multi_machine::{MultiMachineTransport, MultiMachineTransportOptions};
+use kax_forwarder::relay_transport::{
+    FileMachineKeyPins, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+};
+use kax_forwarder::rest::RelayRest;
+use kax_protocol::generated::{
+    BinaryFrameHeader, ClientCommand, ClientHello, DaemonEvent, FsListDirCmd, FsReadFileCmd,
+    FsWriteFileCmd, MachineInfo, MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision,
+    PermissionDecisionDecision, PermissionDecisionScope, ProjectListCmd, SessionAttach,
+    SessionInput, SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode,
+    SessionSpawn, ShellAttach, ShellClose, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
+    SpawnArgs, VcsDiffCmd, VcsStatusRequest,
+};
+use kax_transport::session_transport::SessionTransport;
+use kax_transport::{base64_decode, base64_encode, BinaryFrameMessage, Subscription, PROTOCOL_VERSION};
+use kaxd::http::DaemonHttpTransport;
+use nsh_core::element::{spawn, Callback, Instance, Spawned};
+use nsh_core::prelude::*;
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::{
+    assemble_read_response, parse_permission_mode, parse_vendor, resolve_state_dir,
+    shell_data_event_json, PendingRead, PendingRequests, FS_READ_CHUNK, FS_WRITE_CHUNK,
+    REQUEST_TIMEOUT_SECS, SHELL_OUTPUT_TYPE, SHELL_SNAPSHOT_TYPE, WRITE_CHUNK_BYTES,
+};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountSummary {
+    account_id: String,
+    display_name: String,
+    relay_url: String,
+    user_id: String,
+    signed_out: bool,
+    has_secret_key: bool,
+}
+
+/// Discovery of saved Kax relay accounts hydrated from `~/.kax/accounts` + OS vault.
+#[module]
+pub struct RelayAccounts;
+
+#[module]
+impl RelayAccounts {
+    /// Lists saved relay accounts without exposing private keys.
+    pub fn list_accounts(state_dir: Option<String>) -> String {
+        let dir = resolve_state_dir(state_dir.as_deref());
+        let accounts: Vec<AccountSummary> = kaxd::paths::read_accounts(&dir)
+            .into_iter()
+            .map(|a| AccountSummary {
+                account_id: a.account_id,
+                display_name: a.display_name,
+                relay_url: a.relay_url,
+                user_id: a.user_id,
+                signed_out: a.signed_out,
+                has_secret_key: !a.secret_key.is_empty(),
+            })
+            .collect();
+        serde_json::to_string(&accounts).unwrap_or_else(|_| "[]".to_owned())
+    }
+}
+
+enum RelaySignal {
+    EventJson(String),
+    Closed { code: u16, reason: String },
+}
+
+struct ActiveRelayFleet {
+    pool: Arc<MultiMachineTransport>,
+    http: Arc<DaemonHttpTransport>,
+    rest: RelayRest,
+    relay_url: String,
+    user_id: String,
+    _event_sub: Subscription,
+    _binary_sub: Option<Subscription>,
+    _close_sub: Subscription,
+    _dial_sub: Subscription,
+    _pump_task: Spawned<()>,
+}
+
+fn shell_target(terminal_id: String) -> ShellPtyTarget {
+    ShellPtyTarget {
+        kind: ShellPtyTarget::KIND.to_owned(),
+        terminal_id,
+    }
+}
+
+async fn fetch_relay_machines(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    bearer: &str,
+) -> Result<Vec<MachineInfo>, String> {
+    let base = relay_url.strip_suffix('/').unwrap_or(relay_url);
+    let url = format!("{base}/machines");
+    let response = http
+        .send(HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![("authorization".to_owned(), format!("Bearer {bearer}"))],
+            body: None,
+        })
+        .await
+        .map_err(|err| format!("GET /machines failed: {err}"))?;
+
+    if !response.ok() {
+        return Err(format!(
+            "GET /machines failed with HTTP {}: {}",
+            response.status,
+            response.text()
+        ));
+    }
+    serde_json::from_slice::<Vec<MachineInfo>>(&response.body)
+        .map_err(|err| format!("invalid /machines JSON: {err}"))
+}
+
+/// E2E-encrypted multi-machine relay client built on `MultiMachineTransport`
+/// and `RelayTransportClient`.
+#[class]
+pub struct RelayFleetClient {
+    active: Option<ActiveRelayFleet>,
+    pending: Arc<Mutex<PendingRequests>>,
+    on_event_cb: Option<Callback<String>>,
+}
+
+impl RelayFleetClient {
+    fn pool(&self) -> Result<(Arc<MultiMachineTransport>, String), String> {
+        self.active
+            .as_ref()
+            .map(|a| (Arc::clone(&a.pool), a.user_id.clone()))
+            .ok_or_else(|| "not connected to a Kax relay".to_owned())
+    }
+}
+
+#[class]
+impl RelayFleetClient {
+    /// Creates a disconnected multi-machine relay client.
+    pub fn new() -> Self {
+        Self {
+            active: None,
+            pending: Arc::new(Mutex::new(PendingRequests::default())),
+            on_event_cb: None,
+        }
+    }
+
+    /// Registers the event callback receiving relay state, machine roster, presence,
+    /// and E2E-decrypted `DaemonEvent` JSON frames.
+    pub fn on_event(&mut self, callback: Callback<String>) {
+        self.on_event_cb = Some(callback);
+    }
+
+    /// Whether connected to a relay account.
+    #[getter]
+    pub fn is_connected(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The connected relay URL, or `null`.
+    #[getter]
+    pub fn relay_url(&self) -> Option<String> {
+        self.active.as_ref().map(|a| a.relay_url.clone())
+    }
+
+    /// Connects to the selected saved account (or default active account), authenticates
+    /// via Ed25519 challenge/verify, discovers remote machines, and dials online peers
+    /// through `MultiMachineTransport` + `RelayTransportClient` with key pinning.
+    pub async fn connect_account(
+        this: Instance<Self>,
+        account_id: Option<String>,
+        state_dir: Option<String>,
+    ) -> Result<String, String> {
+        let prev = this.with_mut(|c| c.active.take());
+        if let Some(prev) = prev {
+            SessionTransport::close(prev.pool.as_ref()).await;
+        }
+
+        let dir: PathBuf = resolve_state_dir(state_dir.as_deref());
+        let account = kaxd::paths::resolve_named_account(&dir, account_id.as_deref(), None)
+            .map_err(|refusal| format!("{refusal}"))?;
+
+        if account.secret_key.is_empty() {
+            return Err(format!(
+                "account {} has no signing key available on this machine",
+                account.account_id
+            ));
+        }
+
+        let http = Arc::new(DaemonHttpTransport::new());
+        let rest = RelayRest::new(
+            account.relay_url.clone(),
+            account.user_id.clone(),
+            account.public_key.clone(),
+            account.secret_key.clone(),
+            Arc::clone(&http) as Arc<dyn HttpTransport>,
+        );
+
+        let token = rest
+            .authenticate()
+            .await
+            .map_err(|err| format!("relay authentication failed: {err}"))?;
+
+        let machines = fetch_relay_machines(http.as_ref(), &account.relay_url, &token).await?;
+
+        let relay_url_for_factory = account.relay_url.clone();
+        let identity = RelayIdentity {
+            user_id: account.user_id.clone(),
+            public_key: account.public_key.clone(),
+            secret_key: account.secret_key.clone(),
+        };
+        let http_for_factory = Arc::clone(&http) as Arc<dyn HttpTransport>;
+        let pins_path = dir.join("known_machines.json");
+
+        let mut pool_opts = MultiMachineTransportOptions::new(move |machine_id: &str| {
+            let mut opts = RelayTransportClientOptions::new(
+                relay_url_for_factory.clone(),
+                machine_id.to_owned(),
+                identity.clone(),
+                Arc::clone(&http_for_factory),
+            );
+            opts.machine_key_pins = Some(Arc::new(FileMachineKeyPins::new(
+                pins_path.clone(),
+                relay_url_for_factory.clone(),
+            )));
+            RelayTransportClient::new(opts) as Arc<dyn SessionTransport>
+        });
+
+        pool_opts.client_hello = Some(ClientHello {
+            name: account.display_name.clone(),
+            protocol_version: Some(PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                kax_protocol::plugin_roster::all_contribution_kinds(),
+            ),
+            token: None,
+            r#type: ClientHello::TYPE.to_owned(),
+            user_id: account.user_id.clone(),
+        });
+
+        let pool = MultiMachineTransport::new(pool_opts);
+        SessionTransport::connect(pool.as_ref())
+            .await
+            .map_err(|err| format!("relay multi-machine pool failed: {err}"))?;
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<RelaySignal>();
+        let pending = this.with(|c| Arc::clone(&c.pending));
+
+        let tx_event = tx.clone();
+        let pending_event = Arc::clone(&pending);
+        let event_sub = SessionTransport::on_event(
+            pool.as_ref(),
+            Arc::new(move |event: &DaemonEvent| {
+                match event {
+                    DaemonEvent::FsListDirResult(res) => {
+                        if let Some(waiter) = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .list_dir
+                            .remove(&res.request_id)
+                        {
+                            let _ = waiter.send(res.clone());
+                        }
+                    }
+                    DaemonEvent::FsReadFileResult(res) => {
+                        let pending_entry = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .read_file
+                            .remove(&res.request_id);
+                        if let Some(entry) = pending_entry {
+                            if let Some(waiter) = entry.tx {
+                                let response = assemble_read_response(res, entry.chunks);
+                                let _ = waiter.send(Ok(response));
+                            }
+                        }
+                    }
+                    DaemonEvent::FsWriteFileResult(res) => {
+                        if let Some(waiter) = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .write_file
+                            .remove(&res.request_id)
+                        {
+                            let _ = waiter.send(res.clone());
+                        }
+                    }
+                    DaemonEvent::ShellOpened(opened) => {
+                        if let Some(req_id) = &opened.request_id {
+                            if let Some(waiter) = pending_event
+                                .lock()
+                                .expect("pending lock")
+                                .shell_open
+                                .remove(req_id)
+                            {
+                                let _ = waiter.send(opened.terminal.clone());
+                            }
+                        }
+                    }
+                    DaemonEvent::ShellOutput(out) => {
+                        if let Some(bytes) = base64_decode(&out.data_b64) {
+                            let _ = tx_event.send(RelaySignal::EventJson(shell_data_event_json(
+                                &out.terminal_id,
+                                &bytes,
+                                false,
+                            )));
+                        }
+                        return;
+                    }
+                    DaemonEvent::ShellSnapshot(snap) => {
+                        if let Some(bytes) = base64_decode(&snap.data_b64) {
+                            let _ = tx_event.send(RelaySignal::EventJson(shell_data_event_json(
+                                &snap.terminal_id,
+                                &bytes,
+                                true,
+                            )));
+                        }
+                        return;
+                    }
+                    DaemonEvent::VcsStatusResult(res) => {
+                        if let Some(waiter) = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .vcs_status
+                            .remove(&res.request_id)
+                        {
+                            let _ = waiter.send(res.clone());
+                        }
+                    }
+                    DaemonEvent::VcsDiffResult(res) => {
+                        if let Some(waiter) = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .vcs_diff
+                            .remove(&res.request_id)
+                        {
+                            let _ = waiter.send(res.clone());
+                        }
+                    }
+                    _ => {}
+                }
+
+                if let Ok(json) = serde_json::to_string(event) {
+                    let _ = tx_event.send(RelaySignal::EventJson(json));
+                }
+            }),
+        );
+
+        let pending_bin = Arc::clone(&pending);
+        let tx_bin = tx.clone();
+        let binary_sub = SessionTransport::on_binary(
+            pool.as_ref(),
+            Arc::new(move |msg: &BinaryFrameMessage| match msg.header.r#type.as_str() {
+                FS_READ_CHUNK => {
+                    let mut map = pending_bin.lock().expect("pending lock");
+                    let entry = map
+                        .read_file
+                        .entry(msg.header.request_id.clone())
+                        .or_default();
+                    let seq = msg.header.seq.unwrap_or_else(|| {
+                        let s = entry.next_fallback_seq;
+                        entry.next_fallback_seq += 1;
+                        s
+                    });
+                    entry.chunks.insert(seq, msg.payload.to_vec());
+                }
+                SHELL_OUTPUT_TYPE | SHELL_SNAPSHOT_TYPE => {
+                    let terminal_id = msg
+                        .header
+                        .request_id
+                        .strip_prefix("shell:")
+                        .unwrap_or(&msg.header.request_id);
+                    let is_snapshot = msg.header.r#type == SHELL_SNAPSHOT_TYPE;
+                    let _ = tx_bin.send(RelaySignal::EventJson(shell_data_event_json(
+                        terminal_id,
+                        &msg.payload,
+                        is_snapshot,
+                    )));
+                }
+                _ => {}
+            }),
+        );
+
+        let tx_dial = tx.clone();
+        let dial_sub = pool.on_machine_dial_change(move |change| {
+            let payload = serde_json::json!({
+                "type": "nsh.relay.dial",
+                "machineId": change.machine_id,
+                "failure": change.failure.as_ref().map(|f| serde_json::json!({
+                    "attempts": f.attempts,
+                    "reason": f.reason,
+                    "retryAfter": f.retry_after,
+                })),
+            })
+            .to_string();
+            let _ = tx_dial.send(RelaySignal::EventJson(payload));
+        });
+
+        let tx_close = tx.clone();
+        let close_sub = SessionTransport::on_close(
+            pool.as_ref(),
+            Arc::new(move |info| {
+                let _ = tx_close.send(RelaySignal::Closed {
+                    code: info.code.unwrap_or(1000),
+                    reason: info.reason.clone().unwrap_or_default(),
+                });
+            }),
+        );
+
+        let this_pump = this.clone();
+        let pump_task = spawn(async move {
+            while let Some(sig) = rx.recv().await {
+                if this_pump.is_disposed() {
+                    break;
+                }
+                match sig {
+                    RelaySignal::EventJson(json) => {
+                        let cb = this_pump.with(|c| c.on_event_cb.clone());
+                        if let Some(cb) = cb {
+                            cb.post(json);
+                        }
+                    }
+                    RelaySignal::Closed { code, reason } => {
+                        let cb = this_pump.with_mut(|c| {
+                            c.active = None;
+                            c.on_event_cb.clone()
+                        });
+                        if let Some(cb) = cb {
+                            let payload = serde_json::json!({
+                                "type": "nsh.relay.state",
+                                "state": "disconnected",
+                                "code": code,
+                                "reason": reason,
+                            })
+                            .to_string();
+                            cb.post(payload);
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Dial every online remote machine and request initial session/project/model/plugin snapshots.
+        for machine in machines.iter().filter(|m| m.online) {
+            pool.add_machine(&machine.machine_id).await;
+            SessionTransport::send(
+                pool.as_ref(),
+                &ClientCommand::MachineModelsReadCmd(MachineModelsReadCmd {
+                    machine_id: machine.machine_id.clone(),
+                    request_id: None,
+                    r#type: MachineModelsReadCmd::TYPE.to_owned(),
+                }),
+            );
+            SessionTransport::send(
+                pool.as_ref(),
+                &ClientCommand::MachinePluginsReadCmd(MachinePluginsReadCmd {
+                    machine_id: machine.machine_id.clone(),
+                    request_id: None,
+                    r#type: MachinePluginsReadCmd::TYPE.to_owned(),
+                }),
+            );
+        }
+        if machines.iter().any(|m| m.online) {
+            SessionTransport::send(
+                pool.as_ref(),
+                &ClientCommand::ProjectListCmd(ProjectListCmd {
+                    r#type: ProjectListCmd::TYPE.to_owned(),
+                }),
+            );
+            SessionTransport::send(
+                pool.as_ref(),
+                &ClientCommand::SessionList(SessionList {
+                    r#type: SessionList::TYPE.to_owned(),
+                }),
+            );
+        }
+
+        let summary = serde_json::json!({
+            "connected": true,
+            "accountId": account.account_id,
+            "userId": account.user_id,
+            "displayName": account.display_name,
+            "relayUrl": account.relay_url,
+            "machines": machines,
+        })
+        .to_string();
+
+        this.with_mut(|c| {
+            c.active = Some(ActiveRelayFleet {
+                pool,
+                http,
+                rest,
+                relay_url: account.relay_url,
+                user_id: account.user_id,
+                _event_sub: event_sub,
+                _binary_sub: binary_sub,
+                _close_sub: close_sub,
+                _dial_sub: dial_sub,
+                _pump_task: pump_task,
+            });
+        });
+
+        Ok(summary)
+    }
+
+    /// Disconnects cleanly from the relay multi-machine pool.
+    pub async fn disconnect(this: Instance<Self>) -> Result<(), String> {
+        let prev = this.with_mut(|c| c.active.take());
+        if let Some(prev) = prev {
+            SessionTransport::close(prev.pool.as_ref()).await;
+        }
+        Ok(())
+    }
+
+    /// Refreshes the remote machine roster via `GET /machines`, reconciles the
+    /// `MultiMachineTransport` pool, and returns JSON `{ machines, connectedMachines }`.
+    pub async fn refresh_machines(this: Instance<Self>) -> Result<String, String> {
+        let (pool, http, rest, relay_url) = this.with(|c| {
+            let active = c
+                .active
+                .as_ref()
+                .ok_or_else(|| "not connected to a Kax relay".to_owned())?;
+            Ok::<_, String>((
+                Arc::clone(&active.pool),
+                Arc::clone(&active.http),
+                active.rest.clone(),
+                active.relay_url.clone(),
+            ))
+        })?;
+
+        let token = rest
+            .authenticate()
+            .await
+            .map_err(|err| format!("relay token refresh failed: {err}"))?;
+        let machines = fetch_relay_machines(http.as_ref(), &relay_url, &token).await?;
+
+        let online_ids: HashMap<String, bool> = machines
+            .iter()
+            .map(|m| (m.machine_id.clone(), m.online))
+            .collect();
+        for existing in pool.connected_machines() {
+            if !online_ids.get(&existing).copied().unwrap_or(false) {
+                pool.remove_machine(&existing);
+            }
+        }
+        for machine in machines.iter().filter(|m| m.online) {
+            pool.add_machine(&machine.machine_id).await;
+        }
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionList(SessionList {
+                r#type: SessionList::TYPE.to_owned(),
+            }),
+        );
+
+        Ok(serde_json::json!({
+            "machines": machines,
+            "connectedMachines": pool.connected_machines(),
+        })
+        .to_string())
+    }
+
+    /// Attaches to a remote session over E2E-encrypted relay frames.
+    pub fn attach_session(&self, session_id: String, from_seq: i64) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionAttach(SessionAttach {
+                from_seq,
+                session_id,
+                r#type: SessionAttach::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Sends a user message to a remote session.
+    pub fn send_input(&self, session_id: String, text: String) -> Result<String, String> {
+        let (pool, user_id) = self.pool()?;
+        let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionInput(SessionInput {
+                client_msg_id: client_msg_id.clone(),
+                effort: None,
+                mentions: Vec::new(),
+                plugin_origin: None,
+                queue_when_busy: true,
+                reply_language: None,
+                session_id,
+                steer: false,
+                text,
+                r#type: SessionInput::TYPE.to_owned(),
+                user_id,
+            }),
+        );
+        Ok(client_msg_id)
+    }
+
+    /// Interrupts a remote session.
+    pub fn interrupt_session(&self, session_id: String) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionInterrupt(SessionInterrupt {
+                session_id,
+                r#type: SessionInterrupt::TYPE.to_owned(),
+                user_id,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Switches the model for a remote session.
+    pub fn set_model(&self, session_id: String, model: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionSetModel(SessionSetModel {
+                model,
+                session_id,
+                r#type: SessionSetModel::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Updates the permission mode (`ask` | `auto` | `bypass` | `plan`) for a remote session.
+    pub fn set_permission_mode(&self, session_id: String, mode: String) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let parsed = parse_permission_mode(&mode)?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionSetPermissionMode(SessionSetPermissionMode {
+                mode: parsed,
+                session_id,
+                r#type: SessionSetPermissionMode::TYPE.to_owned(),
+                user_id,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Spawns a new session on a remote machine.
+    pub fn spawn_session(
+        &self,
+        machine_id: String,
+        vendor: String,
+        cwd: String,
+        model: Option<String>,
+        permission_mode: Option<String>,
+    ) -> Result<String, String> {
+        let (pool, _) = self.pool()?;
+        let parsed_vendor = parse_vendor(&vendor)?;
+        let parsed_perm = match permission_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(mode) => Some(parse_permission_mode(mode)?),
+            None => None,
+        };
+        let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::SessionSpawn(SessionSpawn {
+                args: SpawnArgs {
+                    adapter_id: None,
+                    cols: None,
+                    endpoint: None,
+                    env: None,
+                    mcp_servers: None,
+                    mode: None,
+                    model: model.filter(|m| !m.trim().is_empty() && m != "default"),
+                    permission_mode: parsed_perm,
+                    profile_id: None,
+                    rows: None,
+                    extra: BTreeMap::new(),
+                },
+                conversation_id: None,
+                cwd: Some(cwd),
+                machine_id,
+                request_id: Some(request_id.clone()),
+                target: None,
+                r#type: SessionSpawn::TYPE.to_owned(),
+                vendor: parsed_vendor,
+            }),
+        );
+        Ok(request_id)
+    }
+
+    /// Answers a permission request on a remote session.
+    pub fn decide_permission(
+        &self,
+        session_id: String,
+        request_id: String,
+        decision: String,
+        scope: String,
+    ) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let parsed_decision = match decision.as_str() {
+            "allow" => PermissionDecisionDecision::Allow,
+            "deny" => PermissionDecisionDecision::Deny,
+            other => return Err(format!("invalid permission decision: {other}")),
+        };
+        let parsed_scope = match scope.as_str() {
+            "once" => PermissionDecisionScope::Once,
+            "session" => PermissionDecisionScope::Session,
+            other => return Err(format!("invalid permission scope: {other}")),
+        };
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::PermissionDecision(PermissionDecision {
+                decision: parsed_decision,
+                request_id,
+                scope: parsed_scope,
+                session_id,
+                r#type: PermissionDecision::TYPE.to_owned(),
+                user_id,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Lists a directory on a remote machine via `fs.listDir`.
+    pub async fn list_dir(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rls-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .list_dir
+            .insert(request_id.clone(), tx);
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::FsListDirCmd(FsListDirCmd {
+                machine_id,
+                path,
+                request_id: request_id.clone(),
+                stat: Some(true),
+                r#type: FsListDirCmd::TYPE.to_owned(),
+            }),
+        );
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .list_dir
+                    .remove(&request_id);
+                "remote fs.listDir timed out".to_owned()
+            })?
+            .map_err(|_| "remote fs.listDir cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Reads a file from a remote machine via E2E-encrypted `fs.readFile`.
+    pub async fn read_file(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rrd-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending.lock().expect("pending lock").read_file.insert(
+            request_id.clone(),
+            PendingRead {
+                chunks: BTreeMap::new(),
+                next_fallback_seq: 0,
+                tx: Some(tx),
+            },
+        );
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::FsReadFileCmd(FsReadFileCmd {
+                machine_id,
+                path,
+                request_id: request_id.clone(),
+                r#type: FsReadFileCmd::TYPE.to_owned(),
+            }),
+        );
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .read_file
+                    .remove(&request_id);
+                "remote fs.readFile timed out".to_owned()
+            })?
+            .map_err(|_| "remote fs.readFile cancelled".to_owned())??;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Writes UTF-8 content back to a file on a remote machine via `fs.writeFile`.
+    pub async fn write_file(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+        content: String,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rwr-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .write_file
+            .insert(request_id.clone(), tx);
+
+        let bytes = content.as_bytes();
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::FsWriteFileCmd(FsWriteFileCmd {
+                bytes: Some(bytes.len() as f64),
+                create: Some(true),
+                machine_id: machine_id.clone(),
+                overwrite: Some(true),
+                path,
+                request_id: request_id.clone(),
+                r#type: FsWriteFileCmd::TYPE.to_owned(),
+            }),
+        );
+
+        let total_chunks = bytes.len().max(1).div_ceil(WRITE_CHUNK_BYTES);
+        for (idx, slice) in bytes
+            .chunks(WRITE_CHUNK_BYTES)
+            .enumerate()
+            .chain(if bytes.is_empty() {
+                vec![(0, &[][..])]
+            } else {
+                Vec::new()
+            })
+        {
+            SessionTransport::send_binary(
+                pool.as_ref(),
+                &BinaryFrameHeader {
+                    cols: None,
+                    content_type: Some("application/octet-stream".to_owned()),
+                    error: None,
+                    r#final: Some(idx + 1 == total_chunks),
+                    machine_id: Some(machine_id.clone()),
+                    request_id: request_id.clone(),
+                    rows: None,
+                    seq: Some(idx as i64),
+                    session_id: None,
+                    truncated: None,
+                    r#type: FS_WRITE_CHUNK.to_owned(),
+                },
+                slice,
+            );
+        }
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .write_file
+                    .remove(&request_id);
+                "remote fs.writeFile timed out".to_owned()
+            })?
+            .map_err(|_| "remote fs.writeFile cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Opens a remote PTY shell via E2E-encrypted relay frames.
+    pub async fn open_shell(
+        this: Instance<Self>,
+        cwd: Option<String>,
+        cols: Option<i64>,
+        rows: Option<i64>,
+        project_id: Option<String>,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rsh-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .shell_open
+            .insert(request_id.clone(), tx);
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::ShellOpen(ShellOpen {
+                cols: Some(cols.unwrap_or(100)),
+                cwd: cwd.filter(|s| !s.trim().is_empty()),
+                project_id,
+                request_id: Some(request_id.clone()),
+                rows: Some(rows.unwrap_or(28)),
+                r#type: ShellOpen::TYPE.to_owned(),
+            }),
+        );
+
+        let info = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .shell_open
+                    .remove(&request_id);
+                "remote shell.open timed out".to_owned()
+            })?
+            .map_err(|_| "remote shell.open cancelled".to_owned())?;
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::ShellAttach(ShellAttach {
+                binary: Some(true),
+                target: shell_target(info.terminal_id.clone()),
+                r#type: ShellAttach::TYPE.to_owned(),
+            }),
+        );
+
+        serde_json::to_string(&info).map_err(|e| e.to_string())
+    }
+
+    /// Sends input to a remote PTY shell.
+    pub fn send_shell_input(&self, terminal_id: String, data: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::ShellInput(ShellInput {
+                data_b64: base64_encode(data.as_bytes()),
+                target: shell_target(terminal_id),
+                r#type: ShellInput::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Resizes a remote PTY shell.
+    pub fn resize_shell(&self, terminal_id: String, cols: i64, rows: i64) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::ShellResize(ShellResize {
+                cols: cols.max(10),
+                rows: rows.max(4),
+                target: shell_target(terminal_id),
+                r#type: ShellResize::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Closes a remote PTY shell.
+    pub fn close_shell(&self, terminal_id: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::ShellClose(ShellClose {
+                target: shell_target(terminal_id),
+                r#type: ShellClose::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Requests the plugin roster from a remote machine (`machine.plugins.read`).
+    pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
+        let (pool, _) = self.pool()?;
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::MachinePluginsReadCmd(MachinePluginsReadCmd {
+                machine_id,
+                request_id: None,
+                r#type: MachinePluginsReadCmd::TYPE.to_owned(),
+            }),
+        );
+        Ok(())
+    }
+
+    /// Requests remote VCS status over E2E-encrypted relay frames (`vcs.status`).
+    pub async fn vcs_status(
+        this: Instance<Self>,
+        machine_id: String,
+        root: String,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rvcss-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .vcs_status
+            .insert(request_id.clone(), tx);
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::VcsStatusRequest(VcsStatusRequest {
+                ignored: None,
+                machine_id,
+                request_id: request_id.clone(),
+                root,
+                r#type: VcsStatusRequest::TYPE.to_owned(),
+            }),
+        );
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .vcs_status
+                    .remove(&request_id);
+                "remote vcs.status timed out".to_owned()
+            })?
+            .map_err(|_| "remote vcs.status cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Requests remote VCS diff over E2E-encrypted relay frames (`vcs.diff`).
+    pub async fn vcs_diff(
+        this: Instance<Self>,
+        session_id: String,
+        target: Option<String>,
+    ) -> Result<String, String> {
+        let (pool, pending) = this.with(|c| {
+            let (p, _) = c.pool()?;
+            Ok::<_, String>((p, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rvcsd-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .vcs_diff
+            .insert(request_id.clone(), tx);
+
+        SessionTransport::send(
+            pool.as_ref(),
+            &ClientCommand::VcsDiffCmd(VcsDiffCmd {
+                file_offset: None,
+                max_bytes: None,
+                request_id: request_id.clone(),
+                session_id,
+                target: target.unwrap_or_else(|| "working".to_owned()),
+                r#type: VcsDiffCmd::TYPE.to_owned(),
+            }),
+        );
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .vcs_diff
+                    .remove(&request_id);
+                "remote vcs.diff timed out".to_owned()
+            })?
+            .map_err(|_| "remote vcs.diff cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+}

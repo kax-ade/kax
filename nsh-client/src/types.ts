@@ -1,0 +1,279 @@
+import type { KaxThemeId } from "./theme";
+
+export type ConnectionState = "disconnected" | "connecting" | "connected" | "error";
+
+export type SidebarTab = "sessions" | "files" | "git" | "fleet";
+
+export type VendorName = "claude" | "codex" | "gemini";
+
+export type PermissionModeName = "ask" | "auto" | "bypass" | "plan";
+
+export type ThemePreference = "system" | "light" | "dark";
+
+export type DiffLayoutPreference = "split" | "unified";
+
+export type WorkspacePageId = "home" | "search" | "projects" | "archived" | "plugins";
+
+export type SettingsSection =
+  | "appearance"
+  | "notifications"
+  | "keybindings"
+  | "account"
+  | "experiments"
+  | "about";
+
+export type MachineSettingsSection =
+  | "general"
+  | "daemon"
+  | "providers"
+  | "permissions"
+  | "plugins";
+
+export interface MachineSettingsRequest {
+  machineId: string;
+  machineName: string;
+  section: MachineSettingsSection;
+}
+
+export type PlanStepStatus = "pending" | "in_progress" | "completed";
+
+export interface PlanStep {
+  content: string;
+  status: PlanStepStatus;
+}
+
+export interface SessionOutputItem {
+  path: string;
+  operation: "created" | "edited" | "deleted";
+  line?: number;
+}
+
+export interface AppSettings {
+  theme: ThemePreference;
+  themePreset: KaxThemeId;
+  notificationsEnabled: boolean;
+  editorFontSize: number;
+  editorSoftWrap: boolean;
+  defaultDiffLayout: DiffLayoutPreference;
+  sidebarWidth: number;
+  autoRegisterFolders: boolean;
+  summaryCardDefaultOpen: boolean;
+  railAutoHide: boolean;
+}
+
+export interface MachinePluginContribution {
+  id?: string;
+  kind?: string;
+  title?: string;
+  label?: string;
+}
+
+export interface MachinePluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  permissions?: string[];
+  contributions?: MachinePluginContribution[];
+}
+
+export interface MachinePluginState {
+  enabled: boolean;
+  lifecycleState?: string;
+  blocked?: string[];
+  question?: string;
+  manifest: MachinePluginManifest;
+}
+
+export interface InstalledDaemonPlugin {
+  id: string;
+  name: string;
+  version: string;
+  description?: string | null;
+  path: string;
+  hasNativeUiPackage: boolean;
+  nativeUiPackagePath?: string | null;
+}
+
+export interface InstalledNshPackage {
+  fileName: string;
+  path: string;
+  bytes: number;
+}
+
+export interface NativePluginInventory {
+  pluginsDir: string;
+  exists: boolean;
+  daemonPackages: InstalledDaemonPlugin[];
+  nshPackages: InstalledNshPackage[];
+}
+
+export interface LockSummary {
+  found: boolean;
+  stateDir: string;
+  lockPath: string;
+  port: number;
+  pid: number | null;
+  startedAt: string | null;
+  hasToken: boolean;
+  error: string | null;
+}
+
+export interface DaemonInfo {
+  kaxVersion?: string;
+  machineId?: string;
+  pid?: number;
+  port?: number;
+  stateDir?: string;
+  activeSessions?: number;
+  startedBy?: string;
+}
+
+export interface MachineModel {
+  id: string;
+  label: string;
+  vendor: VendorName | string;
+  description?: string;
+  resolvedModel?: string;
+}
+
+export interface ProjectInfo {
+  id?: string;
+  projectId?: string;
+  name: string;
+  path?: string;
+  repoRoot?: string;
+  machineId?: string;
+}
+
+export interface SessionSummary {
+  sessionId: string;
+  machineId: string;
+  vendor: VendorName | string;
+  cwd: string;
+  name?: string;
+  title?: string;
+  model?: string;
+  permissionMode?: PermissionModeName | string;
+  state?: string;
+  status?: string;
+  lastSeq: number;
+  startedAt?: string;
+  modifiedAt?: string;
+  projectId?: string;
+  parentSessionId?: string;
+  done?: boolean;
+  /** Transport origin: `"local"` loopback daemon or `"relay"` E2E remote machine. */
+  origin?: "local" | "relay";
+}
+
+export interface PresenceViewer {
+  userId: string;
+  name: string;
+  avatar?: string;
+}
+
+export interface RelayAccountSummary {
+  accountId: string;
+  displayName: string;
+  relayUrl: string;
+  userId: string;
+  signedOut: boolean;
+  hasSecretKey: boolean;
+}
+
+export interface RemoteMachineInfo {
+  machineId: string;
+  name: string;
+  online: boolean;
+  capabilities: string[];
+  ownerName?: string;
+  ownerUserId?: string;
+  lastSeenAt?: string;
+  pathStyle?: string;
+}
+
+export interface MachineDialFailure {
+  attempts: number;
+  reason: string;
+  retryAfter: number;
+}
+
+export type TranscriptEntryKind =
+  | "user"
+  | "assistant"
+  | "thought"
+  | "tool_call"
+  | "tool_result"
+  | "subagent"
+  | "status"
+  | "error";
+
+export interface TranscriptEntry {
+  id: string;
+  seq: number;
+  ts: string;
+  kind: TranscriptEntryKind;
+  title?: string;
+  text: string;
+  toolName?: string;
+  toolCallId?: string;
+  filePath?: string;
+  fileLine?: number;
+  subagentSessionId?: string;
+  isError?: boolean;
+}
+
+export interface PendingApproval {
+  requestId: string;
+  sessionId: string;
+  toolName: string;
+  summary: string;
+  rawInput?: string;
+  ts: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size?: number;
+  mtime?: number;
+}
+
+export interface GitChangedFile {
+  path: string;
+  code: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+}
+
+export interface GitStatusState {
+  isRepo: boolean;
+  branch: string;
+  files: GitChangedFile[];
+  error: string | null;
+}
+
+export interface ShellInfo {
+  terminalId: string;
+  shell: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  controlling: boolean;
+  createdAt: string;
+  projectId?: string;
+}
+
+export interface RawSessionEvent {
+  type: "session.event";
+  sessionId: string;
+  seq: number;
+  ts?: string;
+  event: {
+    kind: string;
+    data?: Record<string, unknown> | null;
+  };
+}

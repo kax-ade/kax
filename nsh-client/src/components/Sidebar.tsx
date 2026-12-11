@@ -1,0 +1,336 @@
+import { platform, Scroll, Text, View } from "nsh";
+import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import { currentWindow } from "nsh/desktop";
+import type { KaxStore } from "../store";
+import { Icon, KaxLogo, MenuCheck } from "../ui/icons";
+import {
+  EYEBROW,
+  ICON_BTN_24,
+  MENU_ITEM_CLASS,
+  MENU_POPUP_CLASS,
+  MENU_SEP_CLASS,
+  navRowClass,
+  TOOLTIP_CLASS,
+} from "../ui/tokens";
+import { ChatList } from "./ChatList";
+
+/**
+ * Floating Sidebar card matching Tauri's `SessionSidebarFrame` + `SidebarHead` +
+ * `MachineSwitcher` + `WorkspaceNav` + `PROJECTS` heading + `ChatList` 1:1.
+ */
+export function Sidebar(props: { store: KaxStore }) {
+  const { store } = props;
+
+  const isConnected = () =>
+    store.connectionState() === "connected" || store.relayState() === "connected";
+
+  const activeMachineName = () =>
+    store.machineDisplayName(store.activeMachineId(), store.activeOrigin());
+
+  const isThisMachineSelected = () =>
+    store.machineFilter() === "all" || store.machineFilter() === "local";
+
+  const localMachineId = () => store.daemonInfo()?.machineId || "local";
+
+  const macTrafficInset = () =>
+    platform.os === "macos" ? (currentWindow()?.titleBar()?.left ?? 72) : 0;
+
+  return (
+    <View
+      testID="session-sidebar"
+      class="flex-1 rounded-lg bg-card overflow-hidden flex-col"
+    >
+      {/* Row 1: 40px SidebarHead — ChatListToggle + KaxLogo lockup + window drag spacer */}
+      <View
+        class="h-10 px-2 flex-row items-center"
+        style={macTrafficInset() > 0 ? { paddingLeft: macTrafficInset() } : undefined}
+      >
+        <Button
+          testID="sidebar-collapse-btn"
+          accessibilityLabel="Hide sidebar"
+          tooltip={
+            <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
+              <Text class="text-popover-foreground text-xs">Hide sidebar (Ctrl+B)</Text>
+            </Tooltip>
+          }
+          class={ICON_BTN_24}
+          onPress={() => store.toggleSidebar()}
+        >
+          <Icon name="panelLeft" size={15} tone="muted" />
+        </Button>
+
+        <View
+          class="flex-1 h-full pl-2 justify-center"
+          desktop={{ windowDrag: true }}
+        >
+          <KaxLogo height={20} />
+        </View>
+      </View>
+
+      {/* Row 2: MachineSwitcher dropdown + trailing Search button (`MachineSwitcher.tsx`) */}
+      <View class="px-2 pb-2 flex-row items-center gap-1">
+        <Menu
+          placement="bottom"
+          align="start"
+          offset={4}
+          popupClass={`w-72 ${MENU_POPUP_CLASS}`}
+          trigger={
+            <Button
+              testID="machine-switcher-btn"
+              accessibilityLabel="Select machine"
+              class="flex-1 px-2 py-1.5 rounded-md bg-background hover:bg-accent flex-row items-center gap-2"
+            >
+              <View
+                class={
+                  isConnected()
+                    ? "w-2 h-2 rounded-full bg-ok"
+                    : "w-2 h-2 rounded-full bg-muted-foreground/45"
+                }
+              />
+              <Text class="text-foreground text-sm font-medium truncate flex-1">
+                {activeMachineName()}
+              </Text>
+              {isThisMachineSelected() ? (
+                <View class="px-1.5 py-0.5 rounded bg-accent">
+                  <Text class="text-muted-foreground text-[10px] font-medium">
+                    This machine
+                  </Text>
+                </View>
+              ) : null}
+              <Icon name="chevronsUpDown" size={14} tone="muted" />
+            </Button>
+          }
+        >
+          {/* Machine radio entries */}
+          <MenuItem
+            testID="switcher-machine-local"
+            role="menuitemradio"
+            checked={isThisMachineSelected()}
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.machineFilter.set("local")}
+          >
+            <MenuCheck selected={isThisMachineSelected()} tone="foreground" />
+            <View class="flex-1 flex-col">
+              <Text class="text-popover-foreground text-sm font-medium truncate">
+                {store.machineDisplayName(localMachineId(), "local")}
+              </Text>
+              <View class="flex-row items-center gap-1.5">
+                <Text class="text-muted-foreground text-xs">This machine</Text>
+                <Text class="text-muted-foreground text-xs">·</Text>
+                <Text class="text-muted-foreground text-xs">
+                  {store.connectionState() === "connected" ? "Online" : "Offline"}
+                </Text>
+              </View>
+            </View>
+          </MenuItem>
+
+          {store.remoteMachines().map((m) => {
+            const active = store.machineFilter() === m.machineId;
+            return (
+              <MenuItem
+                testID={`switcher-machine-${m.machineId}`}
+                role="menuitemradio"
+                checked={active}
+                class={MENU_ITEM_CLASS}
+                onSelect={() => store.machineFilter.set(m.machineId)}
+              >
+                <MenuCheck selected={active} tone="foreground" />
+                <View class="flex-1 flex-col">
+                  <Text class="text-popover-foreground text-sm font-medium truncate">
+                    {m.name || m.machineId}
+                  </Text>
+                  <Text class="text-muted-foreground text-xs">
+                    {m.online ? "Online" : "Offline"}
+                  </Text>
+                </View>
+              </MenuItem>
+            );
+          })}
+
+          <MenuSeparator class={MENU_SEP_CLASS} />
+
+          <MenuItem
+            testID="switcher-plugins-item"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.openWorkspacePage("plugins")}
+          >
+            <Icon name="puzzle" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm flex-1">Plugins</Text>
+            {store.loadedPluginCount() > 0 ? (
+              <View class="px-1.5 py-0.5 rounded-full bg-accent">
+                <Text class="text-foreground text-[10px] font-medium">
+                  {`${store.loadedPluginCount()}`}
+                </Text>
+              </View>
+            ) : null}
+          </MenuItem>
+
+          <MenuItem
+            testID="switcher-workspace-settings-item"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.openWorkspacePage("home")}
+          >
+            <Icon name="settings" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm flex-1">
+              Workspace settings
+            </Text>
+          </MenuItem>
+
+          <MenuItem
+            testID="switcher-refresh-item"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => {
+              if (store.connectionState() === "connected") {
+                store.refresh();
+              } else {
+                void store.connect();
+              }
+            }}
+          >
+            <Icon name="refresh" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm flex-1">
+              {store.connectionState() === "connected" ? "Refresh" : "Connect engine"}
+            </Text>
+          </MenuItem>
+        </Menu>
+
+        <Button
+          testID="sidebar-search-page-btn"
+          accessibilityLabel="Search"
+          tooltip={
+            <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
+              <Text class="text-popover-foreground text-xs">Search (Ctrl+Shift+F)</Text>
+            </Tooltip>
+          }
+          class={
+            store.activeWorkspacePage() === "search"
+              ? "w-8 h-8 rounded-md bg-accent items-center justify-center"
+              : "w-8 h-8 rounded-md hover:bg-accent items-center justify-center"
+          }
+          onPress={() => store.openWorkspacePage("search")}
+        >
+          <Icon
+            name="search"
+            size={15}
+            tone={store.activeWorkspacePage() === "search" ? "foreground" : "muted"}
+          />
+        </Button>
+      </View>
+
+      {/* Row 3: Exact 3-row WorkspaceNav (`New chat`, `Machine settings`, `Archived`) */}
+      <View class="px-2 pb-2 gap-0.5">
+        <Button
+          testID="new-chat-btn"
+          class={navRowClass(store.draftMode() && store.activeWorkspacePage() === null)}
+          onPress={() => store.openNewChatDraft()}
+        >
+          <Icon name="squarePen" size={14} tone="muted" />
+          <Text class="text-foreground text-sm">New chat</Text>
+        </Button>
+
+        <Button
+          testID="nav-machine-settings-btn"
+          class={navRowClass(store.machineSettingsTarget() !== null)}
+          onPress={() => store.openMachineSettings(localMachineId(), "general")}
+        >
+          <Icon name="settings" size={14} tone="muted" />
+          <Text class="text-foreground text-sm">Machine settings</Text>
+        </Button>
+
+        <Button
+          testID="nav-archived-btn"
+          class={navRowClass(store.activeWorkspacePage() === "archived")}
+          onPress={() => store.openWorkspacePage("archived")}
+        >
+          <Icon name="archive" size={14} tone="muted" />
+          <Text class="text-foreground text-sm flex-1">Archived</Text>
+          {store.archivedSessions().length > 0 ? (
+            <Text class="text-muted-foreground text-xs">
+              {`${store.archivedSessions().length}`}
+            </Text>
+          ) : null}
+        </Button>
+      </View>
+
+      {/* Quiet DaemonStoppedNotice when engine is offline */}
+      {store.connectionState() !== "connected" && store.connectionState() !== "connecting" ? (
+        <View class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-background flex-row items-center justify-between gap-2">
+          <Text class="text-muted-foreground text-xs flex-1">Engine offline</Text>
+          <Button
+            testID="connect-btn"
+            class="px-2 py-0.5 rounded bg-accent hover:bg-row-selected"
+            onPress={() => void store.connect()}
+          >
+            <Text class="text-foreground text-xs font-medium">Connect</Text>
+          </Button>
+        </View>
+      ) : null}
+
+      {/* Row 4: PROJECTS eyebrow heading with `...` menu and `+` button (`ChatList.tsx:176-220`) */}
+      <View class="px-3 pt-2 pb-1 flex-row items-center gap-1">
+        <Text class={`${EYEBROW} flex-1 truncate`}>PROJECTS</Text>
+
+        <Menu
+          placement="bottom"
+          align="end"
+          offset={4}
+          popupClass={`w-52 ${MENU_POPUP_CLASS}`}
+          trigger={
+            <Button
+              testID="projects-menu-btn"
+              accessibilityLabel="Projects menu"
+              class={ICON_BTN_24}
+            >
+              <Icon name="moreHorizontal" size={14} tone="muted" />
+            </Button>
+          }
+        >
+          <MenuItem
+            testID="projects-menu-open"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.openWorkspacePage("projects")}
+          >
+            <Icon name="folder" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm">Projects</Text>
+          </MenuItem>
+          <MenuItem
+            testID="projects-menu-search"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.openWorkspacePage("search")}
+          >
+            <Icon name="search" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm">Search chats</Text>
+          </MenuItem>
+          <MenuSeparator class={MENU_SEP_CLASS} />
+          <MenuItem
+            testID="projects-menu-palette"
+            class={MENU_ITEM_CLASS}
+            onSelect={() => store.commandPaletteOpen.set(true)}
+          >
+            <Icon name="command" size={14} tone="muted" />
+            <Text class="text-popover-foreground text-sm">Command palette</Text>
+          </MenuItem>
+        </Menu>
+
+        <Button
+          testID="add-project-btn"
+          accessibilityLabel="Add project"
+          tooltip={
+            <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
+              <Text class="text-popover-foreground text-xs">Manage projects</Text>
+            </Tooltip>
+          }
+          class={ICON_BTN_24}
+          onPress={() => store.openWorkspacePage("projects")}
+        >
+          <Icon name="plus" size={14} tone="muted" />
+        </Button>
+      </View>
+
+      {/* Row 5: Scrollable project-grouped ChatList */}
+      <Scroll class="flex-1" contentClass="px-2 pb-3 gap-2">
+        <ChatList store={store} />
+      </Scroll>
+    </View>
+  );
+}
