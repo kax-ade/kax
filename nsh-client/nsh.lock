@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "kax-native",
+      "version": "0.1.0",
+      "path": "ext/kax-native",
+      "module": "kax-native"
+    }
+  ]
+}

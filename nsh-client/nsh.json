@@ -1,0 +1,61 @@
+{
+  "name": "Kax",
+  "id": "dev.kax.desktop",
+  "version": "0.2.25",
+  "build": 1,
+  "singleInstance": true,
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "0.5rem"
+      },
+      "light": {
+        "background": "#f3f7f7",
+        "foreground": "#131d20",
+        "card": "#ffffff",
+        "card-foreground": "#131d20",
+        "popover": "#e2e4e4",
+        "popover-foreground": "#131d20",
+        "primary": "#80eaff",
+        "primary-foreground": "#131d20",
+        "secondary": "#e2e4e4",
+        "secondary-foreground": "#131d20",
+        "muted": "#e2e4e4",
+        "muted-foreground": "#4b6064",
+        "accent": "#e2e8e9",
+        "accent-foreground": "#131d20",
+        "destructive": "#bd3428",
+        "destructive-foreground": "#ffffff",
+        "border": "#d3d9dc",
+        "input": "#7f8b8f",
+        "ring": "#066b80"
+      },
+      "dark": {
+        "background": "#131d20",
+        "foreground": "#d4e2e5",
+        "card": "#202e31",
+        "card-foreground": "#d4e2e5",
+        "popover": "#2e3c3f",
+        "popover-foreground": "#d4e2e5",
+        "primary": "#80eaff",
+        "primary-foreground": "#131d20",
+        "secondary": "#2e3c3f",
+        "secondary-foreground": "#d4e2e5",
+        "muted": "#2e3c3f",
+        "muted-foreground": "#a5babe",
+        "accent": "#283639",
+        "accent-foreground": "#d4e2e5",
+        "destructive": "#f28276",
+        "destructive-foreground": "#131d20",
+        "border": "#364447",
+        "input": "#667f85",
+        "ring": "#80eaff"
+      }
+    }
+  },
+  "dependencies": {
+    "kax-native": {
+      "path": "ext/kax-native"
+    }
+  }
+}

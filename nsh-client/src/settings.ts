@@ -1,0 +1,172 @@
+import { Notifications, setColorScheme, signal, Storage, type NotificationPermission } from "nsh";
+import { applyKaxTheme, isKaxThemeId } from "./theme";
+import type { AppSettings, DiffLayoutPreference, ThemePreference } from "./types";
+
+export const SETTINGS_STORAGE_KEY = "kax.settings.v1";
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  theme: "system",
+  themePreset: "alaya-lab",
+  notificationsEnabled: true,
+  editorFontSize: 13,
+  editorSoftWrap: false,
+  defaultDiffLayout: "split",
+  sidebarWidth: 268,
+};
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function isTheme(v: unknown): v is ThemePreference {
+  return v === "system" || v === "light" || v === "dark";
+}
+
+function isDiffLayout(v: unknown): v is DiffLayoutPreference {
+  return v === "split" || v === "unified";
+}
+
+export function normalizeSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_SETTINGS };
+  }
+  return {
+    theme: isTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
+    themePreset: isKaxThemeId(raw.themePreset)
+      ? raw.themePreset
+      : DEFAULT_SETTINGS.themePreset,
+    notificationsEnabled:
+      typeof raw.notificationsEnabled === "boolean"
+        ? raw.notificationsEnabled
+        : DEFAULT_SETTINGS.notificationsEnabled,
+    editorFontSize:
+      typeof raw.editorFontSize === "number" && Number.isFinite(raw.editorFontSize)
+        ? clamp(raw.editorFontSize, 11, 18)
+        : DEFAULT_SETTINGS.editorFontSize,
+    editorSoftWrap:
+      typeof raw.editorSoftWrap === "boolean"
+        ? raw.editorSoftWrap
+        : DEFAULT_SETTINGS.editorSoftWrap,
+    defaultDiffLayout: isDiffLayout(raw.defaultDiffLayout)
+      ? raw.defaultDiffLayout
+      : DEFAULT_SETTINGS.defaultDiffLayout,
+    sidebarWidth:
+      typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
+        ? clamp(raw.sidebarWidth, 220, 420)
+        : DEFAULT_SETTINGS.sidebarWidth,
+  };
+}
+
+export function nextThemePreference(current: ThemePreference): ThemePreference {
+  if (current === "system") return "dark";
+  if (current === "dark") return "light";
+  return "system";
+}
+
+function applyThemeSafe(theme: ThemePreference) {
+  try {
+    setColorScheme(theme);
+  } catch {
+    // Headless or unsupported runtime
+  }
+}
+
+export function createSettingsStore() {
+  const settings = signal<AppSettings>({ ...DEFAULT_SETTINGS });
+  const loaded = signal<boolean>(false);
+  const notificationPermission = signal<NotificationPermission>("default");
+
+  async function load(): Promise<AppSettings> {
+    try {
+      const raw = await Storage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AppSettings>;
+        const normalized = normalizeSettings(parsed);
+        settings.set(normalized);
+        applyThemeSafe(normalized.theme);
+        applyKaxTheme(normalized.themePreset);
+      } else {
+        applyKaxTheme(DEFAULT_SETTINGS.themePreset);
+      }
+    } catch {
+      // Ignore storage read errors or corrupt JSON and keep defaults.
+    } finally {
+      loaded.set(true);
+    }
+    await refreshNotificationPermission();
+    return settings();
+  }
+
+  async function persist(next: AppSettings): Promise<void> {
+    try {
+      await Storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota / unavailable storage errors in tests
+    }
+  }
+
+  function update(patch: Partial<AppSettings>): AppSettings {
+    const prev = settings();
+    const next = normalizeSettings({ ...prev, ...patch });
+    settings.set(next);
+    if (next.theme !== prev.theme) {
+      applyThemeSafe(next.theme);
+    }
+    if (next.themePreset !== prev.themePreset) {
+      applyKaxTheme(next.themePreset);
+    }
+    void persist(next);
+    return next;
+  }
+
+  function reset(): AppSettings {
+    const next = { ...DEFAULT_SETTINGS };
+    settings.set(next);
+    applyThemeSafe(next.theme);
+    applyKaxTheme(next.themePreset);
+    void persist(next);
+    return next;
+  }
+
+  function cycleTheme(): ThemePreference {
+    const next = nextThemePreference(settings().theme);
+    update({ theme: next });
+    return next;
+  }
+
+  async function refreshNotificationPermission(): Promise<NotificationPermission> {
+    try {
+      const perm = await Notifications.permission();
+      notificationPermission.set(perm);
+      return perm;
+    } catch {
+      notificationPermission.set("unavailable");
+      return "unavailable";
+    }
+  }
+
+  async function requestNotificationPermission(): Promise<NotificationPermission> {
+    try {
+      const perm = await Notifications.requestPermission();
+      notificationPermission.set(perm);
+      return perm;
+    } catch {
+      notificationPermission.set("unavailable");
+      return "unavailable";
+    }
+  }
+
+  return {
+    settings,
+    loaded,
+    notificationPermission,
+    load,
+    update,
+    reset,
+    cycleTheme,
+    refreshNotificationPermission,
+    requestNotificationPermission,
+  };
+}
+
+export type SettingsStore = ReturnType<typeof createSettingsStore>;

@@ -1,0 +1,1344 @@
+//! Native Rust bridge between the Kax Native Shell (`nsh`) UI, the local
+//! `kaxd` daemon, and remote multi-machine relays.
+//!
+//! Links Kax's Rust crates directly in-process:
+//! - `kax-protocol` & `kax-transport`: local loopback daemon WS + `CDR1` binary frames
+//! - `kax-forwarder` & `kaxd`: E2E-encrypted multi-machine relay pool (`MultiMachineTransport`,
+//!   `RelayTransportClient`, `FileMachineKeyPins`, `RelayRest`, OS-vault accounts)
+//! - `LocalGit`: porcelain `-z` git status & unified diffs for `nsh/base` `<DiffView>`.
+
+mod git;
+mod plugins;
+mod relay;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kax_protocol::generated::{
+    BinaryFrameHeader, ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, FsListDirCmd,
+    FsListDirResult, FsReadFileCmd, FsReadFileResult, FsWriteFileCmd, FsWriteFileResult,
+    MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision, PermissionDecisionDecision,
+    PermissionDecisionScope, PermissionMode, ProjectListCmd, SessionAttach, SessionInput,
+    SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode, SessionSpawn,
+    ShellAttach, ShellClose, ShellInfo, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
+    SpawnArgs, VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, Vendor,
+};
+use kax_transport::{
+    base64_decode, base64_encode, BinaryFrameMessage, LoopbackCredentials, Subscription,
+    TransportClient, TransportClientOptions, PROTOCOL_VERSION,
+};
+use nsh_core::element::{spawn, Callback, Instance, Spawned};
+use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
+
+pub use git::LocalGit;
+pub use plugins::NativePlugins;
+pub use relay::{RelayAccounts, RelayFleetClient};
+
+const DEFAULT_DAEMON_PORT: u16 = 7878;
+const CONNECT_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const REQUEST_TIMEOUT_SECS: u64 = 15;
+pub(crate) const FS_READ_CHUNK: &str = "fs.readFile.chunk";
+pub(crate) const FS_WRITE_CHUNK: &str = "fs.writeFile.chunk";
+pub(crate) const SHELL_OUTPUT_TYPE: &str = "shell.output";
+pub(crate) const SHELL_SNAPSHOT_TYPE: &str = "shell.snapshot";
+pub(crate) const WRITE_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Registers the `kax-native` nshm exports for `App.tsx`.
+#[native_module("kax-native")]
+fn native(registry: &mut Registry) {
+    registry
+        .module::<LocalDaemon>()
+        .module::<LocalGit>()
+        .module::<NativePlugins>()
+        .module::<RelayAccounts>()
+        .class::<KaxClient>()
+        .class::<RelayFleetClient>();
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DaemonLockFile {
+    pub pid: u32,
+    pub port: u16,
+    pub nonce: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LockSummary {
+    found: bool,
+    state_dir: String,
+    lock_path: String,
+    port: u16,
+    pid: Option<u32>,
+    started_at: Option<String>,
+    has_token: bool,
+    error: Option<String>,
+}
+
+pub(crate) fn resolve_state_dir(override_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = override_dir {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(env_dir) = std::env::var("KAX_CONFIG_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    home_dir().join(".kax")
+}
+
+fn home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(p) = std::env::var("USERPROFILE") {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
+        }
+        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            return PathBuf::from(format!("{drive}{path}"));
+        }
+    }
+    if let Ok(p) = std::env::var("HOME") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    PathBuf::from(".")
+}
+
+fn read_lock_file(state_dir: &Path) -> Result<DaemonLockFile, String> {
+    let lock_path = state_dir.join("daemon.lock");
+    let raw = std::fs::read_to_string(&lock_path)
+        .map_err(|err| format!("failed to read {}: {err}", lock_path.display()))?;
+    serde_json::from_str::<DaemonLockFile>(&raw)
+        .map_err(|err| format!("invalid {}: {err}", lock_path.display()))
+}
+
+/// Local daemon discovery and editor helper utilities.
+#[module]
+pub struct LocalDaemon;
+
+#[module]
+impl LocalDaemon {
+    /// Returns the resolved local Kax state directory (`KAX_CONFIG_DIR` or `~/.kax`).
+    pub fn default_state_dir() -> String {
+        resolve_state_dir(None).to_string_lossy().into_owned()
+    }
+
+    /// Reads `<stateDir>/daemon.lock` metadata as JSON without exposing the loopback token.
+    pub fn read_lock_summary(state_dir: Option<String>) -> String {
+        let dir = resolve_state_dir(state_dir.as_deref());
+        let lock_path = dir.join("daemon.lock");
+        let summary = match read_lock_file(&dir) {
+            Ok(lock) => LockSummary {
+                found: true,
+                state_dir: dir.to_string_lossy().into_owned(),
+                lock_path: lock_path.to_string_lossy().into_owned(),
+                port: if lock.port > 0 {
+                    lock.port
+                } else {
+                    DEFAULT_DAEMON_PORT
+                },
+                pid: Some(lock.pid),
+                started_at: Some(lock.started_at),
+                has_token: !lock.token.is_empty(),
+                error: None,
+            },
+            Err(err) => LockSummary {
+                found: false,
+                state_dir: dir.to_string_lossy().into_owned(),
+                lock_path: lock_path.to_string_lossy().into_owned(),
+                port: DEFAULT_DAEMON_PORT,
+                pid: None,
+                started_at: None,
+                has_token: false,
+                error: Some(err),
+            },
+        };
+        serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    /// Detects an `nsh/base` `<Editor>` / `<DiffView>` language name from a file path.
+    pub fn detect_language(path: String) -> String {
+        detect_language_for_path(&path).to_owned()
+    }
+}
+
+pub(crate) fn detect_language_for_path(path: &str) -> &'static str {
+    let p = Path::new(path);
+    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+        match name {
+            "Dockerfile" => return "dockerfile",
+            "Makefile" => return "makefile",
+            "Cargo.toml" | "Cargo.lock" => return "toml",
+            _ => {}
+        }
+    }
+    match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("rs") => "rust",
+        Some("ts") => "typescript",
+        Some("tsx") => "tsx",
+        Some("js" | "mjs" | "cjs") => "javascript",
+        Some("jsx") => "jsx",
+        Some("go") => "go",
+        Some("py") => "python",
+        Some("json") => "json",
+        Some("toml") => "toml",
+        Some("yaml" | "yml") => "yaml",
+        Some("md" | "markdown") => "markdown",
+        Some("sh" | "bash" | "zsh") => "bash",
+        Some("ps1") => "powershell",
+        Some("html" | "htm") => "html",
+        Some("css") => "css",
+        Some("sql") => "sql",
+        Some("c" | "h") => "c",
+        Some("cc" | "cpp" | "cxx" | "hpp") => "cpp",
+        _ => "plaintext",
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PendingRead {
+    pub chunks: BTreeMap<i64, Vec<u8>>,
+    pub next_fallback_seq: i64,
+    pub tx: Option<oneshot::Sender<Result<ReadFileResponse, String>>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReadFileResponse {
+    pub path: String,
+    pub content: String,
+    pub bytes: usize,
+    pub is_binary: bool,
+    pub language: String,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingRequests {
+    pub list_dir: HashMap<String, oneshot::Sender<FsListDirResult>>,
+    pub read_file: HashMap<String, PendingRead>,
+    pub write_file: HashMap<String, oneshot::Sender<FsWriteFileResult>>,
+    pub shell_open: HashMap<String, oneshot::Sender<ShellInfo>>,
+    pub vcs_status: HashMap<String, oneshot::Sender<VcsStatusResult>>,
+    pub vcs_diff: HashMap<String, oneshot::Sender<VcsDiffResult>>,
+}
+
+enum BridgeSignal {
+    EventJson(String),
+    Closed { code: u16, reason: String },
+}
+
+struct ActiveConnection {
+    client: Arc<TransportClient>,
+    url: String,
+    _event_sub: Subscription,
+    _binary_sub: Subscription,
+    _close_sub: Subscription,
+    _pump_task: Spawned<()>,
+}
+
+/// Live connection to a local `kaxd` daemon over `kax-transport`.
+#[class]
+pub struct KaxClient {
+    connection: Option<ActiveConnection>,
+    pending: Arc<Mutex<PendingRequests>>,
+    on_event_cb: Option<Callback<String>>,
+}
+
+impl KaxClient {
+    fn active_transport(&self) -> Result<Arc<TransportClient>, String> {
+        self.connection
+            .as_ref()
+            .map(|c| Arc::clone(&c.client))
+            .ok_or_else(|| "not connected to local kaxd daemon".to_owned())
+    }
+}
+
+fn shell_target(terminal_id: String) -> ShellPtyTarget {
+    ShellPtyTarget {
+        kind: ShellPtyTarget::KIND.to_owned(),
+        terminal_id,
+    }
+}
+
+pub(crate) fn shell_data_event_json(terminal_id: &str, bytes: &[u8], is_snapshot: bool) -> String {
+    serde_json::json!({
+        "type": "nsh.shell.data",
+        "terminalId": terminal_id,
+        "data": String::from_utf8_lossy(bytes),
+        "isSnapshot": is_snapshot,
+    })
+    .to_string()
+}
+
+#[class]
+impl KaxClient {
+    /// Creates a disconnected `KaxClient`.
+    pub fn new() -> Self {
+        Self {
+            connection: None,
+            pending: Arc::new(Mutex::new(PendingRequests::default())),
+            on_event_cb: None,
+        }
+    }
+
+    /// Registers the callback that receives serialized `DaemonEvent` JSON strings.
+    pub fn on_event(&mut self, callback: Callback<String>) {
+        self.on_event_cb = Some(callback);
+    }
+
+    /// Whether a live connection to `kaxd` is open.
+    #[getter]
+    pub fn is_connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    /// The active daemon WebSocket URL, or `null` when disconnected.
+    #[getter]
+    pub fn daemon_url(&self) -> Option<String> {
+        self.connection.as_ref().map(|c| c.url.clone())
+    }
+
+    /// Connects to the local `kaxd` daemon, authenticates with the loopback
+    /// identity proof, and immediately requests `daemon.info`, `project.list`,
+    /// `session.list`, and `machine.models.read`.
+    pub async fn connect(
+        this: Instance<Self>,
+        state_dir: Option<String>,
+        url_override: Option<String>,
+    ) -> Result<String, String> {
+        let prev = this.with_mut(|c| c.connection.take());
+        if let Some(prev) = prev {
+            prev.client.close().await;
+        }
+
+        let dir = resolve_state_dir(state_dir.as_deref());
+        let lock = read_lock_file(&dir)?;
+        let port = if lock.port > 0 {
+            lock.port
+        } else {
+            DEFAULT_DAEMON_PORT
+        };
+        let url = match url_override {
+            Some(u) if !u.trim().is_empty() => u.trim().to_owned(),
+            _ => format!("ws://127.0.0.1:{port}"),
+        };
+
+        let client = Arc::new(TransportClient::new(
+            url.clone(),
+            TransportClientOptions {
+                connect_timeout_ms: CONNECT_TIMEOUT_MS,
+            },
+        ));
+        client
+            .connect()
+            .await
+            .map_err(|err| format!("connect to {url} failed: {err}"))?;
+
+        let credentials = LoopbackCredentials {
+            token: lock.token.clone(),
+            boot_nonce: Some(lock.nonce.clone()),
+        };
+
+        let hello = ClientHello {
+            name: "Kax Native Shell".to_owned(),
+            protocol_version: Some(PROTOCOL_VERSION.to_owned()),
+            supported_contribution_kinds: Some(
+                kax_protocol::plugin_roster::all_contribution_kinds(),
+            ),
+            token: None,
+            r#type: ClientHello::TYPE.to_owned(),
+            user_id: "local-nsh".to_owned(),
+        };
+
+        if let Err(err) = kax_transport::present_loopback_token(
+            client.as_ref(),
+            &url,
+            &credentials,
+            hello,
+            CONNECT_TIMEOUT_MS,
+        )
+        .await
+        {
+            client.close().await;
+            return Err(format!("daemon identity/auth failed: {err}"));
+        }
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<BridgeSignal>();
+        let pending = this.with(|c| Arc::clone(&c.pending));
+
+        let tx_event = tx.clone();
+        let pending_event = Arc::clone(&pending);
+        let event_sub = client.on_event(Arc::new(move |event: &DaemonEvent| {
+            match event {
+                DaemonEvent::FsListDirResult(res) => {
+                    if let Some(waiter) = pending_event
+                        .lock()
+                        .expect("pending lock")
+                        .list_dir
+                        .remove(&res.request_id)
+                    {
+                        let _ = waiter.send(res.clone());
+                    }
+                }
+                DaemonEvent::FsReadFileResult(res) => {
+                    let pending_entry = pending_event
+                        .lock()
+                        .expect("pending lock")
+                        .read_file
+                        .remove(&res.request_id);
+                    if let Some(entry) = pending_entry {
+                        if let Some(waiter) = entry.tx {
+                            let response = assemble_read_response(res, entry.chunks);
+                            let _ = waiter.send(Ok(response));
+                        }
+                    }
+                }
+                DaemonEvent::FsWriteFileResult(res) => {
+                    if let Some(waiter) = pending_event
+                        .lock()
+                        .expect("pending lock")
+                        .write_file
+                        .remove(&res.request_id)
+                    {
+                        let _ = waiter.send(res.clone());
+                    }
+                }
+                DaemonEvent::ShellOpened(opened) => {
+                    if let Some(req_id) = &opened.request_id {
+                        if let Some(waiter) = pending_event
+                            .lock()
+                            .expect("pending lock")
+                            .shell_open
+                            .remove(req_id)
+                        {
+                            let _ = waiter.send(opened.terminal.clone());
+                        }
+                    }
+                }
+                DaemonEvent::ShellOutput(out) => {
+                    if let Some(bytes) = base64_decode(&out.data_b64) {
+                        let _ = tx_event.send(BridgeSignal::EventJson(shell_data_event_json(
+                            &out.terminal_id,
+                            &bytes,
+                            false,
+                        )));
+                    }
+                    return;
+                }
+                DaemonEvent::ShellSnapshot(snap) => {
+                    if let Some(bytes) = base64_decode(&snap.data_b64) {
+                        let _ = tx_event.send(BridgeSignal::EventJson(shell_data_event_json(
+                            &snap.terminal_id,
+                            &bytes,
+                            true,
+                        )));
+                    }
+                    return;
+                }
+                DaemonEvent::VcsStatusResult(res) => {
+                    if let Some(waiter) = pending_event
+                        .lock()
+                        .expect("pending lock")
+                        .vcs_status
+                        .remove(&res.request_id)
+                    {
+                        let _ = waiter.send(res.clone());
+                    }
+                }
+                DaemonEvent::VcsDiffResult(res) => {
+                    if let Some(waiter) = pending_event
+                        .lock()
+                        .expect("pending lock")
+                        .vcs_diff
+                        .remove(&res.request_id)
+                    {
+                        let _ = waiter.send(res.clone());
+                    }
+                }
+                _ => {}
+            }
+
+            if let Ok(json) = serde_json::to_string(event) {
+                let _ = tx_event.send(BridgeSignal::EventJson(json));
+            }
+        }));
+
+        let pending_bin = Arc::clone(&pending);
+        let tx_bin = tx.clone();
+        let binary_sub = client.on_binary(Arc::new(move |msg: &BinaryFrameMessage| {
+            match msg.header.r#type.as_str() {
+                FS_READ_CHUNK => {
+                    let mut map = pending_bin.lock().expect("pending lock");
+                    let entry = map
+                        .read_file
+                        .entry(msg.header.request_id.clone())
+                        .or_default();
+                    let seq = msg.header.seq.unwrap_or_else(|| {
+                        let s = entry.next_fallback_seq;
+                        entry.next_fallback_seq += 1;
+                        s
+                    });
+                    entry.chunks.insert(seq, msg.payload.to_vec());
+                }
+                SHELL_OUTPUT_TYPE | SHELL_SNAPSHOT_TYPE => {
+                    let terminal_id = msg
+                        .header
+                        .request_id
+                        .strip_prefix("shell:")
+                        .unwrap_or(&msg.header.request_id);
+                    let is_snapshot = msg.header.r#type == SHELL_SNAPSHOT_TYPE;
+                    let _ = tx_bin.send(BridgeSignal::EventJson(shell_data_event_json(
+                        terminal_id,
+                        &msg.payload,
+                        is_snapshot,
+                    )));
+                }
+                _ => {}
+            }
+        }));
+
+        let tx_close = tx.clone();
+        let close_sub = client.on_close(Arc::new(move |info| {
+            let _ = tx_close.send(BridgeSignal::Closed {
+                code: info.code.unwrap_or(1000),
+                reason: info.reason.clone().unwrap_or_default(),
+            });
+        }));
+
+        let this_pump = this.clone();
+        let pump_task = spawn(async move {
+            while let Some(sig) = rx.recv().await {
+                if this_pump.is_disposed() {
+                    break;
+                }
+                match sig {
+                    BridgeSignal::EventJson(json) => {
+                        let cb = this_pump.with(|c| c.on_event_cb.clone());
+                        if let Some(cb) = cb {
+                            cb.post(json);
+                        }
+                    }
+                    BridgeSignal::Closed { code, reason } => {
+                        let cb = this_pump.with_mut(|c| {
+                            c.connection = None;
+                            c.on_event_cb.clone()
+                        });
+                        if let Some(cb) = cb {
+                            let payload = serde_json::json!({
+                                "type": "nsh.connection",
+                                "state": "disconnected",
+                                "code": code,
+                                "reason": reason,
+                            })
+                            .to_string();
+                            cb.post(payload);
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        client.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
+            r#type: DaemonInfoCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::ProjectListCmd(ProjectListCmd {
+            r#type: ProjectListCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::SessionList(SessionList {
+            r#type: SessionList::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::MachineModelsReadCmd(MachineModelsReadCmd {
+            machine_id: "local".to_owned(),
+            request_id: None,
+            r#type: MachineModelsReadCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::MachinePluginsReadCmd(
+            MachinePluginsReadCmd {
+                machine_id: "local".to_owned(),
+                request_id: None,
+                r#type: MachinePluginsReadCmd::TYPE.to_owned(),
+            },
+        ));
+
+        this.with_mut(|c| {
+            c.connection = Some(ActiveConnection {
+                client,
+                url: url.clone(),
+                _event_sub: event_sub,
+                _binary_sub: binary_sub,
+                _close_sub: close_sub,
+                _pump_task: pump_task,
+            });
+        });
+
+        Ok(serde_json::json!({
+            "connected": true,
+            "url": url,
+            "port": port,
+            "pid": lock.pid,
+            "stateDir": dir.to_string_lossy(),
+        })
+        .to_string())
+    }
+
+    /// Disconnects cleanly from `kaxd`.
+    pub async fn disconnect(this: Instance<Self>) -> Result<(), String> {
+        let prev = this.with_mut(|c| c.connection.take());
+        if let Some(prev) = prev {
+            prev.client.close().await;
+        }
+        Ok(())
+    }
+
+    /// Requests fresh `daemon.info`, `project.list`, `session.list`, and `machine.models.read`.
+    pub fn refresh(&self) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
+            r#type: DaemonInfoCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::ProjectListCmd(ProjectListCmd {
+            r#type: ProjectListCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::SessionList(SessionList {
+            r#type: SessionList::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::MachineModelsReadCmd(MachineModelsReadCmd {
+            machine_id: "local".to_owned(),
+            request_id: None,
+            r#type: MachineModelsReadCmd::TYPE.to_owned(),
+        }));
+        client.send(&ClientCommand::MachinePluginsReadCmd(
+            MachinePluginsReadCmd {
+                machine_id: "local".to_owned(),
+                request_id: None,
+                r#type: MachinePluginsReadCmd::TYPE.to_owned(),
+            },
+        ));
+        Ok(())
+    }
+
+    /// Requests the available model catalog for `machine_id`.
+    pub fn read_models(&self, machine_id: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::MachineModelsReadCmd(MachineModelsReadCmd {
+            machine_id,
+            request_id: None,
+            r#type: MachineModelsReadCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Requests the loaded plugin roster for `machine_id` (`machine.plugins.read`).
+    pub fn read_plugins(&self, machine_id: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::MachinePluginsReadCmd(
+            MachinePluginsReadCmd {
+                machine_id,
+                request_id: None,
+                r#type: MachinePluginsReadCmd::TYPE.to_owned(),
+            },
+        ));
+        Ok(())
+    }
+
+    /// Requests daemon-side VCS status for `root` on `machine_id` (`vcs.status`).
+    pub async fn vcs_status(
+        this: Instance<Self>,
+        machine_id: String,
+        root: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("vcss-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .vcs_status
+            .insert(request_id.clone(), tx);
+
+        client.send(&ClientCommand::VcsStatusRequest(VcsStatusRequest {
+            ignored: None,
+            machine_id,
+            request_id: request_id.clone(),
+            root,
+            r#type: VcsStatusRequest::TYPE.to_owned(),
+        }));
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .vcs_status
+                    .remove(&request_id);
+                "vcs.status timed out".to_owned()
+            })?
+            .map_err(|_| "vcs.status cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Requests daemon-side VCS unified diff for `session_id` (`vcs.diff`).
+    pub async fn vcs_diff(
+        this: Instance<Self>,
+        session_id: String,
+        target: Option<String>,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("vcsd-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .vcs_diff
+            .insert(request_id.clone(), tx);
+
+        client.send(&ClientCommand::VcsDiffCmd(VcsDiffCmd {
+            file_offset: None,
+            max_bytes: None,
+            request_id: request_id.clone(),
+            session_id,
+            target: target.unwrap_or_else(|| "working".to_owned()),
+            r#type: VcsDiffCmd::TYPE.to_owned(),
+        }));
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .vcs_diff
+                    .remove(&request_id);
+                "vcs.diff timed out".to_owned()
+            })?
+            .map_err(|_| "vcs.diff cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Attaches to a session and replays events starting after `from_seq`.
+    pub fn attach_session(&self, session_id: String, from_seq: i64) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq,
+            session_id,
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Sends a user message turn to `session_id` and returns the generated `clientMsgId`.
+    pub fn send_input(
+        &self,
+        session_id: String,
+        text: String,
+        user_id: Option<String>,
+    ) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let client_msg_id = format!("nsh-{}", uuid::Uuid::new_v4());
+        client.send(&ClientCommand::SessionInput(SessionInput {
+            client_msg_id: client_msg_id.clone(),
+            effort: None,
+            mentions: Vec::new(),
+            plugin_origin: None,
+            queue_when_busy: true,
+            reply_language: None,
+            session_id,
+            steer: false,
+            text,
+            r#type: SessionInput::TYPE.to_owned(),
+            user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
+        }));
+        Ok(client_msg_id)
+    }
+
+    /// Interrupts the active agent turn in `session_id`.
+    pub fn interrupt_session(
+        &self,
+        session_id: String,
+        user_id: Option<String>,
+    ) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::SessionInterrupt(SessionInterrupt {
+            session_id,
+            r#type: SessionInterrupt::TYPE.to_owned(),
+            user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
+        }));
+        Ok(())
+    }
+
+    /// Switches the model for `session_id`.
+    pub fn set_model(&self, session_id: String, model: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::SessionSetModel(SessionSetModel {
+            model,
+            session_id,
+            r#type: SessionSetModel::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Updates the permission mode (`ask` | `auto` | `bypass` | `plan`) for `session_id`.
+    pub fn set_permission_mode(
+        &self,
+        session_id: String,
+        mode: String,
+        user_id: Option<String>,
+    ) -> Result<(), String> {
+        let client = self.active_transport()?;
+        let parsed = parse_permission_mode(&mode)?;
+        client.send(&ClientCommand::SessionSetPermissionMode(
+            SessionSetPermissionMode {
+                mode: parsed,
+                session_id,
+                r#type: SessionSetPermissionMode::TYPE.to_owned(),
+                user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
+            },
+        ));
+        Ok(())
+    }
+
+    /// Spawns a new agent session (`vendor`: `"claude"`, `"codex"`, or `"gemini"`).
+    pub fn spawn_session(
+        &self,
+        machine_id: String,
+        vendor: String,
+        cwd: String,
+        model: Option<String>,
+    ) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let parsed_vendor = parse_vendor(&vendor)?;
+        let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
+        client.send(&ClientCommand::SessionSpawn(SessionSpawn {
+            args: SpawnArgs {
+                adapter_id: None,
+                cols: None,
+                endpoint: None,
+                env: None,
+                mcp_servers: None,
+                mode: None,
+                model: model.filter(|m| !m.trim().is_empty() && m != "default"),
+                permission_mode: None,
+                profile_id: None,
+                rows: None,
+                extra: BTreeMap::new(),
+            },
+            conversation_id: None,
+            cwd: Some(cwd),
+            machine_id,
+            request_id: Some(request_id.clone()),
+            target: None,
+            r#type: SessionSpawn::TYPE.to_owned(),
+            vendor: parsed_vendor,
+        }));
+        Ok(request_id)
+    }
+
+    /// Answers a pending permission request (`decision`: `"allow"` | `"deny"`, `scope`: `"once"` | `"session"`).
+    pub fn decide_permission(
+        &self,
+        session_id: String,
+        request_id: String,
+        decision: String,
+        scope: String,
+        user_id: Option<String>,
+    ) -> Result<(), String> {
+        let client = self.active_transport()?;
+        let parsed_decision = match decision.as_str() {
+            "allow" => PermissionDecisionDecision::Allow,
+            "deny" => PermissionDecisionDecision::Deny,
+            other => return Err(format!("invalid permission decision: {other}")),
+        };
+        let parsed_scope = match scope.as_str() {
+            "once" => PermissionDecisionScope::Once,
+            "session" => PermissionDecisionScope::Session,
+            other => return Err(format!("invalid permission scope: {other}")),
+        };
+        client.send(&ClientCommand::PermissionDecision(PermissionDecision {
+            decision: parsed_decision,
+            request_id,
+            scope: parsed_scope,
+            session_id,
+            r#type: PermissionDecision::TYPE.to_owned(),
+            user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
+        }));
+        Ok(())
+    }
+
+    /// Opens an interactive PTY shell on `kaxd`, attaches for live binary output,
+    /// and returns `ShellInfo` JSON.
+    pub async fn open_shell(
+        this: Instance<Self>,
+        cwd: Option<String>,
+        cols: Option<i64>,
+        rows: Option<i64>,
+        project_id: Option<String>,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("sh-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .shell_open
+            .insert(request_id.clone(), tx);
+
+        client.send(&ClientCommand::ShellOpen(ShellOpen {
+            cols: Some(cols.unwrap_or(100)),
+            cwd: cwd.filter(|s| !s.trim().is_empty()),
+            project_id,
+            request_id: Some(request_id.clone()),
+            rows: Some(rows.unwrap_or(28)),
+            r#type: ShellOpen::TYPE.to_owned(),
+        }));
+
+        let info = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .shell_open
+                    .remove(&request_id);
+                "shell.open timed out".to_owned()
+            })?
+            .map_err(|_| "shell.open cancelled".to_owned())?;
+
+        client.send(&ClientCommand::ShellAttach(ShellAttach {
+            binary: Some(true),
+            target: shell_target(info.terminal_id.clone()),
+            r#type: ShellAttach::TYPE.to_owned(),
+        }));
+
+        serde_json::to_string(&info).map_err(|e| e.to_string())
+    }
+
+    /// Attaches to an existing PTY shell by `terminal_id`.
+    pub fn attach_shell(&self, terminal_id: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::ShellAttach(ShellAttach {
+            binary: Some(true),
+            target: shell_target(terminal_id),
+            r#type: ShellAttach::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Writes terminal keystrokes/data to a PTY shell.
+    pub fn send_shell_input(&self, terminal_id: String, data: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::ShellInput(ShellInput {
+            data_b64: base64_encode(data.as_bytes()),
+            target: shell_target(terminal_id),
+            r#type: ShellInput::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Resizes a PTY shell to `cols` x `rows`.
+    pub fn resize_shell(&self, terminal_id: String, cols: i64, rows: i64) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::ShellResize(ShellResize {
+            cols: cols.max(10),
+            rows: rows.max(4),
+            target: shell_target(terminal_id),
+            r#type: ShellResize::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Closes a PTY shell on `kaxd`.
+    pub fn close_shell(&self, terminal_id: String) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::ShellClose(ShellClose {
+            target: shell_target(terminal_id),
+            r#type: ShellClose::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Lists a directory via the daemon's `fs.listDir` protocol command and returns JSON.
+    pub async fn list_dir(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("ls-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .list_dir
+            .insert(request_id.clone(), tx);
+
+        client.send(&ClientCommand::FsListDirCmd(FsListDirCmd {
+            machine_id,
+            path,
+            request_id: request_id.clone(),
+            stat: Some(true),
+            r#type: FsListDirCmd::TYPE.to_owned(),
+        }));
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .list_dir
+                    .remove(&request_id);
+                "fs.listDir timed out".to_owned()
+            })?
+            .map_err(|_| "fs.listDir cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Reads a file via `fs.readFile`, reassembling `CDR1` binary chunks in Rust,
+    /// and returns JSON `{ path, content, bytes, isBinary, language, error }`.
+    pub async fn read_file(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("rd-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut map = pending.lock().expect("pending lock");
+            map.read_file.insert(
+                request_id.clone(),
+                PendingRead {
+                    chunks: BTreeMap::new(),
+                    next_fallback_seq: 0,
+                    tx: Some(tx),
+                },
+            );
+        }
+
+        client.send(&ClientCommand::FsReadFileCmd(FsReadFileCmd {
+            machine_id,
+            path,
+            request_id: request_id.clone(),
+            r#type: FsReadFileCmd::TYPE.to_owned(),
+        }));
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .read_file
+                    .remove(&request_id);
+                "fs.readFile timed out".to_owned()
+            })?
+            .map_err(|_| "fs.readFile cancelled".to_owned())??;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+
+    /// Writes UTF-8 content back to a file via `fs.writeFile` + `CDR1` binary frames.
+    pub async fn write_file(
+        this: Instance<Self>,
+        machine_id: String,
+        path: String,
+        content: String,
+    ) -> Result<String, String> {
+        let (client, pending) = this.with(|c| {
+            Ok::<_, String>((c.active_transport()?, Arc::clone(&c.pending)))
+        })?;
+        let request_id = format!("wr-{}", uuid::Uuid::new_v4());
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending lock")
+            .write_file
+            .insert(request_id.clone(), tx);
+
+        let bytes = content.as_bytes();
+        client.send(&ClientCommand::FsWriteFileCmd(FsWriteFileCmd {
+            bytes: Some(bytes.len() as f64),
+            create: Some(true),
+            machine_id: machine_id.clone(),
+            overwrite: Some(true),
+            path,
+            request_id: request_id.clone(),
+            r#type: FsWriteFileCmd::TYPE.to_owned(),
+        }));
+
+        if bytes.is_empty() {
+            client.send_binary(
+                &BinaryFrameHeader {
+                    cols: None,
+                    content_type: Some("application/octet-stream".to_owned()),
+                    error: None,
+                    r#final: Some(true),
+                    machine_id: Some(machine_id),
+                    request_id: request_id.clone(),
+                    rows: None,
+                    seq: Some(0),
+                    session_id: None,
+                    truncated: None,
+                    r#type: FS_WRITE_CHUNK.to_owned(),
+                },
+                &[],
+            );
+        } else {
+            let total_chunks = bytes.len().div_ceil(WRITE_CHUNK_BYTES);
+            for (idx, slice) in bytes.chunks(WRITE_CHUNK_BYTES).enumerate() {
+                client.send_binary(
+                    &BinaryFrameHeader {
+                        cols: None,
+                        content_type: Some("application/octet-stream".to_owned()),
+                        error: None,
+                        r#final: Some(idx + 1 == total_chunks),
+                        machine_id: Some(machine_id.clone()),
+                        request_id: request_id.clone(),
+                        rows: None,
+                        seq: Some(idx as i64),
+                        session_id: None,
+                        truncated: None,
+                        r#type: FS_WRITE_CHUNK.to_owned(),
+                    },
+                    slice,
+                );
+            }
+        }
+
+        let result = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx)
+            .await
+            .map_err(|_| {
+                pending
+                    .lock()
+                    .expect("pending lock")
+                    .write_file
+                    .remove(&request_id);
+                "fs.writeFile timed out".to_owned()
+            })?
+            .map_err(|_| "fs.writeFile cancelled".to_owned())?;
+
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) fn parse_vendor(vendor: &str) -> Result<Vendor, String> {
+    match vendor.to_ascii_lowercase().as_str() {
+        "claude" => Ok(Vendor::Claude),
+        "codex" => Ok(Vendor::Codex),
+        "gemini" => Ok(Vendor::Gemini),
+        other => Err(format!("unsupported vendor: {other}")),
+    }
+}
+
+pub(crate) fn parse_permission_mode(mode: &str) -> Result<PermissionMode, String> {
+    match mode.to_ascii_lowercase().as_str() {
+        "ask" => Ok(PermissionMode::Ask),
+        "auto" => Ok(PermissionMode::Auto),
+        "bypass" => Ok(PermissionMode::Bypass),
+        "plan" => Ok(PermissionMode::Plan),
+        other => Err(format!("unsupported permission mode: {other}")),
+    }
+}
+
+pub(crate) fn assemble_read_response(
+    res: &FsReadFileResult,
+    chunks: BTreeMap<i64, Vec<u8>>,
+) -> ReadFileResponse {
+    if let Some(err) = &res.error {
+        return ReadFileResponse {
+            path: res.path.clone(),
+            content: String::new(),
+            bytes: 0,
+            is_binary: false,
+            language: detect_language_for_path(&res.path).to_owned(),
+            error: Some(err.clone()),
+        };
+    }
+
+    let total_len: usize = chunks.values().map(Vec::len).sum();
+    let mut raw = Vec::with_capacity(total_len);
+    for (_, part) in chunks {
+        raw.extend_from_slice(&part);
+    }
+    let is_binary = raw.iter().take(8192).any(|&b| b == 0);
+    let content = if is_binary {
+        format!("<binary file: {} bytes>", raw.len())
+    } else {
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    ReadFileResponse {
+        path: res.path.clone(),
+        content,
+        bytes: raw.len(),
+        is_binary,
+        language: detect_language_for_path(&res.path).to_owned(),
+        error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::{parse_porcelain_z, synthesize_untracked_patch};
+
+    #[test]
+    fn detects_languages_for_editor() {
+        assert_eq!(detect_language_for_path("src/main.rs"), "rust");
+        assert_eq!(detect_language_for_path("App.tsx"), "tsx");
+        assert_eq!(detect_language_for_path("services/api/main.go"), "go");
+        assert_eq!(detect_language_for_path("Cargo.toml"), "toml");
+        assert_eq!(detect_language_for_path("README.md"), "markdown");
+        assert_eq!(detect_language_for_path("unknown.xyz"), "plaintext");
+    }
+
+    #[test]
+    fn parses_supported_vendors_and_permission_modes() {
+        assert_eq!(parse_vendor("claude").unwrap(), Vendor::Claude);
+        assert_eq!(parse_vendor("Codex").unwrap(), Vendor::Codex);
+        assert_eq!(parse_vendor("GEMINI").unwrap(), Vendor::Gemini);
+        assert!(parse_vendor("unknown").is_err());
+
+        assert_eq!(parse_permission_mode("ask").unwrap(), PermissionMode::Ask);
+        assert_eq!(parse_permission_mode("auto").unwrap(), PermissionMode::Auto);
+        assert_eq!(
+            parse_permission_mode("bypass").unwrap(),
+            PermissionMode::Bypass
+        );
+        assert_eq!(parse_permission_mode("plan").unwrap(), PermissionMode::Plan);
+        assert!(parse_permission_mode("invalid").is_err());
+    }
+
+    #[test]
+    fn reassembles_read_file_chunks_in_seq_order() {
+        let mut chunks = BTreeMap::new();
+        chunks.insert(1, b"world".to_vec());
+        chunks.insert(0, b"hello ".to_vec());
+        let res = FsReadFileResult {
+            bytes: Some(11.0),
+            chunks: Some(2),
+            error: None,
+            error_detail: None,
+            machine_id: "local".to_owned(),
+            mtime: None,
+            path: "src/lib.rs".to_owned(),
+            request_id: "rd-1".to_owned(),
+            r#type: FsReadFileResult::TYPE.to_owned(),
+        };
+        let assembled = assemble_read_response(&res, chunks);
+        assert_eq!(assembled.content, "hello world");
+        assert_eq!(assembled.bytes, 11);
+        assert!(!assembled.is_binary);
+        assert_eq!(assembled.language, "rust");
+        assert!(assembled.error.is_none());
+    }
+
+    #[test]
+    fn flags_binary_file_payloads() {
+        let mut chunks = BTreeMap::new();
+        chunks.insert(0, vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0x01]);
+        let res = FsReadFileResult {
+            bytes: Some(6.0),
+            chunks: Some(1),
+            error: None,
+            error_detail: None,
+            machine_id: "local".to_owned(),
+            mtime: None,
+            path: "logo.png".to_owned(),
+            request_id: "rd-2".to_owned(),
+            r#type: FsReadFileResult::TYPE.to_owned(),
+        };
+        let assembled = assemble_read_response(&res, chunks);
+        assert!(assembled.is_binary);
+        assert_eq!(assembled.bytes, 6);
+    }
+
+    #[test]
+    fn parses_git_porcelain_z_including_spaces_and_renames() {
+        let raw = b" M src/my file.rs\0?? new.tsx\0R  new_name.rs\0old_name.rs\0";
+        let files = parse_porcelain_z(raw);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].path, "src/my file.rs");
+        assert!(files[0].unstaged && !files[0].staged);
+        assert_eq!(files[1].path, "new.tsx");
+        assert!(files[1].untracked);
+        assert_eq!(files[2].path, "new_name.rs");
+        assert!(files[2].staged && !files[2].unstaged);
+    }
+
+    #[test]
+    fn synthesizes_untracked_file_unified_diff() {
+        let patch = synthesize_untracked_patch("hello.rs", "fn main() {}\n");
+        assert!(patch.contains("+++ b/hello.rs"));
+        assert!(patch.contains("@@ -0,0 +1,1 @@"));
+        assert!(patch.contains("+fn main() {}"));
+    }
+
+    #[test]
+    fn scans_local_plugin_manifests_and_nshpkg_archives() {
+        let base = std::env::temp_dir().join(format!("kax-nsh-plug-{}", uuid::Uuid::new_v4()));
+        let plug_dir = base.join("demo-plugin");
+        std::fs::create_dir_all(plug_dir.join("ui")).unwrap();
+        std::fs::write(
+            plug_dir.join("manifest.json"),
+            r#"{"id":"kax.demo","name":"Demo Plugin","version":"1.2.3","description":"Test plugin"}"#,
+        )
+        .unwrap();
+        let pkg_path = plug_dir.join("ui").join("demo.nshpkg");
+        std::fs::write(&pkg_path, b"NSHP\x00\x01payload").unwrap();
+        std::fs::write(base.join("standalone.nshpkg"), b"\x50\x4B\x03\x04zipdata").unwrap();
+
+        let inv = crate::plugins::scan_plugins_dir(&base);
+        assert!(inv.exists);
+        assert_eq!(inv.daemon_packages.len(), 1);
+        assert_eq!(inv.daemon_packages[0].id, "kax.demo");
+        assert!(inv.daemon_packages[0].has_native_ui_package);
+        assert_eq!(inv.nsh_packages.len(), 1);
+        assert_eq!(inv.nsh_packages[0].file_name, "standalone.nshpkg");
+
+        let ok = crate::plugins::inspect_nshpkg_file(&pkg_path);
+        assert!(ok.valid);
+        assert_eq!(ok.format, "nshpkg-v1");
+
+        let bad_path = base.join("bad.nshpkg");
+        std::fs::write(&bad_path, b"NOPE1234").unwrap();
+        let bad = crate::plugins::inspect_nshpkg_file(&bad_path);
+        assert!(!bad.valid);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

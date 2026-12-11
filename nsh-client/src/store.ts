@@ -1,0 +1,1416 @@
+import { batch, computed, openUrl, signal } from "nsh";
+import {
+  KaxClient,
+  LocalDaemon,
+  LocalGit,
+  NativePlugins,
+  RelayAccounts,
+  RelayFleetClient,
+} from "kax-native";
+import { parseFileTarget } from "./links";
+import { createSettingsStore } from "./settings";
+import {
+  emptyTranscriptState,
+  reduceSessionEvent,
+  type SessionTranscriptState,
+} from "./transcript";
+import type {
+  ConnectionState,
+  DaemonInfo,
+  FsEntry,
+  GitChangedFile,
+  GitStatusState,
+  LockSummary,
+  MachineDialFailure,
+  MachineModel,
+  MachinePluginState,
+  NativePluginInventory,
+  PendingApproval,
+  PermissionModeName,
+  PresenceViewer,
+  ProjectInfo,
+  RawSessionEvent,
+  RelayAccountSummary,
+  RemoteMachineInfo,
+  SessionSummary,
+  ShellInfo,
+  SidebarTab,
+  VendorName,
+} from "./types";
+import {
+  basenameOf,
+  closeReferenceTab,
+  createPlaceholderTab,
+  diffTabId,
+  fileTabId,
+  openReferenceTab,
+  REFERENCE_CAP,
+  subagentTabId,
+  switchSessionWorkspace,
+  terminalTabId,
+  type DiffReferenceTab,
+  type FileReferenceTab,
+  type ReferenceColumnState,
+  type ReferenceTab,
+  type SessionReferenceMemory,
+  type SubagentReferenceTab,
+  type TerminalReferenceTab,
+} from "./workspace";
+
+type TerminalSink = (data: string, isSnapshot: boolean) => void;
+
+export function createKaxStore() {
+  const localClient = new KaxClient();
+  const relayClient = new RelayFleetClient();
+  const settingsStore = createSettingsStore();
+
+  // Phase 5 UI modals
+  const commandPaletteOpen = signal<boolean>(false);
+  const settingsOpen = signal<boolean>(false);
+  const pluginsOpen = signal<boolean>(false);
+
+  // Phase 6 plugins state
+  const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
+  const localPluginInventory = signal<NativePluginInventory>(readInitialPluginInventory());
+
+  // Local daemon state
+  const connectionState = signal<ConnectionState>("disconnected");
+  const connectionError = signal<string | null>(null);
+  const daemonUrl = signal<string | null>(null);
+  const daemonInfo = signal<DaemonInfo | null>(null);
+  const lockSummary = signal<LockSummary | null>(readInitialLock());
+
+  // Multi-machine relay fleet state (Phase 4)
+  const relayAccounts = signal<RelayAccountSummary[]>(readInitialAccounts());
+  const relayState = signal<ConnectionState>("disconnected");
+  const relayError = signal<string | null>(null);
+  const relayUrl = signal<string | null>(null);
+  const relayAccountLabel = signal<string | null>(null);
+  const remoteMachines = signal<RemoteMachineInfo[]>([]);
+  const dialFailures = signal<Record<string, MachineDialFailure>>({});
+  const machineFilter = signal<string>("all"); // "all" | "local" | <machineId>
+
+  // Sidebar & sessions
+  const sidebarTab = signal<SidebarTab>("sessions");
+  const sessionSearch = signal<string>("");
+  const localProjects = signal<ProjectInfo[]>([]);
+  const relayProjects = signal<ProjectInfo[]>([]);
+  const localSessions = signal<SessionSummary[]>([]);
+  const relaySessions = signal<SessionSummary[]>([]);
+  const selectedSessionId = signal<string | null>(null);
+
+  // Models & presence (Phase 3 & 4)
+  const machineModels = signal<MachineModel[]>([]);
+  const presenceBySession = signal<Record<string, PresenceViewer[]>>({});
+  const modelPickerOpen = signal<boolean>(false);
+
+  // Transcripts & composer
+  const transcripts = signal<Record<string, SessionTranscriptState>>({});
+  const composerDraft = signal<string>("");
+  const sending = signal<boolean>(false);
+
+  // Inline New Chat draft
+  const draftMode = signal<boolean>(false);
+  const spawnVendor = signal<VendorName>("claude");
+  const spawnCwd = signal<string>("");
+  const spawnMachineId = signal<string>("local");
+
+  // Unified Session + Reference Workspace (I1–I4)
+  const referenceState = signal<ReferenceColumnState>({ tabs: [], activeTabId: null });
+  const referenceMemory = signal<Record<string, SessionReferenceMemory>>({});
+  const workspaceNotice = signal<string | null>(null);
+
+  // Sidebar Files & Git state
+  const currentDir = signal<string>("");
+  const parentDir = signal<string | null>(null);
+  const dirEntries = signal<FsEntry[]>([]);
+  const dirLoading = signal<boolean>(false);
+  const dirError = signal<string | null>(null);
+
+  const gitStatus = signal<GitStatusState>({
+    isRepo: false,
+    branch: "",
+    files: [],
+    error: null,
+  });
+
+  // File save state
+  const savingFileId = signal<string | null>(null);
+  const fileStatusMessage = signal<string | null>(null);
+
+  // Terminal stream buffers & subscriptions
+  const terminalBuffers = new Map<string, string>();
+  const terminalSinks = new Map<string, Set<TerminalSink>>();
+
+  function readInitialLock(): LockSummary | null {
+    try {
+      return JSON.parse(LocalDaemon.readLockSummary(null)) as LockSummary;
+    } catch {
+      return null;
+    }
+  }
+
+  function readInitialAccounts(): RelayAccountSummary[] {
+    try {
+      return JSON.parse(RelayAccounts.listAccounts(null)) as RelayAccountSummary[];
+    } catch {
+      return [];
+    }
+  }
+
+  function readInitialPluginInventory(): NativePluginInventory {
+    try {
+      return JSON.parse(NativePlugins.listInstalledPackages(null)) as NativePluginInventory;
+    } catch {
+      return {
+        pluginsDir: "",
+        exists: false,
+        daemonPackages: [],
+        nshPackages: [],
+      };
+    }
+  }
+
+  const projects = computed<ProjectInfo[]>(() => {
+    const filter = machineFilter();
+    if (filter === "local") return localProjects();
+    if (filter === "all") return [...localProjects(), ...relayProjects()];
+    return relayProjects().filter((p) => p.machineId === filter);
+  });
+
+  const sessions = computed<SessionSummary[]>(() => {
+    const byId = new Map<string, SessionSummary>();
+    for (const s of relaySessions()) {
+      byId.set(s.sessionId, { ...s, origin: "relay" });
+    }
+    for (const s of localSessions()) {
+      byId.set(s.sessionId, { ...s, origin: "local" });
+    }
+    return [...byId.values()];
+  });
+
+  const filteredSessions = computed<SessionSummary[]>(() => {
+    const filter = machineFilter();
+    const q = sessionSearch().trim().toLowerCase();
+    return sessions().filter((s) => {
+      // Child subagent sessions are inspected via Reference Column tabs rather than cluttering top list.
+      if (s.parentSessionId) return false;
+      if (filter === "local" && s.origin !== "local") return false;
+      if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
+      if (!q) return true;
+      const haystack = `${s.title ?? ""} ${s.name ?? ""} ${s.vendor} ${s.cwd} ${s.sessionId}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  });
+
+  const activeSession = computed<SessionSummary | null>(() => {
+    const id = selectedSessionId();
+    if (!id) return null;
+    return sessions().find((s) => s.sessionId === id) ?? null;
+  });
+
+  const activeSessionSubagents = computed<SessionSummary[]>(() => {
+    const id = selectedSessionId();
+    if (!id) return [];
+    return sessions().filter((s) => s.parentSessionId === id);
+  });
+
+  const activeTranscript = computed<SessionTranscriptState>(() => {
+    const id = selectedSessionId();
+    if (!id) return emptyTranscriptState();
+    return transcripts()[id] ?? emptyTranscriptState();
+  });
+
+  const activeApprovals = computed<PendingApproval[]>(() => activeTranscript().approvals);
+
+  const totalPendingApprovals = computed<number>(() => {
+    let count = 0;
+    for (const st of Object.values(transcripts())) {
+      count += st.approvals.length;
+    }
+    return count;
+  });
+
+  const loadedPluginCount = computed<number>(() => {
+    const ids = new Set<string>();
+    for (const list of Object.values(machinePlugins())) {
+      for (const p of list) {
+        ids.add(p.manifest.id);
+      }
+    }
+    return ids.size;
+  });
+
+  const activeViewers = computed<PresenceViewer[]>(() => {
+    const id = selectedSessionId();
+    if (!id) return [];
+    return presenceBySession()[id] ?? [];
+  });
+
+  const activeVendorModels = computed<MachineModel[]>(() => {
+    const vendor = activeSession()?.vendor ?? spawnVendor();
+    const list = machineModels().filter((m) => m.vendor === vendor);
+    if (list.some((m) => m.id === "default")) return list;
+    return [{ id: "default", label: "Default", vendor }, ...list];
+  });
+
+  const activeReferenceTab = computed<ReferenceTab | null>(() => {
+    const st = referenceState();
+    if (!st.activeTabId) return st.tabs[0] ?? null;
+    return st.tabs.find((t) => t.id === st.activeTabId) ?? st.tabs[0] ?? null;
+  });
+
+  const hasReferenceColumn = computed<boolean>(() => referenceState().tabs.length > 0);
+
+  const activeOrigin = computed<"local" | "relay">(() => {
+    const sess = activeSession();
+    if (sess?.origin) return sess.origin;
+    const filter = machineFilter();
+    if (filter !== "all" && filter !== "local") return "relay";
+    return "local";
+  });
+
+  const activeMachineId = computed<string>(() => {
+    const sess = activeSession();
+    if (sess?.machineId) return sess.machineId;
+    const filter = machineFilter();
+    if (filter !== "all" && filter !== "local") return filter;
+    return daemonInfo()?.machineId || "local";
+  });
+
+  const activeCwd = computed<string>(() => {
+    return (
+      activeSession()?.cwd ||
+      currentDir() ||
+      projects()[0]?.path ||
+      projects()[0]?.repoRoot ||
+      ""
+    );
+  });
+
+  function machineDisplayName(machineId: string, origin?: "local" | "relay"): string {
+    if (origin === "local" || machineId === "local" || machineId === daemonInfo()?.machineId) {
+      return "Local";
+    }
+    const remote = remoteMachines().find((m) => m.machineId === machineId);
+    return remote?.name || machineId.slice(0, 10);
+  }
+
+  function pushTerminalData(terminalId: string, data: string, isSnapshot: boolean) {
+    const prev = isSnapshot ? "" : (terminalBuffers.get(terminalId) ?? "");
+    const next = prev + data;
+    terminalBuffers.set(terminalId, next.length > 262_144 ? next.slice(-262_144) : next);
+    const sinks = terminalSinks.get(terminalId);
+    if (sinks) {
+      for (const sink of sinks) {
+        sink(data, isSnapshot);
+      }
+    }
+  }
+
+  function subscribeTerminal(terminalId: string, sink: TerminalSink): () => void {
+    let set = terminalSinks.get(terminalId);
+    if (!set) {
+      set = new Set();
+      terminalSinks.set(terminalId, set);
+    }
+    set.add(sink);
+    const buffered = terminalBuffers.get(terminalId);
+    if (buffered) {
+      sink(buffered, true);
+    }
+    return () => {
+      set?.delete(sink);
+      if (set && set.size === 0) {
+        terminalSinks.delete(terminalId);
+      }
+    };
+  }
+
+  function updateReferenceTab(tabId: string, updater: (tab: ReferenceTab) => ReferenceTab) {
+    referenceState.update((st) => ({
+      ...st,
+      tabs: st.tabs.map((t) => (t.id === tabId ? updater(t) : t)),
+    }));
+  }
+
+  function handleIncomingEvent(origin: "local" | "relay", raw: string) {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = typeof msg.type === "string" ? msg.type : "";
+    switch (type) {
+      case "nsh.connection": {
+        if (origin === "local" && msg.state === "disconnected") {
+          batch(() => {
+            connectionState.set("disconnected");
+            const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
+            connectionError.set(`Daemon connection closed${reason}`);
+          });
+        }
+        break;
+      }
+
+      case "nsh.relay.state": {
+        if (msg.state === "disconnected") {
+          batch(() => {
+            relayState.set("disconnected");
+            const reason = typeof msg.reason === "string" && msg.reason ? `: ${msg.reason}` : "";
+            relayError.set(`Relay disconnected${reason}`);
+          });
+        }
+        break;
+      }
+
+      case "nsh.relay.dial": {
+        const mid = typeof msg.machineId === "string" ? msg.machineId : "";
+        if (!mid) break;
+        const failure = msg.failure as MachineDialFailure | null | undefined;
+        dialFailures.update((prev) => {
+          const next = { ...prev };
+          if (failure) {
+            next[mid] = failure;
+          } else {
+            delete next[mid];
+          }
+          return next;
+        });
+        break;
+      }
+
+      case "nsh.shell.data": {
+        const terminalId = typeof msg.terminalId === "string" ? msg.terminalId : "";
+        const data = typeof msg.data === "string" ? msg.data : "";
+        const isSnapshot = msg.isSnapshot === true;
+        if (terminalId && data) {
+          pushTerminalData(terminalId, data, isSnapshot);
+        }
+        break;
+      }
+
+      case "shell.closed": {
+        const terminalId = typeof msg.terminalId === "string" ? msg.terminalId : "";
+        const exitCode = typeof msg.exitCode === "number" ? msg.exitCode : null;
+        if (terminalId) {
+          updateReferenceTab(terminalTabId(terminalId), (tab) =>
+            tab.kind === "terminal" ? { ...tab, closed: true, exitCode } : tab,
+          );
+        }
+        break;
+      }
+
+      case "daemon.info.result": {
+        if (origin === "local") {
+          daemonInfo.set(msg as unknown as DaemonInfo);
+        }
+        break;
+      }
+
+      case "machine.models.result": {
+        const models = Array.isArray(msg.models) ? (msg.models as MachineModel[]) : [];
+        if (models.length > 0) {
+          machineModels.update((prev) => {
+            const merged = new Map<string, MachineModel>();
+            for (const m of prev) merged.set(`${m.vendor}:${m.id}`, m);
+            for (const m of models) merged.set(`${m.vendor}:${m.id}`, m);
+            return [...merged.values()];
+          });
+        }
+        break;
+      }
+
+      case "machine.plugins.result": {
+        const mid =
+          typeof msg.machineId === "string" && msg.machineId
+            ? msg.machineId
+            : origin === "local"
+              ? daemonInfo()?.machineId || "local"
+              : "remote";
+        const plugins = Array.isArray(msg.plugins) ? (msg.plugins as MachinePluginState[]) : [];
+        machinePlugins.update((prev) => ({ ...prev, [mid]: plugins }));
+        break;
+      }
+
+      case "presence": {
+        const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
+        const viewers = Array.isArray(msg.viewers) ? (msg.viewers as PresenceViewer[]) : [];
+        if (sid) {
+          presenceBySession.update((prev) => ({ ...prev, [sid]: viewers }));
+        }
+        break;
+      }
+
+      case "project.list.result": {
+        const list = Array.isArray(msg.projects) ? (msg.projects as ProjectInfo[]) : [];
+        if (origin === "local") {
+          localProjects.set(list);
+          if (!currentDir() && list.length > 0) {
+            const root = list[0].path || list[0].repoRoot || "";
+            if (root) {
+              void loadDirectory(root);
+              refreshGitStatus(root);
+            }
+          }
+        } else {
+          relayProjects.set(list);
+        }
+        break;
+      }
+
+      case "session.list.result": {
+        const list = Array.isArray(msg.sessions)
+          ? (msg.sessions as SessionSummary[]).map((s) => ({ ...s, origin }))
+          : [];
+        batch(() => {
+          if (origin === "local") {
+            localSessions.set(list);
+          } else {
+            relaySessions.update((prev) => {
+              const next = new Map<string, SessionSummary>();
+              for (const s of prev) next.set(s.sessionId, s);
+              for (const s of list) next.set(s.sessionId, s);
+              return [...next.values()];
+            });
+          }
+          const current = selectedSessionId();
+          const topLevel = list.filter((s) => !s.parentSessionId);
+          if ((!current || !sessions().some((s) => s.sessionId === current)) && topLevel.length > 0 && !draftMode()) {
+            selectSession(topLevel[0].sessionId);
+          }
+        });
+        break;
+      }
+
+      case "session.lifecycle": {
+        if (origin === "local") {
+          try {
+            localClient.refresh();
+          } catch {
+            // ignore
+          }
+        }
+        const change = typeof msg.change === "string" ? msg.change : "";
+        const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
+        if (change === "created" && sid) {
+          draftMode.set(false);
+          selectSession(sid);
+        }
+        break;
+      }
+
+      case "session.event": {
+        const ev = msg as unknown as RawSessionEvent;
+        if (!ev.sessionId) break;
+        const sessCwd = sessions().find((s) => s.sessionId === ev.sessionId)?.cwd;
+        transcripts.update((prev) => {
+          const cur = prev[ev.sessionId] ?? emptyTranscriptState();
+          const next = reduceSessionEvent(cur, ev, sessCwd);
+          if (next === cur) return prev;
+          return { ...prev, [ev.sessionId]: next };
+        });
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  localClient.onEvent((raw) => handleIncomingEvent("local", raw));
+  relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
+
+  // -------------------------------------------------------------------------
+  // Local daemon lifecycle
+  // -------------------------------------------------------------------------
+
+  async function connect(stateDir?: string) {
+    batch(() => {
+      connectionState.set("connecting");
+      connectionError.set(null);
+      lockSummary.set(readInitialLock());
+    });
+    try {
+      const resRaw = await localClient.connect(stateDir ?? null, null);
+      const res = JSON.parse(resRaw) as { url?: string };
+      batch(() => {
+        connectionState.set("connected");
+        daemonUrl.set(res.url ?? localClient.daemonUrl ?? null);
+        connectionError.set(null);
+      });
+    } catch (err) {
+      batch(() => {
+        connectionState.set("error");
+        connectionError.set(err instanceof Error ? err.message : String(err));
+      });
+    }
+  }
+
+  async function disconnect() {
+    try {
+      await localClient.disconnect();
+    } finally {
+      connectionState.set("disconnected");
+    }
+  }
+
+  function refresh() {
+    lockSummary.set(readInitialLock());
+    relayAccounts.set(readInitialAccounts());
+    localPluginInventory.set(readInitialPluginInventory());
+    if (connectionState() === "connected") {
+      try {
+        localClient.refresh();
+      } catch (err) {
+        connectionError.set(err instanceof Error ? err.message : String(err));
+      }
+    } else {
+      void connect();
+    }
+    if (relayState() === "connected") {
+      void refreshRelayMachines();
+    }
+    if (activeCwd()) {
+      refreshGitStatus(activeCwd());
+    }
+  }
+
+  function refreshPlugins() {
+    localPluginInventory.set(readInitialPluginInventory());
+    if (connectionState() === "connected") {
+      try {
+        localClient.readPlugins(daemonInfo()?.machineId || "local");
+      } catch {
+        // ignore
+      }
+    }
+    if (relayState() === "connected") {
+      for (const m of remoteMachines()) {
+        if (!m.online) continue;
+        try {
+          relayClient.readPlugins(m.machineId);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 4: Multi-machine Relay Fleet
+  // -------------------------------------------------------------------------
+
+  function reloadRelayAccounts() {
+    relayAccounts.set(readInitialAccounts());
+  }
+
+  async function connectRelay(accountId?: string) {
+    batch(() => {
+      relayState.set("connecting");
+      relayError.set(null);
+    });
+    try {
+      const raw = await relayClient.connectAccount(accountId ?? null, null);
+      const res = JSON.parse(raw) as {
+        relayUrl?: string;
+        displayName?: string;
+        accountId?: string;
+        machines?: RemoteMachineInfo[];
+      };
+      batch(() => {
+        relayState.set("connected");
+        relayUrl.set(res.relayUrl ?? relayClient.relayUrl ?? null);
+        relayAccountLabel.set(res.displayName || res.accountId || "Relay");
+        remoteMachines.set(Array.isArray(res.machines) ? res.machines : []);
+        relayError.set(null);
+      });
+    } catch (err) {
+      batch(() => {
+        relayState.set("error");
+        relayError.set(err instanceof Error ? err.message : String(err));
+      });
+    }
+  }
+
+  async function disconnectRelay() {
+    try {
+      await relayClient.disconnect();
+    } finally {
+      batch(() => {
+        relayState.set("disconnected");
+        remoteMachines.set([]);
+        relaySessions.set([]);
+        relayProjects.set([]);
+        dialFailures.set({});
+        if (machineFilter() !== "all" && machineFilter() !== "local") {
+          machineFilter.set("all");
+        }
+      });
+    }
+  }
+
+  async function refreshRelayMachines() {
+    if (relayState() !== "connected") return;
+    try {
+      const raw = await relayClient.refreshMachines();
+      const res = JSON.parse(raw) as { machines?: RemoteMachineInfo[] };
+      if (Array.isArray(res.machines)) {
+        remoteMachines.set(res.machines);
+      }
+    } catch (err) {
+      relayError.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Session Column (I1 + I4) & Phase 3 Controls
+  // -------------------------------------------------------------------------
+
+  function selectSession(sessionId: string) {
+    const prevId = selectedSessionId();
+    batch(() => {
+      draftMode.set(false);
+      modelPickerOpen.set(false);
+      if (prevId !== sessionId) {
+        const swapped = switchSessionWorkspace(
+          referenceMemory(),
+          referenceState(),
+          prevId,
+          sessionId,
+          REFERENCE_CAP,
+        );
+        referenceMemory.set(swapped.nextMemory);
+        referenceState.set(swapped.nextState);
+        if (swapped.dropped.length > 0) {
+          workspaceNotice.set(
+            `Remembered the ${REFERENCE_CAP} most recent references for the previous chat (${swapped.dropped.length} dropped).`,
+          );
+        } else {
+          workspaceNotice.set(null);
+        }
+      }
+      selectedSessionId.set(sessionId);
+    });
+
+    const sess = sessions().find((s) => s.sessionId === sessionId);
+    const origin = sess?.origin ?? "local";
+    const existing = transcripts()[sessionId];
+    const fromSeq = existing ? existing.lastSeq : 0;
+
+    if (origin === "relay" && relayState() === "connected") {
+      try {
+        relayClient.attachSession(sessionId, fromSeq);
+      } catch (err) {
+        relayError.set(err instanceof Error ? err.message : String(err));
+      }
+    } else if (origin === "local" && connectionState() === "connected") {
+      try {
+        localClient.attachSession(sessionId, fromSeq);
+      } catch (err) {
+        connectionError.set(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (sess?.cwd) {
+      if (sess.cwd !== currentDir()) {
+        void loadDirectory(sess.cwd, origin, sess.machineId);
+      }
+      refreshGitStatus(sess.cwd);
+    }
+  }
+
+  function openNewChatDraft() {
+    batch(() => {
+      if (!spawnCwd().trim() && activeCwd()) {
+        spawnCwd.set(activeCwd());
+      }
+      spawnMachineId.set(activeMachineId());
+      draftMode.set(true);
+    });
+  }
+
+  function cancelDraft() {
+    draftMode.set(false);
+  }
+
+  function spawnNewSession() {
+    const targetMachine = spawnMachineId() || activeMachineId();
+    const isRemote = remoteMachines().some((m) => m.machineId === targetMachine);
+    const cwd = spawnCwd().trim() || activeCwd() || ".";
+    try {
+      if (isRemote && relayState() === "connected") {
+        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, null);
+      } else if (connectionState() === "connected") {
+        localClient.spawnSession(targetMachine, spawnVendor(), cwd, null);
+      } else {
+        return;
+      }
+      draftMode.set(false);
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function sendMessage(explicitText?: string) {
+    const sess = activeSession();
+    const text = (explicitText ?? composerDraft()).trim();
+    if (!sess || !text) return;
+
+    sending.set(true);
+    try {
+      if (sess.origin === "relay" && relayState() === "connected") {
+        relayClient.sendInput(sess.sessionId, text);
+      } else if (connectionState() === "connected") {
+        localClient.sendInput(sess.sessionId, text, null);
+      } else {
+        return;
+      }
+      composerDraft.set("");
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      sending.set(false);
+    }
+  }
+
+  function interruptActiveSession() {
+    const sess = activeSession();
+    if (!sess) return;
+    try {
+      if (sess.origin === "relay" && relayState() === "connected") {
+        relayClient.interruptSession(sess.sessionId);
+      } else if (connectionState() === "connected") {
+        localClient.interruptSession(sess.sessionId, null);
+      }
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function setSessionModel(modelId: string) {
+    const sess = activeSession();
+    if (!sess) return;
+    modelPickerOpen.set(false);
+    try {
+      if (sess.origin === "relay" && relayState() === "connected") {
+        relayClient.setModel(sess.sessionId, modelId);
+      } else if (connectionState() === "connected") {
+        localClient.setModel(sess.sessionId, modelId);
+      }
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function setSessionPermissionMode(mode: PermissionModeName) {
+    const sess = activeSession();
+    if (!sess) return;
+    try {
+      if (sess.origin === "relay" && relayState() === "connected") {
+        relayClient.setPermissionMode(sess.sessionId, mode);
+      } else if (connectionState() === "connected") {
+        localClient.setPermissionMode(sess.sessionId, mode, null);
+      }
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function decidePermission(
+    approval: PendingApproval,
+    decision: "allow" | "deny",
+    scope: "once" | "session",
+  ) {
+    const sess = sessions().find((s) => s.sessionId === approval.sessionId);
+    try {
+      if (sess?.origin === "relay" && relayState() === "connected") {
+        relayClient.decidePermission(approval.sessionId, approval.requestId, decision, scope);
+      } else if (connectionState() === "connected") {
+        localClient.decidePermission(approval.sessionId, approval.requestId, decision, scope, null);
+      } else {
+        return;
+      }
+      transcripts.update((prev) => {
+        const cur = prev[approval.sessionId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [approval.sessionId]: {
+            ...cur,
+            approvals: cur.approvals.filter((a) => a.requestId !== approval.requestId),
+          },
+        };
+      });
+    } catch (err) {
+      workspaceNotice.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Reference Column operations (I2, I3, Phase 2 & 3)
+  // -------------------------------------------------------------------------
+
+  function openPreviewPlaceholder() {
+    referenceState.update((st) => openReferenceTab(st, createPlaceholderTab()));
+  }
+
+  function selectReferenceTab(tabId: string) {
+    referenceState.update((st) => ({ ...st, activeTabId: tabId }));
+  }
+
+  function closeTab(tabId: string) {
+    const target = referenceState().tabs.find((t) => t.id === tabId);
+    if (target?.kind === "terminal" && !target.closed) {
+      try {
+        if (target.origin === "relay" && relayState() === "connected") {
+          relayClient.closeShell(target.terminalId);
+        } else if (connectionState() === "connected") {
+          localClient.closeShell(target.terminalId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    referenceState.update((st) => closeReferenceTab(st, tabId));
+  }
+
+  /** Phase 3: Open a Markdown link or file target directly in `<Editor>` at line. */
+  function openLinkInReference(rawUrl: string) {
+    if (/^https?:/i.test(rawUrl.trim())) {
+      void openUrl(rawUrl.trim());
+      return;
+    }
+    const target = parseFileTarget(rawUrl, activeCwd());
+    if (!target) return;
+    void openFileInReference(target.path, target.line);
+  }
+
+  async function openFileInReference(path: string, targetLine?: number) {
+    const origin = activeOrigin();
+    const machineId = activeMachineId();
+    const canRead =
+      (origin === "relay" && relayState() === "connected") ||
+      (origin === "local" && connectionState() === "connected");
+    if (!path || !canRead) return;
+
+    const id = fileTabId(path);
+    const existing = referenceState().tabs.find((t) => t.id === id);
+    if (existing && existing.kind === "file" && !existing.loading && !existing.error) {
+      referenceState.update((st) =>
+        openReferenceTab(st, { ...existing, targetLine: targetLine ?? existing.targetLine }),
+      );
+      return;
+    }
+
+    const loadingTab: FileReferenceTab = {
+      kind: "file",
+      id,
+      title: basenameOf(path),
+      path,
+      machineId,
+      origin,
+      language: LocalDaemon.detectLanguage(path),
+      savedContent: "",
+      content: "",
+      bytes: 0,
+      isBinary: false,
+      targetLine: targetLine ?? null,
+      loading: true,
+      error: null,
+    };
+    referenceState.update((st) => openReferenceTab(st, loadingTab));
+    fileStatusMessage.set(null);
+
+    try {
+      const raw =
+        origin === "relay"
+          ? await relayClient.readFile(machineId, path)
+          : await localClient.readFile(machineId, path);
+      const res = JSON.parse(raw) as {
+        path: string;
+        content: string;
+        bytes: number;
+        isBinary: boolean;
+        language: string;
+        error?: string | null;
+      };
+      updateReferenceTab(id, (tab) =>
+        tab.kind === "file"
+          ? {
+              ...tab,
+              path: res.path || path,
+              title: basenameOf(res.path || path),
+              language: res.language || LocalDaemon.detectLanguage(path),
+              savedContent: res.content ?? "",
+              content: res.content ?? "",
+              bytes: res.bytes ?? 0,
+              isBinary: res.isBinary ?? false,
+              loading: false,
+              error: res.error ?? null,
+            }
+          : tab,
+      );
+    } catch (err) {
+      updateReferenceTab(id, (tab) =>
+        tab.kind === "file"
+          ? {
+              ...tab,
+              loading: false,
+              error: err instanceof Error ? err.message : String(err),
+            }
+          : tab,
+      );
+    }
+  }
+
+  function updateFileTabContent(tabId: string, nextValue: string) {
+    updateReferenceTab(tabId, (tab) =>
+      tab.kind === "file" ? { ...tab, content: nextValue } : tab,
+    );
+  }
+
+  async function saveFileTab(tabId: string) {
+    const tab = referenceState().tabs.find((t) => t.id === tabId);
+    if (!tab || tab.kind !== "file" || tab.isBinary) return;
+
+    batch(() => {
+      savingFileId.set(tabId);
+      fileStatusMessage.set("Saving...");
+    });
+    try {
+      const raw =
+        tab.origin === "relay"
+          ? await relayClient.writeFile(tab.machineId, tab.path, tab.content)
+          : await localClient.writeFile(tab.machineId, tab.path, tab.content);
+      const res = JSON.parse(raw) as { error?: string | null; bytes?: number };
+      if (res.error) {
+        fileStatusMessage.set(`Save failed: ${res.error}`);
+      } else {
+        batch(() => {
+          updateReferenceTab(tabId, (t) =>
+            t.kind === "file"
+              ? {
+                  ...t,
+                  savedContent: t.content,
+                  bytes: typeof res.bytes === "number" ? res.bytes : t.content.length,
+                }
+              : t,
+          );
+          fileStatusMessage.set("Saved");
+        });
+        if (tab.origin === "local" && activeCwd()) {
+          refreshGitStatus(activeCwd());
+        }
+      }
+    } catch (err) {
+      fileStatusMessage.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      savingFileId.set(null);
+    }
+  }
+
+  async function saveActiveFile() {
+    const tab = activeReferenceTab();
+    if (!tab || tab.kind !== "file" || tab.isBinary) return;
+    await saveFileTab(tab.id);
+  }
+
+  function openDiffInReference(relPath: string | null) {
+    const cwd = activeCwd();
+    const origin = activeOrigin();
+    const sess = activeSession();
+    if (!cwd && !(origin === "relay" && sess)) return;
+
+    const id = diffTabId(cwd || sess?.sessionId || "remote", relPath);
+    const defaultLayout = settingsStore.settings().defaultDiffLayout;
+
+    // Remote sessions fetch unified diffs over E2E-encrypted `vcs.diff`
+    if (origin === "relay" && sess && relayState() === "connected") {
+      const loadingTab: DiffReferenceTab = {
+        kind: "diff",
+        id,
+        title: relPath ? `Diff: ${basenameOf(relPath)}` : "Remote Git Diff",
+        cwd: cwd || sess.cwd,
+        path: relPath,
+        language: relPath ? LocalDaemon.detectLanguage(relPath) : "plaintext",
+        patch: "",
+        layout: defaultLayout,
+        loading: true,
+        error: null,
+      };
+      referenceState.update((st) => openReferenceTab(st, loadingTab));
+      void relayClient
+        .vcsDiff(sess.sessionId, "working")
+        .then((raw) => {
+          const res = JSON.parse(raw) as {
+            files?: { path: string; patch: string }[];
+            error?: string | null;
+          };
+          const matchedFiles = Array.isArray(res.files)
+            ? relPath
+              ? res.files.filter((f) => f.path === relPath)
+              : res.files
+            : [];
+          const patch = matchedFiles.map((f) => f.patch).join("\n");
+          updateReferenceTab(id, (tab) =>
+            tab.kind === "diff"
+              ? { ...tab, patch, loading: false, error: res.error ?? null }
+              : tab,
+          );
+        })
+        .catch((err) => {
+          updateReferenceTab(id, (tab) =>
+            tab.kind === "diff"
+              ? {
+                  ...tab,
+                  loading: false,
+                  error: err instanceof Error ? err.message : String(err),
+                }
+              : tab,
+          );
+        });
+      return;
+    }
+
+    if (!cwd) return;
+    const raw = LocalGit.diff(cwd, relPath);
+    let parsed: { patch?: string; language?: string; error?: string | null } = {};
+    try {
+      parsed = JSON.parse(raw) as typeof parsed;
+    } catch {
+      parsed = { error: "Failed to parse git diff output" };
+    }
+    const diffTab: DiffReferenceTab = {
+      kind: "diff",
+      id,
+      title: relPath ? `Diff: ${basenameOf(relPath)}` : "Git Diff (All)",
+      cwd,
+      path: relPath,
+      language: parsed.language || (relPath ? LocalDaemon.detectLanguage(relPath) : "plaintext"),
+      patch: parsed.patch ?? "",
+      layout: defaultLayout,
+      loading: false,
+      error: parsed.error ?? null,
+    };
+    referenceState.update((st) => openReferenceTab(st, diffTab));
+  }
+
+  function toggleDiffLayout(tabId: string) {
+    updateReferenceTab(tabId, (tab) =>
+      tab.kind === "diff"
+        ? { ...tab, layout: tab.layout === "split" ? "unified" : "split" }
+        : tab,
+    );
+  }
+
+  function refreshDiffTab(tabId: string) {
+    const tab = referenceState().tabs.find((t) => t.id === tabId);
+    if (!tab || tab.kind !== "diff") return;
+    openDiffInReference(tab.path);
+  }
+
+  /** Phase 3: Inspect a child subagent session beside the parent chat. */
+  function openSubagentInReference(sessionId: string, title?: string, vendor?: string) {
+    const child = sessions().find((s) => s.sessionId === sessionId);
+    const tab: SubagentReferenceTab = {
+      kind: "subagent",
+      id: subagentTabId(sessionId),
+      title: title || child?.title || child?.name || `Subagent ${sessionId.slice(0, 8)}`,
+      sessionId,
+      vendor: vendor || child?.vendor || activeSession()?.vendor || "claude",
+      status: child?.state || child?.status,
+    };
+    referenceState.update((st) => openReferenceTab(st, tab));
+
+    const existing = transcripts()[sessionId];
+    const fromSeq = existing ? existing.lastSeq : 0;
+    const origin = child?.origin ?? activeOrigin();
+    try {
+      if (origin === "relay" && relayState() === "connected") {
+        relayClient.attachSession(sessionId, fromSeq);
+      } else if (connectionState() === "connected") {
+        localClient.attachSession(sessionId, fromSeq);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function openTerminalInReference(explicitCwd?: string) {
+    const origin = activeOrigin();
+    const canOpen =
+      (origin === "relay" && relayState() === "connected") ||
+      (origin === "local" && connectionState() === "connected");
+    if (!canOpen) return;
+
+    const cwd = explicitCwd || activeCwd() || null;
+    try {
+      const raw =
+        origin === "relay"
+          ? await relayClient.openShell(cwd, 100, 28, activeSession()?.projectId ?? null)
+          : await localClient.openShell(cwd, 100, 28, activeSession()?.projectId ?? null);
+      const info = JSON.parse(raw) as ShellInfo;
+      const tab: TerminalReferenceTab = {
+        kind: "terminal",
+        id: terminalTabId(info.terminalId),
+        title: `Shell · ${basenameOf(info.shell || "terminal")}`,
+        terminalId: info.terminalId,
+        origin,
+        cwd: info.cwd,
+        shell: info.shell,
+        closed: false,
+        exitCode: null,
+      };
+      referenceState.update((st) => openReferenceTab(st, tab));
+    } catch (err) {
+      workspaceNotice.set(
+        `Could not open terminal: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  function sendTerminalInput(origin: "local" | "relay", terminalId: string, data: string) {
+    try {
+      if (origin === "relay" && relayState() === "connected") {
+        relayClient.sendShellInput(terminalId, data);
+      } else if (connectionState() === "connected") {
+        localClient.sendShellInput(terminalId, data);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function resizeTerminal(
+    origin: "local" | "relay",
+    terminalId: string,
+    cols: number,
+    rows: number,
+  ) {
+    try {
+      if (origin === "relay" && relayState() === "connected") {
+        relayClient.resizeShell(terminalId, cols, rows);
+      } else if (connectionState() === "connected") {
+        localClient.resizeShell(terminalId, cols, rows);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Sidebar Files & Git Status
+  // -------------------------------------------------------------------------
+
+  async function loadDirectory(
+    path: string,
+    explicitOrigin?: "local" | "relay",
+    explicitMachineId?: string,
+  ) {
+    const origin = explicitOrigin ?? activeOrigin();
+    const machineId = explicitMachineId ?? activeMachineId();
+    const canList =
+      (origin === "relay" && relayState() === "connected") ||
+      (origin === "local" && connectionState() === "connected");
+    if (!path || !canList) return;
+
+    batch(() => {
+      dirLoading.set(true);
+      dirError.set(null);
+      currentDir.set(path);
+    });
+    try {
+      const raw =
+        origin === "relay"
+          ? await relayClient.listDir(machineId, path)
+          : await localClient.listDir(machineId, path);
+      const res = JSON.parse(raw) as {
+        path?: string;
+        parent?: string | null;
+        entries?: FsEntry[];
+        error?: string;
+      };
+      batch(() => {
+        if (res.error) {
+          dirError.set(res.error);
+          dirEntries.set([]);
+        } else {
+          currentDir.set(res.path ?? path);
+          parentDir.set(res.parent ?? null);
+          const sorted = [...(res.entries ?? [])].sort((a, b) => {
+            if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+            return a.name.localeCompare(b.name);
+          });
+          dirEntries.set(sorted);
+        }
+      });
+    } catch (err) {
+      dirError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      dirLoading.set(false);
+    }
+  }
+
+  function refreshGitStatus(cwd?: string) {
+    const dir = cwd || activeCwd();
+    if (!dir) return;
+
+    if (activeOrigin() === "relay" && relayState() === "connected") {
+      const mid = activeMachineId();
+      void relayClient
+        .vcsStatus(mid, dir)
+        .then((raw) => {
+          const res = JSON.parse(raw) as {
+            available?: boolean;
+            kind?: string;
+            files?: { path: string; status?: string; code?: string }[];
+            error?: string | null;
+          };
+          const files: GitChangedFile[] = (res.files ?? []).map((f) => {
+            const code = (f.code || f.status || "M").slice(0, 2);
+            return {
+              path: f.path,
+              code,
+              staged: code.startsWith("A") || code.startsWith("M") || code.startsWith("D"),
+              unstaged: code.endsWith("M") || code.endsWith("D"),
+              untracked: code === "??" || f.status === "untracked",
+            };
+          });
+          gitStatus.set({
+            isRepo: Boolean(res.available),
+            branch: res.kind ? `remote (${res.kind})` : "remote",
+            files,
+            error: res.error ?? null,
+          });
+        })
+        .catch((err) => {
+          gitStatus.set({
+            isRepo: false,
+            branch: "",
+            files: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(LocalGit.status(dir)) as GitStatusState;
+      gitStatus.set(parsed);
+    } catch (err) {
+      gitStatus.set({
+        isRepo: false,
+        branch: "",
+        files: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return {
+    connectionState,
+    connectionError,
+    daemonUrl,
+    daemonInfo,
+    lockSummary,
+    relayAccounts,
+    relayState,
+    relayError,
+    relayUrl,
+    relayAccountLabel,
+    remoteMachines,
+    dialFailures,
+    machineFilter,
+    sidebarTab,
+    sessionSearch,
+    projects,
+    sessions,
+    filteredSessions,
+    selectedSessionId,
+    activeSession,
+    activeSessionSubagents,
+    activeTranscript,
+    activeApprovals,
+    totalPendingApprovals,
+    activeViewers,
+    activeVendorModels,
+    activeOrigin,
+    activeMachineId,
+    activeCwd,
+    modelPickerOpen,
+    commandPaletteOpen,
+    settingsOpen,
+    pluginsOpen,
+    settings: settingsStore.settings,
+    settingsLoaded: settingsStore.loaded,
+    notificationPermission: settingsStore.notificationPermission,
+    loadSettings: settingsStore.load,
+    updateSettings: settingsStore.update,
+    resetSettings: settingsStore.reset,
+    cycleTheme: settingsStore.cycleTheme,
+    requestNotificationPermission: settingsStore.requestNotificationPermission,
+    machinePlugins,
+    localPluginInventory,
+    loadedPluginCount,
+    refreshPlugins,
+    transcripts,
+    composerDraft,
+    sending,
+    draftMode,
+    spawnVendor,
+    spawnCwd,
+    spawnMachineId,
+    referenceState,
+    activeReferenceTab,
+    hasReferenceColumn,
+    workspaceNotice,
+    currentDir,
+    parentDir,
+    dirEntries,
+    dirLoading,
+    dirError,
+    gitStatus,
+    savingFileId,
+    fileStatusMessage,
+    machineDisplayName,
+    connect,
+    disconnect,
+    refresh,
+    reloadRelayAccounts,
+    connectRelay,
+    disconnectRelay,
+    refreshRelayMachines,
+    selectSession,
+    openNewChatDraft,
+    cancelDraft,
+    spawnNewSession,
+    sendMessage,
+    interruptActiveSession,
+    setSessionModel,
+    setSessionPermissionMode,
+    decidePermission,
+    openPreviewPlaceholder,
+    selectReferenceTab,
+    closeTab,
+    openLinkInReference,
+    openFileInReference,
+    updateFileTabContent,
+    saveFileTab,
+    saveActiveFile,
+    openDiffInReference,
+    toggleDiffLayout,
+    refreshDiffTab,
+    openSubagentInReference,
+    openTerminalInReference,
+    sendTerminalInput,
+    resizeTerminal,
+    subscribeTerminal,
+    loadDirectory,
+    refreshGitStatus,
+  };
+}
+
+export type KaxStore = ReturnType<typeof createKaxStore>;
