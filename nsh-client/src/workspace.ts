@@ -52,6 +52,8 @@ export interface DiffReferenceTab {
   title: string;
   cwd: string;
   path: string | null;
+  origin?: "local" | "relay";
+  sessionId?: string | null;
   language: string;
   patch: string;
   layout: "split" | "unified";

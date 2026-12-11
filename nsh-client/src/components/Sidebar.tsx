@@ -279,7 +279,13 @@ export function Sidebar(props: { store: KaxStore }) {
                 class="px-1.5 py-0.5 rounded-md bg-accent hover:bg-row-selected"
                 onPress={() => {
                   const parent = store.parentDir();
-                  if (parent) void store.loadDirectory(parent);
+                  if (parent) {
+                    void store.loadDirectory(
+                      parent,
+                      store.currentDirOrigin(),
+                      store.currentDirMachineId(),
+                    );
+                  }
                 }}
               >
                 <Text class="text-foreground text-[11px]">Up</Text>
@@ -303,9 +309,18 @@ export function Sidebar(props: { store: KaxStore }) {
                   class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1.5"
                   onPress={() => {
                     if (entry.isDir) {
-                      void store.loadDirectory(entry.path);
+                      void store.loadDirectory(
+                        entry.path,
+                        store.currentDirOrigin(),
+                        store.currentDirMachineId(),
+                      );
                     } else {
-                      void store.openFileInReference(entry.path);
+                      void store.openFileInReference(
+                        entry.path,
+                        undefined,
+                        store.currentDirOrigin(),
+                        store.currentDirMachineId(),
+                      );
                     }
                   }}
                 >

@@ -53,10 +53,12 @@ pub(crate) struct NativePluginInventory {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PackageInspection {
-    pub valid: bool,
+    pub header_recognized: bool,
+    pub signature_verified: bool,
     pub path: String,
     pub bytes: u64,
     pub format: String,
+    pub note: String,
     pub error: Option<String>,
 }
 
@@ -167,14 +169,17 @@ fn find_nshpkg_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
 
 pub(crate) fn inspect_nshpkg_file(path: &Path) -> PackageInspection {
     let path_str = path.to_string_lossy().into_owned();
+    let note = "Header-only inspection; run `nsh verify` for Ed25519 signature verification.".to_owned();
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(err) => {
             return PackageInspection {
-                valid: false,
+                header_recognized: false,
+                signature_verified: false,
                 path: path_str,
                 bytes: 0,
                 format: "unknown".to_owned(),
+                note,
                 error: Some(format!("failed to read package: {err}")),
             };
         }
@@ -182,15 +187,17 @@ pub(crate) fn inspect_nshpkg_file(path: &Path) -> PackageInspection {
 
     if bytes.len() < 4 {
         return PackageInspection {
-            valid: false,
+            header_recognized: false,
+            signature_verified: false,
             path: path_str,
             bytes: bytes.len() as u64,
             format: "truncated".to_owned(),
+            note,
             error: Some("package file is smaller than minimum header size".to_owned()),
         };
     }
 
-    let (valid, format, error) = if bytes.starts_with(b"NSHP") {
+    let (header_recognized, format, error) = if bytes.starts_with(b"NSHP") {
         (true, "nshpkg-v1".to_owned(), None)
     } else if bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
         (true, "zip-container".to_owned(), None)
@@ -205,10 +212,12 @@ pub(crate) fn inspect_nshpkg_file(path: &Path) -> PackageInspection {
     };
 
     PackageInspection {
-        valid,
+        header_recognized,
+        signature_verified: false,
         path: path_str,
         bytes: bytes.len() as u64,
         format,
+        note,
         error,
     }
 }

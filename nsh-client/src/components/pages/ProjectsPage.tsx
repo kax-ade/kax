@@ -95,7 +95,15 @@ export function ProjectsPage(props: { store: KaxStore }) {
                       <Button
                         class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected flex-row items-center gap-1"
                         onPress={() => {
-                          void store.loadDirectory(root);
+                          const isRemote = Boolean(
+                            project.machineId &&
+                              store.remoteMachines().some((m) => m.machineId === project.machineId),
+                          );
+                          void store.loadDirectory(
+                            root,
+                            isRemote ? "relay" : "local",
+                            project.machineId || store.activeMachineId(),
+                          );
                           store.sidebarTab.set("files");
                           store.closeWorkspacePage();
                         }}
@@ -108,8 +116,17 @@ export function ProjectsPage(props: { store: KaxStore }) {
                       <Button
                         class="px-2.5 py-1 rounded-md bg-accent hover:bg-row-selected flex-row items-center gap-1"
                         onPress={() => {
+                          const isRemote = Boolean(
+                            project.machineId &&
+                              store.remoteMachines().some((m) => m.machineId === project.machineId),
+                          );
                           store.refreshGitStatus(root);
-                          store.openDiffInReference(null);
+                          store.openDiffInReference(
+                            null,
+                            root,
+                            isRemote ? "relay" : "local",
+                            null,
+                          );
                           store.closeWorkspacePage();
                         }}
                       >

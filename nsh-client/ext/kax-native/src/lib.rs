@@ -832,9 +832,18 @@ impl KaxClient {
         vendor: String,
         cwd: String,
         model: Option<String>,
+        permission_mode: Option<String>,
     ) -> Result<String, String> {
         let client = self.active_transport()?;
         let parsed_vendor = parse_vendor(&vendor)?;
+        let parsed_perm = match permission_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(mode) => Some(parse_permission_mode(mode)?),
+            None => None,
+        };
         let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
         client.send(&ClientCommand::SessionSpawn(SessionSpawn {
             args: SpawnArgs {
@@ -845,7 +854,7 @@ impl KaxClient {
                 mcp_servers: None,
                 mode: None,
                 model: model.filter(|m| !m.trim().is_empty() && m != "default"),
-                permission_mode: None,
+                permission_mode: parsed_perm,
                 profile_id: None,
                 rows: None,
                 extra: BTreeMap::new(),
@@ -1331,13 +1340,15 @@ mod tests {
         assert_eq!(inv.nsh_packages[0].file_name, "standalone.nshpkg");
 
         let ok = crate::plugins::inspect_nshpkg_file(&pkg_path);
-        assert!(ok.valid);
+        assert!(ok.header_recognized);
+        assert!(!ok.signature_verified);
         assert_eq!(ok.format, "nshpkg-v1");
 
         let bad_path = base.join("bad.nshpkg");
         std::fs::write(&bad_path, b"NOPE1234").unwrap();
         let bad = crate::plugins::inspect_nshpkg_file(&bad_path);
-        assert!(!bad.valid);
+        assert!(!bad.header_recognized);
+        assert!(!bad.signature_verified);
 
         let _ = std::fs::remove_dir_all(&base);
     }

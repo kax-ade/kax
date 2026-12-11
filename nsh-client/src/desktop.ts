@@ -226,18 +226,16 @@ export function setupDesktopIntegration(store: KaxStore) {
       for (const approval of state.approvals) {
         const notifId = approvalNotificationId(sessionId, approval.requestId);
         activeIds.add(notifId);
-        if (!seenApprovals.has(notifId)) {
+        if (enabled && !seenApprovals.has(notifId)) {
           seenApprovals.add(notifId);
-          if (enabled) {
-            try {
-              void Notifications.show({
-                id: notifId,
-                title: `Approval Needed · ${approval.toolName}`,
-                body: approval.summary || "An agent tool call is waiting for your approval.",
-              }).catch(() => {});
-            } catch {
-              // ignore
-            }
+          try {
+            void Notifications.show({
+              id: notifId,
+              title: `Approval Needed · ${approval.toolName}`,
+              body: approval.summary || "An agent tool call is waiting for your approval.",
+            }).catch(() => {});
+          } catch {
+            // ignore
           }
         }
       }

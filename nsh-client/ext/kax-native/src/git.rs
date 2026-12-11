@@ -159,14 +159,33 @@ impl LocalGit {
         let resp = match run_git(&cwd, &args) {
             Ok(out) if out.status.success() => {
                 let mut patch = String::from_utf8_lossy(&out.stdout).into_owned();
-                if patch.trim().is_empty() {
-                    if let Some(ref rel) = path {
+                if let Some(ref rel) = path {
+                    if patch.trim().is_empty() {
                         let full = Path::new(&cwd).join(rel);
                         if let Ok(bytes) = std::fs::read(&full) {
                             let is_binary = bytes.iter().take(8192).any(|&b| b == 0);
-                            if !is_binary {
+                            if !is_binary && bytes.len() <= 512 * 1024 {
                                 let text = String::from_utf8_lossy(&bytes);
                                 patch = synthesize_untracked_patch(rel, &text);
+                            }
+                        }
+                    }
+                } else if let Ok(st_out) = run_git(&cwd, &["status", "--porcelain=v1", "-z", "-uall"]) {
+                    if st_out.status.success() {
+                        for entry in parse_porcelain_z(&st_out.stdout) {
+                            if !entry.untracked {
+                                continue;
+                            }
+                            let full = Path::new(&cwd).join(&entry.path);
+                            if let Ok(bytes) = std::fs::read(&full) {
+                                let is_binary = bytes.iter().take(8192).any(|&b| b == 0);
+                                if !is_binary && bytes.len() <= 512 * 1024 {
+                                    let text = String::from_utf8_lossy(&bytes);
+                                    if !patch.is_empty() && !patch.ends_with('\n') {
+                                        patch.push('\n');
+                                    }
+                                    patch.push_str(&synthesize_untracked_patch(&entry.path, &text));
+                                }
                             }
                         }
                     }

@@ -663,9 +663,18 @@ impl RelayFleetClient {
         vendor: String,
         cwd: String,
         model: Option<String>,
+        permission_mode: Option<String>,
     ) -> Result<String, String> {
         let (pool, _) = self.pool()?;
         let parsed_vendor = parse_vendor(&vendor)?;
+        let parsed_perm = match permission_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(mode) => Some(parse_permission_mode(mode)?),
+            None => None,
+        };
         let request_id = format!("spawn-{}", uuid::Uuid::new_v4());
         SessionTransport::send(
             pool.as_ref(),
@@ -677,8 +686,8 @@ impl RelayFleetClient {
                     env: None,
                     mcp_servers: None,
                     mode: None,
-                    model: model.filter(|m| !m.trim().is_empty()),
-                    permission_mode: None,
+                    model: model.filter(|m| !m.trim().is_empty() && m != "default"),
+                    permission_mode: parsed_perm,
                     profile_id: None,
                     rows: None,
                     extra: BTreeMap::new(),

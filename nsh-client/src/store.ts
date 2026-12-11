@@ -138,6 +138,8 @@ export function createKaxStore() {
 
   // Sidebar Files & Git state
   const currentDir = signal<string>("");
+  const currentDirOrigin = signal<"local" | "relay">("local");
+  const currentDirMachineId = signal<string>("local");
   const parentDir = signal<string | null>(null);
   const dirEntries = signal<FsEntry[]>([]);
   const dirLoading = signal<boolean>(false);
@@ -896,14 +898,15 @@ export function createKaxStore() {
     const isRemote = remoteMachines().some((m) => m.machineId === targetMachine);
     const cwd = spawnCwd().trim() || activeCwd() || ".";
     const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
+    const permMode = draftPermissionMode();
     const firstMsg = (initialPrompt ?? draftText()).trim();
     try {
       if (isRemote && relayState() === "connected") {
         if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "relay" });
-        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model);
+        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
       } else if (connectionState() === "connected") {
         if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "local" });
-        localClient.spawnSession(targetMachine, spawnVendor(), cwd, model);
+        localClient.spawnSession(targetMachine, spawnVendor(), cwd, model, permMode);
       } else {
         return;
       }
@@ -1048,9 +1051,14 @@ export function createKaxStore() {
     void openFileInReference(target.path, target.line);
   }
 
-  async function openFileInReference(path: string, targetLine?: number) {
-    const origin = activeOrigin();
-    const machineId = activeMachineId();
+  async function openFileInReference(
+    path: string,
+    targetLine?: number,
+    explicitOrigin?: "local" | "relay",
+    explicitMachineId?: string,
+  ) {
+    const origin = explicitOrigin ?? activeOrigin();
+    const machineId = explicitMachineId ?? activeMachineId();
     const canRead =
       (origin === "relay" && relayState() === "connected") ||
       (origin === "local" && connectionState() === "connected");
@@ -1178,23 +1186,30 @@ export function createKaxStore() {
     await saveFileTab(tab.id);
   }
 
-  function openDiffInReference(relPath: string | null) {
-    const cwd = activeCwd();
-    const origin = activeOrigin();
-    const sess = activeSession();
-    if (!cwd && !(origin === "relay" && sess)) return;
+  function openDiffInReference(
+    relPath: string | null,
+    explicitCwd?: string,
+    explicitOrigin?: "local" | "relay",
+    explicitSessionId?: string | null,
+  ) {
+    const cwd = explicitCwd || activeCwd();
+    const origin = explicitOrigin ?? activeOrigin();
+    const sessId = explicitSessionId !== undefined ? explicitSessionId : (activeSession()?.sessionId ?? null);
+    if (!cwd && !(origin === "relay" && sessId)) return;
 
-    const id = diffTabId(cwd || sess?.sessionId || "remote", relPath);
+    const id = diffTabId(cwd || sessId || "remote", relPath);
     const defaultLayout = settingsStore.settings().defaultDiffLayout;
 
     // Remote sessions fetch unified diffs over E2E-encrypted `vcs.diff`
-    if (origin === "relay" && sess && relayState() === "connected") {
+    if (origin === "relay" && sessId && relayState() === "connected") {
       const loadingTab: DiffReferenceTab = {
         kind: "diff",
         id,
         title: relPath ? `Diff: ${basenameOf(relPath)}` : "Remote Git Diff",
-        cwd: cwd || sess.cwd,
+        cwd: cwd || activeSession()?.cwd || "",
         path: relPath,
+        origin: "relay",
+        sessionId: sessId,
         language: relPath ? LocalDaemon.detectLanguage(relPath) : "plaintext",
         patch: "",
         layout: defaultLayout,
@@ -1203,7 +1218,7 @@ export function createKaxStore() {
       };
       referenceState.update((st) => openReferenceTab(st, loadingTab));
       void relayClient
-        .vcsDiff(sess.sessionId, "working")
+        .vcsDiff(sessId, "working")
         .then((raw) => {
           const res = JSON.parse(raw) as {
             files?: { path: string; patch: string }[];
@@ -1249,6 +1264,8 @@ export function createKaxStore() {
       title: relPath ? `Diff: ${basenameOf(relPath)}` : "Git Diff (All)",
       cwd,
       path: relPath,
+      origin: "local",
+      sessionId: null,
       language: parsed.language || (relPath ? LocalDaemon.detectLanguage(relPath) : "plaintext"),
       patch: parsed.patch ?? "",
       layout: defaultLayout,
@@ -1269,7 +1286,7 @@ export function createKaxStore() {
   function refreshDiffTab(tabId: string) {
     const tab = referenceState().tabs.find((t) => t.id === tabId);
     if (!tab || tab.kind !== "diff") return;
-    openDiffInReference(tab.path);
+    openDiffInReference(tab.path, tab.cwd, tab.origin ?? "local", tab.sessionId ?? null);
   }
 
   /** Phase 3: Inspect a child subagent session beside the parent chat. */
@@ -1381,6 +1398,8 @@ export function createKaxStore() {
       dirLoading.set(true);
       dirError.set(null);
       currentDir.set(path);
+      currentDirOrigin.set(origin);
+      currentDirMachineId.set(machineId);
     });
     try {
       const raw =
@@ -1552,6 +1571,8 @@ export function createKaxStore() {
     hasReferenceColumn,
     workspaceNotice,
     currentDir,
+    currentDirOrigin,
+    currentDirMachineId,
     parentDir,
     dirEntries,
     dirLoading,
