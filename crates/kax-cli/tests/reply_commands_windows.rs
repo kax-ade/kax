@@ -294,20 +294,34 @@ async fn immediate_stop_cannot_launch_a_late_command() {
 async fn parent_death_ends_a_live_reply_command_job() {
     let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("owner.log");
+    let stdout_log = std::fs::File::create(&log_path).unwrap();
+    let stderr_log = stdout_log.try_clone().unwrap();
     let mut owner = kax_process::command(std::env::current_exe().unwrap())
         .args(["--exact", "reply_owner_process_fixture", "--nocapture"])
         .env("KAX_REPLY_OWNER_FIXTURE", dir.path())
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(stdout_log)
+        .stderr(stderr_log)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     while !dir.path().join("owner.ready").exists() {
+        if let Some(status) = owner.try_wait().unwrap() {
+            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+            panic!(
+                "owner fixture exited early with {status} (descendant.ready={}):\n{log}",
+                dir.path().join("descendant.ready").exists()
+            );
+        }
         if Instant::now() >= deadline {
             let _ = owner.kill();
             let _ = owner.wait();
-            panic!("owner fixture did not start its real ConPTY child");
+            let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+            panic!(
+                "owner fixture did not start its real ConPTY child (descendant.ready={}):\n{log}",
+                dir.path().join("descendant.ready").exists()
+            );
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -322,7 +336,10 @@ fn reply_owner_process_fixture() {
         return;
     };
     let dir = PathBuf::from(dir);
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     runtime.block_on(async {
         let run = Running::start(&dir, Some(powershell()), &descendant_command(&dir, true));
         run.contains("TREE-READY").await;
