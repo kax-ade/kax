@@ -597,10 +597,10 @@ mod tests {
     fn a_github_release_asset_maps_to_its_release_page() {
         assert_eq!(
             release_page(&url(
-                "https://github.com/kax-ade/kax-releases/releases/download/v0.2.23/Kax_0.2.23_x64-setup.exe"
+                "https://github.com/kax-ade/kax/releases/download/v0.2.23/Kax_0.2.23_x64-setup.exe"
             ))
             .as_deref(),
-            Some("https://github.com/kax-ade/kax-releases/releases/tag/v0.2.23"),
+            Some("https://github.com/kax-ade/kax/releases/tag/v0.2.23"),
         );
     }
 

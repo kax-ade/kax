@@ -9289,7 +9289,7 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
         check={async () => ({
           state: "available",
           version: "0.2.24",
-          releasePage: "https://github.com/kax-ade/kax-releases/releases/tag/v0.2.24",
+          releasePage: "https://github.com/kax-ade/kax/releases/tag/v0.2.24",
         })}
         install={update.install}
         cancel={update.cancel}

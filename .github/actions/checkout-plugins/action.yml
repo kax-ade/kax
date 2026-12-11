@@ -1,6 +1,6 @@
 name: Check out plugins/
 description: >
-  Fetch the plugins/ submodule (kax-ade/kax-plugins, private) at the commit this
+  Fetch the plugins/ submodule (kax-ade/kax-plugins) at the commit this
   checkout pins. Runs after actions/checkout, in the repository root.
 
 # Why a step of its own rather than `submodules: true` on actions/checkout
@@ -15,8 +15,9 @@ description: >
 # runner whose workspace persists.
 inputs:
   token:
-    description: A token with Contents read on kax-ade/kax-plugins (secrets.PLUGINS_READ_TOKEN).
-    required: true
+    description: Optional token with Contents read on kax-ade/kax-plugins (secrets.PLUGINS_READ_TOKEN). Not required for the public repository.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -28,21 +29,18 @@ runs:
       env:
         PLUGINS_TOKEN: ${{ inputs.token }}
       run: |
-        if [ -z "$PLUGINS_TOKEN" ]; then
-          echo "::error::PLUGINS_READ_TOKEN is not set: plugins/ is a private submodule (kax-ade/kax-plugins) and cannot be fetched without it."
-          exit 1
-        fi
-        # `base64` is coreutils on Linux, BSD on macOS and Git for Windows' coreutils in git-bash; all
-        # three read stdin. GNU wraps at 76 columns, so the newlines go.
-        auth=$(printf '%s' "x-access-token:${PLUGINS_TOKEN}" | base64 | tr -d '\r\n')
-        echo "::add-mask::${auth}"
-        # On the persistent fleet the submodule outlives the job, and actions/checkout's clean-up
-        # does not descend into it. So: take the URL from `.gitmodules` again (an earlier run may
-        # have registered another), check out the pinned commit even over local edits (`--force`),
-        # and clean what a previous run left untracked, so the sources built are the commit named.
         git submodule sync -- plugins
-        git -c "http.https://github.com/.extraheader=" \
-            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            submodule update --init --force --depth 1 plugins
+        if [ -n "$PLUGINS_TOKEN" ]; then
+          # `base64` is coreutils on Linux, BSD on macOS and Git for Windows' coreutils in git-bash; all
+          # three read stdin. GNU wraps at 76 columns, so the newlines go.
+          auth=$(printf '%s' "x-access-token:${PLUGINS_TOKEN}" | base64 | tr -d '\r\n')
+          echo "::add-mask::${auth}"
+          git -c "http.https://github.com/.extraheader=" \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+              submodule update --init --force --depth 1 plugins
+        else
+          git -c "http.https://github.com/.extraheader=" \
+              submodule update --init --force --depth 1 plugins
+        fi
         git -C plugins clean -ffdxq
         echo "plugins/ at $(git -C plugins rev-parse --short HEAD)"

@@ -14,7 +14,7 @@
 # Two containers racing `goose up` over *one* schema is the thing with no upside; two schemas with
 # one owner each is the separation that makes a third service deployable at all.
 
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 
 COPY services/api/go.mod services/api/go.sum ./

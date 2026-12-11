@@ -12,7 +12,7 @@ import { gotoScenario } from "./_ready.js";
  *
  * Its own small file: CI shards by file, and nothing here shares stored state.
  */
-const RELEASE_PAGE = "https://github.com/kax-ade/kax-releases/releases/tag/v0.2.24";
+const RELEASE_PAGE = "https://github.com/kax-ade/kax/releases/tag/v0.2.24";
 
 test.describe("app update download", () => {
   test("shows progress, and Cancel stops it and offers the install again", async ({ page }) => {

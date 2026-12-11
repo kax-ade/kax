@@ -3,7 +3,7 @@ name = "kax-desktop"
 # Kept equal to `tauri.conf.json`'s `version` (the bundler prefers that one, and `getVersion()` in
 # the webview reports it). The drift test that used to hold the two together lived in the deleted
 # `packages/cli`; keeping them in step is a manual step until it is replaced. See CONTRIBUTING.md.
-version = "0.2.25"
+version = "0.3.0"
 edition = "2021"
 # Never published to crates.io. Saying so is what lets `cargo deny` (#740, `crates/deny.toml`)
 # treat this as a private crate: its path dependencies are then not "wildcards", and its own

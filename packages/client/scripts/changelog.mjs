@@ -1,6 +1,6 @@
 // `CHANGELOG.md`, read by machines.
 //
-// **Dependency-free on purpose.** The release workflow in kax-releases runs this under plain
+// **Dependency-free on purpose.** The release workflow in kax runs this under plain
 // `node` on a sparse checkout that has no `node_modules`, and the app imports it into the page. So it
 // imports nothing, not even `node:` modules — the CLI that reads files is `changelog-cli.mjs`.
 //

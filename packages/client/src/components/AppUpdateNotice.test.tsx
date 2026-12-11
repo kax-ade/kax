@@ -26,7 +26,7 @@ import type { Platform } from "../platform/types.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
 
 const AVAILABLE: AppUpdateStatus = { state: "available", version: "0.2.0" };
-const RELEASE_PAGE = "https://github.com/kax-ade/kax-releases/releases/tag/v0.2.0";
+const RELEASE_PAGE = "https://github.com/kax-ade/kax/releases/tag/v0.2.0";
 
 /** What a *successful* install looks like from the page: it never settles, because the app ends. */
 const neverSettles = (): Promise<InstallOutcome> => new Promise<InstallOutcome>(() => {});

@@ -152,7 +152,7 @@ jobs:
   node:
     name: node & go unit (build, typecheck, lint, test)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Reset sparse checkout state
@@ -172,6 +172,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: pnpm
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -262,7 +263,7 @@ jobs:
   go-db:
     name: go (database-backed)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
       postgres:
@@ -318,7 +319,7 @@ jobs:
   crates-linux:
     name: rust (linux)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -362,7 +363,6 @@ jobs:
           cache-bin: false
           workspaces: crates
           prefix-key: crates-linux
-          save-if: 'false'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -405,10 +405,7 @@ jobs:
   crates-macos:
     name: rust (macos arm64)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    # The shared Tokyo runner repeatedly ran out of disk while linking the Rust test suite.
-    runs-on:
-      group: kax
-      labels: [self-hosted, macOS, ARM64, build]
+    runs-on: macos-latest
     timeout-minutes: 60
     defaults:
       run:
@@ -483,8 +480,8 @@ jobs:
 
   crates-windows:
     name: rust (windows x64)
-    if: github.event_name != 'schedule' && github.event.action != 'closed' && vars.SELF_HOSTED_WINDOWS == 'true'
-    runs-on: [self-hosted, Windows, X64, build]
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
+    runs-on: windows-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -587,7 +584,7 @@ jobs:
   web-e2e:
     name: web sign-in e2e (playwright)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.kax-playwright-browsers
@@ -630,6 +627,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: pnpm
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -667,7 +665,7 @@ jobs:
   client-e2e:
     name: client e2e (playwright ${{ matrix.shard }}/3)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -699,6 +697,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: pnpm
 
       - &client-check-rust
         name: Check for the pinned Rust toolchain
@@ -806,7 +805,7 @@ jobs:
   client-e2e-timing:
     name: client roster timing (playwright)
     needs: client-e2e
-    runs-on: [self-hosted, Linux, X64, build]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.kax-playwright-browsers

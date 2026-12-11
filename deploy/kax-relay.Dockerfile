@@ -14,7 +14,7 @@
 # Same major.minor as the `toolchain` line in services/api/go.mod, which is the version of record.
 # The upstream `golang:` image sets GOTOOLCHAIN=local, so the build cannot read that line and uses
 # whichever 1.26 patch the image currently is (#736).
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 
 COPY services/api/go.mod services/api/go.sum ./

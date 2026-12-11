@@ -2,7 +2,7 @@
 
 What changed in each published build of the Kax desktop app and the `kax` CLI it
 bundles. Installers live in
-[kax-releases](https://github.com/kax-ade/kax-releases/releases); each version
+[GitHub Releases](https://github.com/kax-ade/kax/releases); each version
 here has a matching `v<version>` tag in this repository at the commit it was built from.
 
 **This file is the single source of every version's release notes.** The GitHub release page, the
@@ -23,10 +23,17 @@ preview and `0.1.x` the nightlies before it. See
 Every build is **unsigned by Apple and Microsoft** until code signing lands after the alpha. Install
 by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/install.md).
 
-## [Unreleased] — 0.3.0, the first public alpha
+## [0.3.0] — 2026-12-12
 
-### Highlights
+First public alpha of Kax (rebranded from Gear Cadre) under `kax-ade/kax`, with unified GitHub
+Releases, official GitHub-hosted CI runners, multi-account daemon isolation, and native plugin
+architecture.
 
+### Added
+
+- **Kax public launch and rebrand.** Migrated the full codebase, CLI (`kax`), daemon (`kaxd`),
+  plugin ecosystem (`kax-ade/kax-plugins`), and release pipelines into the public `kax-ade`
+  organization starting at `0.3.0`.
 - **Public-alpha readiness.** Abuse controls for a public relay (Redis-backed rate limiting with
   IPv6 `/64` keying, per-IP and per-node WebSocket caps verified by load test, coturn quotas,
   soft machine/session quotas, `kax-api admin` tooling, self-service account deletion, and
@@ -39,12 +46,16 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 - **Broader Windows parity.** Win32 safe-FS and Credential Manager support, rewind file
   checkpoints, native Tauri Game Preview, Blender mesh tools, web preview, move films, and
   Windows x64 official installer support.
+
+### Changed
+
+- **Unified releases and official GitHub-hosted CI.** Release workflows and installers now ship
+  directly from `kax-ade/kax` instead of a separate releases repository, and all CI/release
+  workflows run on GitHub official hosted runners (`ubuntu-latest`, `macos-latest`,
+  `windows-latest`).
 - **Hardened token and role handling.** Refresh-token replay detection revokes the entire
   rotation family (#95), unknown share roles fail closed (#139), and Go protocol structs degrade
   gracefully on forward-compatible `.catch()` fields (#161).
-
-### Breaking
-
 - The local daemon socket requires its token by default (from 0.2.16). A client that dials
   `ws://127.0.0.1:<port>` without the token from `daemon.lock` is refused. `ws://localhost` and
   `ws://[::1]` are not handed the token; use `127.0.0.1`.
@@ -61,25 +72,6 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 - Proofs that a device or machine key belongs to you are now signed differently from sign-in
   signatures, so neither can be replayed as the other. Enrolling a machine now also proves the
   machine key, and relays can require it with `KAX_API_REQUIRE_ENROLL_PROOF` (#995).
-
-### Known issues
-
-- **Unsigned installers.** macOS and Windows builds are not code-signed or notarized yet; follow
-  the Gatekeeper and SmartScreen steps in [docs/install.md](docs/install.md) (#743).
-- **Sessions live on one machine (`distributed` storage only).** Server-side session archives are
-  off for the alpha; if a machine's `~/.kax` data is lost, its session history is lost too
-  (#169).
-- **Local security boundary.** Agents run as the same OS user as the daemon (unless the Windows
-  sandbox is enabled), and account keys are trusted on first use; see
-  [docs/known-limitations.md](docs/known-limitations.md#local-security-boundary) and
-  [DESIGN.md](DESIGN.md).
-- **Clerk sign-in and recovery.** Clerk sign-in does not recover KAX encryption keys; keep your
-  first-device recovery code or exported recovery key, or approve new devices from an existing
-  device.
-- **Provider scope.** Claude Code and Codex are supported; Gemini and Antigravity are
-  experimental. You are responsible for your own vendor accounts and their terms.
-- **Full list.** See [docs/known-limitations.md](docs/known-limitations.md) for every alpha
-  limitation, including relay quotas, sharing caveats, and browser-build bounds.
 
 ## [0.2.25] — 2026-11-04
 
@@ -828,7 +820,7 @@ The first build of the 0.2 line, published from the public releases repository.
 ### Changed
 
 - Releases are published from
-  [kax-releases](https://github.com/kax-ade/kax-releases/releases), and the
+  [kax](https://github.com/kax-ade/kax/releases), and the
   version restarts at 0.2.1 above the 0.1.x nightlies (#570).
 
 ### Fixed

@@ -8,7 +8,7 @@ already-installed clients poll.
 
 - **Source:** this repository (`kax-ade/kax`, private). Nothing here builds a release.
 - **Pipeline and distribution:**
-  [`kax-ade/kax-releases`](https://github.com/kax-ade/kax-releases) is private
+  [`kax-ade/kax`](https://github.com/kax-ade/kax) is private
   and holds no application source. Its release workflow, `.github/workflows/release.yml`, checks this repository
   out over a read-only token (`SOURCE_READ_TOKEN`). It builds three legs:
 
@@ -31,7 +31,7 @@ already-installed clients poll.
   - `https://kax-release.tc-imba.com/latest.json` is the EdgeOne mirror, from the
     `KAX_DOWNLOAD_SITE_BASE` repository variable. Builds since that variable was set poll it.
   - Older builds poll the original
-    `https://github.com/kax-ade/kax-releases/releases/download/latest/latest.json`
+    `https://github.com/kax-ade/kax/releases/download/latest/latest.json`
     URL. The alias is maintained in the renamed release repository. An unauthenticated
     updater cannot fetch it while the repository is private.
 
@@ -132,7 +132,7 @@ In this order. Each step depends on the one before it.
 
    A patch dispatch needs no bump, but its entry must name the version the run will produce:
    `<major>.<minor>.<next run number>`. Read the last number with
-   `gh run list -R kax-ade/kax-releases --workflow release.yml --limit 1 --json number`
+   `gh run list -R kax-ade/kax --workflow release.yml --limit 1 --json number`
    and add one. Check the entry before dispatching:
 
    ```sh
@@ -195,16 +195,16 @@ In this order. Each step depends on the one before it.
 
 ```sh
 # a tag release (the alpha's mode): the tag from step 4
-gh workflow run release.yml -R kax-ade/kax-releases -f source-ref=v0.3.0 -f runners=hosted
+gh workflow run release.yml -R kax-ade/kax -f source-ref=v0.3.0 -f runners=hosted
 
 # a patch dispatch on the current line: the full SHA, never `main`
-gh workflow run release.yml -R kax-ade/kax-releases -f source-ref=<full sha> -f runners=hosted
+gh workflow run release.yml -R kax-ade/kax -f source-ref=<full sha> -f runners=hosted
 ```
 
 **Pass `runners=hosted`.** The input defaults to `self-hosted`. A job whose labels match no
 runner queues for up to 24 hours. Releases from 0.2.15 onward ran on hosted runners.
 
-Watch it with `gh run watch -R kax-ade/kax-releases <run id>`. It takes about 20 minutes.
+Watch it with `gh run watch -R kax-ade/kax <run id>`. It takes about 20 minutes.
 
 ### Release notes
 
@@ -218,8 +218,8 @@ same text to both releases by hand:
 
 ```sh
 node packages/client/scripts/changelog-cli.mjs notes <version> > notes.md
-gh release edit v<version> -R kax-ade/kax-releases --notes-file notes.md
-gh release edit latest     -R kax-ade/kax-releases --notes-file notes.md
+gh release edit v<version> -R kax-ade/kax --notes-file notes.md
+gh release edit latest     -R kax-ade/kax --notes-file notes.md
 ```
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
@@ -227,7 +227,7 @@ older builds.
 
 ### After: verify
 
-1. **Artefacts.** `gh release view v<version> -R kax-ade/kax-releases` lists these, each
+1. **Artefacts.** `gh release view v<version> -R kax-ade/kax` lists these, each
    with its `.sig` where the updater uses it:
    - `*_x64-setup.exe`;
    - `*_aarch64.dmg`;
@@ -242,7 +242,7 @@ older builds.
    ```sh
    curl -fsSL https://kax-release.tc-imba.com/latest.json \
      | jq '{version, platforms: (.platforms | keys)}'
-   gh release download latest -R kax-ade/kax-releases -p latest.json -O - \
+   gh release download latest -R kax-ade/kax -p latest.json -O - \
      | jq '{version, platforms: (.platforms | keys)}'
    ```
 
@@ -364,11 +364,11 @@ previous version's assets and a manifest whose URLs point at them:
 
 ```sh
 prev=0.2.15
-gh release download v$prev -R kax-ade/kax-releases -p latest.json -D rollback
+gh release download v$prev -R kax-ade/kax -p latest.json -D rollback
 # the archive's manifest points at /download/v$prev/, which is fine for a rollback: those assets exist forever
-gh release upload latest -R kax-ade/kax-releases --clobber rollback/latest.json
+gh release upload latest -R kax-ade/kax --clobber rollback/latest.json
 # GitHub's "Latest" badge and the /releases/latest redirect still name the bad build until this runs
-gh release edit v$prev -R kax-ade/kax-releases --latest
+gh release edit v$prev -R kax-ade/kax --latest
 ```
 
 That makes the alias's `latest.json` advertise the previous version, with URLs into its own
@@ -385,8 +385,8 @@ by the release run's `mirror` job, and only that job holds `EDGEONE_API_TOKEN`. 
 may point at **EdgeOne-hosted copies** of the bad build, which only a redeploy removes. Either:
 
 - **re-run the `mirror` job of the previous version's release run**:
-  `gh run rerun <run id> -R kax-ade/kax-releases --job <mirror job id>`, with the job id
-  from `gh run view <run id> -R kax-ade/kax-releases --json jobs`. This works while that
+  `gh run rerun <run id> -R kax-ade/kax --job <mirror job id>`, with the job id
+  from `gh run view <run id> -R kax-ade/kax --json jobs`. This works while that
   run's `download-site-edgeone` artefact is retained (7 days); or
 - rebuild the site from the archive with `packages/client/scripts/build-download-site.mjs`, and
   deploy it with the EdgeOne CLI and the token.
@@ -426,7 +426,7 @@ project.** Whoever holds it can push arbitrary code to every install through the
 - **What it is.** A minisign key, id `36106FA1025CF866`, generated 2026-08-30. It has no
   passphrase, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is deliberately unset. A passphrase would
   sit beside the key in the same secret store and protect nothing.
-- **Where it lives.** A repository secret in `kax-releases`. Only the `build` legs read it,
+- **Where it lives.** A repository secret in `kax`. Only the `build` legs read it,
   and those run with `contents: read`. **Anyone with write access to that repository can dispatch
   a release, and so can get this key to sign.** Keep that set as small as the set of people you
   would trust with the key itself.
@@ -463,7 +463,7 @@ project.** Whoever holds it can push arbitrary code to every install through the
 
 ## Secrets and settings this depends on
 
-All of these are in `kax-releases`, never in this repository:
+All of these are in `kax`, never in this repository:
 
 | name | kind | what it is |
 | --- | --- | --- |

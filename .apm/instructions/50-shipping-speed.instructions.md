@@ -17,6 +17,31 @@ Three things are always true of a change that lands on `main`, whatever its size
 3. **It reached `main` through a pull request, merged by `gh pr merge`.** No direct pushes to
    `main`, no local fast-forwards, no `git push origin HEAD:main`.
 
+## Automatic version bumps on PR merge
+
+Releases ship directly from `kax-ade/kax` (via `.github/workflows/release.yml`, running on
+GitHub official hosted runners) starting at `0.3.0`.
+
+Before merging a PR to `main`, **evaluate the scope of changes since the latest version**
+(comparing `git log` since the last version bump/tag against the version in
+`packages/client/src-tauri/tauri.conf.json`):
+
+- **Bump the version automatically in the PR** whenever the change (alone, or combined with
+  unreleased commits since the last version) is large enough to represent a meaningful user-visible
+  update — e.g., a new feature, a substantial UX or protocol improvement, a breaking change, or a
+  significant batch of bug fixes. Use numeric `MAJOR.MINOR.PATCH` only (`0.3.x` patch for notable
+  fixes/incremental features, `0.4.0` minor for major milestones/breaking updates).
+- **Skip bumping** for small bug fixes, internal refactors, test-only changes, docs-only edits, or
+  CI tweaks that do not warrant a new version on their own.
+- **How to bump cleanly** (every step in the same PR before merging):
+  1. Stamp all three manifests together:
+     `node packages/client/scripts/stamp-version.mjs --version <X.Y.Z>`
+  2. Refresh workspace Cargo lockfiles without moving external deps:
+     `(cd crates && cargo update -w --offline)` and `(cd packages/client/src-tauri && cargo update -w --offline)`
+  3. Add a matching `## [<X.Y.Z>] — YYYY-MM-DD` entry at the top of `CHANGELOG.md` summarizing the
+     changes since the previous version, and verify with `pnpm check:changelog`.
+  4. Verify `node packages/client/scripts/stamp-version.mjs --version <X.Y.Z> --check` passes.
+
 ## Shipping speed (current phase)
 
 Development speed is the priority right now, so the bar to merge is deliberately low. This

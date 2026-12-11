@@ -508,7 +508,7 @@ and the separate `installer.yml` workflow require the repository variable
 `main` push completes while the newest push waits in its group. New PR runs cancel older runs
 for that PR. Closing a PR starts a run in that PR's group whose build jobs are skipped.
 
-For installers already published, dispatch [Packaged Smoke](https://github.com/kax-ade/kax-releases/actions/workflows/packaged-smoke.yml)
+For installers already published, dispatch [Packaged Smoke](https://github.com/kax-ade/kax/actions/workflows/packaged-smoke.yml)
 in the releases repository with the release tag. Its GitHub-hosted Windows x64, Linux x64, and
 macOS arm64 jobs verify the asset digest and exercise startup with the bundled daemon.
 
@@ -598,7 +598,7 @@ the fields at `255.255.65535`, which the same test enforces.
 ### Releases
 
 GitHub users with repository access can download releases from the private
-[kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/releases)
+[kax-ade/kax](https://github.com/kax-ade/kax/releases)
 repository. Maintainers start its release workflow by hand with the source ref to build. It builds the Windows
 `.exe`, the Apple-silicon `.dmg` and the x86_64 `.AppImage` (the latter inside an `ubuntu:22.04`
 container, which is what holds the glibc floor at 2.35). It publishes each build under **two**

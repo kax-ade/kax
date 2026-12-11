@@ -73,11 +73,7 @@ jobs:
   # packaged app can be driven at all. Adding them is real work, not another `runs-on`.
   windows:
     name: windows installer (build, measure, verify)
-    # **No GitHub-hosted runners in this project**: Windows jobs run on a self-hosted Windows runner
-    # only, and are skipped until one is registered and the repository variable
-    # `SELF_HOSTED_WINDOWS` is set to `true`.
-    if: vars.SELF_HOSTED_WINDOWS == 'true'
-    runs-on: [self-hosted, Windows, X64, build]
+    runs-on: windows-latest
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: '0'

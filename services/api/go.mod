@@ -58,7 +58,7 @@ go 1.26.0
 
 // Update the matching full Go version in deploy/kax-api.Dockerfile,
 // deploy/kax-relay.Dockerfile and deploy/kax-registry.Dockerfile.
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	filippo.io/edwards25519 v1.2.0

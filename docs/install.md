@@ -111,7 +111,7 @@ The reasoning in full is in
 
 The **[download page](https://kax-release.tc-imba.com/)** lists the current installers.
 The current files require an authenticated GitHub account with access to the private
-[releases repository](https://github.com/kax-ade/kax-releases/releases).
+[releases repository](https://github.com/kax-ade/kax/releases).
 Each published version has its own `v<version>` tag.
 
 Ignore the other files there. The `.sig` files, `Kax.app.tar.gz` and `latest.json` are
@@ -142,7 +142,7 @@ To fetch the published digests from a terminal instead of reading them off the p
 [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh release view v<version> -R kax-ade/kax-releases \
+gh release view v<version> -R kax-ade/kax \
   --json assets --jq '.assets[] | "\(.digest)  \(.name)"'
 ```
 

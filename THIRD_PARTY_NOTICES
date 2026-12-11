@@ -1468,10 +1468,10 @@ that crate's copyright notice in place of the template's.
 - **security-framework 3.7.0** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — Copyright (c) 2015 Steven Fackler
 - **security-framework-sys 2.17.0** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — Copyright (c) 2015 Steven Fackler
 - **semver 1.0.28** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
-- **serde 1.0.229** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
+- **serde 1.0.230** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
 - **serde-untagged 0.1.9** — `MIT OR Apache-2.0`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
-- **serde_core 1.0.229** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
-- **serde_derive 1.0.229** — `MIT OR Apache-2.0`; build-time only for `kax`; build-time only for the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
+- **serde_core 1.0.230** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
+- **serde_derive 1.0.230** — `MIT OR Apache-2.0`; build-time only for `kax`; build-time only for the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
 - **serde_derive_internals 0.29.1** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
 - **serde_json 1.0.157** — `MIT OR Apache-2.0`; in `kax`; in the desktop app — (no copyright line in its licence files; authors: none listed)
 - **serde_repr 0.1.20** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)

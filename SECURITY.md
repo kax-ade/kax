@@ -17,7 +17,7 @@ reporting (`/security/advisories/new`) is not available, and no public security 
   via internal organization channels, or open a details-free issue here asking `@tc-imba` to follow
   up through a direct channel. Do not post live credentials or exploit payloads in an issue.
 - **External reporters (release users):** open a details-free issue on
-  [kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/issues) asking
+  [kax-ade/kax](https://github.com/kax-ade/kax/issues) asking
   `@tc-imba` to establish a direct contact channel, and wait for that channel before sharing
   technical details.
 
@@ -53,7 +53,7 @@ details of the vulnerability** in any public issue.
 ## Supported versions
 
 KAX is in **alpha**. Releases are published at
-[kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/releases), and
+[kax-ade/kax](https://github.com/kax-ade/kax/releases), and
 only the **latest** of them receives security fixes: there are no backports, and a fix ships as
 a new release. Please reproduce on the latest release, or on `main`, before reporting.
 

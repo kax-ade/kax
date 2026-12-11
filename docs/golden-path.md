@@ -13,7 +13,7 @@ the manual half does *not* need to re-check.
 |---|---|---|
 | The Rust workspace passes on macOS arm64 and Windows x64 | `ci.yml`, `crates-macos` and `crates-windows` | on pushes to `main` and PR updates, with the Windows runner enabled |
 | The Rust workspace, Go tests, client unit tests, and browser tests pass on Linux x64 | `ci.yml` | on pushes to `main` and PR updates |
-| The **published** installer installs, the app starts, and its bundled daemon answers `daemon.info` through the bundled CLI on all three platforms | [Packaged Smoke in the releases repository](https://github.com/kax-ade/kax-releases/actions/workflows/packaged-smoke.yml) | on manual dispatch with the release tag |
+| The **published** installer installs, the app starts, and its bundled daemon answers `daemon.info` through the bundled CLI on all three platforms | [Packaged Smoke in the releases repository](https://github.com/kax-ade/kax/actions/workflows/packaged-smoke.yml) | on manual dispatch with the release tag |
 | **The sharing core of steps 8 and 11-14**, over a real Go relay. The owner spawns a session. A collaborator with a share attaches, and the daemon lists them as a viewer. Each human's presence names the other. The collaborator's message reaches the agent, and the owner sees it attributed to them. The collaborator approves the agent's permission request: exactly that decision reaches the agent, and the owner sees it resolved by them. Every attribution holds even though the collaborator's commands claim a forged user id. | `golden_path_two_humans_share_one_session_over_the_real_relay` in `crates/kax-forwarder/tests/live_relay.rs` | in the Rust workspace jobs in `ci.yml` |
 
 None of these touch a real account, the hosted relay or a real vendor session. The golden-path
