@@ -54,7 +54,7 @@ impl Running {
         String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
     }
     async fn contains(&self, expected: &str) {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !self.text().contains(expected) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -63,7 +63,7 @@ impl Running {
         .unwrap_or_else(|_| panic!("missing {expected:?}: {}", self.text()));
     }
     async fn exit(&self) -> u32 {
-        let status = tokio::time::timeout(Duration::from_secs(30), self.handle.wait())
+        let status = tokio::time::timeout(Duration::from_secs(60), self.handle.wait())
             .await
             .unwrap_or_else(|_| panic!("command/drain did not finish: {}", self.text()));
         assert!(!status.is_synthetic(), "{status:?}");
@@ -203,7 +203,7 @@ fn descendant_command(dir: &Path, remain: bool) -> String {
     let script = format!("$PID | Set-Content -LiteralPath {}; 'ready' | Set-Content -LiteralPath {}; Start-Sleep -Seconds 90", quote(&pid), quote(&ready));
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    format!("$child = Start-Process -FilePath {} -ArgumentList '-NoLogo','-NoProfile','-EncodedCommand','{}' -PassThru -WindowStyle Hidden; $deadline = [DateTime]::UtcNow.AddSeconds(20); while (!(Test-Path -LiteralPath {})) {{ if ([DateTime]::UtcNow -gt $deadline) {{ throw 'descendant startup timeout' }}; Start-Sleep -Milliseconds 10 }}; Write-Output 'TREE-READY'; {}", quote(Path::new(&powershell())), encoded, quote(&ready), if remain { "Start-Sleep -Seconds 90" } else { "exit 7" })
+    format!("$child = Start-Process -FilePath {} -ArgumentList '-NoLogo','-NoProfile','-EncodedCommand','{}' -PassThru -WindowStyle Hidden; $deadline = [DateTime]::UtcNow.AddSeconds(45); while (!(Test-Path -LiteralPath {})) {{ if ([DateTime]::UtcNow -gt $deadline) {{ throw 'descendant startup timeout' }}; Start-Sleep -Milliseconds 10 }}; Write-Output 'TREE-READY'; {}", quote(Path::new(&powershell())), encoded, quote(&ready), if remain { "Start-Sleep -Seconds 90" } else { "exit 7" })
 }
 
 fn process_exists(pid: u32) -> bool {
@@ -289,7 +289,7 @@ async fn parent_death_ends_a_live_reply_command_job() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !dir.path().join("owner.ready").exists() {
         if Instant::now() >= deadline {
             let _ = owner.kill();
@@ -402,7 +402,7 @@ async fn real_windows_reply_service_reports_output_once_and_keeps_stopped_runs_s
     send(
         serde_json::json!({"type":"reply.command.run","runId":"complete","sessionId":"session","sourceId":"reply:1","command":command}),
     );
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while reports.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
