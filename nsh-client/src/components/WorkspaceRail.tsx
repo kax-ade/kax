@@ -1,6 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { KaxStore } from "../store";
+import { Icon } from "../ui/icons";
 
 function machineInitials(name: string): string {
   const parts = name.trim().split(/[\s\-_]+/).filter(Boolean);
@@ -11,8 +12,8 @@ function machineInitials(name: string): string {
 
 /**
  * 60px far-left Workspace Rail mirroring `packages/client/src/components/WorkspaceRail.tsx`:
- * Local machine pill, online remote fleet machines, and bottom utility controls
- * (Command Palette, Plugins, Settings) using Kax's borderless wash hover/active states.
+ * Local machine button, remote machine/workspace stack, `+` Fleet button,
+ * and bottom Notification badge, Command Palette, Plugins, and Settings buttons.
  */
 export function WorkspaceRail(props: { store: KaxStore }) {
   const { store } = props;
@@ -23,7 +24,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
   return (
     <View
       testID="workspace-rail"
-      class="w-[60px] bg-background border-r border-border/40 py-2.5 flex-col items-center justify-between"
+      class="w-[60px] bg-background border-r border-divider py-2 flex-col items-center justify-between"
     >
       {/* Top: Local + Remote machine avatars */}
       <View class="w-full flex-col items-center gap-1.5 flex-1">
@@ -32,25 +33,21 @@ export function WorkspaceRail(props: { store: KaxStore }) {
           class={
             isLocalSelected()
               ? "w-10 h-10 rounded-xl bg-primary items-center justify-center"
-              : "w-10 h-10 rounded-xl bg-card hover:bg-accent items-center justify-center"
+              : "w-10 h-10 rounded-xl bg-card hover:bg-row-hover items-center justify-center"
           }
           onPress={() => {
             store.machineFilter.set("all");
             store.sidebarTab.set("sessions");
           }}
         >
-          <Text
-            class={
-              isLocalSelected()
-                ? "text-primary-foreground text-xs font-bold"
-                : "text-foreground text-xs font-semibold"
-            }
-          >
-            KX
-          </Text>
+          <Icon
+            name="monitor"
+            size={16}
+            tone={isLocalSelected() ? "primaryFg" : "foreground"}
+          />
         </Button>
 
-        <View class="w-7 h-[1px] bg-border/60 my-0.5" />
+        <View class="w-7 h-[1px] bg-divider my-0.5" />
 
         <Scroll class="flex-1 w-full" contentClass="items-center gap-1.5 py-0.5">
           {store.remoteMachines().map((machine) => {
@@ -61,7 +58,7 @@ export function WorkspaceRail(props: { store: KaxStore }) {
                 class={
                   active()
                     ? "w-10 h-10 rounded-xl bg-primary items-center justify-center"
-                    : "w-10 h-10 rounded-xl bg-card hover:bg-accent items-center justify-center"
+                    : "w-10 h-10 rounded-xl bg-card hover:bg-row-hover items-center justify-center"
                 }
                 onPress={() => {
                   store.machineFilter.set(machine.machineId);
@@ -85,46 +82,75 @@ export function WorkspaceRail(props: { store: KaxStore }) {
             testID="rail-fleet-btn"
             class={
               store.sidebarTab() === "fleet"
-                ? "w-10 h-10 rounded-xl bg-accent items-center justify-center"
-                : "w-10 h-10 rounded-xl hover:bg-accent items-center justify-center"
+                ? "w-10 h-10 rounded-xl bg-row-selected items-center justify-center"
+                : "w-10 h-10 rounded-xl hover:bg-row-hover items-center justify-center"
             }
             onPress={() => {
               store.reloadRelayAccounts();
               store.sidebarTab.set("fleet");
             }}
           >
-            <Text class="text-muted-foreground text-sm font-semibold">+</Text>
+            <Icon name="plus" size={16} tone="muted" />
           </Button>
         </Scroll>
       </View>
 
-      {/* Bottom: Palette, Plugins, Settings */}
-      <View class="w-full flex-col items-center gap-1.5 pt-2 border-t border-border/40">
+      {/* Bottom: Approvals inbox, Command Palette, Plugins, Settings */}
+      <View class="w-full flex-col items-center gap-1 pt-2 border-t border-divider">
+        {store.totalPendingApprovals() > 0 ? (
+          <Button
+            testID="rail-approvals-btn"
+            class="w-10 h-9 rounded-lg bg-warn/15 items-center justify-center flex-row gap-1"
+            onPress={() => {
+              const entry = Object.entries(store.transcripts()).find(
+                ([, st]) => st.approvals.length > 0,
+              );
+              if (entry) store.selectSession(entry[0]);
+            }}
+          >
+            <Icon name="bell" size={14} tone="warn" />
+            <Text class="text-warn text-[11px] font-bold">
+              {`${store.totalPendingApprovals()}`}
+            </Text>
+          </Button>
+        ) : null}
+
         <Button
           testID="rail-palette-btn"
-          class="w-10 h-9 rounded-lg hover:bg-accent items-center justify-center"
+          class="w-10 h-9 rounded-lg hover:bg-row-hover items-center justify-center"
           onPress={() => store.commandPaletteOpen.set(true)}
         >
-          <Text class="text-muted-foreground text-[11px] font-mono">⌘K</Text>
+          <Icon name="command" size={15} tone="muted" />
         </Button>
         <Button
           testID="rail-plugins-btn"
-          class="w-10 h-9 rounded-lg hover:bg-accent items-center justify-center"
-          onPress={() => {
-            store.refreshPlugins();
-            store.pluginsOpen.set(true);
-          }}
+          class={
+            store.activeWorkspacePage() === "plugins"
+              ? "w-10 h-9 rounded-lg bg-row-selected items-center justify-center"
+              : "w-10 h-9 rounded-lg hover:bg-row-hover items-center justify-center"
+          }
+          onPress={() => store.openWorkspacePage("plugins")}
         >
-          <Text class="text-muted-foreground text-[11px] font-semibold">
-            {store.loadedPluginCount() > 0 ? `P${store.loadedPluginCount()}` : "PL"}
-          </Text>
+          <Icon
+            name="plug"
+            size={15}
+            tone={store.activeWorkspacePage() === "plugins" ? "foreground" : "muted"}
+          />
         </Button>
         <Button
           testID="rail-settings-btn"
-          class="w-10 h-9 rounded-lg hover:bg-accent items-center justify-center"
-          onPress={() => store.settingsOpen.set(true)}
+          class={
+            store.settingsOpen()
+              ? "w-10 h-9 rounded-lg bg-row-selected items-center justify-center"
+              : "w-10 h-9 rounded-lg hover:bg-row-hover items-center justify-center"
+          }
+          onPress={() => store.openSettings("appearance")}
         >
-          <Text class="text-muted-foreground text-xs">⚙</Text>
+          <Icon
+            name="settings"
+            size={15}
+            tone={store.settingsOpen() ? "foreground" : "muted"}
+          />
         </Button>
       </View>
     </View>

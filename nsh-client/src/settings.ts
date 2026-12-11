@@ -12,6 +12,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorSoftWrap: false,
   defaultDiffLayout: "split",
   sidebarWidth: 268,
+  autoRegisterFolders: true,
+  summaryCardDefaultOpen: true,
+  railAutoHide: false,
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -54,6 +57,18 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
         ? clamp(raw.sidebarWidth, 220, 420)
         : DEFAULT_SETTINGS.sidebarWidth,
+    autoRegisterFolders:
+      typeof raw.autoRegisterFolders === "boolean"
+        ? raw.autoRegisterFolders
+        : DEFAULT_SETTINGS.autoRegisterFolders,
+    summaryCardDefaultOpen:
+      typeof raw.summaryCardDefaultOpen === "boolean"
+        ? raw.summaryCardDefaultOpen
+        : DEFAULT_SETTINGS.summaryCardDefaultOpen,
+    railAutoHide:
+      typeof raw.railAutoHide === "boolean"
+        ? raw.railAutoHide
+        : DEFAULT_SETTINGS.railAutoHide,
   };
 }
 

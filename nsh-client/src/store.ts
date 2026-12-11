@@ -10,6 +10,7 @@ import {
 import { parseFileTarget } from "./links";
 import { createSettingsStore } from "./settings";
 import {
+  buildTranscriptDisplay,
   emptyTranscriptState,
   reduceSessionEvent,
   type SessionTranscriptState,
@@ -24,6 +25,8 @@ import type {
   MachineDialFailure,
   MachineModel,
   MachinePluginState,
+  MachineSettingsRequest,
+  MachineSettingsSection,
   NativePluginInventory,
   PendingApproval,
   PermissionModeName,
@@ -33,9 +36,11 @@ import type {
   RelayAccountSummary,
   RemoteMachineInfo,
   SessionSummary,
+  SettingsSection,
   ShellInfo,
   SidebarTab,
   VendorName,
+  WorkspacePageId,
 } from "./types";
 import {
   basenameOf,
@@ -64,10 +69,17 @@ export function createKaxStore() {
   const relayClient = new RelayFleetClient();
   const settingsStore = createSettingsStore();
 
-  // Phase 5 UI modals
+  // UI overlays, workspace pages & layout toggles (1:1 Tauri parity)
   const commandPaletteOpen = signal<boolean>(false);
   const settingsOpen = signal<boolean>(false);
+  const settingsSection = signal<SettingsSection>("appearance");
   const pluginsOpen = signal<boolean>(false);
+  const activeWorkspacePage = signal<WorkspacePageId | null>(null);
+  const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
+  const sidebarHidden = signal<boolean>(false);
+  const summaryOpen = signal<boolean>(true);
+  const recentSearches = signal<string[]>([]);
+  const archivedSessionIds = signal<string[]>([]);
 
   // Phase 6 plugins state
   const machinePlugins = signal<Record<string, MachinePluginState[]>>({});
@@ -109,11 +121,15 @@ export function createKaxStore() {
   const composerDraft = signal<string>("");
   const sending = signal<boolean>(false);
 
-  // Inline New Chat draft
+  // Inline New Chat draft (DraftPanel parity)
   const draftMode = signal<boolean>(false);
   const spawnVendor = signal<VendorName>("claude");
   const spawnCwd = signal<string>("");
   const spawnMachineId = signal<string>("local");
+  const draftText = signal<string>("");
+  const draftModel = signal<string>("default");
+  const draftPermissionMode = signal<PermissionModeName>("ask");
+  const pendingFirstPrompt = signal<{ text: string; origin: "local" | "relay" } | null>(null);
 
   // Unified Session + Reference Workspace (I1–I4)
   const referenceState = signal<ReferenceColumnState>({ tabs: [], activeTabId: null });
@@ -189,18 +205,61 @@ export function createKaxStore() {
     return [...byId.values()];
   });
 
+  function isSessionArchived(session: SessionSummary): boolean {
+    return session.done === true || archivedSessionIds().includes(session.sessionId);
+  }
+
   const filteredSessions = computed<SessionSummary[]>(() => {
     const filter = machineFilter();
     const q = sessionSearch().trim().toLowerCase();
     return sessions().filter((s) => {
       // Child subagent sessions are inspected via Reference Column tabs rather than cluttering top list.
       if (s.parentSessionId) return false;
+      if (isSessionArchived(s)) return false;
       if (filter === "local" && s.origin !== "local") return false;
       if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
       if (!q) return true;
       const haystack = `${s.title ?? ""} ${s.name ?? ""} ${s.vendor} ${s.cwd} ${s.sessionId}`.toLowerCase();
       return haystack.includes(q);
     });
+  });
+
+  const archivedSessions = computed<SessionSummary[]>(() => {
+    const filter = machineFilter();
+    return sessions()
+      .filter((s) => {
+        if (s.parentSessionId) return false;
+        if (!isSessionArchived(s)) return false;
+        if (filter === "local" && s.origin !== "local") return false;
+        if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const at = Date.parse(a.modifiedAt || a.startedAt || "") || 0;
+        const bt = Date.parse(b.modifiedAt || b.startedAt || "") || 0;
+        return bt - at;
+      });
+  });
+
+  const recentFolders = computed<string[]>(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const s of sessions()) {
+      if (s.cwd && !seen.has(s.cwd)) {
+        seen.add(s.cwd);
+        out.push(s.cwd);
+      }
+      if (out.length >= 6) break;
+    }
+    for (const p of projects()) {
+      const root = p.path || p.repoRoot || "";
+      if (root && !seen.has(root)) {
+        seen.add(root);
+        out.push(root);
+      }
+      if (out.length >= 6) break;
+    }
+    return out;
   });
 
   const activeSession = computed<SessionSummary | null>(() => {
@@ -220,6 +279,8 @@ export function createKaxStore() {
     if (!id) return emptyTranscriptState();
     return transcripts()[id] ?? emptyTranscriptState();
   });
+
+  const activeTranscriptDisplay = computed(() => buildTranscriptDisplay(activeTranscript()));
 
   const activeApprovals = computed<PendingApproval[]>(() => activeTranscript().approvals);
 
@@ -496,8 +557,24 @@ export function createKaxStore() {
         const change = typeof msg.change === "string" ? msg.change : "";
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
         if (change === "created" && sid) {
-          draftMode.set(false);
-          selectSession(sid);
+          const queued = pendingFirstPrompt();
+          batch(() => {
+            draftMode.set(false);
+            draftText.set("");
+            pendingFirstPrompt.set(null);
+            selectSession(sid);
+          });
+          if (queued?.text) {
+            try {
+              if (queued.origin === "relay" && relayState() === "connected") {
+                relayClient.sendInput(sid, queued.text);
+              } else if (connectionState() === "connected") {
+                localClient.sendInput(sid, queued.text, null);
+              }
+            } catch {
+              // ignore
+            }
+          }
         }
         break;
       }
@@ -672,6 +749,7 @@ export function createKaxStore() {
   function selectSession(sessionId: string) {
     const prevId = selectedSessionId();
     batch(() => {
+      activeWorkspacePage.set(null);
       draftMode.set(false);
       modelPickerOpen.set(false);
       if (prevId !== sessionId) {
@@ -722,12 +800,89 @@ export function createKaxStore() {
     }
   }
 
-  function openNewChatDraft() {
+  function openWorkspacePage(page: WorkspacePageId) {
     batch(() => {
-      if (!spawnCwd().trim() && activeCwd()) {
+      if (page === "plugins") {
+        refreshPlugins();
+      }
+      activeWorkspacePage.set(page);
+    });
+  }
+
+  function closeWorkspacePage() {
+    activeWorkspacePage.set(null);
+  }
+
+  function openSettings(section: SettingsSection = "appearance") {
+    batch(() => {
+      machineSettingsTarget.set(null);
+      settingsSection.set(section);
+      settingsOpen.set(true);
+    });
+  }
+
+  function openMachineSettings(
+    machineId?: string,
+    section: MachineSettingsSection = "general",
+  ) {
+    const mid = machineId || activeMachineId() || "local";
+    const mname = machineDisplayName(mid);
+    batch(() => {
+      settingsOpen.set(false);
+      if (section === "plugins") {
+        refreshPlugins();
+      }
+      machineSettingsTarget.set({ machineId: mid, machineName: mname, section });
+    });
+  }
+
+  function closeMachineSettings() {
+    machineSettingsTarget.set(null);
+  }
+
+  function toggleSidebar() {
+    sidebarHidden.update((v) => !v);
+  }
+
+  function toggleSummary() {
+    summaryOpen.update((v) => !v);
+  }
+
+  function rememberSearch(query: string) {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    recentSearches.update((prev) => [trimmed, ...prev.filter((q) => q !== trimmed)].slice(0, 8));
+  }
+
+  function clearRecentSearches() {
+    recentSearches.set([]);
+  }
+
+  function archiveSession(sessionId: string) {
+    archivedSessionIds.update((prev) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
+    if (selectedSessionId() === sessionId) {
+      const next = filteredSessions().find((s) => s.sessionId !== sessionId);
+      if (next) {
+        selectSession(next.sessionId);
+      } else {
+        selectedSessionId.set(null);
+      }
+    }
+  }
+
+  function unarchiveSession(sessionId: string) {
+    archivedSessionIds.update((prev) => prev.filter((id) => id !== sessionId));
+  }
+
+  function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string) {
+    batch(() => {
+      activeWorkspacePage.set(null);
+      if (explicitCwd) {
+        spawnCwd.set(explicitCwd);
+      } else if (!spawnCwd().trim() && activeCwd()) {
         spawnCwd.set(activeCwd());
       }
-      spawnMachineId.set(activeMachineId());
+      spawnMachineId.set(explicitMachineId || activeMachineId());
       draftMode.set(true);
     });
   }
@@ -736,20 +891,25 @@ export function createKaxStore() {
     draftMode.set(false);
   }
 
-  function spawnNewSession() {
+  function spawnNewSession(initialPrompt?: string) {
     const targetMachine = spawnMachineId() || activeMachineId();
     const isRemote = remoteMachines().some((m) => m.machineId === targetMachine);
     const cwd = spawnCwd().trim() || activeCwd() || ".";
+    const model = draftModel() && draftModel() !== "default" ? draftModel() : null;
+    const firstMsg = (initialPrompt ?? draftText()).trim();
     try {
       if (isRemote && relayState() === "connected") {
-        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, null);
+        if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "relay" });
+        relayClient.spawnSession(targetMachine, spawnVendor(), cwd, model);
       } else if (connectionState() === "connected") {
-        localClient.spawnSession(targetMachine, spawnVendor(), cwd, null);
+        if (firstMsg) pendingFirstPrompt.set({ text: firstMsg, origin: "local" });
+        localClient.spawnSession(targetMachine, spawnVendor(), cwd, model);
       } else {
         return;
       }
       draftMode.set(false);
     } catch (err) {
+      pendingFirstPrompt.set(null);
       workspaceNotice.set(err instanceof Error ? err.message : String(err));
     }
   }
@@ -1329,10 +1489,13 @@ export function createKaxStore() {
     projects,
     sessions,
     filteredSessions,
+    archivedSessions,
+    recentFolders,
     selectedSessionId,
     activeSession,
     activeSessionSubagents,
     activeTranscript,
+    activeTranscriptDisplay,
     activeApprovals,
     totalPendingApprovals,
     activeViewers,
@@ -1343,7 +1506,25 @@ export function createKaxStore() {
     modelPickerOpen,
     commandPaletteOpen,
     settingsOpen,
+    settingsSection,
     pluginsOpen,
+    activeWorkspacePage,
+    machineSettingsTarget,
+    sidebarHidden,
+    summaryOpen,
+    recentSearches,
+    isSessionArchived,
+    openWorkspacePage,
+    closeWorkspacePage,
+    openSettings,
+    openMachineSettings,
+    closeMachineSettings,
+    toggleSidebar,
+    toggleSummary,
+    rememberSearch,
+    clearRecentSearches,
+    archiveSession,
+    unarchiveSession,
     settings: settingsStore.settings,
     settingsLoaded: settingsStore.loaded,
     notificationPermission: settingsStore.notificationPermission,
@@ -1360,6 +1541,9 @@ export function createKaxStore() {
     composerDraft,
     sending,
     draftMode,
+    draftText,
+    draftModel,
+    draftPermissionMode,
     spawnVendor,
     spawnCwd,
     spawnMachineId,

@@ -12,6 +12,42 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type DiffLayoutPreference = "split" | "unified";
 
+export type WorkspacePageId = "home" | "search" | "projects" | "archived" | "plugins";
+
+export type SettingsSection =
+  | "appearance"
+  | "notifications"
+  | "keybindings"
+  | "account"
+  | "experiments"
+  | "about";
+
+export type MachineSettingsSection =
+  | "general"
+  | "daemon"
+  | "providers"
+  | "permissions"
+  | "plugins";
+
+export interface MachineSettingsRequest {
+  machineId: string;
+  machineName: string;
+  section: MachineSettingsSection;
+}
+
+export type PlanStepStatus = "pending" | "in_progress" | "completed";
+
+export interface PlanStep {
+  content: string;
+  status: PlanStepStatus;
+}
+
+export interface SessionOutputItem {
+  path: string;
+  operation: "created" | "edited" | "deleted";
+  line?: number;
+}
+
 export interface AppSettings {
   theme: ThemePreference;
   themePreset: KaxThemeId;
@@ -20,6 +56,9 @@ export interface AppSettings {
   editorSoftWrap: boolean;
   defaultDiffLayout: DiffLayoutPreference;
   sidebarWidth: number;
+  autoRegisterFolders: boolean;
+  summaryCardDefaultOpen: boolean;
+  railAutoHide: boolean;
 }
 
 export interface MachinePluginContribution {
