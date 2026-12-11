@@ -87,6 +87,11 @@ use portable_pty::{CommandBuilder, PtySize};
 use crate::path_search::{Platform, SpawnVia};
 use crate::types::{DataListener, PtyChannel, Subscription};
 
+/// Serialize Windows ConPTY allocation + child spawn across threads in one process so concurrent
+/// `portable-pty` spawns never race on Windows ConPTY startup or inheritable pipe handles.
+#[cfg(windows)]
+static WIN_PTY_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
 /// One subscriber to the byte stream. Aliased because the type appears in three places and
 /// spelling it out obscures what each of them is doing.
 type Listener = Arc<dyn Fn(&[u8]) + Send + Sync>;
@@ -726,6 +731,10 @@ fn spawn_pty_inner(
     }
     #[cfg(not(windows))]
     let _ = broker_override;
+    #[cfg(windows)]
+    let _win_spawn_guard = WIN_PTY_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let system = portable_pty::native_pty_system();
     let size = PtySize {
         rows: options.rows,
@@ -781,6 +790,8 @@ fn spawn_pty_inner(
     // forever, so the reader thread would never see EOF and a session's exit would be reported only
     // by the reaper — which is the one path a test cannot make deterministic.
     drop(pair.slave);
+    #[cfg(windows)]
+    drop(_win_spawn_guard);
 
     let pid = child.process_id().unwrap_or(0);
     let killer = child.clone_killer();

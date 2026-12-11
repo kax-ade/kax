@@ -12,6 +12,10 @@ use kax_adapter::pty::ShellHandle;
 
 const HOST: &str = env!("CARGO_BIN_EXE_kax");
 
+/// Serialize live Windows ConPTY + PowerShell tests so hosted 4-vCPU runners do not stall when
+/// multiple `conhost.exe` + `powershell.exe` sessions contend simultaneously.
+static CONPTY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn powershell() -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe")
@@ -78,6 +82,7 @@ impl Drop for Running {
 
 #[tokio::test]
 async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_large_drain() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let cwd_marker = "KAX-WORKING-DIRECTORY";
     std::fs::write(dir.path().join("cwd-proof.txt"), cwd_marker).unwrap();
@@ -98,6 +103,7 @@ async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_
 
 #[tokio::test]
 async fn powershell_accepts_input_and_a_live_resize_through_the_same_pty() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let run = Running::start(dir.path(), Some(powershell()), "Write-Output 'INPUT-READY'; $line = [Console]::ReadLine(); Write-Output ('input:' + $line); exit 0");
     run.contains("INPUT-READY").await;
@@ -113,6 +119,7 @@ async fn powershell_accepts_input_and_a_live_resize_through_the_same_pty() {
 
 #[tokio::test]
 async fn installed_git_bash_or_system_fallback_runs_a_single_command() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let run = Running::start(dir.path(), None, "echo DEFAULT-SHELL-READY; exit 7");
     assert_eq!(run.exit().await, 7);
@@ -122,6 +129,7 @@ async fn installed_git_bash_or_system_fallback_runs_a_single_command() {
 
 #[tokio::test]
 async fn git_bash_login_cwd_guard_preserves_the_bound_working_folder() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let candidates = [
         std::env::var_os("ProgramFiles").map(|root| PathBuf::from(root).join("Git/bin/bash.exe")),
         std::env::var_os("LOCALAPPDATA")
@@ -169,6 +177,7 @@ async fn git_bash_login_cwd_guard_preserves_the_bound_working_folder() {
 
 #[tokio::test]
 async fn powershell_reports_its_shell_status_without_rewriting_native_commands() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let run = Running::start(dir.path(), Some(powershell()), "cmd.exe /c exit 23");
     assert_eq!(run.exit().await, 1);
@@ -182,6 +191,7 @@ async fn powershell_reports_its_shell_status_without_rewriting_native_commands()
 
 #[tokio::test]
 async fn missing_shell_reports_its_startup_failure_through_the_real_console() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let absent = dir.path().join("not-installed").join("powershell.exe");
     let run = Running::start(
@@ -234,6 +244,7 @@ async fn descendant_gone(dir: &Path) {
 
 #[tokio::test]
 async fn stop_and_normal_completion_both_end_background_descendants() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     for remain in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let run = Running::start(
@@ -257,6 +268,7 @@ async fn stop_and_normal_completion_both_end_background_descendants() {
 
 #[tokio::test]
 async fn immediate_stop_cannot_launch_a_late_command() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     for _ in 0..5 {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("late.txt");
@@ -280,6 +292,7 @@ async fn immediate_stop_cannot_launch_a_late_command() {
 
 #[tokio::test]
 async fn parent_death_ends_a_live_reply_command_job() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut owner = kax_process::command(std::env::current_exe().unwrap())
         .args(["--exact", "reply_owner_process_fixture", "--nocapture"])
@@ -353,6 +366,7 @@ impl kax_transport::ReplyChannel for Wire {
 
 #[tokio::test]
 async fn real_windows_reply_service_reports_output_once_and_keeps_stopped_runs_stopped() {
+    let _serial = CONPTY_TEST_LOCK.lock().await;
     use kax_protocol::generated::{ClientCommand, DaemonEvent, ReplyCommandInfoStatus, Role};
     use kax_shell::reply_commands::ReplyCommands;
     use kax_shell::{RealShellProcess, ShellAuthorizerDeps, ShellProcessRegistry};
