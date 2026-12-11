@@ -568,6 +568,14 @@ jobs:
             cargo build --manifest-path ../plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --locked
           fi
 
+      - name: Warm up Windows PowerShell 5.1
+        shell: bash
+        run: |
+          # First cold Windows PowerShell 5.1 invocation on a fresh hosted VM builds its
+          # CommandAnalysis module cache and .NET NGEN images; warming once avoids 30s
+          # per-test timeouts under parallel ConPTY tests.
+          time "$SYSTEMROOT/System32/WindowsPowerShell/v1.0/powershell.exe" -NoLogo -NoProfile -Command "Write-Output 'ps51-warmup-ok'"
+
       - name: Test
         timeout-minutes: 30
         env:
