@@ -312,8 +312,8 @@ export function reduceSessionEvent(
       const isError = data.isError === true || data.error === true;
       const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
       const trimmed =
-        output.length > 4000
-          ? `${output.slice(0, 4000)}\n… (truncated)`
+        output.length > 65_536
+          ? `${output.slice(0, 65_536)}\n… (truncated)`
           : output || "(empty output)";
 
       // Pair with the matching tool_call (or most recent unpaired tool_call)
@@ -351,6 +351,7 @@ export function reduceSessionEvent(
           text: trimmed,
         },
       ];
+      activity = null;
       break;
     }
 
@@ -447,23 +448,72 @@ export function reduceSessionEvent(
       break;
     }
 
-    case "status":
-    case "transcript_line": {
-      const text = extractText(data) || asString(data.phase) || asString(data.status);
-      if (text) {
-        const lower = text.toLowerCase();
-        if (lower.includes("idle") || lower.includes("ready") || lower.includes("done")) {
-          activity = null;
-        } else {
-          activity = text;
-        }
+    case "status": {
+      const phase = asString(data.phase).toLowerCase();
+      const statusText = extractText(data) || asString(data.status) || phase;
+      const lower = statusText.toLowerCase();
+
+      // Match Tauri `convert.ts` & `activity.ts`: internal lifecycle / thinking /
+      // metadata phases update the live activity indicator only — never emit raw
+      // centered strings like "spawned", "session_metadata", or "thinking" into
+      // the conversation transcript.
+      if (
+        phase === "result" ||
+        phase === "idle" ||
+        phase === "done" ||
+        phase === "exited" ||
+        phase === "stopped" ||
+        lower.includes("idle") ||
+        lower.includes("ready")
+      ) {
+        activity = null;
+      } else if (phase === "thinking" || phase === "thinking_heartbeat") {
+        activity = "Thinking...";
+      } else if (phase === "responding") {
+        activity = "Responding...";
+      } else if (
+        phase === "spawned" ||
+        phase === "session_metadata" ||
+        phase === "metadata" ||
+        phase === "connected" ||
+        phase === "attached" ||
+        phase === "usage_update" ||
+        phase === "state_update"
+      ) {
+        // Silent machinery phase — never rendered in transcript
+      } else if (statusText) {
+        activity = statusText;
+      }
+
+      // Only surface genuine error/warning notices if structured prose was sent.
+      const level = asString(data.level).toLowerCase();
+      const reason = asString(data.reason);
+      if ((level === "error" || level === "warn") && reason) {
         entries = [
           ...entries,
           {
             id: `st-${seq}`,
             seq,
             ts,
-            kind: "status",
+            kind: level === "error" ? "error" : "status",
+            isError: level === "error",
+            text: reason,
+          },
+        ];
+      }
+      break;
+    }
+
+    case "transcript_line": {
+      const text = extractText(data);
+      if (text) {
+        entries = [
+          ...entries,
+          {
+            id: `tl-${seq}`,
+            seq,
+            ts,
+            kind: "assistant",
             text,
           },
         ];
@@ -496,10 +546,21 @@ export function reduceSessionEvent(
 export function buildTranscriptDisplay(state: SessionTranscriptState): {
   items: TranscriptDisplayItem[];
   rounds: TranscriptRound[];
+  roundDisplayIndices: number[];
 } {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
+  const roundDisplayIndices: number[] = [];
   let pendingTools: TranscriptEntry[] = [];
+
+  // Track which tool call IDs are actually rendered in this transcript so an orphan
+  // `tool_result` without a matching `tool_call` is never silently dropped.
+  const renderedCallIds = new Set<string>();
+  for (const entry of state.entries) {
+    if (entry.kind === "tool_call") {
+      renderedCallIds.add(entry.toolCallId || entry.id);
+    }
+  }
 
   function flushTools() {
     if (pendingTools.length === 0) return;
@@ -517,8 +578,14 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
       pendingTools.push(entry);
       continue;
     }
-    // Paired tool_results are displayed inside their tool_call card; only render orphans.
-    if (entry.kind === "tool_result" && entry.toolCallId && state.toolResults[entry.toolCallId]) {
+    // Paired tool_results are displayed inside their tool_call card; only hide when the
+    // matching call is actually present in `renderedCallIds`.
+    if (
+      entry.kind === "tool_result" &&
+      entry.toolCallId &&
+      renderedCallIds.has(entry.toolCallId) &&
+      state.toolResults[entry.toolCallId]
+    ) {
       if (entry.isError && rounds.length > 0) {
         rounds[rounds.length - 1].hasError = true;
       }
@@ -540,6 +607,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
         ts: entry.ts,
         hasError: false,
       });
+      roundDisplayIndices.push(items.length);
       items.push({ kind: "entry", id: entry.id, entry, roundIndex: roundIdx });
       continue;
     }
@@ -552,5 +620,5 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
   }
 
   flushTools();
-  return { items, rounds };
+  return { items, rounds, roundDisplayIndices };
 }

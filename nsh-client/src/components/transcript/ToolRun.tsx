@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { ToolResultDetail } from "../../transcript";
 import type { TranscriptEntry } from "../../types";
@@ -141,7 +142,10 @@ export function QuietToolCallRow(props: {
         >
           <View class="gap-1">
             <Text class="text-muted-foreground text-[11px] font-medium">Input</Text>
-            <Text class="text-foreground/90 text-xs font-mono line-clamp-12">
+            <Text
+              style={{ fontFamily: FONT_MONO }}
+              class="text-foreground/90 text-xs line-clamp-12"
+            >
               {entry.text}
             </Text>
           </View>
@@ -159,10 +163,11 @@ export function QuietToolCallRow(props: {
                 ) : null}
               </View>
               <Text
+                style={{ fontFamily: FONT_MONO }}
                 class={
                   fullOutput()
-                    ? "text-foreground/90 text-xs font-mono"
-                    : "text-foreground/90 text-xs font-mono line-clamp-8"
+                    ? "text-foreground/90 text-xs"
+                    : "text-foreground/90 text-xs line-clamp-8"
                 }
               >
                 {result.text}
@@ -209,11 +214,22 @@ export function ToolRunBlock(props: {
     );
   }
 
-  const allCommands = calls.every((c) => describeToolCall(c).isCommand);
+  const descriptions = calls.map(describeToolCall);
+  const allCommands = descriptions.every((d) => d.isCommand);
+  const cmdCount = descriptions.filter((d) => d.isCommand).length;
+  const editCount = descriptions.filter((d) => d.verb === "Edited" || d.verb === "Created").length;
+  const readCount = descriptions.filter((d) => d.verb === "Read").length;
+  const searchCount = descriptions.filter((d) => d.verb === "Searched").length;
+  const otherCount = calls.length - cmdCount - editCount - readCount - searchCount;
+  const parts: string[] = [];
+  if (cmdCount > 0) parts.push(`Ran ${cmdCount} ${cmdCount === 1 ? "command" : "commands"}`);
+  if (editCount > 0) parts.push(`${parts.length ? "edited" : "Edited"} ${editCount} ${editCount === 1 ? "file" : "files"}`);
+  if (readCount > 0) parts.push(`${parts.length ? "read" : "Read"} ${readCount} ${readCount === 1 ? "file" : "files"}`);
+  if (searchCount > 0) parts.push(`${parts.length ? "searched" : "Searched"} ${searchCount} ${searchCount === 1 ? "query" : "queries"}`);
+  if (otherCount > 0) parts.push(`${parts.length ? "used" : "Used"} ${otherCount} ${otherCount === 1 ? "tool" : "tools"}`);
+
   const anyFailed = calls.some((c) => results[c.toolCallId || c.id]?.isError === true);
-  const heading = allCommands
-    ? `Ran ${calls.length} commands`
-    : `Used ${calls.length} tools`;
+  const heading = parts.length > 0 ? parts.join(", ") : `Used ${calls.length} tools`;
 
   return (
     <View testID={`tool-run-group-${calls[0].id}`} class="w-full gap-1">

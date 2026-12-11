@@ -21,7 +21,8 @@ use kax_protocol::generated::{
     FsListDirResult, FsReadFileCmd, FsReadFileResult, FsWriteFileCmd, FsWriteFileResult,
     MachineModelsReadCmd, MachinePluginsReadCmd, PermissionDecision, PermissionDecisionDecision,
     PermissionDecisionScope, PermissionMode, ProjectListCmd, SessionAttach, SessionInput,
-    SessionInterrupt, SessionList, SessionSetModel, SessionSetPermissionMode, SessionSpawn,
+    SessionInterrupt, SessionList, SessionRename, SessionSetDone, SessionSetModel,
+    SessionSetPermissionMode, SessionSpawn,
     ShellAttach, ShellClose, ShellInfo, ShellInput, ShellOpen, ShellPtyTarget, ShellResize,
     SpawnArgs, VcsDiffCmd, VcsDiffResult, VcsStatusRequest, VcsStatusResult, Vendor,
 };
@@ -173,6 +174,96 @@ impl LocalDaemon {
     /// Detects an `nsh/base` `<Editor>` / `<DiffView>` language name from a file path.
     pub fn detect_language(path: String) -> String {
         detect_language_for_path(&path).to_owned()
+    }
+
+    /// Stages a picked attachment's raw bytes (base64-encoded) into a unique file under
+    /// `<targetDir>/.kax/attachments` (or the OS temp attachments directory if `targetDir`
+    /// is absent) and returns its absolute path. Preserves binary payloads and avoids
+    /// duplicate-basename collisions, matching Tauri's `createStagingAttachmentAdapter`.
+    pub fn stage_attachment(
+        target_dir: Option<String>,
+        file_name: String,
+        base64_bytes: String,
+    ) -> Result<String, String> {
+        stage_attachment_bytes(target_dir.as_deref(), &file_name, &base64_bytes)
+    }
+}
+
+fn sanitize_attachment_name(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "attachment".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn stage_attachment_bytes(
+    target_dir: Option<&str>,
+    file_name: &str,
+    base64_bytes: &str,
+) -> Result<String, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let bytes = base64_decode(base64_bytes)
+        .ok_or_else(|| "invalid attachment base64 payload".to_owned())?;
+
+    let base_dir = target_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| PathBuf::from(s).join(".kax").join("attachments"))
+        .unwrap_or_else(|| std::env::temp_dir().join("kax-attachments"));
+
+    let attach_dir = match std::fs::create_dir_all(&base_dir) {
+        Ok(()) => base_dir,
+        Err(_) => {
+            let fallback = std::env::temp_dir().join("kax-attachments");
+            std::fs::create_dir_all(&fallback)
+                .map_err(|err| format!("failed to create attachment staging directory: {err}"))?;
+            fallback
+        }
+    };
+
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let safe_name = sanitize_attachment_name(file_name);
+    let dest = attach_dir.join(format!("{millis}-{seq}-{safe_name}"));
+
+    std::fs::write(&dest, &bytes)
+        .map_err(|err| format!("failed to write staged attachment {}: {err}", dest.display()))?;
+
+    let canonical = std::fs::canonicalize(&dest).unwrap_or(dest);
+    Ok(normalize_windows_verbatim_path(&canonical.to_string_lossy()))
+}
+
+fn normalize_windows_verbatim_path(rendered: &str) -> String {
+    if let Some(unc) = rendered.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(unc_lower) = rendered.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{unc_lower}")
+    } else if let Some(local) = rendered.strip_prefix(r"\\?\") {
+        local.to_owned()
+    } else {
+        rendered.to_owned()
     }
 }
 
@@ -825,6 +916,34 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Renames `session_id` on the daemon (`session.rename`).
+    pub fn rename_session(&self, session_id: String, name: String) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("session name cannot be empty".to_owned());
+        }
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::SessionRename(SessionRename {
+            name: trimmed.to_owned(),
+            request_id: None,
+            session_id,
+            r#type: SessionRename::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Marks `session_id` done/archived or active (`session.setDone`).
+    pub fn set_done(&self, session_id: String, done: bool) -> Result<(), String> {
+        let client = self.active_transport()?;
+        client.send(&ClientCommand::SessionSetDone(SessionSetDone {
+            done,
+            request_id: None,
+            session_id,
+            r#type: SessionSetDone::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
     /// Spawns a new agent session (`vendor`: `"claude"`, `"codex"`, or `"gemini"`).
     pub fn spawn_session(
         &self,
@@ -1224,6 +1343,22 @@ pub(crate) fn assemble_read_response(
 mod tests {
     use super::*;
     use crate::git::{parse_porcelain_z, synthesize_untracked_patch};
+
+    #[test]
+    fn normalizes_windows_verbatim_and_unc_paths() {
+        assert_eq!(
+            normalize_windows_verbatim_path(r"\\?\C:\work\kax\file.png"),
+            r"C:\work\kax\file.png"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_path(r"\\?\UNC\fileserver\share\dir\file.png"),
+            r"\\fileserver\share\dir\file.png"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_path("/Users/dev/file.png"),
+            "/Users/dev/file.png"
+        );
+    }
 
     #[test]
     fn detects_languages_for_editor() {

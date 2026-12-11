@@ -1,175 +1,346 @@
-import { Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { signal, Text, View } from "nsh";
+import { Button, Input, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
+import {
+  foldAttachmentPaths,
+  pickAndStageAttachments,
+  type StagedAttachment,
+} from "../../attachments";
+import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName, VendorName } from "../../types";
-import { Icon } from "../../ui/icons";
-import { COMPOSER_CARD, EYEBROW, PAGE_TITLE } from "../../ui/tokens";
+import { Icon, MenuCheck } from "../../ui/icons";
+import {
+  COMPOSER_CARD,
+  COMPOSER_ICON_BTN,
+  COMPOSER_PILL,
+  COMPOSER_SEND,
+  MENU_ITEM_CLASS,
+  MENU_POPUP_CLASS,
+  MENU_SEP_CLASS,
+  TOOLTIP_CLASS,
+} from "../../ui/tokens";
 import { basenameOf } from "../../workspace";
 
-const VENDORS: VendorName[] = ["claude", "codex", "gemini"];
+const VENDORS: { id: VendorName; label: string }[] = [
+  { id: "claude", label: "Claude" },
+  { id: "codex", label: "Codex" },
+  { id: "gemini", label: "Gemini" },
+];
+
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
-function nextMode(cur: PermissionModeName): PermissionModeName {
-  const idx = PERMISSION_MODES.indexOf(cur);
-  return PERMISSION_MODES[(idx + 1) % PERMISSION_MODES.length];
-}
-
-/**
- * Centered inline New Chat card mirroring `packages/client/src/components/draft/DraftPanel.tsx`
- * & `RecentFolders.tsx`:
- * - Vertically centered in the Session Column (`max-w-[800px]`)
- * - Single rounded `COMPOSER_CARD` holding the prompt field on top and one toolbar row below
- * - Recent Folders quick-start chips underneath the card
- */
 export function DraftPanel(props: { store: KaxStore }) {
   const { store } = props;
+  const customFolderOpen = signal<boolean>(false);
+  const attachments = signal<StagedAttachment[]>([]);
+  const attachError = signal<string | null>(null);
 
-  const targetMachines = () => {
-    const out: { id: string; label: string }[] = [
-      { id: store.daemonInfo()?.machineId || "local", label: "Local" },
-    ];
-    for (const m of store.remoteMachines()) {
-      if (m.online) {
-        out.push({ id: m.machineId, label: m.name || m.machineId.slice(0, 10) });
-      }
-    }
-    return out;
+  const folderLabel = () => {
+    const cwd = store.spawnCwd().trim();
+    if (!cwd) return "Choose folder";
+    return basenameOf(cwd);
   };
+
+  const vendorLabel = () =>
+    VENDORS.find((v) => v.id === store.spawnVendor())?.label ?? store.spawnVendor();
+
+  const modelsForVendor = () => {
+    const v = store.spawnVendor();
+    const list = store.machineModels().filter((m) => m.vendor === v);
+    return list.length > 0 ? list : [{ id: "default", vendor: v, label: "Default" }];
+  };
+
+  const canSend = () =>
+    (store.connectionState() === "connected" || store.relayState() === "connected") &&
+    store.spawnCwd().trim().length > 0;
+
+  async function pickAttachments() {
+    attachError.set(null);
+    try {
+      const { staged, error } = await pickAndStageAttachments(store.spawnCwd());
+      if (staged.length > 0) {
+        attachments.update((prev) => [...prev, ...staged]);
+      }
+      if (error) {
+        attachError.set(error);
+      }
+    } catch (err) {
+      attachError.set(err instanceof Error ? err.message : "Could not attach files");
+    }
+  }
+
+  function submitDraft(explicitText?: string) {
+    if (!canSend()) return;
+    const base = (explicitText ?? store.draftText()).trim();
+    const files = attachments();
+    const combined = foldAttachmentPaths(base, files);
+    attachments.set([]);
+    attachError.set(null);
+    store.spawnNewSession(combined || undefined);
+  }
 
   return (
     <View testID="draft-session-pane" class="flex-1 items-center justify-center p-6">
-      <View class="w-full max-w-[760px] gap-4">
-        <View class="flex-row items-center justify-between">
-          <View class="gap-0.5">
-            <Text class={PAGE_TITLE}>Start a new chat</Text>
-            <Text class="text-muted-foreground text-xs">
-              Pick a provider and folder, type your prompt, and press Enter to spawn and send in one step.
-            </Text>
-          </View>
-          <Button
-            testID="cancel-draft-btn"
-            class="px-2.5 py-1 rounded-md hover:bg-row-hover"
-            onPress={() => store.cancelDraft()}
-          >
-            <Text class="text-muted-foreground text-xs">Cancel</Text>
-          </Button>
-        </View>
+      <View class="w-full max-w-[680px] items-center gap-4">
+        {/* Centered display prompt heading (`spawn-draft-recent-folders.png`) */}
+        <Text class="text-foreground text-2xl font-semibold tracking-tight text-center">
+          What are we working on?
+        </Text>
 
-        {/* Unified COMPOSER_CARD */}
-        <View class={COMPOSER_CARD}>
-          <View class="px-3.5 pt-3 pb-1.5">
+        {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
+        <View class={`w-full ${COMPOSER_CARD}`}>
+          {/* Removable attachment chips (`AttachmentChips` parity) */}
+          {attachments().length > 0 ? (
+            <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
+              {attachments().map((att) => (
+                <View class="px-2 py-0.5 rounded-md bg-accent flex-row items-center gap-1.5">
+                  <Icon name="fileCode" size={12} tone="muted" />
+                  <Text class="text-foreground text-xs max-w-[180px] truncate">{att.name}</Text>
+                  <Button
+                    accessibilityLabel={`Remove ${att.name}`}
+                    class="w-4 h-4 rounded items-center justify-center hover:bg-row-selected"
+                    onPress={() =>
+                      attachments.update((prev) => prev.filter((item) => item.id !== att.id))
+                    }
+                  >
+                    <Icon name="x" size={10} tone="muted" />
+                  </Button>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          <View class="px-3 pt-3 pb-1">
             <Input
               testID="draft-prompt-input"
               class="w-full bg-transparent text-foreground text-sm"
-              style={{ minHeight: 72, maxHeight: 180 }}
+              style={{ minHeight: 72, maxHeight: 192 }}
               multiline
               submitBehavior="submit"
-              placeholder="Ask Kax to inspect, refactor, debug, or build..."
+              placeholder="Ask anything"
               value={store.draftText()}
               onChange={(e) => store.draftText.set(e.value)}
-              onSubmit={(e) => store.spawnNewSession(e.text)}
+              onSubmit={(e) => submitDraft(e.text)}
             />
           </View>
 
-          {/* Working Directory strip inside card */}
-          <View class="px-3.5 py-1.5 border-t border-divider/70 flex-row items-center gap-2">
-            <Icon name="folder" size={13} tone="muted" />
-            <Input
-              testID="spawn-cwd-input"
-              class="flex-1 bg-transparent text-foreground text-xs font-mono"
-              placeholder="Working directory (e.g. /path/to/repo)"
-              value={store.spawnCwd()}
-              onChange={(e) => store.spawnCwd.set(e.value)}
-              onSubmit={() => store.spawnNewSession()}
-            />
-          </View>
-
-          {/* Single Bottom Toolbar Row (matching composer-chrome.ts) */}
-          <View class="px-3 py-2 border-t border-divider bg-background/40 flex-row items-center justify-between gap-2">
-            <View class="flex-row flex-wrap items-center gap-1.5 flex-1">
-              {VENDORS.map((vendor) => (
-                <Button
-                  testID={`draft-vendor-${vendor}`}
-                  class={
-                    store.spawnVendor() === vendor
-                      ? "px-2.5 py-1 rounded-md bg-row-selected"
-                      : "px-2.5 py-1 rounded-md hover:bg-row-hover"
-                  }
-                  onPress={() => store.spawnVendor.set(vendor)}
-                >
-                  <Text
-                    class={
-                      store.spawnVendor() === vendor
-                        ? "text-foreground text-xs font-semibold"
-                        : "text-muted-foreground text-xs"
-                    }
-                  >
-                    {vendor[0].toUpperCase() + vendor.slice(1)}
-                  </Text>
-                </Button>
-              ))}
-
-              <View class="w-[1px] h-4 bg-divider mx-0.5" />
-
+          {/* Optional custom path entry opened from Folder menu ("Enter folder path...") */}
+          {customFolderOpen() ? (
+            <View class="mx-3 mb-2 px-2.5 py-1.5 rounded-md bg-background flex-row items-center gap-2">
+              <Icon name="folder" size={13} tone="muted" />
+              <Input
+                testID="spawn-cwd-input"
+                style={{ fontFamily: FONT_MONO }}
+                class="flex-1 bg-transparent text-foreground text-xs"
+                placeholder="Enter folder path (e.g. D:/project)"
+                value={store.spawnCwd()}
+                onChange={(e) => store.spawnCwd.set(e.value)}
+                onSubmit={() => {
+                  customFolderOpen.set(false);
+                }}
+              />
               <Button
-                testID="draft-permission-btn"
-                class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1"
-                onPress={() => store.draftPermissionMode.set(nextMode(store.draftPermissionMode()))}
+                class="px-2 py-0.5 rounded hover:bg-accent"
+                onPress={() => customFolderOpen.set(false)}
               >
-                <Icon name="shield" size={12} tone="muted" />
-                <Text class="text-muted-foreground text-xs">
-                  {store.draftPermissionMode()}
-                </Text>
+                <Text class="text-muted-foreground text-xs">Done</Text>
+              </Button>
+            </View>
+          ) : null}
+
+          {/* Single Bottom Toolbar Row (`COMPOSER_TOOLBAR`) */}
+          <View class="px-2 pb-2 flex-row flex-wrap items-center justify-between gap-1">
+            <View class="flex-row flex-wrap items-center gap-1 flex-1">
+              <Button
+                testID="draft-attach-btn"
+                accessibilityLabel="Attach files"
+                tooltip={
+                  <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
+                    <Text class="text-popover-foreground text-xs">Attach files</Text>
+                  </Tooltip>
+                }
+                class={COMPOSER_ICON_BTN}
+                onPress={() => void pickAttachments()}
+              >
+                <Icon name="paperclip" size={14} tone="muted" />
               </Button>
 
-              {targetMachines().length > 1 ? (
-                <View class="flex-row items-center gap-1">
-                  {targetMachines().map((m) => (
-                    <Button
-                      class={
-                        store.spawnMachineId() === m.id
-                          ? "px-2 py-1 rounded-md bg-row-selected"
-                          : "px-2 py-1 rounded-md hover:bg-row-hover"
-                      }
-                      onPress={() => store.spawnMachineId.set(m.id)}
+              {/* Folder picker pill (`DraftFolderPicker`) */}
+              <Menu
+                placement="top"
+                align="start"
+                offset={4}
+                popupClass={`w-72 ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-folder-btn" class={COMPOSER_PILL}>
+                    <Icon name="folder" size={13} tone="muted" />
+                    <Text class="text-foreground text-xs truncate max-w-[160px]">
+                      {folderLabel()}
+                    </Text>
+                    <Icon name="chevronDown" size={12} tone="muted" />
+                  </Button>
+                }
+              >
+                {store.recentFolders().map((folder) => {
+                  const selected = store.spawnCwd() === folder;
+                  return (
+                    <MenuItem
+                      class={MENU_ITEM_CLASS}
+                      onSelect={() => {
+                        store.spawnCwd.set(folder);
+                        customFolderOpen.set(false);
+                      }}
                     >
-                      <Text class="text-foreground text-[11px]">{m.label}</Text>
-                    </Button>
-                  ))}
-                </View>
-              ) : null}
+                      <MenuCheck selected={selected} />
+                      <View class="flex-1 flex-col">
+                        <Text class="text-popover-foreground text-xs font-medium truncate">
+                          {basenameOf(folder)}
+                        </Text>
+                        <Text
+                          style={{ fontFamily: FONT_MONO }}
+                          class="text-muted-foreground text-[10px] truncate"
+                        >
+                          {folder}
+                        </Text>
+                      </View>
+                    </MenuItem>
+                  );
+                })}
+                {store.recentFolders().length > 0 ? (
+                  <MenuSeparator class={MENU_SEP_CLASS} />
+                ) : null}
+                <MenuItem
+                  testID="draft-custom-folder-item"
+                  class={MENU_ITEM_CLASS}
+                  onSelect={() => customFolderOpen.set(true)}
+                >
+                  <Icon name="pencil" size={13} tone="muted" />
+                  <Text class="text-popover-foreground text-xs">Enter folder path...</Text>
+                </MenuItem>
+              </Menu>
+
+              {/* Provider picker pill */}
+              <Menu
+                placement="top"
+                align="start"
+                offset={4}
+                popupClass={`w-40 ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-provider-btn" class={COMPOSER_PILL}>
+                    <Icon name="cpu" size={13} tone="muted" />
+                    <Text class="text-muted-foreground text-xs">{vendorLabel()}</Text>
+                    <Icon name="chevronDown" size={12} tone="muted" />
+                  </Button>
+                }
+              >
+                {VENDORS.map((vendor) => (
+                  <MenuItem
+                    testID={`draft-vendor-${vendor.id}`}
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => {
+                      store.spawnVendor.set(vendor.id);
+                      store.draftModel.set("default");
+                    }}
+                  >
+                    <MenuCheck selected={store.spawnVendor() === vendor.id} />
+                    <Text class="text-popover-foreground text-xs">{vendor.label}</Text>
+                  </MenuItem>
+                ))}
+              </Menu>
+
+              {/* Model picker pill */}
+              <Menu
+                placement="top"
+                align="start"
+                offset={4}
+                popupClass={`w-52 ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-model-btn" class={COMPOSER_PILL}>
+                    <Text class="text-muted-foreground text-xs truncate max-w-[120px]">
+                      {store.draftModel() === "default" ? "Model" : store.draftModel()}
+                    </Text>
+                    <Icon name="chevronDown" size={12} tone="muted" />
+                  </Button>
+                }
+              >
+                {modelsForVendor().map((m) => (
+                  <MenuItem
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => store.draftModel.set(m.id)}
+                  >
+                    <MenuCheck selected={store.draftModel() === m.id} />
+                    <Text class="text-popover-foreground text-xs truncate flex-1">
+                      {m.label || m.id}
+                    </Text>
+                  </MenuItem>
+                ))}
+              </Menu>
+
+              {/* Permission mode pill */}
+              <Menu
+                placement="top"
+                align="start"
+                offset={4}
+                popupClass={`w-40 ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-permission-btn" class={COMPOSER_PILL}>
+                    <Icon name="shield" size={13} tone="muted" />
+                    <Text class="text-muted-foreground text-xs capitalize">
+                      {store.draftPermissionMode()}
+                    </Text>
+                    <Icon name="chevronDown" size={12} tone="muted" />
+                  </Button>
+                }
+              >
+                {PERMISSION_MODES.map((mode) => (
+                  <MenuItem
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => store.draftPermissionMode.set(mode)}
+                  >
+                    <MenuCheck selected={store.draftPermissionMode() === mode} />
+                    <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
+                  </MenuItem>
+                ))}
+              </Menu>
             </View>
 
+            {/* Circular 28×28 SendHorizontal button (`COMPOSER_SEND`) */}
             <Button
               testID="spawn-submit-btn"
-              class="px-3.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 flex-row items-center gap-1.5"
-              onPress={() => store.spawnNewSession()}
+              accessibilityLabel="Start chat"
+              class={COMPOSER_SEND}
+              disabled={!canSend()}
+              onPress={() => submitDraft()}
             >
-              <Icon name="send" size={13} tone="primaryFg" />
-              <Text class="text-primary-foreground text-xs font-semibold">Start</Text>
+              <Icon name="sendHorizontal" size={14} tone="primaryFg" />
             </Button>
           </View>
         </View>
 
-        {/* Recent Folders Quick-Start Chips (`RecentFolders.tsx` parity) */}
+        {/* Quiet status / attachment hint */}
+        {attachError() ? (
+          <Text class="text-destructive text-xs text-center">{attachError()}</Text>
+        ) : !store.spawnCwd().trim() ? (
+          <Text class="text-muted-foreground text-xs text-center">
+            Choose a folder to start a new chat.
+          </Text>
+        ) : null}
+
+        {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
         {store.recentFolders().length > 0 ? (
-          <View class="gap-1.5">
-            <Text class={EYEBROW}>Recent folders</Text>
-            <View class="flex-row flex-wrap gap-1.5">
-              {store.recentFolders().map((folder) => (
-                <Button
-                  class={
-                    store.spawnCwd() === folder
-                      ? "px-2.5 py-1 rounded-md bg-row-selected flex-row items-center gap-1.5"
-                      : "px-2.5 py-1 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"
-                  }
-                  onPress={() => store.spawnCwd.set(folder)}
-                >
-                  <Icon name="folder" size={12} tone="muted" />
-                  <Text class="text-foreground text-xs">{basenameOf(folder)}</Text>
-                </Button>
-              ))}
-            </View>
+          <View class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">
+            {store.recentFolders().map((folder) => (
+              <Button
+                class={
+                  store.spawnCwd() === folder
+                    ? "px-3 py-1 rounded-full bg-accent border border-input/60"
+                    : "px-3 py-1 rounded-full bg-transparent border border-border hover:bg-accent"
+                }
+                onPress={() => store.spawnCwd.set(folder)}
+              >
+                <Text class="text-foreground text-xs">{basenameOf(folder)}</Text>
+              </Button>
+            ))}
           </View>
         ) : null}
       </View>

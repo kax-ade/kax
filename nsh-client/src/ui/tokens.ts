@@ -20,20 +20,47 @@ export const PAGE_TITLE = "text-lg font-semibold tracking-tight text-foreground"
 /** Exact `SETTINGS_DIALOG_SIZE` from `packages/client/src/components/settings/dialogSize.ts`. */
 export const SETTINGS_DIALOG_SIZE = "w-[820px] max-w-[92%] h-[560px] max-h-[85%]";
 
-/** Unified composer card chrome shared by DraftPanel and live SessionColumn. */
+/** Unified composer card chrome shared by DraftPanel and live SessionColumn (`composer-chrome.ts`). */
 export const COMPOSER_CARD =
-  "rounded-xl border border-input/50 bg-card flex-col overflow-hidden";
+  "rounded-xl border border-input/45 focus-within:border-input bg-card flex-col overflow-hidden";
+
+/** Ghost pill button inside composer toolbar (`COMPOSER_PILL` in `composer-chrome.ts`). */
+export const COMPOSER_PILL =
+  "h-7 px-2.5 rounded-full hover:bg-accent active:bg-row-selected flex-row items-center gap-1";
+
+/** Ghost icon button inside composer toolbar (`COMPOSER_ICON_BUTTON` in `composer-chrome.ts`). */
+export const COMPOSER_ICON_BTN =
+  "w-7 h-7 rounded-full hover:bg-accent active:bg-row-selected items-center justify-center";
+
+/** Circular 28×28 SendHorizontal button at right end of composer toolbar (`COMPOSER_SEND`). */
+export const COMPOSER_SEND =
+  "w-7 h-7 rounded-full bg-primary hover:bg-primary/90 items-center justify-center disabled:opacity-40";
 
 /** Borderless navigation row recipe (`#2100` wash hover/selected chrome). */
 export function navRowClass(active: boolean): string {
   return active
-    ? "w-full px-2 py-1.5 rounded-md bg-row-selected flex-row items-center gap-2"
-    : "w-full px-2 py-1.5 rounded-md hover:bg-row-hover flex-row items-center gap-2";
+    ? "w-full px-2 py-1 rounded-md bg-accent flex-row items-center gap-2"
+    : "w-full px-2 py-1 rounded-md hover:bg-accent flex-row items-center gap-2";
 }
 
 /** Quiet icon-only button meeting the 24px minimum hit-target rule (`HIT_TARGET_24`). */
 export const ICON_BTN_24 =
-  "w-6 h-6 rounded-md items-center justify-center hover:bg-row-hover";
+  "w-6 h-6 rounded-md items-center justify-center hover:bg-accent";
+
+/** Popup surface for dropdown `<Menu>` matching Tauri `ui/dropdown-menu.tsx`. */
+export const MENU_POPUP_CLASS =
+  "p-1 rounded-lg bg-popover border border-border shadow-lg flex-col gap-0.5";
+
+/** Interactive item row inside `<Menu>` matching Tauri `DropdownMenuItem`. */
+export const MENU_ITEM_CLASS =
+  "px-2 py-1.5 rounded-sm hover:bg-accent focus:bg-accent flex-row items-center gap-2";
+
+/** Separator inside `<Menu>`. */
+export const MENU_SEP_CLASS = "h-[1px] my-1 bg-divider";
+
+/** Tooltip bubble matching Tauri `ui/tooltip.tsx`. */
+export const TOOLTIP_CLASS =
+  "px-2 py-1 rounded-md bg-popover border border-border shadow-md";
 
 /** Summary card pinned breakpoint (`docs/design-system.md`). */
 export const SUMMARY_PIN_MIN_PX = 1144;

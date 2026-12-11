@@ -48,9 +48,8 @@ const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
   { action: "Split Reference Pane", chord: "Mod+\\" },
   { action: "Save Active File", chord: "Mod+S" },
   { action: "Refresh Connections", chord: "Mod+R" },
-  { action: "Plugins & Native Extensions", chord: "Mod+Shift+P" },
+  { action: "Plugins & Extensions", chord: "Mod+Shift+P" },
   { action: "App Settings", chord: "Mod+," },
-  { action: "Chats / Files / Git / Fleet Tabs", chord: "Mod+1 .. Mod+4" },
 ];
 
 /**
@@ -175,9 +174,13 @@ export function SettingsModal(props: { store: KaxStore }) {
       {/* Right Content Pane */}
       <View class="flex-1 flex-col bg-background">
         <View class="h-11 px-4 border-b border-divider flex-row items-center justify-between gap-2">
-          <Text testID="settings-section-title" class="text-foreground text-sm font-medium">
-            {activeLabel()}
-          </Text>
+          <View class="flex-row items-center gap-1.5">
+            <Text class="text-muted-foreground text-sm">Settings</Text>
+            <Text class="text-muted-foreground text-sm">/</Text>
+            <Text testID="settings-section-title" class="text-foreground text-sm font-medium">
+              {activeLabel()}
+            </Text>
+          </View>
           <Button
             testID="settings-close-btn"
             class={ICON_BTN_24}
@@ -234,28 +237,42 @@ export function SettingsModal(props: { store: KaxStore }) {
                         Built-in Kax palettes mirrored 1:1 from the Tauri desktop client
                       </Text>
                     </View>
-                    <View class="flex-row flex-wrap gap-1.5">
-                      {KAX_THEME_LIST.map((preset) => (
-                        <Button
-                          testID={`settings-preset-${preset.id}`}
-                          class={
-                            store.settings().themePreset === preset.id
-                              ? "px-2.5 py-1.5 rounded-md bg-primary"
-                              : "px-2.5 py-1.5 rounded-md bg-muted hover:bg-row-hover"
-                          }
-                          onPress={() => store.updateSettings({ themePreset: preset.id })}
-                        >
-                          <Text
+                    <View class="flex-row flex-wrap gap-2">
+                      {KAX_THEME_LIST.map((preset) => {
+                        const selected = store.settings().themePreset === preset.id;
+                        const dark = preset.theme.cssVars.dark ?? {};
+                        return (
+                          <Button
+                            testID={`settings-preset-${preset.id}`}
                             class={
-                              store.settings().themePreset === preset.id
-                                ? "text-primary-foreground text-xs font-medium"
-                                : "text-foreground text-xs"
+                              selected
+                                ? "px-3 py-2 rounded-lg bg-accent border border-ring flex-row items-center gap-2"
+                                : "px-3 py-2 rounded-lg bg-background border border-border hover:bg-accent flex-row items-center gap-2"
                             }
+                            onPress={() => store.updateSettings({ themePreset: preset.id })}
                           >
-                            {preset.name}
-                          </Text>
-                        </Button>
-                      ))}
+                            <View class="flex-row items-center gap-1">
+                              <View
+                                class="w-3 h-3 rounded-full border border-border"
+                                style={{ backgroundColor: String(dark.background || "#131d20") }}
+                              />
+                              <View
+                                class="w-3 h-3 rounded-full border border-border"
+                                style={{ backgroundColor: String(dark.primary || "#80eaff") }}
+                              />
+                            </View>
+                            <Text
+                              class={
+                                selected
+                                  ? "text-foreground text-xs font-semibold"
+                                  : "text-foreground text-xs"
+                              }
+                            >
+                              {preset.name}
+                            </Text>
+                          </Button>
+                        );
+                      })}
                     </View>
                   </View>
                 </View>
@@ -460,15 +477,15 @@ export function SettingsModal(props: { store: KaxStore }) {
                 <View class="flex-row items-center justify-between gap-3">
                   <View class="flex-1">
                     <Text class="text-foreground text-xs font-medium">
-                      Pin Summary Card by Default
+                      Show Summary Card on Open
                     </Text>
                     <Text class="text-muted-foreground text-[11px]">
-                      Keep the 288px Summary Card visible beside wide conversations (&gt;= 1144px)
+                      Open the 288px Summary Card automatically (pinned at &gt;= 1144px, overlay when narrow)
                     </Text>
                   </View>
                   <Switch
                     checked={store.settings().summaryCardDefaultOpen}
-                    accessibilityLabel="Pin Summary Card by Default"
+                    accessibilityLabel="Show Summary Card on Open"
                     trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
                     thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
                     onChange={(e) => {
@@ -506,17 +523,17 @@ export function SettingsModal(props: { store: KaxStore }) {
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-1 gap-0.5">
                     <Text class="text-foreground text-sm font-semibold">
-                      {`Kax Native Shell (nsh ${runtimeShell.nshVersion})`}
+                      {runtimeShell.version ? `Kax v${runtimeShell.version}` : "Kax"}
                     </Text>
                     <Text class="text-muted-foreground text-xs">
                       {runtimeShell.version
-                        ? `Packaged v${runtimeShell.version} (build ${runtimeShell.build ?? 1})`
-                        : "Running from local source (dev shell)"}
+                        ? `Build ${runtimeShell.build ?? 1}`
+                        : "Development build"}
                     </Text>
                     <Text class="text-muted-foreground text-xs">
                       {store.daemonInfo()?.kaxVersion
-                        ? `Connected local kaxd v${store.daemonInfo()?.kaxVersion}`
-                        : "Local kaxd disconnected"}
+                        ? `Local engine v${store.daemonInfo()?.kaxVersion}`
+                        : "Local engine disconnected"}
                     </Text>
                   </View>
                   <Button

@@ -1,4 +1,5 @@
 import { setTheme, type Theme } from "nsh";
+import { FONT_MONO, FONT_SANS } from "./fonts";
 
 export type KaxThemeId =
   | "alaya-lab"
@@ -334,8 +335,18 @@ export function isKaxThemeId(value: unknown): value is KaxThemeId {
 
 export function applyKaxTheme(themeId: KaxThemeId) {
   const preset = KAX_THEMES[themeId] ?? KAX_THEMES["alaya-lab"];
+  const withFonts: Theme = {
+    cssVars: {
+      ...preset.theme.cssVars,
+      theme: {
+        ...(preset.theme.cssVars.theme ?? {}),
+        "font-sans": FONT_SANS,
+        "font-mono": FONT_MONO,
+      },
+    },
+  };
   try {
-    setTheme(preset.theme);
+    setTheme(withFonts);
   } catch {
     // Headless or non-themed host
   }

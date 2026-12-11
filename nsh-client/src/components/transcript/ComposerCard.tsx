@@ -1,16 +1,25 @@
-import { computed, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, signal, Text, View } from "nsh";
+import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
+import {
+  foldAttachmentPaths,
+  pickAndStageAttachments,
+  type StagedAttachment,
+} from "../../attachments";
+import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName } from "../../types";
-import { Icon } from "../../ui/icons";
-import { COMPOSER_CARD } from "../../ui/tokens";
+import { Icon, MenuCheck } from "../../ui/icons";
+import {
+  COMPOSER_CARD,
+  COMPOSER_ICON_BTN,
+  COMPOSER_PILL,
+  COMPOSER_SEND,
+  MENU_ITEM_CLASS,
+  MENU_POPUP_CLASS,
+  TOOLTIP_CLASS,
+} from "../../ui/tokens";
 
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
-
-function nextPermissionMode(current?: string): PermissionModeName {
-  const idx = PERMISSION_MODES.indexOf((current || "ask").toLowerCase() as PermissionModeName);
-  return PERMISSION_MODES[(idx + 1) % PERMISSION_MODES.length];
-}
 
 interface SlashCommandDef {
   command: string;
@@ -26,20 +35,39 @@ const SLASH_COMMANDS: SlashCommandDef[] = [
   { command: "/projects", description: "Open Projects page", run: (s) => s.openWorkspacePage("projects") },
   { command: "/plugins", description: "Open Plugins & Native Extensions", run: (s) => s.openWorkspacePage("plugins") },
   { command: "/settings", description: "Open App Settings", run: (s) => s.openSettings("appearance") },
-  { command: "/model", description: "Toggle model picker", run: (s) => s.modelPickerOpen.update((v) => !v) },
 ];
 
 /**
- * Unified docked Composer Card (`packages/client/src/components/composer-chrome.ts` parity):
- * - Same `COMPOSER_CARD` shape as `DraftPanel`, aligned to the 800px (`50rem`) chat column
- * - Inline `/` Slash Command popover & `@` file mention popover
- * - Single bottom toolbar row: Model pill, Permission pill, `/` & `@` quick buttons,
- *   `ContextMeter` turn count, and Send / Stop action.
+ * Unified docked Composer Card matching `packages/client/src/components/composer-chrome.ts` 1:1:
+ * - Single `COMPOSER_CARD` aligned to the 800px (`50rem`) reading column
+ * - Floating `/` Slash Command & `@` mention popovers (never shift transcript height)
+ * - Clean bottom toolbar (`COMPOSER_TOOLBAR`, no hard inner border): Paperclip, Provider/Model
+ *   `<Menu>` pill, Permission `<Menu>` pill, and circular 28×28 `SendHorizontal` / Stop button.
  */
 export function ComposerCard(props: { store: KaxStore }) {
   const { store } = props;
+  const menuDismissed = signal<boolean>(false);
+  const attachments = signal<StagedAttachment[]>([]);
+  const attachError = signal<string | null>(null);
+
+  async function pickAttachments() {
+    attachError.set(null);
+    try {
+      const { staged, error } = await pickAndStageAttachments(store.activeCwd());
+      if (staged.length > 0) {
+        attachments.update((prev) => [...prev, ...staged]);
+      }
+      if (error) {
+        attachError.set(error);
+      }
+    } catch (err) {
+      // Never mutate user draft text on picker cancellation or failure
+      attachError.set(err instanceof Error ? err.message : "Could not attach files");
+    }
+  }
 
   const slashMatches = computed<SlashCommandDef[]>(() => {
+    if (menuDismissed()) return [];
     const val = store.composerDraft().trim();
     if (!val.startsWith("/")) return [];
     const q = val.toLowerCase();
@@ -47,6 +75,7 @@ export function ComposerCard(props: { store: KaxStore }) {
   });
 
   const mentionMatches = computed(() => {
+    if (menuDismissed()) return [];
     const val = store.composerDraft();
     const match = val.match(/@([^\s@]*)$/);
     if (!match) return [];
@@ -54,7 +83,7 @@ export function ComposerCard(props: { store: KaxStore }) {
     return store
       .dirEntries()
       .filter((e) => !e.isDir && e.name.toLowerCase().includes(q))
-      .slice(0, 6);
+      .slice(0, 8);
   });
 
   function applyMention(fileName: string) {
@@ -63,40 +92,60 @@ export function ComposerCard(props: { store: KaxStore }) {
   }
 
   function submitText(raw?: string) {
-    const text = (raw ?? store.composerDraft()).trim();
-    if (!text) return;
-    if (text.startsWith("/")) {
-      const exact = SLASH_COMMANDS.find((c) => c.command === text.toLowerCase());
+    const base = (raw ?? store.composerDraft()).trim();
+    const files = attachments();
+    if (!base && files.length === 0) return;
+    if (base.startsWith("/") && files.length === 0) {
+      const exact = SLASH_COMMANDS.find((c) => c.command === base.toLowerCase());
       if (exact) {
         store.composerDraft.set("");
         exact.run(store);
         return;
       }
     }
+    if (!store.activeSession() || store.sending()) return;
+    const text = foldAttachmentPaths(base, files);
+    attachments.set([]);
+    attachError.set(null);
     store.sendMessage(text);
   }
 
-  const entryCount = () => store.activeTranscript().entries.length;
+  const isRunning = () => store.activeTranscript().activity !== null;
+  const canSend = () =>
+    store.activeSession() !== null &&
+    (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
+    !store.sending();
+
+  const modelLabel = () => {
+    const sess = store.activeSession();
+    if (!sess) return "Model";
+    return sess.model || "Model";
+  };
+
+  const vendorLabel = () => store.activeSession()?.vendor || "claude";
 
   return (
-    <View class="px-4 pb-3 pt-1.5 bg-background items-center">
-      <View class="w-full max-w-[800px] gap-1.5">
-        {/* Inline Slash Command Popover (`SlashCommandMenu.tsx` parity) */}
+    <View class="relative px-4 pb-3 pt-1.5 bg-card items-center">
+      <View class="relative w-full max-w-[800px]">
+        {/* Floating Slash Command Menu (`SlashCommandMenu.tsx` parity, does not shift layout) */}
         {slashMatches().length > 0 ? (
           <View
             testID="slash-command-menu"
-            class="p-1.5 rounded-lg bg-popover border border-border gap-0.5"
+            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 p-1 rounded-lg bg-popover border border-border shadow-lg gap-0.5"
           >
             {slashMatches().map((item) => (
               <Button
                 testID={`slash-cmd-${item.command.slice(1)}`}
-                class="px-2.5 py-1.5 rounded-md hover:bg-row-hover flex-row items-center justify-between gap-2"
+                class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center justify-between gap-2"
                 onPress={() => {
                   store.composerDraft.set("");
                   item.run(store);
                 }}
               >
-                <Text class="text-foreground text-xs font-mono font-semibold">
+                <Text
+                  style={{ fontFamily: FONT_MONO }}
+                  class="text-popover-foreground text-xs font-semibold"
+                >
                   {item.command}
                 </Text>
                 <Text class="text-muted-foreground text-xs flex-1 truncate">
@@ -107,19 +156,22 @@ export function ComposerCard(props: { store: KaxStore }) {
           </View>
         ) : null}
 
-        {/* Inline @File Mention Popover (`InlineMentionMenu.tsx` parity) */}
+        {/* Floating @File Mention Menu (`InlineMentionMenu.tsx` parity) */}
         {mentionMatches().length > 0 ? (
           <View
             testID="inline-mention-menu"
-            class="p-1.5 rounded-lg bg-popover border border-border gap-0.5"
+            class="absolute bottom-full left-0 right-0 mb-1.5 z-20 p-1 rounded-lg bg-popover border border-border shadow-lg gap-0.5"
           >
             {mentionMatches().map((entry) => (
               <Button
-                class="px-2.5 py-1.5 rounded-md hover:bg-row-hover flex-row items-center gap-2"
+                class="px-2.5 py-1.5 rounded-sm hover:bg-accent flex-row items-center gap-2"
                 onPress={() => applyMention(entry.name)}
               >
                 <Icon name="fileCode" size={12} tone="muted" />
-                <Text class="text-foreground text-xs font-mono truncate flex-1">
+                <Text
+                  style={{ fontFamily: FONT_MONO }}
+                  class="text-popover-foreground text-xs truncate flex-1"
+                >
                   {entry.name}
                 </Text>
               </Button>
@@ -127,91 +179,164 @@ export function ComposerCard(props: { store: KaxStore }) {
           </View>
         ) : null}
 
-        {/* Unified COMPOSER_CARD */}
+        {/* Unified COMPOSER_CARD (`composer-chrome.ts`) */}
         <View class={COMPOSER_CARD}>
-          <View class="px-3 pt-2.5 pb-1">
+          {attachments().length > 0 ? (
+            <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
+              {attachments().map((att) => (
+                <View class="px-2 py-0.5 rounded-md bg-accent flex-row items-center gap-1.5">
+                  <Icon name="fileCode" size={12} tone="muted" />
+                  <Text class="text-foreground text-xs max-w-[180px] truncate">{att.name}</Text>
+                  <Button
+                    accessibilityLabel={`Remove ${att.name}`}
+                    class="w-4 h-4 rounded items-center justify-center hover:bg-row-selected"
+                    onPress={() =>
+                      attachments.update((prev) => prev.filter((item) => item.id !== att.id))
+                    }
+                  >
+                    <Icon name="x" size={10} tone="muted" />
+                  </Button>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          <View class="px-3 pt-3 pb-1">
             <Input
               testID="composer-input"
               class="w-full bg-transparent text-foreground text-sm"
-              style={{ minHeight: 40, maxHeight: 140 }}
+              style={{ minHeight: 38, maxHeight: 160 }}
               multiline
               submitBehavior="submit"
               placeholder={
                 store.activeSession()
-                  ? "Message Kax (Enter to send, / for commands, @ to mention files)..."
+                  ? "Type a message..."
                   : "Select or start a chat to send messages..."
               }
               value={store.composerDraft()}
-              onChange={(e) => store.composerDraft.set(e.value)}
+              onChange={(e) => {
+                menuDismissed.set(false);
+                store.composerDraft.set(e.value);
+              }}
               onSubmit={(e) => submitText(e.text)}
             />
           </View>
 
-          <View class="px-2.5 py-1.5 border-t border-divider/60 flex-row items-center justify-between gap-2">
+          {/* Single Toolbar Row (`COMPOSER_TOOLBAR`: px-2 pb-2, no divider line) */}
+          <View class="px-2 pb-2 flex-row items-center justify-between gap-1">
             <View class="flex-row items-center gap-1 flex-1">
+              <Button
+                testID="composer-attach-btn"
+                accessibilityLabel="Attach files"
+                tooltip={
+                  <Tooltip placement="top" offset={6} class={TOOLTIP_CLASS}>
+                    <Text class="text-popover-foreground text-xs">Attach files</Text>
+                  </Tooltip>
+                }
+                class={COMPOSER_ICON_BTN}
+                onPress={() => void pickAttachments()}
+              >
+                <Icon name="paperclip" size={14} tone="muted" />
+              </Button>
+
               {store.activeSession() ? (
                 <>
-                  <Button
-                    testID="composer-model-btn"
-                    class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1"
-                    onPress={() => store.modelPickerOpen.update((v) => !v)}
-                  >
-                    <Text class="text-muted-foreground text-xs">
-                      {store.activeSession()?.model || store.activeSession()?.vendor || "default"}
-                    </Text>
-                  </Button>
-
-                  <Button
-                    testID="composer-permission-btn"
-                    class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1"
-                    onPress={() =>
-                      store.setSessionPermissionMode(
-                        nextPermissionMode(store.activeSession()?.permissionMode),
-                      )
+                  {/* Model picker pill (`ComposerModelPicker`) */}
+                  <Menu
+                    placement="top"
+                    align="start"
+                    offset={4}
+                    popupClass={`w-56 ${MENU_POPUP_CLASS}`}
+                    trigger={
+                      <Button testID="composer-model-btn" class={COMPOSER_PILL}>
+                        <Icon name="cpu" size={13} tone="muted" />
+                        <Text class="text-muted-foreground text-xs truncate max-w-[140px]">
+                          {`${vendorLabel()} · ${modelLabel()}`}
+                        </Text>
+                        <Icon name="chevronDown" size={12} tone="muted" />
+                      </Button>
                     }
                   >
-                    <Icon name="shield" size={12} tone="muted" />
-                    <Text class="text-muted-foreground text-xs">
-                      {store.activeSession()?.permissionMode || "ask"}
-                    </Text>
-                  </Button>
+                    {(store.activeVendorModels().length > 0
+                      ? store.activeVendorModels()
+                      : [{ id: "default", vendor: vendorLabel(), label: "Default" }]
+                    ).map((m) => {
+                      const active = (store.activeSession()?.model || "default") === m.id;
+                      return (
+                        <MenuItem
+                          class={MENU_ITEM_CLASS}
+                          onSelect={() => store.setSessionModel(m.id)}
+                        >
+                          <MenuCheck selected={active} />
+                          <Text class="text-popover-foreground text-xs flex-1 truncate">
+                            {m.label || m.id}
+                          </Text>
+                        </MenuItem>
+                      );
+                    })}
+                  </Menu>
+
+                  {/* Permission mode picker pill */}
+                  <Menu
+                    placement="top"
+                    align="start"
+                    offset={4}
+                    popupClass={`w-40 ${MENU_POPUP_CLASS}`}
+                    trigger={
+                      <Button testID="composer-permission-btn" class={COMPOSER_PILL}>
+                        <Icon name="shield" size={13} tone="muted" />
+                        <Text class="text-muted-foreground text-xs capitalize">
+                          {store.activeSession()?.permissionMode || "ask"}
+                        </Text>
+                        <Icon name="chevronDown" size={12} tone="muted" />
+                      </Button>
+                    }
+                  >
+                    {PERMISSION_MODES.map((mode) => {
+                      const active = (store.activeSession()?.permissionMode || "ask") === mode;
+                      return (
+                        <MenuItem
+                          class={MENU_ITEM_CLASS}
+                          onSelect={() => store.setSessionPermissionMode(mode)}
+                        >
+                          <MenuCheck selected={active} />
+                          <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
+                        </MenuItem>
+                      );
+                    })}
+                  </Menu>
                 </>
               ) : null}
-
-              <Button
-                class="px-1.5 py-1 rounded-md hover:bg-row-hover"
-                onPress={() => store.composerDraft.set("/")}
-              >
-                <Text class="text-muted-foreground text-xs font-mono">/</Text>
-              </Button>
-              <Button
-                class="px-1.5 py-1 rounded-md hover:bg-row-hover"
-                onPress={() => store.composerDraft.update((v) => `${v}@`)}
-              >
-                <Text class="text-muted-foreground text-xs font-mono">@</Text>
-              </Button>
             </View>
 
-            <View class="flex-row items-center gap-2">
-              {/* Compact ContextMeter pill */}
-              {entryCount() > 0 ? (
-                <Text class="text-muted-foreground text-[11px] font-mono">
-                  {`${entryCount()} events`}
-                </Text>
-              ) : null}
-
+            {/* Right end: Circular Stop (when active & both input and attachments are empty) or SendHorizontal */}
+            {isRunning() && !store.composerDraft().trim() && attachments().length === 0 ? (
+              <Button
+                testID="composer-stop-btn"
+                accessibilityLabel="Stop agent"
+                class="w-7 h-7 rounded-full bg-destructive/20 hover:bg-destructive/30 items-center justify-center"
+                onPress={() => store.interruptActiveSession()}
+              >
+                <Icon name="stop" size={12} tone="destructive" />
+              </Button>
+            ) : (
               <Button
                 testID="send-btn"
-                class="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 flex-row items-center gap-1.5 disabled:opacity-40"
-                disabled={!store.activeSession() || !store.composerDraft().trim() || store.sending()}
+                accessibilityLabel="Send message"
+                class={COMPOSER_SEND}
+                disabled={!canSend()}
                 onPress={() => submitText()}
               >
-                <Icon name="send" size={13} tone="primaryFg" />
-                <Text class="text-primary-foreground text-xs font-semibold">Send</Text>
+                <Icon name="sendHorizontal" size={14} tone="primaryFg" />
               </Button>
-            </View>
+            )}
           </View>
         </View>
+
+        {attachError() ? (
+          <Text testID="composer-attach-error" class="text-destructive text-xs pt-1 px-1">
+            {attachError()}
+          </Text>
+        ) : null}
       </View>
     </View>
   );

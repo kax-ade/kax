@@ -8,10 +8,13 @@ import {
   type EditorRef,
   type TerminalRef,
 } from "nsh/base";
+import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import { emptyTranscriptState } from "../transcript";
 import type { TranscriptEntry } from "../types";
 import { Icon } from "../ui/icons";
+import { ICON_BTN_24 } from "../ui/tokens";
+import { WindowControls } from "./chrome/WindowControls";
 import {
   isTabDirty,
   type DiffReferenceTab,
@@ -100,6 +103,7 @@ function FileTabView(props: { store: KaxStore; tab: () => FileReferenceTab }) {
           activeLine
           indentGuides
           softWrap={store.settings().editorSoftWrap}
+          fontFamily={FONT_MONO}
           fontSize={store.settings().editorFontSize}
           lineHeight={store.settings().editorFontSize + 7}
           onChange={(e) => store.updateFileTabContent(tab().id, e.value)}
@@ -353,11 +357,11 @@ export function ReferenceColumn(props: { store: KaxStore }) {
   return (
     <View
       testID="workspace-reference-column"
-      class="flex-1 bg-card rounded-lg border border-border flex-col overflow-hidden"
+      class="flex-1 bg-card rounded-lg flex-col overflow-hidden"
     >
-      {/* Reference Tab Bar (40px tall, 8px top radius) */}
-      <View class="h-10 px-2 border-b border-border bg-card flex-row items-end justify-between gap-2">
-        <Scroll horizontal class="flex-1" contentClass="flex-row items-end gap-1">
+      {/* Reference Tab Bar (40px tall, matching SessionHeader + right-hand WindowControls) */}
+      <View class="h-10 pl-2 border-b border-divider bg-card flex-row items-center gap-1">
+        <Scroll horizontal class="flex-1 h-full" contentClass="flex-row items-end gap-1 h-full">
           {store.referenceState().tabs.map((tab) => {
             const active = () => store.activeReferenceTab()?.id === tab.id;
             const dirty = () => isTabDirty(tab);
@@ -365,13 +369,13 @@ export function ReferenceColumn(props: { store: KaxStore }) {
               <View
                 class={
                   active()
-                    ? "h-9 px-2.5 rounded-t-lg bg-background border-t border-l border-r border-border flex-row items-center gap-1.5"
-                    : "h-8 px-2.5 rounded-t-lg bg-muted/40 hover:bg-muted/70 flex-row items-center gap-1.5"
+                    ? "h-9 px-2.5 rounded-t-md bg-background flex-row items-center gap-1.5"
+                    : "h-8 px-2.5 rounded-t-md hover:bg-accent/60 flex-row items-center gap-1.5"
                 }
               >
                 <Button
                   testID={`ref-tab-${tab.id}`}
-                  class="flex-row items-center gap-1"
+                  class="flex-row items-center gap-1.5"
                   onPress={() => store.selectReferenceTab(tab.id)}
                 >
                   <Icon
@@ -392,8 +396,8 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                   <Text
                     class={
                       active()
-                        ? "text-foreground text-xs font-medium"
-                        : "text-muted-foreground text-xs"
+                        ? "text-foreground text-xs font-medium max-w-[180px] truncate"
+                        : "text-muted-foreground text-xs max-w-[160px] truncate"
                     }
                   >
                     {dirty() ? `${tab.title} *` : tab.title}
@@ -401,26 +405,33 @@ export function ReferenceColumn(props: { store: KaxStore }) {
                 </Button>
                 <Button
                   testID={`ref-close-${tab.id}`}
-                  class="px-1 py-0.5 rounded hover:bg-muted"
+                  accessibilityLabel="Close tab"
+                  class="w-5 h-5 rounded items-center justify-center hover:bg-accent"
                   onPress={() => store.closeTab(tab.id)}
                 >
-                  <Text class="text-muted-foreground text-[11px]">×</Text>
+                  <Icon name="x" size={11} tone="muted" />
                 </Button>
               </View>
             );
           })}
         </Scroll>
 
-        <View class="pb-1.5 flex-row items-center gap-1">
+        {/* Window DragSpacer in tab strip */}
+        <View class="min-w-[32px] h-full" desktop={{ windowDrag: true }} />
+
+        <View class="pr-2 flex-row items-center gap-1">
           <Button
             testID="ref-new-terminal-btn"
-            class="px-2 py-1 rounded bg-muted hover:bg-muted/80"
+            accessibilityLabel="New terminal"
+            class={ICON_BTN_24}
             disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
             onPress={() => void store.openTerminalInReference()}
           >
-            <Text class="text-foreground text-[11px]">+ Term</Text>
+            <Icon name="terminal" size={14} tone="muted" />
           </Button>
         </View>
+
+        <WindowControls />
       </View>
 
       {/* Active Reference Body */}

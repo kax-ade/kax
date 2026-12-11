@@ -147,30 +147,12 @@ export function setupDesktopIntegration(store: KaxStore) {
           },
           { type: "separator" },
           {
-            label: "Chats Sidebar",
-            shortcut: "mod+1",
-            onSelect: () => store.sidebarTab.set("sessions"),
+            label: "Projects",
+            onSelect: () => store.openWorkspacePage("projects"),
           },
           {
-            label: "Files Sidebar",
-            shortcut: "mod+2",
-            onSelect: () => store.sidebarTab.set("files"),
-          },
-          {
-            label: "Git Sidebar",
-            shortcut: "mod+3",
-            onSelect: () => {
-              store.sidebarTab.set("git");
-              store.refreshGitStatus();
-            },
-          },
-          {
-            label: "Fleet Sidebar",
-            shortcut: "mod+4",
-            onSelect: () => {
-              store.sidebarTab.set("fleet");
-              store.reloadRelayAccounts();
-            },
+            label: "Archived",
+            onSelect: () => store.openWorkspacePage("archived"),
           },
           { type: "separator" },
           { role: "toggleFullScreen" },

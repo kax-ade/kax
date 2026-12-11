@@ -4,6 +4,7 @@ import type { KaxStore } from "../../store";
 import type { WorkspacePageId } from "../../types";
 import { Icon } from "../../ui/icons";
 import { ICON_BTN_24 } from "../../ui/tokens";
+import { WindowControls } from "../chrome/WindowControls";
 import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
 import { PluginStorePage } from "./PluginStorePage";
@@ -11,7 +12,7 @@ import { ProjectsPage } from "./ProjectsPage";
 import { SearchPage } from "./SearchPage";
 
 const PAGE_LABELS: Record<WorkspacePageId, string> = {
-  home: "Home",
+  home: "Workspace settings",
   search: "Search",
   projects: "Projects",
   archived: "Archived",
@@ -20,55 +21,61 @@ const PAGE_LABELS: Record<WorkspacePageId, string> = {
 
 /**
  * Mirrors `packages/client/src/components/workspacePages/WorkspacePageHost.tsx`:
- * Renders a workspace page over the editor area with a 40px top header strip and
- * right-aligned `×` close button, closing automatically when the active session changes.
+ * Floating `rounded-lg bg-card` page over the editor column with a 40px draggable
+ * top strip, `×` page close button, and right-hand frameless `WindowControls`.
  */
 export function WorkspacePageHost(props: { store: KaxStore }) {
   const { store } = props;
-  const page = store.activeWorkspacePage();
-  if (!page) return null;
+  const page = () => store.activeWorkspacePage();
 
   return (
-    <View
-      testID={`workspace-page-${page}`}
-      class="flex-1 bg-background rounded-lg border border-border flex-col overflow-hidden"
-    >
-      {/* 40px header matching SessionHeader & ReferenceColumn tab bar */}
-      <View class="h-10 px-3 border-b border-divider bg-card flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2">
-          {store.sidebarHidden() ? (
-            <Button
-              testID="page-restore-sidebar-btn"
-              class={ICON_BTN_24}
-              onPress={() => store.toggleSidebar()}
-            >
-              <Icon name="panelLeft" size={14} tone="muted" />
-            </Button>
-          ) : null}
-          <Text class="text-foreground text-sm font-medium">{PAGE_LABELS[page]}</Text>
-        </View>
-        <Button
-          testID="workspace-page-close-btn"
-          class={ICON_BTN_24}
-          onPress={() => store.closeWorkspacePage()}
+    <View class="flex-1">
+      {page() ? (
+        <View
+          testID={`workspace-page-${page()}`}
+          class="flex-1 bg-card rounded-lg flex-col overflow-hidden"
         >
-          <Icon name="x" size={14} tone="muted" />
-        </Button>
-      </View>
+          {/* 40px draggable header matching SessionHeader & ReferenceColumn */}
+          <View class="h-10 pl-3 border-b border-divider bg-card flex-row items-center gap-2">
+            {store.sidebarHidden() ? (
+              <Button
+                testID="page-restore-sidebar-btn"
+                class={ICON_BTN_24}
+                onPress={() => store.toggleSidebar()}
+              >
+                <Icon name="panelLeft" size={15} tone="muted" />
+              </Button>
+            ) : null}
+            <Text class="text-foreground text-sm font-medium">{PAGE_LABELS[page()!]}</Text>
+            <View class="flex-1 h-full" desktop={{ windowDrag: true }} />
+            <View class="pr-2">
+              <Button
+                testID="workspace-page-close-btn"
+                accessibilityLabel="Close page"
+                class={ICON_BTN_24}
+                onPress={() => store.closeWorkspacePage()}
+              >
+                <Icon name="x" size={14} tone="muted" />
+              </Button>
+            </View>
+            <WindowControls />
+          </View>
 
-      <View class="flex-1">
-        {page === "home" ? (
-          <LocalHomePage store={store} />
-        ) : page === "search" ? (
-          <SearchPage store={store} />
-        ) : page === "projects" ? (
-          <ProjectsPage store={store} />
-        ) : page === "archived" ? (
-          <ArchivedPage store={store} />
-        ) : (
-          <PluginStorePage store={store} />
-        )}
-      </View>
+          <View class="flex-1">
+            {page() === "home" ? (
+              <LocalHomePage store={store} />
+            ) : page() === "search" ? (
+              <SearchPage store={store} />
+            ) : page() === "projects" ? (
+              <ProjectsPage store={store} />
+            ) : page() === "archived" ? (
+              <ArchivedPage store={store} />
+            ) : (
+              <PluginStorePage store={store} />
+            )}
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }

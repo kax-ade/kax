@@ -11,9 +11,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorFontSize: 13,
   editorSoftWrap: false,
   defaultDiffLayout: "split",
-  sidebarWidth: 268,
+  sidebarWidth: 308,
   autoRegisterFolders: true,
-  summaryCardDefaultOpen: true,
+  summaryCardDefaultOpen: false,
   railAutoHide: false,
 };
 

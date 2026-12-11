@@ -77,7 +77,7 @@ export function createKaxStore() {
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
-  const summaryOpen = signal<boolean>(true);
+  const summaryOpen = signal<boolean>(false);
   const recentSearches = signal<string[]>([]);
   const archivedSessionIds = signal<string[]>([]);
 
@@ -283,6 +283,16 @@ export function createKaxStore() {
   });
 
   const activeTranscriptDisplay = computed(() => buildTranscriptDisplay(activeTranscript()));
+
+  const activeSummaryHasContent = computed<boolean>(() => {
+    const tr = activeTranscript();
+    return (
+      tr.plan.length > 0 ||
+      tr.outputs.length > 0 ||
+      activeSessionSubagents().length > 0 ||
+      gitStatus().files.length > 0
+    );
+  });
 
   const activeApprovals = computed<PendingApproval[]>(() => activeTranscript().approvals);
 
@@ -540,9 +550,22 @@ export function createKaxStore() {
             });
           }
           const current = selectedSessionId();
-          const topLevel = list.filter((s) => !s.parentSessionId);
-          if ((!current || !sessions().some((s) => s.sessionId === current)) && topLevel.length > 0 && !draftMode()) {
-            selectSession(topLevel[0].sessionId);
+          const activeTopLevel = list.filter((s) => !s.parentSessionId && !isSessionArchived(s));
+          if (
+            (!current || !sessions().some((s) => s.sessionId === current)) &&
+            !draftMode() &&
+            activeWorkspacePage() === null
+          ) {
+            if (activeTopLevel.length > 0) {
+              selectSession(activeTopLevel[0].sessionId);
+            } else {
+              // No active chats on this machine: land cleanly on Tauri's DraftPanel
+              // ("What are we working on?") instead of opening a done/archived chat.
+              if (!spawnCwd().trim() && activeCwd()) {
+                spawnCwd.set(activeCwd());
+              }
+              draftMode.set(true);
+            }
           }
         });
         break;
@@ -860,20 +883,62 @@ export function createKaxStore() {
     recentSearches.set([]);
   }
 
+  function renameSession(sessionId: string, name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    localSessions.update((prev) =>
+      prev.map((s) => (s.sessionId === sessionId ? { ...s, name: trimmed, title: trimmed } : s)),
+    );
+    relaySessions.update((prev) =>
+      prev.map((s) => (s.sessionId === sessionId ? { ...s, name: trimmed, title: trimmed } : s)),
+    );
+    const target = sessions().find((s) => s.sessionId === sessionId);
+    if (target?.origin !== "relay" && connectionState() === "connected") {
+      try {
+        localClient.renameSession(sessionId, trimmed);
+      } catch {
+        // Keep optimistic name locally if daemon rejects
+      }
+    }
+  }
+
   function archiveSession(sessionId: string) {
     archivedSessionIds.update((prev) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
+    localSessions.update((prev) =>
+      prev.map((s) => (s.sessionId === sessionId ? { ...s, done: true } : s)),
+    );
+    const target = sessions().find((s) => s.sessionId === sessionId);
+    if (target?.origin !== "relay" && connectionState() === "connected") {
+      try {
+        localClient.setDone(sessionId, true);
+      } catch {
+        // Ignore refusal on running session; local list stays consistent on refresh
+      }
+    }
     if (selectedSessionId() === sessionId) {
       const next = filteredSessions().find((s) => s.sessionId !== sessionId);
       if (next) {
         selectSession(next.sessionId);
       } else {
         selectedSessionId.set(null);
+        draftMode.set(true);
       }
     }
   }
 
   function unarchiveSession(sessionId: string) {
     archivedSessionIds.update((prev) => prev.filter((id) => id !== sessionId));
+    localSessions.update((prev) =>
+      prev.map((s) => (s.sessionId === sessionId ? { ...s, done: false } : s)),
+    );
+    const target = sessions().find((s) => s.sessionId === sessionId);
+    if (target?.origin !== "relay" && connectionState() === "connected") {
+      try {
+        localClient.setDone(sessionId, false);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string) {
@@ -1515,9 +1580,11 @@ export function createKaxStore() {
     activeSessionSubagents,
     activeTranscript,
     activeTranscriptDisplay,
+    activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,
     activeViewers,
+    machineModels,
     activeVendorModels,
     activeOrigin,
     activeMachineId,
@@ -1542,6 +1609,7 @@ export function createKaxStore() {
     toggleSummary,
     rememberSearch,
     clearRecentSearches,
+    renameSession,
     archiveSession,
     unarchiveSession,
     settings: settingsStore.settings,

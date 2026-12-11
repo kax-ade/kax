@@ -1,4 +1,4 @@
-import { Image, Text, token, View } from "nsh";
+import { Image, token, View } from "nsh";
 
 export type IconTone =
   | "foreground"
@@ -18,22 +18,28 @@ export type IconName =
   | "squarePen"
   | "home"
   | "folder"
+  | "folderOpen"
   | "gitBranch"
   | "terminal"
   | "fileCode"
   | "split"
   | "listTodo"
   | "plug"
+  | "puzzle"
   | "bell"
   | "x"
   | "chevronRight"
   | "chevronDown"
+  | "chevronsUpDown"
+  | "moreHorizontal"
   | "panelLeft"
   | "circle"
   | "circleDot"
   | "circleCheck"
   | "circleX"
   | "send"
+  | "sendHorizontal"
+  | "paperclip"
   | "stop"
   | "refresh"
   | "command"
@@ -46,9 +52,16 @@ export type IconName =
   | "user"
   | "flask"
   | "fileEdit"
-  | "wrench";
+  | "wrench"
+  | "check"
+  | "pin"
+  | "pinOff"
+  | "minus"
+  | "square"
+  | "copy"
+  | "pencil";
 
-/** Minimal Lucide-equivalent 24×24 stroke paths rendered natively via tinted SVG data URIs. */
+/** Lucide-equivalent 24×24 stroke paths rendered natively via tinted SVG data URIs. */
 const ICON_PATHS: Record<IconName, string> = {
   monitor:
     '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
@@ -63,6 +76,8 @@ const ICON_PATHS: Record<IconName, string> = {
   home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   folder:
     '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  folderOpen:
+    '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
   gitBranch:
     '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
@@ -73,10 +88,14 @@ const ICON_PATHS: Record<IconName, string> = {
   listTodo:
     '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
   plug: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  puzzle:
+    '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.618 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  chevronsUpDown: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
+  moreHorizontal: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   panelLeft:
     '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" x2="9" y1="3" y2="21"/>',
   circle: '<circle cx="12" cy="12" r="9"/>',
@@ -84,6 +103,10 @@ const ICON_PATHS: Record<IconName, string> = {
   circleCheck: '<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>',
   circleX: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  sendHorizontal:
+    '<path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/>',
+  paperclip:
+    '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   refresh:
     '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
@@ -104,6 +127,15 @@ const ICON_PATHS: Record<IconName, string> = {
     '<path d="M12 22h6a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v10"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10.4 12.6a2 2 0 1 1 3 3L8 21l-4 1 1-4Z"/>',
   wrench:
     '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  pinOff:
+    '<path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/>',
+  minus: '<path d="M5 12h14"/>',
+  square: '<rect width="16" height="16" x="4" y="4" rx="1"/>',
+  copy: '<rect width="12" height="12" x="8" y="8" rx="1"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  pencil:
+    '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>',
 };
 
 const ICON_URI_CACHE = new Map<IconName, string>();
@@ -119,6 +151,8 @@ function svgIconUri(name: IconName): string {
 
 function toneColor(tone: IconTone): string {
   switch (tone) {
+    case "foreground":
+      return token("foreground");
     case "muted":
       return token("muted-foreground");
     case "primaryInk":
@@ -131,55 +165,114 @@ function toneColor(tone: IconTone): string {
       return token("warn");
     case "destructive":
       return token("destructive");
-    default:
-      return token("foreground");
   }
 }
 
-export function Icon(props: { name: IconName; size?: number; tone?: IconTone }) {
-  const size = props.size ?? 14;
+export function Icon(props: {
+  name: IconName;
+  size?: number;
+  tone?: IconTone;
+}) {
+  const size = props.size ?? 15;
+  const tone = props.tone ?? "muted";
   return (
     <Image
       src={svgIconUri(props.name)}
       style={{
         width: size,
         height: size,
-        tintColor: toneColor(props.tone ?? "muted"),
+        tintColor: toneColor(tone),
       }}
     />
   );
 }
 
-/** Gear + Hub vector mark derived from `packages/client/src/components/chrome/KaxLogo.tsx`. */
-const KAX_GEAR_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-106 -106 212 212">' +
-  '<circle r="68" fill="none" stroke="#ffffff" stroke-width="20"/>' +
-  '<circle r="28" fill="none" stroke="#ffffff" stroke-width="10"/>' +
-  '<path d="M0 -94V-74M0 74V94M-94 0H-74M74 0H94M-66 -66L-52 -52M52 52L66 66M66 -66L52 -52M-52 52L-66 66" stroke="#ffffff" stroke-width="20" stroke-linecap="round"/>' +
-  '<circle cx="0" cy="-36" r="7" fill="#ffffff"/>' +
-  '<circle cx="-30" cy="20" r="7" fill="#ffffff"/>' +
-  '<circle cx="30" cy="20" r="7" fill="#ffffff"/>' +
-  "</svg>";
-
-const KAX_GEAR_URI = `data:image/svg+xml;utf8,${encodeURIComponent(KAX_GEAR_SVG)}`;
-
-/** Kax brand lockup (`KaxLogo.tsx` parity: 20px gear mark + bold uppercase KAX wordmark). */
-export function KaxLogo(props: { size?: number; showWordmark?: boolean }) {
-  const size = props.size ?? 20;
-  const showWordmark = props.showWordmark !== false;
+/**
+ * Fixed 14×14 check gutter for dropdown/radio menus: renders the checkmark ONLY
+ * when `selected` is true, leaving unselected rows visually empty while keeping
+ * label alignment intact (matching `MachineSwitcher.tsx` & `DropdownMenuRadioItem`).
+ */
+export function MenuCheck(props: { selected: boolean; tone?: IconTone }) {
   return (
-    <View class="flex-row items-center gap-1.5">
+    <View class="w-3.5 h-3.5 items-center justify-center">
+      {props.selected ? (
+        <Icon name="check" size={13} tone={props.tone ?? "primaryInk"} />
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Exact Kax vector lockup ported 1:1 from `packages/client/src/components/chrome/KaxLogo.tsx`:
+ * Gear Zero's split solid/outline coordination-hub gear + Geologica Bold "GEAR KAX" lockup.
+ */
+const GEAR_OUTLINE =
+  "M-20.5 -76.3Q-18.8 -76.7 -18.5 -81.7L-17.7 -93.5Q-17.4 -98.5 -12.4 -98.5L12.4 -98.5Q17.4 -98.5 17.7 -93.5L18.5 -81.7Q18.8 -76.7 20.5 -76.3L20.5 -76.3Q22.1 -75.8 23.8 -75.3L23.8 -75.3Q25.4 -74.8 27 -74.2L27 -74.2Q28.6 -73.6 30.2 -73L30.2 -73Q31.8 -72.3 33.3 -71.6L33.3 -71.6Q34.9 -70.9 38.4 -74.5L46.5 -83Q50 -86.6 53.8 -83.4L72.8 -67.5Q76.6 -64.3 73.7 -60.2L66.7 -50.7Q63.8 -46.7 64.7 -45.3L64.7 -45.3Q65.7 -43.9 66.6 -42.4L66.6 -42.4Q67.5 -41 68.4 -39.5L68.4 -39.5Q69.3 -38 70 -36.5L70 -36.5Q70.8 -35 71.6 -33.4L71.6 -33.4Q72.3 -31.9 77.3 -32.4L89 -33.7Q94 -34.2 94.8 -29.3L99.1 -4.9Q100 0 95.2 1.2L83.7 4Q78.8 5.2 78.7 6.9L78.7 6.9Q78.5 8.6 78.3 10.3L78.3 10.3Q78.1 12 77.8 13.7L77.8 13.7Q77.5 15.4 77.1 17.1L77.1 17.1Q76.8 18.7 76.3 20.4L76.3 20.4Q75.9 22 80 24.8L89.8 31.4Q94 34.2 91.5 38.5L79.1 60Q76.6 64.3 72.1 62.1L61.5 56.9Q57 54.7 55.8 55.9L55.8 55.9Q54.6 57.1 53.3 58.3L53.3 58.3Q52.1 59.4 50.8 60.5L50.8 60.5Q49.5 61.6 48.1 62.6L48.1 62.6Q46.8 63.7 45.4 64.7L45.4 64.7Q44 65.7 45.3 70.5L48.6 81.8Q50 86.6 45.3 88.3L22.1 96.8Q17.4 98.5 15.3 93.9L10.6 83.1Q8.5 78.5 6.8 78.7L6.8 78.7Q5.1 78.8 3.4 78.9L3.4 78.9Q1.7 79 0 79L0 79Q-1.7 79 -3.4 78.9L-3.4 78.9Q-5.1 78.8 -6.8 78.7L-6.8 78.7Q-8.5 78.5 -10.6 83.1L-15.3 93.9Q-17.4 98.5 -22.1 96.8L-45.3 88.3Q-50 86.6 -48.6 81.8L-45.3 70.5Q-44 65.7 -45.4 64.7L-45.4 64.7Q-46.8 63.7 -48.1 62.6L-48.1 62.6Q-49.5 61.6 -50.8 60.5L-50.8 60.5Q-52.1 59.4 -53.3 58.3L-53.3 58.3Q-54.6 57.1 -55.8 55.9L-55.8 55.9Q-57 54.7 -61.5 56.9L-72.1 62.1Q-76.6 64.3 -79.1 60L-91.5 38.5Q-94 34.2 -89.8 31.4L-80 24.8Q-75.9 22 -76.3 20.4L-76.3 20.4Q-76.8 18.7 -77.1 17.1L-77.1 17.1Q-77.5 15.4 -77.8 13.7L-77.8 13.7Q-78.1 12 -78.3 10.3L-78.3 10.3Q-78.5 8.6 -78.7 6.9L-78.7 6.9Q-78.8 5.2 -83.7 4L-95.2 1.2Q-100 0 -99.1 -4.9L-94.8 -29.3Q-94 -34.2 -89 -33.7L-77.3 -32.4Q-72.3 -31.9 -71.6 -33.4L-71.6 -33.4Q-70.8 -35 -70 -36.5L-70 -36.5Q-69.3 -38 -68.4 -39.5L-68.4 -39.5Q-67.5 -41 -66.6 -42.4L-66.6 -42.4Q-65.7 -43.9 -64.7 -45.3L-64.7 -45.3Q-63.8 -46.7 -66.7 -50.7L-73.7 -60.2Q-76.6 -64.3 -72.8 -67.5L-53.8 -83.4Q-50 -86.6 -46.5 -83L-38.4 -74.5Q-34.9 -70.9 -33.3 -71.6L-33.3 -71.6Q-31.8 -72.3 -30.2 -73L-30.2 -73Q-28.6 -73.6 -27 -74.2L-27 -74.2Q-25.4 -74.8 -23.8 -75.3L-23.8 -75.3Q-22.1 -75.8 -20.5 -76.3Z";
+
+const GEAR_SOLID = `${GEAR_OUTLINE}M-47 0a47 47 0 1 0 94 0a47 47 0 1 0 -94 0Z`;
+
+const GEAR_WORD =
+  "M867 30Q705 30 562 -20Q419 -70 310.5 -164.5Q202 -259 140 -394Q78 -529 78 -699Q78 -868 137.5 -1002.5Q197 -1137 303 -1233Q409 -1329 549 -1379.5Q689 -1430 850 -1430Q909 -1430 972.5 -1423Q1036 -1416 1102 -1399Q1168 -1382 1232 -1352L1232 -1039Q1152 -1086 1062.5 -1108.5Q973 -1131 872 -1131Q767 -1131 683 -1101Q599 -1071 540.5 -1014.5Q482 -958 451 -878Q420 -798 420 -697Q420 -552 482 -454.5Q544 -357 650 -307.5Q756 -258 887 -258Q939 -258 986 -267Q1033 -276 1069 -288L1069 -536L750 -536L816 -800L1360 -800L1360 -86Q1297 -50 1210.5 -24Q1124 2 1033.5 16Q943 30 867 30Z M1709.5 0L1709.5 -1400L2693.5 -1400L2693.5 -1112L2041.5 -1112L2041.5 -852L2588.5 -852L2588.5 -586L2041.5 -586L2041.5 -291L2734.5 -291L2668.5 0Z M2861.5 0L3384.5 -1400L3769.5 -1400L4297.5 0L3923.5 0L3824.5 -284L3322.5 -284L3225.5 0Z M3397.5 -561L3747.5 -561L3571.5 -1045Z M4509.5 0L4509.5 -1400L5077.5 -1400Q5233.5 -1400 5350 -1349.5Q5466.5 -1299 5530 -1203Q5593.5 -1107 5593.5 -973Q5593.5 -870 5554.5 -791.5Q5515.5 -713 5447.5 -661Q5379.5 -609 5293.5 -583L5670.5 0L5276.5 0L4964.5 -515L4841.5 -515L4841.5 0Z M4841.5 -781L5037.5 -781Q5141.5 -781 5200 -822Q5258.5 -863 5258.5 -952Q5258.5 -1042 5203 -1084.5Q5147.5 -1127 5044.5 -1127L4841.5 -1127Z";
+
+const KAX_WORD =
+  "M6360 0L6360 -1400L6692 -1400L6692 -815L7245 -1400L7655 -1400L7058 -768L7698 0L7282 0L6812 -566L6692 -438L6692 0Z M7720 0L8243 -1400L8628 -1400L9156 0L8782 0L8683 -284L8181 -284L8084 0Z M8256 -561L8606 -561L8430 -1045Z M9220 0L9722 -716L9258 -1400L9648 -1400L9936 -956L10224 -1400L10602 -1400L10142 -722L10644 0L10250 0L9928 -480L9604 0Z";
+
+const LOCKUP = { x: -123.52, y: -98.48, width: 1020, height: 195.96 } as const;
+const LOCKUP_ASPECT = LOCKUP.width / LOCKUP.height;
+
+function kaxLockupUri(fg: string, accent: string): string {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${LOCKUP.x} ${LOCKUP.y} ${LOCKUP.width} ${LOCKUP.height}">` +
+    `<svg x="${LOCKUP.x}" y="${LOCKUP.y}" width="247.04" height="${LOCKUP.height}" viewBox="-106 -106 212 212" fill="${fg}">` +
+    `<defs>` +
+    `<clipPath id="b"><path d="${GEAR_OUTLINE}"/></clipPath>` +
+    `<clipPath id="t"><path d="M-120 -120 H120 V-53.68 L-120 33.68 Z"/></clipPath>` +
+    `<clipPath id="bt"><path d="M-120 33.68 L120 -53.68 V120 H-120 Z"/></clipPath>` +
+    `<mask id="s" maskUnits="userSpaceOnUse" x="-110" y="-110" width="220" height="220">` +
+    `<rect x="-110" y="-110" width="220" height="220" fill="white"/>` +
+    `<g fill="black" stroke="black" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="M-41 -46 V-51 Q-41 -57 -35 -57 H35 Q41 -57 41 -51 V-46 M0 -57 V-67" fill="none"/>` +
+    `<circle cx="-41" cy="-46" r="4"/><circle cy="-67" r="4"/><circle cx="41" cy="-46" r="4"/>` +
+    `</g></mask></defs>` +
+    `<g mask="url(#s)">` +
+    `<g clip-path="url(#t)"><path fill-rule="evenodd" d="${GEAR_SOLID}"/></g>` +
+    `<g clip-path="url(#bt)"><path d="${GEAR_OUTLINE}" fill="none" stroke="${fg}" stroke-width="18" stroke-linejoin="round" clip-path="url(#b)"/><circle r="51.5" fill="none" stroke="${fg}" stroke-width="9"/></g>` +
+    `</g></svg>` +
+    `<g transform="translate(209.92 45.01) scale(0.064306)">` +
+    `<path fill="${fg}" d="${GEAR_WORD}"/>` +
+    `<path fill="${accent}" d="${KAX_WORD}"/>` +
+    `</g></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Vector Kax lockup matching `packages/client/src/components/chrome/KaxLogo.tsx`
+ * (20px tall by default so the capitals sit at 9px beside the gear mark).
+ */
+export function KaxLogo(props: { height?: number; compact?: boolean }) {
+  const height = props.height ?? 20;
+  const fg = token("foreground");
+  const accent = token("primary-ink");
+  if (props.compact) {
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-106 -106 212 212" fill="${fg}">` +
+      `<path fill-rule="evenodd" d="${GEAR_SOLID}"/></svg>`;
+    return (
       <Image
-        src={KAX_GEAR_URI}
+        src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`}
+        style={{ width: height, height }}
+      />
+    );
+  }
+  return (
+    <View class="flex-row items-center">
+      <Image
+        src={kaxLockupUri(fg, accent)}
         style={{
-          width: size,
-          height: size,
-          tintColor: token("foreground"),
+          width: Math.round(height * LOCKUP_ASPECT),
+          height,
         }}
       />
-      {showWordmark ? (
-        <Text class="text-foreground text-xs font-bold tracking-wider">KAX</Text>
-      ) : null}
     </View>
   );
 }

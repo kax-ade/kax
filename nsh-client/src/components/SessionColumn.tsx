@@ -1,10 +1,19 @@
-import { computed, List, signal, Text, View, windowSize } from "nsh";
-import { Button, TextView } from "nsh/base";
+import { computed, effect, List, signal, Text, View, type ListRef } from "nsh";
+import { Button, Input, Menu, MenuItem, MenuSeparator, TextView, Tooltip } from "nsh/base";
+import { FONT_MONO } from "../fonts";
 import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
-import type { PermissionModeName } from "../types";
-import { Icon } from "../ui/icons";
-import { ICON_BTN_24, SUMMARY_PIN_MIN_PX } from "../ui/tokens";
+import type { PermissionModeName, PresenceViewer } from "../types";
+import { Icon, MenuCheck } from "../ui/icons";
+import {
+  ICON_BTN_24,
+  MENU_ITEM_CLASS,
+  MENU_POPUP_CLASS,
+  MENU_SEP_CLASS,
+  SUMMARY_PIN_MIN_PX,
+  TOOLTIP_CLASS,
+} from "../ui/tokens";
+import { WindowControls } from "./chrome/WindowControls";
 import { SummaryCard } from "./summary/SummaryCard";
 import { ComposerCard } from "./transcript/ComposerCard";
 import { DraftPanel } from "./transcript/DraftPanel";
@@ -14,9 +23,40 @@ import { ToolRunBlock } from "./transcript/ToolRun";
 
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
-function nextPermissionMode(current?: string): PermissionModeName {
-  const idx = PERMISSION_MODES.indexOf((current || "ask").toLowerCase() as PermissionModeName);
-  return PERMISSION_MODES[(idx + 1) % PERMISSION_MODES.length];
+function viewerInitials(viewer: PresenceViewer): string {
+  const src = (viewer.name || viewer.userId || "?").trim();
+  const parts = src.split(/[\s\-_]+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function HeaderTooltip(props: { label: string }) {
+  return (
+    <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
+      <Text class="text-popover-foreground text-xs">{props.label}</Text>
+    </Tooltip>
+  );
+}
+
+function QuietThoughtRow(props: { text: string }) {
+  const expanded = signal(false);
+  return (
+    <View class="w-full gap-1">
+      <Button
+        class="py-0.5 px-1 rounded-sm hover:bg-accent/60 flex-row items-center gap-1.5"
+        onPress={() => expanded.update((v) => !v)}
+      >
+        <Text class="text-muted-foreground text-xs">Thought</Text>
+        <Icon name={expanded() ? "chevronDown" : "chevronRight"} size={12} tone="muted" />
+      </Button>
+      {expanded() ? (
+        <View selectable class="ml-2 px-2.5 py-1.5 rounded-md bg-muted/40">
+          <Text class="text-muted-foreground text-xs">{props.text}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem }) {
@@ -43,15 +83,30 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           const entry = cur.entry;
           if (entry.kind === "user") {
+            const mine = !entry.title || entry.title === "You";
             return (
-              <View
-                selectable
-                class="self-end max-w-[85%] px-3.5 py-2.5 rounded-xl bg-accent gap-0.5"
-              >
-                <Text class="text-muted-foreground text-[11px] font-medium">
+              <View class="w-full items-end gap-0.5 py-1">
+                <Text class="text-primary-ink text-[11px] font-medium pr-1">
                   {entry.title || "You"}
                 </Text>
-                <Text class="text-foreground text-sm">{entry.text}</Text>
+                <View
+                  selectable
+                  class={
+                    mine
+                      ? "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary"
+                      : "max-w-[85%] px-3.5 py-2 rounded-2xl bg-primary/25"
+                  }
+                >
+                  <Text
+                    class={
+                      mine
+                        ? "text-primary-foreground text-sm"
+                        : "text-foreground text-sm"
+                    }
+                  >
+                    {entry.text}
+                  </Text>
+                </View>
               </View>
             );
           }
@@ -71,26 +126,27 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           }
 
           if (entry.kind === "thought") {
-            return (
-              <View selectable class="px-3 py-1.5 rounded-md bg-muted/40 gap-0.5">
-                <Text class="text-muted-foreground text-[11px] font-medium">Thinking</Text>
-                <Text class="text-muted-foreground text-xs line-clamp-3">{entry.text}</Text>
-              </View>
-            );
+            return <QuietThoughtRow text={entry.text} />;
           }
 
           if (entry.kind === "tool_result") {
             return (
               <View selectable class="px-3 py-2 rounded-md bg-muted/30 gap-1">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-muted-foreground text-xs font-mono font-medium">
+                  <Text
+                    style={{ fontFamily: FONT_MONO }}
+                    class="text-muted-foreground text-xs font-medium"
+                  >
                     {`Output · ${entry.toolName || entry.title || "result"}`}
                   </Text>
                   {entry.isError ? (
                     <Text class="text-destructive text-[11px] font-medium">Failed</Text>
                   ) : null}
                 </View>
-                <Text class="text-foreground/90 text-xs font-mono line-clamp-10">
+                <Text
+                  style={{ fontFamily: FONT_MONO }}
+                  class="text-foreground/90 text-xs line-clamp-10"
+                >
                   {entry.text}
                 </Text>
               </View>
@@ -99,7 +155,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           if (entry.kind === "subagent") {
             return (
-              <View class="px-3 py-2 rounded-md bg-card border border-border flex-row items-center justify-between gap-2">
+              <View class="px-3 py-2 rounded-md bg-background/70 border border-border flex-row items-center justify-between gap-2">
                 <View class="flex-1 gap-0.5">
                   <Text class="text-foreground text-xs font-semibold">
                     {`Subagent · ${entry.title || "Worker"}`}
@@ -131,8 +187,8 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
           }
 
           return (
-            <View class="px-2 py-1 items-center">
-              <Text class="text-muted-foreground text-[11px]">{entry.text}</Text>
+            <View class="px-2 py-0.5">
+              <Text class="text-muted-foreground text-xs">{entry.text}</Text>
             </View>
           );
         })()}
@@ -142,31 +198,72 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 }
 
 /**
- * Session Column (I1) with 1:1 Tauri Visual Parity:
- * - Hoisted 40px `SessionHeader` with sidebar restore button, model & permission pills,
- *   live presence avatars, `SummaryToggle`, Interrupt, Diff, Terminal, Split Reference
- * - Left `RoundNav` dot rail + centered `800px` (`50rem`) reading column + quiet `ToolRun` blocks
- * - Inline `RunningPlan` checklist + `ActivityLine`
- * - Responsive `288px` `SummaryCard` (pinned at >= 1144px or toggleable panel below)
- * - Centered `DraftPanel` with Recent Folders / unified docked `ComposerCard`
+ * Session Column (I1) matching Tauri `SessionPanel.tsx` + `SessionHeader.tsx` 1:1:
+ * - Floating `rounded-lg bg-card` card (no harsh outer border)
+ * - 40px hoisted `SessionHeader` with inline-editable title, `DragSpacer`, compact
+ *   `SessionModeBadge` popover menu, `SummaryToggle`, `FolderOpen`, Split Reference,
+ *   `...` More actions menu, circular `PresenceAvatars`, and right-hand `WindowControls`
+ * - Working `RoundNav` dot rail wired to `<List ref>` `scrollToIndex` + `onViewableItemsChange`
+ * - True `onLayout`-measured width for `SummaryCard` pinning (>= 1144px) vs floating overlay
+ * - Centered `DraftPanel` ("What are we working on?") / unified docked `ComposerCard`
  */
 export function SessionColumn(props: { store: KaxStore }) {
   const { store } = props;
   const activeRoundIndex = signal<number>(0);
+  const measuredPaneWidth = signal<number>(0);
+  const titleDraft = signal<string>("");
+  const titleFocused = signal<boolean>(false);
+  let transcriptListRef: ListRef | undefined;
 
-  const sessionPaneEstimate = computed(() => {
-    const railW = 60;
-    const sidebarW = store.sidebarHidden() ? 0 : store.settings().sidebarWidth;
-    const refW = store.hasReferenceColumn() ? 560 : 0;
-    return Math.max(0, windowSize().width - railW - sidebarW - refW);
+  // Keep inline title input synchronized with active session unless user is editing it.
+  effect(() => {
+    const sess = store.activeSession();
+    const display = sess ? sess.title || sess.name || sess.sessionId : "";
+    if (!titleFocused()) {
+      titleDraft.set(display);
+    }
   });
+
+  function commitTitleRename() {
+    titleFocused.set(false);
+    const sess = store.activeSession();
+    if (!sess) return;
+    const next = titleDraft().trim();
+    const current = sess.title || sess.name || sess.sessionId;
+    if (!next || next === current) {
+      titleDraft.set(current);
+      return;
+    }
+    store.renameSession(sess.sessionId, next);
+  }
+
+  function jumpToRound(roundIdx: number) {
+    activeRoundIndex.set(roundIdx);
+    const indices = store.activeTranscriptDisplay().roundDisplayIndices;
+    const targetItemIndex = indices[roundIdx];
+    if (typeof targetItemIndex === "number" && transcriptListRef) {
+      try {
+        transcriptListRef.scrollToIndex({
+          index: targetItemIndex,
+          animated: true,
+          viewPosition: 0.05,
+        });
+      } catch {
+        // Ignore out-of-range in rapid transcript updates
+      }
+    }
+  }
+
+  const isWideForPinnedSummary = computed(
+    () => measuredPaneWidth() >= SUMMARY_PIN_MIN_PX,
+  );
 
   const pinSummary = computed(
     () =>
       !store.draftMode() &&
       store.activeSession() !== null &&
       store.summaryOpen() &&
-      sessionPaneEstimate() >= SUMMARY_PIN_MIN_PX,
+      isWideForPinnedSummary(),
   );
 
   const showOverlaySummary = computed(
@@ -174,314 +271,494 @@ export function SessionColumn(props: { store: KaxStore }) {
       !store.draftMode() &&
       store.activeSession() !== null &&
       store.summaryOpen() &&
-      sessionPaneEstimate() < SUMMARY_PIN_MIN_PX,
+      !isWideForPinnedSummary(),
   );
+
+  const sessionRunning = () => {
+    const st = (store.activeSession()?.status || "").toLowerCase();
+    return (
+      st.includes("busy") ||
+      st.includes("stream") ||
+      store.activeTranscript().activity !== null
+    );
+  };
+
+  const compactHeader = computed(
+    () => measuredPaneWidth() > 0 && measuredPaneWidth() < 560,
+  );
+
+  const narrowHeader = computed(
+    () => measuredPaneWidth() > 0 && measuredPaneWidth() < 440,
+  );
+
+  const titleMaxWidth = () => (narrowHeader() ? 110 : compactHeader() ? 200 : 480);
 
   return (
     <View
       testID="workspace-session-column"
-      class="flex-1 bg-background rounded-lg border border-border flex-col overflow-hidden"
+      class="relative flex-1 bg-card rounded-lg flex-col overflow-hidden"
+      onLayout={(e) => {
+        if (e.bounds.size.width > 0) {
+          measuredPaneWidth.set(e.bounds.size.width);
+        }
+      }}
     >
-      {/* Hoisted Session Title Bar (40px tall, no session tabs) */}
-      <View class="h-10 px-3 border-b border-divider bg-card flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1">
-          {store.sidebarHidden() ? (
-            <Button
-              testID="header-restore-sidebar-btn"
-              class={ICON_BTN_24}
-              onPress={() => store.toggleSidebar()}
-            >
-              <Icon name="panelLeft" size={14} tone="muted" />
-            </Button>
-          ) : null}
+      {/* Hoisted 40px SessionHeader matching `packages/client/src/components/SessionHeader.tsx` */}
+      <View class="h-10 pl-3 border-b border-divider bg-card flex-row items-center gap-1 overflow-hidden">
+        {store.sidebarHidden() ? (
+          <Button
+            testID="header-restore-sidebar-btn"
+            accessibilityLabel="Show sidebar"
+            tooltip={<HeaderTooltip label="Show sidebar (Ctrl+B)" />}
+            class={ICON_BTN_24}
+            onPress={() => store.toggleSidebar()}
+          >
+            <Icon name="panelLeft" size={15} tone="muted" />
+          </Button>
+        ) : null}
 
-          <Text testID="active-session-title" class="text-foreground font-semibold text-sm truncate">
-            {store.draftMode()
-              ? "New chat"
-              : store.activeSession()
-                ? store.activeSession()?.title ||
-                  store.activeSession()?.name ||
-                  store.activeSession()?.sessionId
-                : "Kax"}
+        {/* Inline-editable session title (or static "New chat" when in draft) */}
+        {!store.draftMode() && store.activeSession() ? (
+          <Input
+            testID="active-session-title"
+            accessibilityLabel="Session title"
+            style={{
+              width: Math.min(titleMaxWidth(), Math.max(64, titleDraft().length * 9 + 20)),
+            }}
+            class="px-1.5 py-0.5 rounded-md bg-transparent hover:bg-accent focus:bg-accent text-foreground text-base font-semibold tracking-tight"
+            value={titleDraft()}
+            onFocus={() => titleFocused.set(true)}
+            onChange={(e) => titleDraft.set(e.value)}
+            onBlur={() => commitTitleRename()}
+            onSubmit={() => commitTitleRename()}
+          />
+        ) : (
+          <Text
+            testID="active-session-title"
+            class="text-foreground text-base font-semibold tracking-tight px-1 truncate"
+          >
+            {store.draftMode() ? "New chat" : "Kax"}
           </Text>
+        )}
 
-          {!store.draftMode() && store.activeSession() ? (
-            <View class="flex-row items-center gap-1">
-              <View class="px-1.5 py-0.5 rounded bg-accent">
-                <Text class="text-muted-foreground text-[11px]">
-                  {store.machineDisplayName(
-                    store.activeSession()!.machineId,
-                    store.activeSession()!.origin,
-                  )}
+        {/* Window DragSpacer between title and right-side actions (`SessionHeader.tsx:304`) */}
+        <View
+          class={narrowHeader() ? "flex-1 h-full min-w-[12px]" : "flex-1 h-full min-w-[24px]"}
+          desktop={{ windowDrag: true }}
+        />
+
+        {/* Right-side compact controls (responsive folding below 560px / 440px) */}
+        <View class="flex-row items-center gap-1 pr-2">
+          {/* Compact SessionModeBadge (`CHAT` + status pill opening Model/Mode popover) */}
+          {!store.draftMode() && store.activeSession() && !narrowHeader() ? (
+            <Menu
+              placement="bottom"
+              align="end"
+              offset={4}
+              popupClass={`w-64 ${MENU_POPUP_CLASS}`}
+              trigger={
+                <Button
+                  testID="session-mode-badge"
+                  class="h-6 px-2 rounded-md bg-accent/80 hover:bg-accent flex-row items-center gap-1.5"
+                >
+                  <Text class="text-muted-foreground text-[10px] font-semibold uppercase tracking-wide">
+                    CHAT
+                  </Text>
+                  <View
+                    class={
+                      sessionRunning()
+                        ? "w-1.5 h-1.5 rounded-full bg-ok"
+                        : "w-1.5 h-1.5 rounded-full bg-muted-foreground/50"
+                    }
+                  />
+                  {!compactHeader() ? (
+                    <Text class="text-foreground text-[11px] font-medium">
+                      {sessionRunning() ? "Running" : store.activeSession()?.done ? "Done" : "Idle"}
+                    </Text>
+                  ) : null}
+                </Button>
+              }
+            >
+              <View class="px-2 py-1">
+                <Text class="text-muted-foreground text-[10px] font-medium uppercase tracking-wide">
+                  {`Provider · ${store.activeSession()!.vendor}`}
                 </Text>
               </View>
+              {(store.activeVendorModels().length > 0
+                ? store.activeVendorModels()
+                : [{ id: "default", vendor: store.activeSession()!.vendor, label: "Default" }]
+              ).map((m) => {
+                const selected = (store.activeSession()?.model || "default") === m.id;
+                return (
+                  <MenuItem
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => store.setSessionModel(m.id)}
+                  >
+                    <MenuCheck selected={selected} />
+                    <Text class="text-popover-foreground text-xs flex-1 truncate">
+                      {m.label || m.id}
+                    </Text>
+                  </MenuItem>
+                );
+              })}
 
-              <Button
-                testID="model-picker-toggle-btn"
-                class="px-2 py-0.5 rounded-md hover:bg-row-hover"
-                onPress={() => store.modelPickerOpen.update((v) => !v)}
-              >
-                <Text class="text-foreground text-[11px] font-medium">
-                  {`${store.activeSession()!.vendor} · ${store.activeSession()!.model || "default"}`}
+              <MenuSeparator class={MENU_SEP_CLASS} />
+              <View class="px-2 py-1">
+                <Text class="text-muted-foreground text-[10px] font-medium uppercase tracking-wide">
+                  Permission mode
                 </Text>
-              </Button>
-
-              <Button
-                testID="permission-mode-btn"
-                class="px-2 py-0.5 rounded-md hover:bg-row-hover"
-                onPress={() =>
-                  store.setSessionPermissionMode(
-                    nextPermissionMode(store.activeSession()?.permissionMode),
-                  )
-                }
-              >
-                <Text class="text-muted-foreground text-[11px]">
-                  {`mode: ${store.activeSession()?.permissionMode || "ask"}`}
-                </Text>
-              </Button>
-            </View>
+              </View>
+              {PERMISSION_MODES.map((mode) => {
+                const active = (store.activeSession()?.permissionMode || "ask") === mode;
+                return (
+                  <MenuItem
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => store.setSessionPermissionMode(mode)}
+                  >
+                    <MenuCheck selected={active} />
+                    <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
+                  </MenuItem>
+                );
+              })}
+            </Menu>
           ) : null}
 
-          {/* Multi-human live presence badge */}
-          {store.activeViewers().length > 0 ? (
-            <View testID="presence-badge" class="px-1.5 py-0.5 rounded bg-ok/15">
-              <Text class="text-ok text-[11px] font-medium">
-                {`${store.activeViewers().length} viewing`}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-
-        {/* Reference Column triggers & SummaryToggle */}
-        <View class="flex-row items-center gap-1">
+          {/* SummaryToggle (`ListTodo` 24px ghost button) */}
           {!store.draftMode() && store.activeSession() ? (
-            <>
-              <Button
-                testID="interrupt-btn"
-                class="px-2 py-1 rounded-md bg-destructive/15 hover:bg-destructive/25 flex-row items-center gap-1"
-                onPress={() => store.interruptActiveSession()}
-              >
-                <Icon name="stop" size={12} tone="destructive" />
-                <Text class="text-destructive text-xs font-medium">Stop</Text>
-              </Button>
-
-              <Button
-                testID="summary-toggle-btn"
-                class={
-                  store.summaryOpen()
-                    ? "w-6 h-6 rounded-md bg-row-selected items-center justify-center"
-                    : ICON_BTN_24
-                }
-                onPress={() => store.toggleSummary()}
-              >
-                <Icon
-                  name="listTodo"
-                  size={14}
-                  tone={store.summaryOpen() ? "foreground" : "muted"}
-                />
-              </Button>
-            </>
+            <Button
+              testID="summary-toggle-btn"
+              accessibilityLabel="Toggle summary"
+              tooltip={<HeaderTooltip label={store.summaryOpen() ? "Hide summary" : "Show summary"} />}
+              class={
+                store.summaryOpen()
+                  ? "w-6 h-6 rounded-md bg-accent items-center justify-center"
+                  : ICON_BTN_24
+              }
+              onPress={() => store.toggleSummary()}
+            >
+              <Icon
+                name="listTodo"
+                size={14}
+                tone={store.summaryOpen() ? "foreground" : "muted"}
+              />
+            </Button>
           ) : null}
 
-          <Button
-            testID="open-diff-btn"
-            class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1"
-            onPress={() => store.openDiffInReference(null)}
-          >
-            <Icon name="gitBranch" size={13} tone="muted" />
-            <Text class="text-foreground text-xs">Diff</Text>
-          </Button>
+          {/* FolderOpen button (`SessionHeader.tsx:350`, folds into `...` below 560px) */}
+          {!compactHeader() && !store.draftMode() && store.activeSession()?.cwd ? (
+            <Button
+              testID="open-files-btn"
+              accessibilityLabel="Open workspace files"
+              tooltip={<HeaderTooltip label="Workspace files" />}
+              class={ICON_BTN_24}
+              onPress={() => {
+                void store.loadDirectory(store.activeSession()!.cwd);
+                store.openPreviewPlaceholder();
+              }}
+            >
+              <Icon name="folderOpen" size={14} tone="muted" />
+            </Button>
+          ) : null}
 
-          <Button
-            testID="open-terminal-btn"
-            class="px-2 py-1 rounded-md hover:bg-row-hover flex-row items-center gap-1 disabled:opacity-40"
-            disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
-            onPress={() => void store.openTerminalInReference()}
-          >
-            <Icon name="terminal" size={13} tone="muted" />
-            <Text class="text-foreground text-xs">Terminal</Text>
-          </Button>
-
-          {!store.hasReferenceColumn() ? (
+          {/* Split Reference toggle icon button (folds into `...` below 560px) */}
+          {!compactHeader() && !store.hasReferenceColumn() ? (
             <Button
               testID="open-previewer-btn"
-              class="px-2 py-1 rounded-md bg-accent hover:bg-row-selected flex-row items-center gap-1"
+              accessibilityLabel="Toggle reference pane"
+              tooltip={<HeaderTooltip label="Open reference pane (Ctrl+\\)" />}
+              class={ICON_BTN_24}
               onPress={() => store.openPreviewPlaceholder()}
             >
-              <Icon name="split" size={13} tone="foreground" />
-              <Text class="text-foreground text-xs font-medium">Split Reference</Text>
+              <Icon name="split" size={14} tone="muted" />
             </Button>
           ) : null}
+
+          {/* MoreHorizontal `...` actions menu (`SessionHeader.tsx:373`) */}
+          <Menu
+            placement="bottom"
+            align="end"
+            offset={4}
+            popupClass={`w-52 ${MENU_POPUP_CLASS}`}
+            trigger={
+              <Button
+                testID="session-header-more"
+                accessibilityLabel="More actions"
+                tooltip={<HeaderTooltip label="More actions" />}
+                class={ICON_BTN_24}
+              >
+                <Icon name="moreHorizontal" size={14} tone="muted" />
+              </Button>
+            }
+          >
+            {compactHeader() && !store.draftMode() && store.activeSession()?.cwd ? (
+              <MenuItem
+                class={MENU_ITEM_CLASS}
+                onSelect={() => {
+                  void store.loadDirectory(store.activeSession()!.cwd);
+                  store.openPreviewPlaceholder();
+                }}
+              >
+                <Icon name="folderOpen" size={14} tone="muted" />
+                <Text class="text-popover-foreground text-xs flex-1">Workspace files</Text>
+              </MenuItem>
+            ) : null}
+
+            {compactHeader() && !store.hasReferenceColumn() ? (
+              <MenuItem
+                class={MENU_ITEM_CLASS}
+                onSelect={() => store.openPreviewPlaceholder()}
+              >
+                <Icon name="split" size={14} tone="muted" />
+                <Text class="text-popover-foreground text-xs flex-1">Open reference pane</Text>
+              </MenuItem>
+            ) : null}
+
+            <MenuItem
+              testID="open-diff-btn"
+              class={MENU_ITEM_CLASS}
+              onSelect={() => store.openDiffInReference(null)}
+            >
+              <Icon name="gitBranch" size={14} tone="muted" />
+              <Text class="text-popover-foreground text-xs flex-1">Open Git diff</Text>
+              <Text class="text-muted-foreground text-[10px]">Ctrl+G</Text>
+            </MenuItem>
+
+            <MenuItem
+              testID="open-terminal-btn"
+              disabled={store.connectionState() !== "connected" && store.relayState() !== "connected"}
+              class={MENU_ITEM_CLASS}
+              onSelect={() => void store.openTerminalInReference()}
+            >
+              <Icon name="terminal" size={14} tone="muted" />
+              <Text class="text-popover-foreground text-xs flex-1">Open terminal</Text>
+              <Text class="text-muted-foreground text-[10px]">Ctrl+J</Text>
+            </MenuItem>
+
+            {!store.draftMode() && store.activeSession() ? (
+              <>
+                <MenuSeparator class={MENU_SEP_CLASS} />
+                <MenuItem
+                  testID="interrupt-btn"
+                  destructive
+                  class={MENU_ITEM_CLASS}
+                  onSelect={() => store.interruptActiveSession()}
+                >
+                  <Icon name="stop" size={14} tone="destructive" />
+                  <Text class="text-destructive text-xs flex-1">Stop agent</Text>
+                </MenuItem>
+                <MenuItem
+                  testID="session-header-archive"
+                  class={MENU_ITEM_CLASS}
+                  onSelect={() => store.archiveSession(store.activeSession()!.sessionId)}
+                >
+                  <Icon name="archive" size={14} tone="muted" />
+                  <Text class="text-popover-foreground text-xs flex-1">Archive chat</Text>
+                </MenuItem>
+              </>
+            ) : null}
+          </Menu>
+
+          {/* Circular PresenceAvatars (`PresenceAvatars.tsx`, hidden below 440px) */}
+          {!narrowHeader() && store.activeViewers().length > 0 ? (
+            <View testID="presence-badge" class="flex-row items-center gap-0.5 pl-1">
+              {store
+                .activeViewers()
+                .slice(0, 3)
+                .map((viewer) => (
+                  <View
+                    tooltip={<HeaderTooltip label={viewer.name || viewer.userId} />}
+                    class="w-5 h-5 rounded-full bg-accent border border-border items-center justify-center"
+                  >
+                    <Text class="text-foreground text-[9px] font-semibold">
+                      {viewerInitials(viewer)}
+                    </Text>
+                  </View>
+                ))}
+              {store.activeViewers().length > 3 ? (
+                <View class="w-5 h-5 rounded-full bg-muted items-center justify-center">
+                  <Text class="text-muted-foreground text-[9px] font-semibold">
+                    {`+${store.activeViewers().length - 3}`}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
         </View>
+
+        {/* Right-hand WindowControls when SessionColumn owns the top-right edge */}
+        {!store.hasReferenceColumn() ? <WindowControls /> : null}
       </View>
 
-      {/* Inline Model Picker Strip */}
-      {store.modelPickerOpen() && store.activeSession() ? (
-        <View
-          testID="model-picker-strip"
-          class="px-3 py-2 border-b border-divider bg-card flex-row flex-wrap items-center gap-1.5"
-        >
-          <Text class="text-muted-foreground text-[11px] font-medium">Model:</Text>
-          {store.activeVendorModels().map((m) => (
-            <Button
-              testID={`model-option-${m.id}`}
-              class={
-                (store.activeSession()?.model || "default") === m.id
-                  ? "px-2 py-0.5 rounded-md bg-primary"
-                  : "px-2 py-0.5 rounded-md bg-muted hover:bg-row-hover"
-              }
-              onPress={() => store.setSessionModel(m.id)}
-            >
-              <Text
-                class={
-                  (store.activeSession()?.model || "default") === m.id
-                    ? "text-primary-foreground text-[11px] font-medium"
-                    : "text-foreground text-[11px]"
-                }
-              >
-                {m.label}
-              </Text>
-            </Button>
-          ))}
-        </View>
-      ) : null}
-
-      {/* Workspace Notice Banner (e.g. I4 12-tab cap notice) */}
-      {store.workspaceNotice() ? (
-        <View class="px-3 py-1.5 bg-warn/15 border-b border-divider flex-row items-center justify-between gap-2">
-          <Text class="text-warn text-xs flex-1">{store.workspaceNotice()}</Text>
-          <Button class={ICON_BTN_24} onPress={() => store.workspaceNotice.set(null)}>
-            <Icon name="x" size={12} tone="warn" />
-          </Button>
-        </View>
-      ) : null}
-
+      {/* Main Session Body: Inline DraftPanel OR Live Transcript + RoundNav + SummaryCard */}
       {store.draftMode() ? (
         <DraftPanel store={store} />
       ) : (
-        <View class="flex-1 flex-row overflow-hidden">
-          {/* Left 28px RoundNav dot rail */}
-          <RoundNav
-            rounds={() => store.activeTranscriptDisplay().rounds}
-            activeRoundIndex={activeRoundIndex}
-            running={() => Boolean(store.activeTranscript().activity)}
-            onSelectRound={(idx) => activeRoundIndex.set(idx)}
-          />
+        <View class="relative flex-1 flex-col">
+          {/* Workspace info notice */}
+          {store.workspaceNotice() ? (
+            <View class="mx-4 mt-2 px-3 py-1.5 rounded-md bg-accent flex-row items-center justify-between gap-2">
+              <Text class="text-foreground text-xs flex-1">{store.workspaceNotice()}</Text>
+              <Button
+                class={ICON_BTN_24}
+                onPress={() => store.workspaceNotice.set(null)}
+              >
+                <Icon name="x" size={12} tone="muted" />
+              </Button>
+            </View>
+          ) : null}
 
-          {/* Center Transcript + RunningPlan + Approvals + Composer */}
-          <View class="flex-1 flex-col overflow-hidden">
-            {showOverlaySummary() ? (
-              <View class="px-4 pt-2 items-end">
-                <SummaryCard store={store} overlay />
-              </View>
-            ) : null}
-
-            <List
-              testID="transcript-list"
-              class="flex-1"
-              contentClass="py-3"
-              each={store.activeTranscriptDisplay().items}
-              keyExtractor={(item) => item.id}
-              initialScrollAtEnd
-              empty={
-                <View class="flex-1 items-center justify-center p-8 gap-3">
-                  <Text class="text-foreground text-sm font-medium">
-                    {store.activeSession()
-                      ? "Attached — waiting for transcript events"
-                      : "Select a chat or start a new one"}
+          {/* Pending Approval Queue Bar */}
+          {store.activeApprovals().length > 0 ? (
+            <View class="mx-4 mt-2 p-3 rounded-lg bg-warn/10 border border-warn/40 gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-1.5">
+                  <Icon name="shield" size={14} tone="warn" />
+                  <Text class="text-warn text-xs font-semibold">
+                    {`Approval required · ${store.activeApprovals()[0].toolName}`}
                   </Text>
-                  <Text class="text-muted-foreground text-xs">
-                    Kax Native Shell · Unified Session + Reference Workspace
-                  </Text>
-                  {!store.activeSession() ? (
-                    <View class="flex-row items-center gap-2 pt-1">
-                      <Button
-                        class="px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90"
-                        disabled={
-                          store.connectionState() !== "connected" &&
-                          store.relayState() !== "connected"
-                        }
-                        onPress={() => store.openNewChatDraft()}
-                      >
-                        <Text class="text-primary-foreground text-xs font-medium">New chat</Text>
-                      </Button>
-                      <Button
-                        class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover"
-                        onPress={() => store.openWorkspacePage("home")}
-                      >
-                        <Text class="text-foreground text-xs font-medium">Open Home</Text>
-                      </Button>
-                    </View>
-                  ) : null}
                 </View>
-              }
-            >
-              {(item) => <DisplayRow store={store} item={item} />}
-            </List>
+                {store.activeApprovals().length > 1 ? (
+                  <Text class="text-warn text-[11px]">
+                    {`+${store.activeApprovals().length - 1} queued`}
+                  </Text>
+                ) : null}
+              </View>
+              <Text class="text-foreground text-xs">
+                {store.activeApprovals()[0].summary}
+              </Text>
+              {store.activeApprovals()[0].rawInput ? (
+                <Text
+                  style={{ fontFamily: FONT_MONO }}
+                  class="text-muted-foreground text-xs line-clamp-4"
+                >
+                  {store.activeApprovals()[0].rawInput}
+                </Text>
+              ) : null}
+              <View class="flex-row items-center gap-2 pt-0.5">
+                <Button
+                  testID="approve-once-btn"
+                  class="px-3 py-1 rounded-md bg-ok hover:bg-ok/90"
+                  onPress={() =>
+                    store.decidePermission(
+                      store.activeApprovals()[0],
+                      "allow",
+                      "once",
+                    )
+                  }
+                >
+                  <Text class="text-primary-foreground text-xs font-semibold">Allow once</Text>
+                </Button>
+                <Button
+                  testID="approve-session-btn"
+                  class="px-3 py-1 rounded-md bg-accent hover:bg-row-selected"
+                  onPress={() =>
+                    store.decidePermission(
+                      store.activeApprovals()[0],
+                      "allow",
+                      "session",
+                    )
+                  }
+                >
+                  <Text class="text-foreground text-xs font-medium">Allow for session</Text>
+                </Button>
+                <Button
+                  testID="deny-approval-btn"
+                  class="px-3 py-1 rounded-md bg-destructive hover:bg-destructive/90"
+                  onPress={() =>
+                    store.decidePermission(
+                      store.activeApprovals()[0],
+                      "deny",
+                      "once",
+                    )
+                  }
+                >
+                  <Text class="text-destructive-foreground text-xs font-semibold">Deny</Text>
+                </Button>
+              </View>
+            </View>
+          ) : null}
 
-            {/* Live RunningPlan checklist + ActivityLine */}
-            <RunningPlan
-              steps={() => store.activeTranscript().plan}
-              activity={() => store.activeTranscript().activity}
+          {/* Center Transcript Row: RoundNav + Virtualized List + optional pinned SummaryCard */}
+          <View class="flex-1 flex-row">
+            <RoundNav
+              rounds={() => store.activeTranscriptDisplay().rounds}
+              activeRoundIndex={() => activeRoundIndex()}
+              running={() => sessionRunning()}
+              onSelectRound={(idx) => jumpToRound(idx)}
             />
 
-            {/* Interactive Permission Approval Banner (FIFO head) */}
-            {store.activeApprovals().length > 0 ? (
-              <View class="px-4 pb-2 items-center">
-                <View
-                  testID="approval-banner"
-                  class="w-full max-w-[800px] p-3 rounded-lg bg-warn/15 border border-warn/40 gap-2"
-                >
-                  <Text class="text-warn text-xs font-semibold">
-                    {`Permission required (${store.activeApprovals().length} pending): ${store.activeApprovals()[0].toolName}`}
-                  </Text>
-                  <Text class="text-foreground text-xs">{store.activeApprovals()[0].summary}</Text>
-                  {store.activeApprovals()[0].rawInput ? (
-                    <Text class="text-muted-foreground text-[11px] font-mono line-clamp-4">
-                      {store.activeApprovals()[0].rawInput}
+            <View class="flex-1 flex-col">
+              <List
+                testID="transcript-list"
+                ref={(node) => {
+                  transcriptListRef = node;
+                }}
+                class="flex-1"
+                contentClass="py-3 gap-1"
+                each={store.activeTranscriptDisplay().items}
+                keyExtractor={(item) => item.id}
+                initialScrollAtEnd
+                onViewableItemsChange={(e) => {
+                  const indices = store.activeTranscriptDisplay().roundDisplayIndices;
+                  if (indices.length === 0 || e.viewableItems.length === 0) return;
+                  const topIdx = e.viewableItems[0].index;
+                  let matched = 0;
+                  for (let r = 0; r < indices.length; r++) {
+                    if (indices[r] <= topIdx) matched = r;
+                    else break;
+                  }
+                  activeRoundIndex.set(matched);
+                }}
+                empty={
+                  <View class="flex-1 items-center justify-center p-10 gap-2">
+                    <Text class="text-foreground text-base font-semibold">
+                      {store.activeSession()
+                        ? "No messages yet"
+                        : "What are we working on?"}
                     </Text>
-                  ) : null}
-                  <View class="flex-row gap-2">
-                    <Button
-                      testID="approve-once-btn"
-                      class="px-3 py-1.5 rounded-md bg-ok hover:bg-ok/90"
-                      onPress={() =>
-                        store.decidePermission(store.activeApprovals()[0], "allow", "once")
-                      }
-                    >
-                      <Text class="text-background text-xs font-medium">Allow Once</Text>
-                    </Button>
-                    <Button
-                      testID="approve-session-btn"
-                      class="px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90"
-                      onPress={() =>
-                        store.decidePermission(store.activeApprovals()[0], "allow", "session")
-                      }
-                    >
-                      <Text class="text-primary-foreground text-xs font-medium">
-                        Allow Session
-                      </Text>
-                    </Button>
-                    <Button
-                      testID="deny-approval-btn"
-                      class="px-3 py-1.5 rounded-md bg-destructive hover:bg-destructive/90"
-                      onPress={() =>
-                        store.decidePermission(store.activeApprovals()[0], "deny", "once")
-                      }
-                    >
-                      <Text class="text-destructive-foreground text-xs font-medium">Deny</Text>
-                    </Button>
+                    <Text class="text-muted-foreground text-xs">
+                      {store.activeSession()
+                        ? "Send a message below to continue this conversation."
+                        : "Start a new chat or select a conversation from the sidebar."}
+                    </Text>
+                    {!store.activeSession() ? (
+                      <View class="pt-2">
+                        <Button
+                          class="px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90"
+                          onPress={() => store.openNewChatDraft()}
+                        >
+                          <Text class="text-primary-foreground text-xs font-semibold">
+                            New chat
+                          </Text>
+                        </Button>
+                      </View>
+                    ) : null}
                   </View>
-                </View>
-              </View>
-            ) : null}
+                }
+              >
+                {(item) => <DisplayRow store={store} item={item} />}
+              </List>
 
-            {/* Unified Docked Composer Card */}
-            <ComposerCard store={store} />
+              {/* Inline RunningPlan & ActivityLine docked directly above ComposerCard */}
+              <RunningPlan
+                steps={() => store.activeTranscript().plan}
+                activity={() => store.activeTranscript().activity}
+              />
+            </View>
+
+            {/* Pinned 288px SummaryCard at >= 1144px measured pane width */}
+            {pinSummary() ? <SummaryCard store={store} /> : null}
           </View>
 
-          {/* Pinned 288px Right Summary Card (`>= 1144px` session pane) */}
-          {pinSummary() ? <SummaryCard store={store} /> : null}
+          {/* True floating SummaryCard overlay on narrow panes (< 1144px, never shifts transcript) */}
+          {showOverlaySummary() ? (
+            <View class="absolute top-2 right-3 z-20">
+              <SummaryCard store={store} overlay />
+            </View>
+          ) : null}
+
+          {/* Unified Docked ComposerCard */}
+          <ComposerCard store={store} />
         </View>
       )}
     </View>

@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { KaxClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
+import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
 import { describeToolCall } from "./src/components/transcript/ToolRun";
 import {
@@ -171,15 +172,18 @@ test("transcript reducer coalesces streaming markdown, extracts tool file target
   expect(state.approvals.length).toBe(1);
 });
 
-test("Headless UI starts full-width, splits on Reference, collapses on close, and navigates Fleet tab", async () => {
+test("Headless UI starts full-width, splits on Reference, collapses on close, and keeps clean Tauri sidebar hierarchy", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1520,
     height: 900,
   });
 
-  expect(app.texts()).toContain("KAX");
-  expect(app.texts()).toContain("Split Reference");
+  // Clean 3-row Tauri WorkspaceNav + PROJECTS eyebrow (no legacy 4-tab bar or utility footer)
+  expect(app.texts()).toContain("New chat");
+  expect(app.texts()).toContain("Machine settings");
+  expect(app.texts()).toContain("Archived");
+  expect(app.texts()).toContain("PROJECTS");
   expect(app.texts()).not.toContain("Reference beside your chat");
 
   await app.press("id:open-previewer-btn");
@@ -187,13 +191,6 @@ test("Headless UI starts full-width, splits on Reference, collapses on close, an
 
   await app.press(`id:ref-close-${PLACEHOLDER_TAB_ID}`);
   expect(app.texts()).not.toContain("Reference beside your chat");
-
-  // Navigate all 4 Sidebar tabs including Phase 4 Fleet tab
-  await app.press("id:sidebar-tab-fleet");
-  expect(app.texts()).toContain("E2E RELAY ACCOUNTS");
-  await app.press("id:sidebar-tab-files");
-  await app.press("id:sidebar-tab-git");
-  await app.press("id:sidebar-tab-sessions");
 });
 
 test("LocalGit, RelayAccounts, and NativePlugins native modules return valid structured JSON", () => {
@@ -310,13 +307,49 @@ test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, Ro
     event: { kind: "tool_result", data: { toolCallId: "c2", output: "edited" } },
   });
 
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 7,
+    event: { kind: "status", data: { phase: "spawned" } },
+  });
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 8,
+    event: { kind: "status", data: { phase: "session_metadata" } },
+  });
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 9,
+    event: { kind: "status", data: { phase: "thinking" } },
+  });
+  expect(state.activity).toBe("Thinking...");
+  // Orphan tool_result with an unmatched toolCallId must stay visible and clear activity
+  state = reduceSessionEvent(state, {
+    type: "session.event",
+    sessionId: "s-vp",
+    seq: 10,
+    event: { kind: "tool_result", data: { toolCallId: "orphan-call-99", output: "orphan output" } },
+  });
+
+  expect(state.activity).toBeNull();
   expect(state.plan.length).toBe(2);
   expect(state.outputs.length).toBe(1);
   expect(state.outputs[0].operation).toBe("edited");
+  // Internal status events must NOT appear in transcript entries
+  expect(state.entries.some((e) => e.kind === "status")).toBe(false);
 
   const display = buildTranscriptDisplay(state);
   expect(display.rounds.length).toBe(1);
   expect(display.rounds[0].label).toBe("Refactor App.tsx");
+  expect(display.roundDisplayIndices.length).toBe(1);
+  expect(display.items[display.roundDisplayIndices[0]].kind).toBe("entry");
+  // Orphan tool_result is preserved in display items
+  expect(
+    display.items.some((i) => i.kind === "entry" && i.entry.kind === "tool_result"),
+  ).toBe(true);
   // Consecutive tool_calls fold into a single tool_run item
   const toolRuns = display.items.filter((i) => i.kind === "tool_run");
   expect(toolRuns.length).toBe(1);
@@ -338,9 +371,30 @@ test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, Ro
   const yestIso = new Date(2026, 11, 11, 9, 5, 0).toISOString();
   expect(formatTurnTimestamp(todayIso, now)).toBe("14:32");
   expect(formatTurnTimestamp(yestIso, now)).toBe("Yesterday 09:05");
+
+  // Attachment staging preserves binary payloads & disambiguates duplicate basenames
+  const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const b64 = bytesToBase64(pngHeader);
+  const p1 = LocalDaemon.stageAttachment(null, "diagram.png", b64);
+  const p2 = LocalDaemon.stageAttachment(null, "diagram.png", b64);
+  expect(p1).not.toBe(p2);
+  expect(p1.endsWith("diagram.png")).toBe(true);
+  expect(
+    foldAttachmentPaths("Check these", [
+      { id: "1", name: "diagram.png", path: p1, bytes: 8 },
+      { id: "2", name: "diagram.png", path: p2, bytes: 8 },
+    ]),
+  ).toBe(`Check these\n\n${p1}\n${p2}`);
+  // Attachment-only message with empty text returns bare joined paths (matching Tauri Transcript.tsx:151)
+  expect(
+    foldAttachmentPaths("", [
+      { id: "1", name: "diagram.png", path: p1, bytes: 8 },
+      { id: "2", name: "diagram.png", path: p2, bytes: 8 },
+    ]),
+  ).toBe(`${p1}\n${p2}`);
 });
 
-test("1:1 Visual Parity Headless UI: Sidebar collapse, all 5 Workspace Pages, dual-pane Settings & Machine dialogs, Command Palette", async () => {
+test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPanel, dual-pane Settings & Machine dialogs", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1440,
@@ -351,29 +405,30 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, all 5 Workspace Pages, du
   await app.press("id:sidebar-collapse-btn");
   await app.press("id:header-restore-sidebar-btn");
 
-  // 2. Navigate all 5 Workspace Pages via WorkspacePageHost
-  await app.press("id:nav-home-btn");
-  expect(app.texts()).toContain("ENVIRONMENT CHECK");
+  // 2. Navigate Workspace Pages via Tauri entry points (Search button, Archived nav, + Projects)
   await app.press("id:sidebar-search-page-btn");
   expect(app.texts()).toContain("Search conversations");
   await app.press("id:search-facet-vendor:claude");
-  await app.press("id:nav-projects-btn");
+  await app.press("id:add-project-btn");
   expect(app.texts()).toContain("Projects");
   await app.press("id:nav-archived-btn");
   expect(app.texts()).toContain("Archived");
-  await app.press("id:nav-plugins-page-btn");
-  expect(app.texts()).toContain("Plugins & Native Extensions");
   await app.press("id:workspace-page-close-btn");
 
-  // 2b. Centered DraftPanel (New chat)
+  // 2b. Centered Tauri DraftPanel ("What are we working on?") + real attachment picker
+  app.onPick(() => [{ name: "architecture.md", data: new Uint8Array([35, 32, 75]) }]);
   await app.press("id:new-chat-btn");
-  expect(app.texts()).toContain("Start a new chat");
-  await app.press("id:cancel-draft-btn");
+  expect(app.texts()).toContain("What are we working on?");
+  await app.press("id:draft-attach-btn");
+  expect(app.texts()).toContain("architecture.md");
 
-  // 3. Command Palette -> Open App Settings -> navigate dual-pane SettingsModal
-  await app.press("id:open-command-palette-btn");
-  expect(app.texts()).toContain("Open App Settings");
-  await app.press("Open App Settings");
+  // 2c. Notification Inbox popover from WorkspaceRail bell
+  await app.press("id:rail-approvals-btn");
+  expect(app.texts()).toContain("You're all caught up");
+  await app.press("id:rail-approvals-btn");
+
+  // 3. Rail Settings gear -> dual-pane SettingsModal (breadcrumb + palette swatches + About)
+  await app.press("id:rail-settings-btn");
   expect(app.texts()).toContain("APPEARANCE");
   expect(app.texts()).toContain("Alaya Lab");
   await app.press("id:settings-preset-quiet-editorial");
