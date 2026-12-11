@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import type { DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionSummary } from "@kax/protocol";
 
 import { createSessionStore } from "../store/store.js";
 import { watchSessionLabels } from "./sessionLabels.js";

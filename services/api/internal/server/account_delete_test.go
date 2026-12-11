@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 func (h *accountHarness) rowsWhere(t *testing.T, query string, args ...any) int {

@@ -5,7 +5,7 @@
  *
  * The design (§7.4) settled the protocol as **bytes, not a screen model** precisely so that a client
  * can hand them to a terminal it already has: "`xterm.js`'s `write()`, a VS Code `Pseudoterminal`'s
- * `onDidWrite`, or a raw stdout in `cadre attach`". This client had none. Nothing in the tree is
+ * `onDidWrite`, or a raw stdout in `kax attach`". This client had none. Nothing in the tree is
  * equivalent - the VS Code graph it embeds ships no terminal (`monaco-vscode-terminal-service-override`
  * is not a dependency, and it would pull the same xterm underneath), and a hand-rolled VT emulator
  * would have to be right about alternate screen buffers, scroll regions, SGR and wrapping before a

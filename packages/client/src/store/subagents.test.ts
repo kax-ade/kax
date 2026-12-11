@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { isSubagent, isSubagentEvent, subagentsOf, topLevelSessions } from "./subagents.js";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 function session(sessionId: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return {

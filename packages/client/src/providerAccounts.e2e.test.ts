@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
+import type { MachineProviderAccountsResultMsg } from "@kax/protocol";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,8 +8,8 @@ import { expect, it, vi } from "vitest";
 import { control, startDaemon, DAEMON_TEST_TIMEOUT_MS } from "./test-support/rust-daemon.js";
 
 it("keeps ambient sessions working in an unclaimed legacy state directory", async () => {
-  const stateDir = await mkdtemp(join(tmpdir(), "cadre-native-legacy-state-"));
-  const foreignFile = join(stateDir, "cadre.asset-studio.json");
+  const stateDir = await mkdtemp(join(tmpdir(), "kax-native-legacy-state-"));
+  const foreignFile = join(stateDir, "kax.asset-studio.json");
   const original = JSON.stringify({ provider: "deterministic" });
   await writeFile(foreignFile, original);
   const daemon = await startDaemon({ stateDir, fake: { keepOpen: true } });
@@ -53,7 +53,7 @@ it("private account choices change subsequent sessions while existing pins survi
   }
   async function pin(id: string) {
     const digest = createHash("sha256").update(`codex\0${id}`).digest("hex");
-    return JSON.parse(await readFile(join(daemon.stateDir, "provider-accounts", "pins", `cadre-${digest}.json`), "utf8")) as { account: { kind: string; id?: string } };
+    return JSON.parse(await readFile(join(daemon.stateDir, "provider-accounts", "pins", `kax-${digest}.json`), "utf8")) as { account: { kind: string; id?: string } };
   }
   const known = new Set<string>();
   try {

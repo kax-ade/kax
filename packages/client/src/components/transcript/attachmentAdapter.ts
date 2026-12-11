@@ -16,16 +16,16 @@
  * for.
  *
  * The authorization falls out for free: `fs` writes need `collaborator` or `owner`
- * (`crates/cadre-fs/src/authorizer.rs`), which is exactly the set that already gets a live
+ * (`crates/kax-fs/src/authorizer.rs`), which is exactly the set that already gets a live
  * composer - an observer's is disabled, and a disabled composer cannot attach either.
  */
 
-import type { AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@cadre/assistant-ui-base";
-import { normalizePath, usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+import type { AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@kax/assistant-ui-base";
+import { normalizePath, usesWindowsPaths, type PathStyle } from "@kax/protocol";
 import { isVideoReference, videoReferencePrompt } from "./videoReference.js";
 
 /** Relative to the session's `cwd`. Forward slashes: the wire speaks them, the daemon normalizes. */
-export const ATTACHMENT_DIR = ".cadre/attachments";
+export const ATTACHMENT_DIR = ".kax/attachments";
 
 /**
  * Refused here rather than on the wire.
@@ -120,7 +120,7 @@ export function createStagingAttachmentAdapter(deps: AttachmentStagingDeps): Att
          *
          * Staging inside the working directory means staging inside somebody's checkout, and an
          * untracked screenshot turns up in `git status`, in a worktree's diff, and in the review
-         * CADRE itself opens. `*` ignores the whole directory including this file, so the only
+         * KAX itself opens. `*` ignores the whole directory including this file, so the only
          * trace is a directory git never mentions.
          */
         await deps.writeFile(deps.machineId, `${dir}/.gitignore`, new TextEncoder().encode("*\n"));
@@ -148,7 +148,7 @@ export function createStagingAttachmentAdapter(deps: AttachmentStagingDeps): Att
       // that is holding the message back.
       deps.onProblem?.(undefined);
       return {
-        id: `cadre-att-${++counter}`,
+        id: `kax-att-${++counter}`,
         type: file.type.startsWith("image/") ? "image" : "file",
         name: file.name,
         contentType: file.type || undefined,
@@ -176,7 +176,7 @@ export function createStagingAttachmentAdapter(deps: AttachmentStagingDeps): Att
           path,
           new Uint8Array(await attachment.file.arrayBuffer()),
           // Exclusive create, which the daemon performs as the kernel's own `create_new`
-          // (`cadre-fs/src/manager.rs`). The token in the name is what makes a collision
+          // (`kax-fs/src/manager.rs`). The token in the name is what makes a collision
           // essentially impossible; this is what makes one *loud* if it happens anyway.
           // Overwriting silently would be the worst outcome available - a message naming a
           // path that holds somebody else's bytes, which nothing downstream could detect.

@@ -1,12 +1,12 @@
 /**
- * Taking an address back from an unconfirmed sign-up, end to end, against a real `cadre-api` (#880).
+ * Taking an address back from an unconfirmed sign-up, end to end, against a real `kax-api` (#880).
  *
  * Somebody registers the owner's address and never confirms it. The owner tries to register, is
  * told the address is taken, follows the offer to reclaim it, reads the link out of the mail, sets
  * their own password, and logs in with it. The squatter's password and confirmation link are both
  * dead afterwards.
  *
- * One `cadre-api` with confirmation required and the proof of work **off**: the squatter registers
+ * One `kax-api` with confirmation required and the proof of work **off**: the squatter registers
  * with a plain request, standing in for a script, and the proof of work is signin.spec.ts's subject.
  */
 
@@ -80,7 +80,7 @@ test("the owner of an address reclaims it from an unconfirmed sign-up", async ({
   await page.getByLabel("Password").fill(OWNER_PASSWORD);
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).toHaveURL(`${stack.origin}/`);
-  expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBeTruthy();
+  expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBeTruthy();
 
   // What the squatter held is gone: the password, and the confirmation link.
   expect((await post("/auth/login", { email, password: SQUATTER_PASSWORD })).status).toBe(401);

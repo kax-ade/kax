@@ -48,8 +48,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/altcha"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/altcha"
 )
 
 const (

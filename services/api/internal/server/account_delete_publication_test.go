@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/registry"
-	registrymigrations "github.com/AlayaGear/gear-cadre/services/api/migrations/registry"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/registry"
+	registrymigrations "github.com/kax-ade/kax/services/api/migrations/registry"
 )
 
 func TestAccountDeletionWaitsForRegistryPublication(t *testing.T) {
@@ -175,7 +175,7 @@ func publicationArchive(t *testing.T, pluginID, version string) *bytes.Reader {
 		"id":            pluginID,
 		"version":       version,
 		"name":          "Widget",
-		"engines":       map[string]string{"cadre": ">=0.2.0"},
+		"engines":       map[string]string{"kax": ">=0.2.0"},
 		"permissions":   []string{},
 		"contributions": []any{},
 	}); err != nil {

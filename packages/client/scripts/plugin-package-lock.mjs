@@ -130,7 +130,7 @@ export class LockContentionError extends Error {
  * second definition to keep in step, and importing it back would be a cycle.
  */
 export function pluginPackagesLockPath(pluginsRoot) {
-  return join(dirname(resolve(pluginsRoot)), ".cadre-plugin-packages.lock");
+  return join(dirname(resolve(pluginsRoot)), ".kax-plugin-packages.lock");
 }
 
 /** The record this process would write: enough for a human to see who is blocking, and to check liveness. */

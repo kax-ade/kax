@@ -1,5 +1,5 @@
 /**
- * "Using this machine's screen": shown while a computer-use call is in flight (`crates/cadred/src/
+ * "Using this machine's screen": shown while a computer-use call is in flight (`crates/kaxd/src/
  * computer_use.rs`), so the person at the machine knows the pointer and keyboard may not be theirs
  * for the moment. The driver draws its own cursor on the screen being driven; this is the same
  * fact on the screen the person is reading the chat on, which may be another machine's.
@@ -9,7 +9,7 @@
  * a turn clears it -- a chat cut off mid-call must not claim the screen for ever.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useMemo } from "react";
 import { useT } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";

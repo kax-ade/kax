@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
-extern void cadre_godot_view_warp(void *,double,double);
+extern void kax_godot_view_warp(void *,double,double);
 
 // Fixed test events injected into this probe's own AppKit window. This helper is
 // only compiled with the explicit godot-embed-probe feature, never shipped by default.
@@ -26,7 +26,7 @@ static void events(NSView *surface,int phase) {
         NSPoint local=[surface convertPoint:point fromView:nil];
         // Match the real cursor to this fixed click so AppKit tracking does not
         // send a contradictory mouseExited and release the held arrow key.
-        cadre_godot_view_warp((__bridge void *)surface,local.x,surface.bounds.size.height-local.y);
+        kax_godot_view_warp((__bridge void *)surface,local.x,surface.bounds.size.height-local.y);
         float scale=1;for (NSScreen *screen in NSScreen.screens) scale=MAX(scale,screen.backingScaleFactor);
         fprintf(stderr,"PROBE_POINTER_EXPECTED points_x=%.4f points_y=%.4f pixels_x=%.4f pixels_y=%.4f width=%.4f height=%.4f scale=%.1f\n",local.x,surface.bounds.size.height-local.y,local.x*scale,(surface.bounds.size.height-local.y)*scale,surface.bounds.size.width,surface.bounds.size.height,scale);
         for (int down=1;down>=0;down--) {
@@ -57,7 +57,7 @@ static void events(NSView *surface,int phase) {
     }
     fprintf(stderr,"PROBE_AUTOMATED_INPUT_PHASE %d\n",phase);
     if (phase==1) {
-        NSString *path=NSProcessInfo.processInfo.environment[@"CADRE_GODOT_PROBE_SCREENSHOT"];
+        NSString *path=NSProcessInfo.processInfo.environment[@"KAX_GODOT_PROBE_SCREENSHOT"];
         if (path.length) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
             NSTask *capture=[NSTask new];
             capture.executableURL=[NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
@@ -68,7 +68,7 @@ static void events(NSView *surface,int phase) {
     }
 }
 
-void cadre_godot_probe_begin(void *viewPtr) {
+void kax_godot_probe_begin(void *viewPtr) {
     __weak NSView *surface=(__bridge NSView *)viewPtr;
     for (int phase=0;phase<=3;phase++) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(3+phase)*NSEC_PER_SEC),dispatch_get_main_queue(),^{
@@ -81,10 +81,10 @@ void cadre_godot_probe_begin(void *viewPtr) {
     }
 }
 
-@interface CadreGodotProbeMessages : NSObject <WKScriptMessageHandler>
+@interface KaxGodotProbeMessages : NSObject <WKScriptMessageHandler>
 @property(weak) WKWebView *webview;
 @end
-@implementation CadreGodotProbeMessages
+@implementation KaxGodotProbeMessages
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSString *stage=message.body[@"stage"];
@@ -96,7 +96,7 @@ void cadre_godot_probe_begin(void *viewPtr) {
     fprintf(stderr,"PACKAGED_LAYOUT stage=%s content=%s webbounds=%s layout=%s safe_top=%.2f content_class=%s content_flip=%d\n",stage.UTF8String,NSStringFromRect(window.contentView.bounds).UTF8String,NSStringFromRect(self.webview.bounds).UTF8String,NSStringFromRect(window.contentLayoutRect).UTF8String,self.webview.safeAreaInsets.top,NSStringFromClass(window.contentView.class).UTF8String,window.contentView.isFlipped);
     fprintf(stderr,"PACKAGED_WEBVIEW_RECT stage=%s x=%.2f y=%.2f width=%.2f height=%.2f flipped=%d\n",stage.UTF8String,web.origin.x,window.contentView.bounds.size.height-NSMaxY(web),web.size.width,web.size.height,self.webview.isFlipped);
     for (NSView *view in window.contentView.subviews) {
-        if ([view isKindOfClass:NSClassFromString(@"CadreGodotView")]) {
+        if ([view isKindOfClass:NSClassFromString(@"KaxGodotView")]) {
             fprintf(stderr,"PACKAGED_NATIVE_RECT stage=%s hidden=%d x=%.2f y=%.2f width=%.2f height=%.2f scale=%.1f focus=%d context=%u\n",stage.UTF8String,view.hidden,view.frame.origin.x,window.contentView.bounds.size.height-NSMaxY(view.frame),view.frame.size.width,view.frame.size.height,window.backingScaleFactor,window.firstResponder==view,[[[view valueForKey:@"host"] valueForKey:@"contextId"] unsignedIntValue]);
         }
     }
@@ -106,7 +106,7 @@ void cadre_godot_probe_begin(void *viewPtr) {
     }
     NSSet *screens=[NSSet setWithArray:@[@"3d-running",@"menu-open",@"tab-hidden",@"tab-restored",@"move-resize",@"2d-running",@"error"]];
     if ([screens containsObject:stage]) {
-        NSString *path=[@"/private/tmp/cadre-godot-play-evidence/packaged/" stringByAppendingFormat:@"%@.png",stage];
+        NSString *path=[@"/private/tmp/kax-godot-play-evidence/packaged/" stringByAppendingFormat:@"%@.png",stage];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             NSTask *capture=[NSTask new];
             capture.executableURL=[NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
@@ -117,13 +117,13 @@ void cadre_godot_probe_begin(void *viewPtr) {
 }
 @end
 
-void cadre_godot_packaged_probe_install(void *viewPtr,const uint8_t *source,size_t length) {
+void kax_godot_packaged_probe_install(void *viewPtr,const uint8_t *source,size_t length) {
     WKWebView *webview=(__bridge WKWebView *)viewPtr;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
         [NSApp activateIgnoringOtherApps:YES];[webview.window makeKeyAndOrderFront:nil];
     });
-    CadreGodotProbeMessages *messages=[CadreGodotProbeMessages new];messages.webview=webview;
-    [webview.configuration.userContentController addScriptMessageHandler:messages name:@"cadreGodotProbe"];
+    KaxGodotProbeMessages *messages=[KaxGodotProbeMessages new];messages.webview=webview;
+    [webview.configuration.userContentController addScriptMessageHandler:messages name:@"kaxGodotProbe"];
     NSString *script=[[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
     [webview.configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO]];
     [webview evaluateJavaScript:script completionHandler:nil];

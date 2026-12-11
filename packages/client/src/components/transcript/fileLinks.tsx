@@ -250,7 +250,7 @@ export function FileLinkProvider({
  * **And it is not a share grant either**, which is the subtle half. `fs.roots` answers with the
  * daemon user's home for an owner, but with the caller's *first grant* for a scoped caller
  * (`manager.rs`) — and a directory somebody was given access to is not where `~` points. Expanding
- * `~/.cadre/config.json` to `/srv/project/config.json` would confirm and open an unrelated file that
+ * `~/.kax/config.json` to `/srv/project/config.json` would confirm and open an unrelated file that
  * happens to sit there, presented with exactly the confidence of a right answer. So the response's
  * own `scoped` flag is honoured: a scoped caller gets no home, and their `~/…` paths render as
  * prose.
@@ -732,7 +732,7 @@ export function FileLink({
         candidates[0] !== undefined ? formatFileTargetPath(candidates[0], target) : fallbackTooltip;
       return (
         <FilePathTooltip label={resolvedFallback} side="top" anchorClassName="inline" dismissOnPointerLeave>
-          <span data-cadre-file-mention={resolvedFallback}>{children}</span>
+          <span data-kax-file-mention={resolvedFallback}>{children}</span>
         </FilePathTooltip>
       );
     }
@@ -841,19 +841,19 @@ export function FileLink({
   };
 
   return (
-    <span data-cadre-file-link-wrap="" className="relative inline">
+    <span data-kax-file-link-wrap="" className="relative inline">
       <FilePathTooltip label={tooltipLabel} side="top" anchorClassName="inline" dismissOnPointerLeave>
         <button
           type="button"
-          data-cadre-file-link={absolute}
-          data-cadre-file-scope={scope}
-          data-cadre-file-unverified={unverified ? "" : undefined}
+          data-kax-file-link={absolute}
+          data-kax-file-scope={scope}
+          data-kax-file-unverified={unverified ? "" : undefined}
           onClick={click}
           onContextMenu={(event) => {
             registerFileLinkContextTarget(event, {
               path: absolute,
               native: host.native,
-              openInCadre: click,
+              openInKax: click,
               onFailure: (message) => {
                 if (message === undefined) setFailure(undefined);
                 else surfaceFailure(message);
@@ -875,7 +875,7 @@ export function FileLink({
           {outside ? (
             // Inside the button so a line wrap cannot separate the mark from the path it qualifies -
             // the same reason `Link`'s concealed-destination note sits inside its anchor.
-            <span aria-hidden data-cadre-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
+            <span aria-hidden data-kax-file-outside="" className="ml-0.5 text-[0.8em] opacity-70">
               ↗
             </span>
           ) : null}
@@ -884,7 +884,7 @@ export function FileLink({
       {offerRegisterFolder && host.registerProject ? (
         <button
           type="button"
-          data-cadre-register-folder={containingFolder(absolute)}
+          data-kax-register-folder={containingFolder(absolute)}
           disabled={registeringFolder}
           onClick={registerAndOpen}
           className="ml-1.5 inline-flex items-center rounded border border-border px-1.5 py-0.5 text-2xs font-medium text-foreground hover:bg-muted disabled:opacity-50"

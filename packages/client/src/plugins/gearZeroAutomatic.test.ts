@@ -3,7 +3,7 @@ import { enableAutomaticSpending, AUTOMATIC_QUOTE, AUTOMATIC_CONFIRM } from "./g
 import { confirmPluginAction } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 vi.mock("./pluginConfirm.js", () => ({ AUTOMATIC_SPENDING_EFFECT: "plugin.confirm.effectAutomaticSpending", confirmPluginAction: vi.fn() }));
-const identity={machineId:"local-owner",contextId:"local",pluginId:"cadre.gear-zero-assets",contributionId:"cadre.gear-zero-assets.editor"};
+const identity={machineId:"local-owner",contextId:"local",pluginId:"kax.gear-zero-assets",contributionId:"kax.gear-zero-assets.editor"};
 const environment="https://gearzero.ai";
 const quote={token:"a".repeat(32),accountId:"owner-account",server:environment,coins:100};
 function fixture(delta={}) {

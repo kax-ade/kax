@@ -341,7 +341,7 @@ export function GeneralSection({
  *
  * An unconfigured daemon advertises no name at all, which leaves every relay's stored name exactly
  * where it is. The alternative — treating "unset" as "advertise my hostname" — would rename every
- * machine that was enrolled with `cadre login --name` the moment its daemon was upgraded. The help
+ * machine that was enrolled with `kax login --name` the moment its daemon was upgraded. The help
  * text says so, because a Clear that quietly means "stop steering" is otherwise indistinguishable
  * from one that means "undo".
  *

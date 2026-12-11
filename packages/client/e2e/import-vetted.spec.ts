@@ -11,11 +11,11 @@ import { gotoScenario } from "./_ready.js";
 test.describe.serial("import, vetted by the machine", () => {
   test("the Import projects page leaves the home directory out and labels the rest", async ({ page }) => {
     await gotoScenario(page, "import-projects-vetted");
-    const importPage = page.locator("[data-cadre-workspace-page='importProjects']");
+    const importPage = page.locator("[data-kax-workspace-page='importProjects']");
     await expect(importPage.getByTestId("setup-import-refused")).toContainText("C:/Users/me");
     await expect(importPage.getByTestId("setup-import-refused")).toContainText("Your home directory can't be a project");
     await expect(importPage.getByRole("checkbox", { name: "C:/Users/me", exact: true })).toHaveCount(0);
-    for (const label of ["System folder", "CADRE's install folder", "Temporary folder", "Scratch folder from a chat with no project", "No longer exists"]) {
+    for (const label of ["System folder", "KAX's install folder", "Temporary folder", "Scratch folder from a chat with no project", "No longer exists"]) {
       await expect(importPage.getByText(label, { exact: true })).toBeVisible();
     }
     await page.screenshot({ path: "screenshots/import-projects-vetted.png", animations: "disabled" });
@@ -30,7 +30,7 @@ test.describe.serial("import, vetted by the machine", () => {
     const toggle = shell.getByRole("switch", { name: "Auto register", exact: true });
     if ((await toggle.getAttribute("aria-checked")) === "true") await toggle.click();
     await expect(shell.getByRole("checkbox", { name: "C:/work/rust-town", exact: true })).toBeChecked();
-    for (const path of ["C:/Windows/System32", "C:/Program Files/Gear Cadre", "C:/old/prototype"]) {
+    for (const path of ["C:/Windows/System32", "C:/Program Files/Kax", "C:/old/prototype"]) {
       await expect(shell.getByRole("checkbox", { name: path, exact: true })).not.toBeChecked();
     }
     await expect(shell.getByRole("checkbox", { name: "C:/Users/me", exact: true })).toHaveCount(0);

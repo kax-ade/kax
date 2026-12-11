@@ -8,14 +8,14 @@ can be opened (**Case C recovery**), what **cannot** work by cryptographic desig
 
 ## Before resetting: check every surviving copy (Case C triage)
 
-Do **not** restart a running `cadred` daemon or delete `~/.cadre` while investigating:
+Do **not** restart a running `kaxd` daemon or delete `~/.kax` while investigating:
 
 1. **A running daemon holds live session keys (`K_s`) in RAM.** Restarting it drops them permanently.
-   Re-export or copy any local transcripts (`~/.cadre/transcripts/` and vendor transcript directories)
+   Re-export or copy any local transcripts (`~/.kax/transcripts/` and vendor transcript directories)
    first.
-2. **Check `~/.cadre/accounts/` and `~/.cadre/accounts.bak-*`.** CADRE keeps the newest
+2. **Check `~/.kax/accounts/` and `~/.kax/accounts.bak-*`.** KAX keeps the newest
    `accounts.bak-*` backup and any older backup holding a key not present elsewhere. Note that
-   `cadre logout` intentionally keeps `usk` and `recoverySecretKey` on disk/keychain.
+   `kax logout` intentionally keeps `usk` and `recoverySecretKey` on disk/keychain.
 3. **Check OS backups and snapshots:** Time Machine (macOS), File History / Volume Shadow Copies
    (Windows), synced home folders (OneDrive / Dropbox / iCloud), or VM snapshots.
 4. **Check forgotten devices:** run `GET /auth/devices` (or view Settings → Account → Devices) to see
@@ -25,7 +25,7 @@ Do **not** restart a running `cadred` daemon or delete `~/.cadre` while investig
    candidates **strictly offline on your own machine** against Argon2id + NaCl secretbox. Candidate
    guesses must never be sent to the relay.
 6. **Reconstruct instead of decrypt:** a machine's own session history is stored in plaintext on its
-   local disk (`~/.cadre/transcripts/` and vendor files). After resetting your root key, you can
+   local disk (`~/.kax/transcripts/` and vendor files). After resetting your root key, you can
    re-archive local plaintext transcripts as new archives under a fresh `keyId`.
 
 ## What cannot work (by cryptographic design)
@@ -45,7 +45,7 @@ keeping their account ID and workspace memberships:
 
 - **API:** `POST /auth/recovery/reset` (authenticated user token, `confirmReset: true`, newly minted
   `recoveryPublicKey` and `recoveryCodeWrap`, optional `keepCurrentDeviceId` and `deviceWraps`).
-- **CLI:** `cadre account reset --confirm-reset` (or `cadre accounts reset --confirm-reset`; add
+- **CLI:** `kax account reset --confirm-reset` (or `kax accounts reset --confirm-reset`; add
   `--relay <url>` / `--user <id>` on multi-account hosts, or `--revoke-this-device` to revoke the
   calling device too).
 - **Desktop GUI:** Settings → Account → **Reset recovery identity**.
@@ -72,10 +72,10 @@ keeping their account ID and workspace memberships:
 
 ## Prevention
 
-- **Export your recovery key now** (`cadre account export-recovery-key --out <file>` or Settings →
+- **Export your recovery key now** (`kax account export-recovery-key --out <file>` or Settings →
   Account → **Export recovery key**) and store it in a password manager, then delete the file.
 - **OS credential vault custody** (`docs/state-directory.md`) protects local keys at rest on desktop
-  hosts (`CADRE_CREDENTIAL_VAULT=auto|keychain|file`).
+  hosts (`KAX_CREDENTIAL_VAULT=auto|keychain|file`).
 - **Future hardware & escrow options** (not yet implemented): WebAuthn PRF / TPM 2.0 / Secure Enclave
   wrapping of the root key, cross-device secret sharing across a user's own devices, delayed
   device-notified server escrow, HSM escrow with attempt limits, and threshold escrow across

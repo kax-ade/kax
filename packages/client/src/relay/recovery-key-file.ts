@@ -1,9 +1,9 @@
 /**
- * Read an exported recovery-key file back — the other half of `cadre accounts export-recovery-key`.
+ * Read an exported recovery-key file back — the other half of `kax accounts export-recovery-key`.
  *
  * # Where the file comes from
  *
- * The Rust verb writes it (`crates/cadre-cli/src/verbs/recovery_key_verb.rs`, whose
+ * The Rust verb writes it (`crates/kax-cli/src/verbs/recovery_key_verb.rs`, whose
  * `format_recovery_key_file` is the format's one author). This module only ever *reads* one, which
  * is why it matches labels rather than re-implementing the layout: the labels are the contract
  * (`KEY_LABEL` / `PUBLIC_KEY_LABEL` there), and the prose around them is free to change.

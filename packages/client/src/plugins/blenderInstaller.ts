@@ -24,7 +24,7 @@ export function registerBlenderInstaller(options: {
   const operations = new Map<string, { identity: PluginMachineBridgeIdentity; cancel(): Promise<boolean> }>();
   const confirmationRevokers = new Set<() => void>();
   const disposers = ['blender.program.installation', 'blender.program.install'].map(method =>
-    registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
+    registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', method, {
       requiresWrite: true,
       effect: method === 'blender.program.install' ? 'gesture' : 'read',
       observeConfirmation(identity, revoke) {
@@ -80,7 +80,7 @@ export function registerBlenderInstaller(options: {
         finally { unwatch(); off(); if (operationId) operations.delete(operationId); }
       },
     }));
-  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'host.cancelBlenderInstall', {
+  disposers.push(registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', 'host.cancelBlenderInstall', {
     effect: 'read',
     async handler(params, identity) {
       if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new PluginBridgeRefusal('Blender installation cancellation takes no options.');

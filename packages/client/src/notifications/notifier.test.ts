@@ -5,7 +5,7 @@
  * the notifier reads nothing else.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { createSessionStore } from "../store/store.js";
 import { createNotifier, FRESH_MS, SEED_WINDOW_MS, SETTLE_MS, STALL_SETTLE_MS, type NotificationRequest, type NotificationTarget } from "./notifier.js";
 
@@ -256,7 +256,7 @@ describe("notifier", () => {
 
   it("ignores a click on a notification it did not post, and stops listening once disposed", () => {
     const h = harness();
-    h.click("cadre-n999");
+    h.click("kax-n999");
     expect(h.navigated).toHaveLength(0);
     h.dispose();
     h.fire(ev(5, "state_update", { state: "idle", stopReason: "end_turn" }));
@@ -409,8 +409,8 @@ describe("notifier: background tasks", () => {
   // The switch is a persisted setting, and a fresh store reads what the last case saved.
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
-  const TOOL = "mcp__cadre__asset_studio__generate_image";
-  const POLL = "mcp__cadre__asset_studio__operation_status";
+  const TOOL = "mcp__kax__asset_studio__generate_image";
+  const POLL = "mcp__kax__asset_studio__operation_status";
   /** Claude's shape: the MCP content blocks, JSON-encoded, in `output`. */
   const answer = (operation: Record<string, unknown>) =>
     JSON.stringify([{ type: "text", text: JSON.stringify(operation, null, 2) }]);
@@ -469,8 +469,8 @@ describe("notifier: background tasks", () => {
     call(h, 7, "c2", POLL, op("cancelled", { id: "a" }));
     h.advance(30 * 60_000);
     expect(h.posted).toHaveLength(0);
-    call(h, 9, "c3", "mcp__cadre__unreal_build__build", { id: "run-1", state: "running", label: "Build MyGameEditor" }, T0 + 30 * 60_000);
-    call(h, 11, "c4", "mcp__cadre__unreal_build__build_status", { run: { id: "run-1", state: "unresponsive", label: "Build MyGameEditor" } }, T0 + 30 * 60_000);
+    call(h, 9, "c3", "mcp__kax__unreal_build__build", { id: "run-1", state: "running", label: "Build MyGameEditor" }, T0 + 30 * 60_000);
+    call(h, 11, "c4", "mcp__kax__unreal_build__build_status", { run: { id: "run-1", state: "unresponsive", label: "Build MyGameEditor" } }, T0 + 30 * 60_000);
     expect(h.posted.map((p) => p.request)).toEqual([
       expect.objectContaining({ kind: "stalled", body: "Build MyGameEditor has stopped responding." }),
     ]);
@@ -504,9 +504,9 @@ describe("notifier: background tasks", () => {
   it("keeps two plugins' jobs with the same id apart", () => {
     const h = harness();
     call(h, 5, "c1", TOOL, op("running", { id: "1" }));
-    call(h, 7, "c2", "mcp__cadre__unreal_build__build", { id: "1", state: "running", label: "Build" });
+    call(h, 7, "c2", "mcp__kax__unreal_build__build", { id: "1", state: "running", label: "Build" });
     call(h, 9, "c3", POLL, op("completed", { id: "1" }));
-    call(h, 11, "c4", "mcp__cadre__unreal_build__build_status", { run: { id: "1", state: "succeeded", label: "Build" } });
+    call(h, 11, "c4", "mcp__kax__unreal_build__build_status", { run: { id: "1", state: "succeeded", label: "Build" } });
     expect(h.posted.map((p) => p.request.body)).toEqual(["a knight, idle pose", "Build"]);
   });
 
@@ -541,7 +541,7 @@ describe("notifier: background tasks", () => {
 
   it("does not post an unresponsive run it never saw going", () => {
     const h = harness();
-    call(h, 5, "c1", "mcp__cadre__unreal_build__build_status", { run: { id: "old", state: "unresponsive", label: "Build" } });
+    call(h, 5, "c1", "mcp__kax__unreal_build__build_status", { run: { id: "old", state: "unresponsive", label: "Build" } });
     expect(h.posted).toHaveLength(0);
   });
 

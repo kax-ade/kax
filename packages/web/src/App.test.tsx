@@ -41,7 +41,7 @@ describe("navigate", () => {
   it("shows and submits the current device code after navigating and going back", async () => {
     const fetchApproval = vi.fn(async (_path: RequestInfo | URL, _init?: RequestInit) => json({ ok: true }));
     vi.stubGlobal("fetch", fetchApproval);
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     window.history.replaceState(null, "", "/device?user_code=FIRST");
     render(<App />);
 
@@ -63,7 +63,7 @@ describe("navigate", () => {
     let finishApproval!: (response: Response) => void;
     const fetchApproval = vi.fn(() => new Promise<Response>((resolve) => { finishApproval = resolve; }));
     vi.stubGlobal("fetch", fetchApproval);
-    localStorage.setItem("cadre.relay.token", "session-token");
+    localStorage.setItem("kax.relay.token", "session-token");
     window.history.replaceState(null, "", "/device?user_code=FIRST");
     render(<App />);
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -72,7 +72,7 @@ describe("navigate", () => {
     expect(await screen.findByText("SECOND")).toBeTruthy();
     await finishResponse(finishApproval, json({ error: "unauthorized" }, 401));
     expect(window.location.pathname).toBe("/device");
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
   });
 
   it("reports only the outcome for the current verification token", async () => {
@@ -111,7 +111,7 @@ describe("signing in with an off-origin next", () => {
     await screen.findByRole("button", { name: "Register" });
     expect(window.location.pathname).toBe("/");
     expect(window.location.origin).toBe("http://localhost:3000");
-    expect(localStorage.getItem("cadre.relay.token")).toBe("session-token");
+    expect(localStorage.getItem("kax.relay.token")).toBe("session-token");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

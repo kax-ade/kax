@@ -8,10 +8,10 @@
  * switch ships half-done: one build moves, another keeps the old name, and nothing notices
  * until users are split across two relays. So this fails on:
  *
- *   1. `distribution.env` not holding exactly one `CADRE_OFFICIAL_RELAY_URL=` line whose value
+ *   1. `distribution.env` not holding exactly one `KAX_OFFICIAL_RELAY_URL=` line whose value
  *      is empty (a fork's build) or an absolute `https://` origin with no path, query or
  *      fragment - the shape `probeRelay` accepts and the sign-in screen displays;
- *   2. any workflow under `.github/workflows/` **assigning** `CADRE_OFFICIAL_RELAY_URL`
+ *   2. any workflow under `.github/workflows/` **assigning** `KAX_OFFICIAL_RELAY_URL`
  *      anything at all - a URL, a bare host, `""`, `${{ vars.X }}`, a block scalar. A step-level
  *      `env:` beats a value loaded through `$GITHUB_ENV`, so even an empty override silently
  *      blanks the option. Loading the file into `$GITHUB_ENV` is the one sanctioned way in, and
@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 export const DISTRIBUTION = "packages/client/distribution.env";
 export const WORKFLOWS = ".github/workflows";
-const KEY = "CADRE_OFFICIAL_RELAY_URL";
+const KEY = "KAX_OFFICIAL_RELAY_URL";
 
 /** Findings for the text of `distribution.env`. */
 export function checkDistribution(text) {
@@ -67,7 +67,7 @@ export function checkDistribution(text) {
 
 // The key as a YAML mapping key or a shell assignment: preceded by the start of the line,
 // whitespace, a quote, `{` or `,`, optionally quoted itself, then `:` or `=`. The load step's
-// `grep -E '^CADRE_OFFICIAL_RELAY_URL='` is preceded by `^`, so it is not one.
+// `grep -E '^KAX_OFFICIAL_RELAY_URL='` is preceded by `^`, so it is not one.
 const ASSIGNMENT = new RegExp(`(^|[\\s"'{,])${KEY}["']?\\s*[:=]`);
 
 /** Strip a `#` comment that is not inside quotes - enough for workflow YAML and shell lines. */

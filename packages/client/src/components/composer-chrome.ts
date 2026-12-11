@@ -4,7 +4,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 /**
  * The one composer shape, held in one place so the two composers cannot drift apart.
  *
- * CADRE has two places a person types a message: the new-chat card (`DraftPanel`) and a live
+ * KAX has two places a person types a message: the new-chat card (`DraftPanel`) and a live
  * session's composer (`TranscriptComposer`). They are the same act from where the reader is sitting,
  * so they are the same object on screen -- **a single bordered card holding, top to bottom, the
  * attachment chips, the field, and one toolbar row** whose left end carries the controls that
@@ -107,7 +107,7 @@ import { FOCUS_RING } from "./ui/focus.js";
  * then removed again for the reason that actually decides it: a correctly-drawn blue rectangle is
  * still a blue rectangle, and replacing one is why this card exists.
  *
- * # `cadre-composer-card` is not decoration
+ * # `kax-composer-card` is not decoration
  *
  * The edge above is not the last word inside the desktop shell: VS Code's own stylesheet draws a blue
  * `outline` on any focused `textarea` or `button` under a workbench part, at a specificity that
@@ -116,7 +116,7 @@ import { FOCUS_RING } from "./ui/focus.js";
  * class is the hook it selects on -- so removing the class puts that rectangle back.
  */
 export const COMPOSER_CARD =
-  "cadre-composer-card rounded-xl border transition-[border-color,box-shadow] duration-150 " +
+  "kax-composer-card rounded-xl border transition-[border-color,box-shadow] duration-150 " +
   "border-[color-mix(in_srgb,var(--input)_45%,var(--card))] " +
   "has-[textarea:focus]:border-[color-mix(in_srgb,var(--input)_85%,var(--foreground))] " +
   "has-[textarea:focus]:shadow-[inset_0_1px_2px_color-mix(in_srgb,var(--foreground)_8%,transparent),0_1px_3px_color-mix(in_srgb,#000_16%,transparent)] " +

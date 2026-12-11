@@ -1,4 +1,4 @@
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 
 /** Identity a connection asserts via client.hello. Unauthenticated in Phase 3a. */
 export interface CallerIdentity {
@@ -62,7 +62,7 @@ export interface ReplyContext {
   bufferedBytes?(): number;
 }
 
-/** Minimal structural interface the transport server bridges (cadred's SessionManager satisfies it). */
+/** Minimal structural interface the transport server bridges (kaxd's SessionManager satisfies it). */
 export interface SessionHost {
   handle(command: ClientCommandMsg, ctx: ReplyContext): void;
   onEvent(handler: (event: DaemonEventMsg) => void): () => void;

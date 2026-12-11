@@ -56,8 +56,8 @@ function problemFor(line: string): string | undefined {
   // Anchored on the relay client's own prefix *and* a fixed phrase at the start of its message, so a
   // quoted exception text inside some other line (a handler that threw, a key-access reason) cannot
   // land in the wrong card.
-  if (!line.startsWith("[cadre:relay] ")) return undefined;
-  const message = line.slice("[cadre:relay] ".length);
+  if (!line.startsWith("[kax:relay] ")) return undefined;
+  const message = line.slice("[kax:relay] ".length);
   if (message.startsWith("refused to send a ")) {
     return "A message was too large to send through the relay";
   }

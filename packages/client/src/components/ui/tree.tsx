@@ -27,7 +27,7 @@ function TreeItem<T>({ item, className, render, children, ...props }: useRender.
       "data-folder": item.isFolder(),
       "data-focus": item.isFocused(),
       "data-loading": item.isLoading(),
-      className: cn("cadre-tree-item flex h-[26px] min-w-0 shrink-0 items-center text-left text-sm outline-none select-none", className),
+      className: cn("kax-tree-item flex h-[26px] min-w-0 shrink-0 items-center text-left text-sm outline-none select-none", className),
       style: { paddingInlineStart: 6 + Math.max(0, item.getItemMeta().level) * indent },
   };
   return useRender({

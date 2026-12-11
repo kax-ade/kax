@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 func testHandler(t *testing.T) (http.Handler, *tokens.Signer) {
 	t.Helper()
-	seed := sha256.Sum256([]byte("cadre-api server test seed"))
+	seed := sha256.Sum256([]byte("kax-api server test seed"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("NewSignerFromSeed: %v", err)
@@ -29,7 +29,7 @@ func testHandler(t *testing.T) (http.Handler, *tokens.Signer) {
 // tokens.KeyThumbprint decodes. Deterministic from a seed so a token minted here is the same
 // string on every run.
 func testMachineKey() string {
-	seed := sha256.Sum256([]byte("cadre-api server test machine key"))
+	seed := sha256.Sum256([]byte("kax-api server test machine key"))
 	public, _ := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
 	return tokens.MachineKeyEncoding.EncodeToString(public)
 }
@@ -201,7 +201,7 @@ func (c *testClock) now() time.Time { return c.at }
 // limitedHandler builds the mux with a small global bucket and a smaller credential one.
 func limitedHandler(t *testing.T, global, credential int) (http.Handler, *testClock) {
 	t.Helper()
-	seed := sha256.Sum256([]byte("cadre-api rate limit test seed"))
+	seed := sha256.Sum256([]byte("kax-api rate limit test seed"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("NewSignerFromSeed: %v", err)
@@ -288,7 +288,7 @@ func TestTheRateLimitWindowRefills(t *testing.T) {
 }
 
 // `/version` is what a client with nothing but a URL asks first, so it has to answer three
-// distinct questions: is anything there, is it CADRE, and can this build talk to it.
+// distinct questions: is anything there, is it KAX, and can this build talk to it.
 func TestVersionIdentifiesTheProduct(t *testing.T) {
 	handler, _ := testHandler(t)
 	response := get(t, handler, "/version")
@@ -300,8 +300,8 @@ func TestVersionIdentifiesTheProduct(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshalling the version report: %v", err)
 	}
-	if body.Product != "cadre" {
-		t.Errorf("product %q, want cadre -- this is the marker that makes the origin identifiable", body.Product)
+	if body.Product != "kax" {
+		t.Errorf("product %q, want kax -- this is the marker that makes the origin identifiable", body.Product)
 	}
 	if body.APIVersion == "" || body.MinClientVersion == "" {
 		t.Errorf("version report %+v, want both versions populated", body)

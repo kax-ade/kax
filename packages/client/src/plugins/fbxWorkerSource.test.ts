@@ -8,7 +8,7 @@ import { build, type Rollup } from "vite";
 import { bundleFbxWorker, fbxWorkerSource, singleWorkerSource } from "../../plugin-fbx-worker";
 
 const directories: string[] = [];
-const fixture = () => { const dir = mkdtempSync(join(tmpdir(), "cadre-fbx-worker-source-")); directories.push(dir); return dir; };
+const fixture = () => { const dir = mkdtempSync(join(tmpdir(), "kax-fbx-worker-source-")); directories.push(dir); return dir; };
 afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 it("bundles a classic worker with the public Vite API without emitted files or imports", async () => {
@@ -24,7 +24,7 @@ it("bundles a classic worker with the public Vite API without emitted files or i
 it("resolves the targeted query to embedded source rather than Vite's Worker wrapper", async () => {
   const dir = fixture(), entry = join(dir, "worker.js"), host = join(dir, "host.js");
   writeFileSync(entry, "self.onmessage = () => self.postMessage('ready');");
-  writeFileSync(host, "import source from './worker.js?cadre-worker-source'; globalThis.workerBytes = source;");
+  writeFileSync(host, "import source from './worker.js?kax-worker-source'; globalThis.workerBytes = source;");
   const result = await build({ configFile: false, root: dir, publicDir: false, logLevel: "error", plugins: [fbxWorkerSource(entry)], build: { write: false, minify: false, lib: { entry: host, name: "Host", formats: ["iife"] } } });
   if (!Array.isArray(result) && !("output" in result)) throw new Error("Unexpected watcher");
   const context: { workerBytes?: string } = {};
@@ -37,7 +37,7 @@ it("refuses other entrypoints using the targeted worker-source query", async () 
   const dir = fixture(), entry = join(dir, "worker.js"), host = join(dir, "host.js");
   writeFileSync(entry, "self.onmessage = () => {};");
   writeFileSync(join(dir, "other.js"), "self.onmessage = () => {};");
-  writeFileSync(host, "import source from './other.js?cadre-worker-source'; globalThis.workerBytes = source;");
+  writeFileSync(host, "import source from './other.js?kax-worker-source'; globalThis.workerBytes = source;");
   await expect(build({ configFile: false, root: dir, publicDir: false, logLevel: "silent", plugins: [fbxWorkerSource(entry)], build: { write: false, lib: { entry: host, name: "Host", formats: ["iife"] } } })).rejects.toThrow(/Only the bundled FBX worker/);
 });
 

@@ -37,7 +37,7 @@ The whole local test surface is about **eighty seconds**, measured on 2026-08-18
 | Rust workspace, 2,174 tests | `cd crates && cargo test --workspace --locked --no-fail-fast` | **44s** |
 | Every TS package + Go | `pnpm test` | **32s** |
 | Go alone | `cd services/api && DATABASE_URL=… go test ./...` | **5s** unset, **~7m** against Postgres |
-| Playwright e2e (the one genuinely slow suite) | `pnpm --filter @cadre/client test:e2e` | **77s** |
+| Playwright e2e (the one genuinely slow suite) | `pnpm --filter @kax/client test:e2e` | **77s** |
 | Lint, TypeScript (ESLint) | `pnpm lint` | **11s** |
 | Lint, Go (`gofmt` + `staticcheck`) | `pnpm lint:go` | **4s** |
 | Lint, Rust (`rustfmt` + `clippy -D warnings`) | `pnpm lint:rust` | **8s** warm |
@@ -59,27 +59,27 @@ cannot reach the GUI.
 **The Go suite's 5s is the number for a run that proved almost nothing.** Most of
 `services/api`'s tests need Postgres and *skip* without `DATABASE_URL`, printing `ok` — which has
 already cost this repo one bad merge. Export it (dev stack:
-`DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre'`, password in the gitignored
+`DATABASE_URL='postgresql://kax:<pw>@127.0.0.1:15433/kax'`, password in the gitignored
 `deploy/.env`) and the same command takes about seven minutes and actually exercises the schemas.
 Two newer packages, `internal/db`'s `MigrateFS` cases and all of `internal/registry`, **fail**
 rather than skip when it is unset, deliberately — so a bare `go test ./...` in `services/api` is
 red now, and that red is the variable, not your change. The object-store round trips additionally
-want `CADRE_ARCHIVE_S3_TEST=1` with the `S3_*` credentials, and skip loudly without them.
+want `KAX_ARCHIVE_S3_TEST=1` with the `S3_*` credentials, and skip loudly without them.
 
 Two facts about the Rust suite worth knowing before you read its output:
 
 - **`cargo test --workspace` is red by default.** Twenty-nine tests hard-fail when
-  `CADRE_GO_RELAY_BIN` is unset: eighteen in `crates/cadre-relay-client/tests/live_relay.rs` and
-  eleven in `crates/cadre-forwarder/tests/live_relay.rs`. That is by design — a suite that silently
+  `KAX_GO_RELAY_BIN` is unset: eighteen in `crates/kax-relay-client/tests/live_relay.rs` and
+  eleven in `crates/kax-forwarder/tests/live_relay.rs`. That is by design — a suite that silently
   skips is worse than one that shouts. Either build the relay
-  (`cd services/api && go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay`) and point the
-  variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out deliberately. Do not read those
+  (`cd services/api && go build -o $TEMP/kax-relay.exe ./cmd/kax-relay`) and point the
+  variable at it, or set `KAX_LIVE_RELAY=skip` to opt out deliberately. Do not read those
   twenty-nine failures as your change breaking something.
-- **`CADRE_LIVE_RELAY=skip` checks nothing.** Each of those tests then reports `ok` in 0.00s and
+- **`KAX_LIVE_RELAY=skip` checks nothing.** Each of those tests then reports `ok` in 0.00s and
   prints "SKIPPED … Nothing was checked". It is for a local inner loop only. No workflow sets it:
-  every CI job that runs the workspace builds the relay and sets `CADRE_GO_RELAY_BIN` instead.
+  every CI job that runs the workspace builds the relay and sets `KAX_GO_RELAY_BIN` instead.
 - **The build dominates, not the tests.** A no-op `cargo test` still spends **12s** on freshness
-  checks; editing `cadre-protocol` rebuilds fifteen crates in **41s** before a single test runs.
+  checks; editing `kax-protocol` rebuilds fifteen crates in **41s** before a single test runs.
   If an inner loop feels slow, it is the compiler, and narrowing `-p` is what helps.
 
 Two things this does *not* relax:

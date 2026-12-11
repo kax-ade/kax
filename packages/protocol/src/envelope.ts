@@ -275,7 +275,7 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
     failed -- asked of the schema rather than guessed from what the object happens to have. A
     `manifest` that does not parse as a `PluginManifest` is the manifest's own defect; one that
     parses, with every contribution in it readable, leaves the entry wrapper as the only thing that
-    could have failed. Reporting the first as `other` would send a person looking for a newer CADRE
+    could have failed. Reporting the first as `other` would send a person looking for a newer KAX
     over a manifest that is simply missing a field, and reporting the second as `malformed-manifest`
     would have the card claim this reader could not read a document it just did.
   */
@@ -302,7 +302,7 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
  * The `kind` a contribution claims, when it claims one this build does not have. `undefined` for a
  * kind that *is* known (so the failure is something else about the arm) and for a contribution with
  * no kind at all -- a manifest that forgot the field is malformed, not from the future, and saying
- * "a newer CADRE would read this" would send a person looking for an update that is not the answer.
+ * "a newer KAX would read this" would send a person looking for an update that is not the answer.
  */
 function contributionKindOf(raw: unknown): "unknown-contribution" | undefined {
   const kind = asRecord(raw)?.kind;
@@ -384,7 +384,7 @@ export const CLOSED_ENUM_SITES_FOR_TEST = { arms: ARM_ENUM_SITES, manifest: MANI
  *
  * It used to be `contributionKindOf(...) ?? "malformed-manifest"`, so a manifest whose `kind` is
  * readable but whose `frame`, `icon.glyph`, `density` or `panel` names a member from a newer build
- * was labelled "this package is broken" where "update CADRE to read this package" is the honest
+ * was labelled "this package is broken" where "update KAX to read this package" is the honest
  * label, and its author went looking for a typo that is not there.
  *
  * # The test is a counterfactual, not a search
@@ -447,7 +447,7 @@ function manifestIsFromANewerBuild(raw: unknown): boolean {
  *
  * The question the every-arm-dropped branch has to ask before it reports per-arm reasons: an arm
  * that is only from the future does not excuse a manifest missing its `engines`, and without this
- * the early return labelled such a package "update CADRE" on the strength of its arms alone.
+ * the early return labelled such a package "update KAX" on the strength of its arms alone.
  */
 function manifestShellReads(manifest: Record<string, unknown>): boolean {
   const shell = { ...manifest, contributions: [] };

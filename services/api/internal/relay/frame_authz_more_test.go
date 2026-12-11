@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // The second half of frame_authz_test.go: the legitimate traffic the route rules must keep
@@ -507,7 +507,7 @@ func TestABroadcastToARemovedSessionReachesNoLeftoverViewer(t *testing.T) {
 
 // TestAReclaimedSessionIsInertAcrossNodes is the two-node form of the reclaim case: the viewer is on
 // node B, joined under the old owner, and the new owner's frame is published from node A. Exploit
-// case; needs CADRE_RELAY_TEST_REDIS_URL and is skipped without it, like every two-node case.
+// case; needs KAX_RELAY_TEST_REDIS_URL and is skipped without it, like every two-node case.
 func TestAReclaimedSessionIsInertAcrossNodes(t *testing.T) {
 	cluster := newClusterHarness(t, twoMachineFixture(), 2)
 	nodeA, nodeB := cluster.node(0), cluster.node(1)

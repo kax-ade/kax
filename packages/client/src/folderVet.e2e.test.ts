@@ -8,7 +8,7 @@ import { createController } from "./store/controller.js";
 import { selectLocalMachineId } from "./store/context.js";
 
 /**
- * `project.vetFolders` through the real `cadre` binary (#1382): the import page's question reaches the
+ * `project.vetFolders` through the real `kax` binary (#1382): the import page's question reaches the
  * daemon, and the daemon judges the folders against **its own** home, not the client's.
  */
 describe("folder vetting through a real daemon", () => {

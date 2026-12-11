@@ -1,13 +1,13 @@
 /**
- * One `cadre-api` plus the origin that serves the sign-in pages in front of it.
+ * One `kax-api` plus the origin that serves the sign-in pages in front of it.
  *
  * Each test group boots its own, because the settings under test are *process* settings:
  * `ALTCHA_HMAC_KEY` decides whether `GET /auth/altcha/challenge` is served at all, and
- * `CADRE_API_REQUIRE_EMAIL_VERIFICATION` decides what `POST /auth/register` does. There is no route
+ * `KAX_API_REQUIRE_EMAIL_VERIFICATION` decides what `POST /auth/register` does. There is no route
  * that flips either at run time, and there should not be one for a test's sake.
  *
  * All the groups share the one database global-setup.ts created. That is safe because each test
- * registers a fresh address, and `cadre-api` migrates idempotently on every boot (goose's version
+ * registers a fresh address, and `kax-api` migrates idempotently on every boot (goose's version
  * table makes the second boot a no-op).
  */
 
@@ -22,10 +22,10 @@ export type StackOptions = {
   clerk?: { issuer: string; mode: "clerk" | "mixed" };
   /** Sets `ALTCHA_HMAC_KEY`, which is the whole subject of #745. */
   altcha: boolean;
-  /** `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, with console mail so the link can be read back. */
+  /** `KAX_API_REQUIRE_EMAIL_VERIFICATION=true`, with console mail so the link can be read back. */
   verification: boolean;
   /**
-   * `CADRE_API_DEPLOYMENT=public` with no mail configured at all: the hosted alpha before it has an
+   * `KAX_API_DEPLOYMENT=public` with no mail configured at all: the hosted alpha before it has an
    * SMTP server (owner decision, 2026-09-26), which boots with verification off. Needs `altcha`,
    * which public mode requires, and excludes `verification`.
    *
@@ -49,7 +49,7 @@ export type Stack = {
    * link, which `verificationLink` expects.
    */
   mailedLink(email: string, prefix: string): Promise<string>;
-  /** Everything `cadre-api` has written, for a failure message. */
+  /** Everything `kax-api` has written, for a failure message. */
   log(): string;
   stop(): Promise<void>;
 };
@@ -59,9 +59,9 @@ const DIST = resolve(HERE, "..", "dist");
 
 /**
  * A port nothing listens on, from below every ephemeral range (Linux starts at 32768, macOS and
- * Windows at 49152) - the same allocator as the Rust tests' `cadre-test-ports` crate. Not a
+ * Windows at 49152) - the same allocator as the Rust tests' `kax-test-ports` crate. Not a
  * released `listen(0)`: that is an ephemeral port, which every outgoing connection on the runner
- * also draws its local port from, so it is the port most likely to be taken before `cadre-api`
+ * also draws its local port from, so it is the port most likely to be taken before `kax-api`
  * binds it (#1546). Each process walks from its own offset so concurrent runs rarely meet.
  */
 const PORTS = { start: 20_000, end: 32_000 };
@@ -105,12 +105,12 @@ function required(name: string): string {
 }
 
 export async function startStack(options: StackOptions): Promise<Stack> {
-  // The origin first, on a port it binds itself: `cadre-api` needs its address (`WEB_BASE_URL`)
+  // The origin first, on a port it binds itself: `kax-api` needs its address (`WEB_BASE_URL`)
   // before it can start in verification mode, and the proxy target is filled in afterwards.
   const web = await startWebOrigin({ root: DIST });
 
   /*
-   * `cadre-api` logs the address it was *configured* with, not the one it bound, so it cannot be
+   * `kax-api` logs the address it was *configured* with, not the one it bound, so it cannot be
    * given port 0 and read back. A probed port can still be taken between the probe and the bind -
    * below the ephemeral range only by another listener that chose it - and that shows up as a bind failure at boot, so it is retried on a fresh port rather than
    * reported as a failure of the product.
@@ -149,10 +149,10 @@ async function startApi(
   /*
    * The environment is **assembled, not inherited**, for the reason the transport package's Go
    * relay harness gives: a development machine's `DATABASE_URL` names a live database, and its
-   * `CADRE_RELAY_REDIS_URL` would join this process to somebody's cluster. What does come through
+   * `KAX_RELAY_REDIS_URL` would join this process to somebody's cluster. What does come through
    * is what a Go binary needs from the OS to run at all -- PATH and HOME everywhere, and on Windows
    * the variables without which its networking and `crypto/rand` setup fail (`SystemRoot` above
-   * all) -- and nothing that configures `cadre-api`.
+   * all) -- and nothing that configures `kax-api`.
    */
   const passthrough = ["PATH", "HOME", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "ComSpec"];
   const env: Record<string, string> = {};
@@ -161,41 +161,41 @@ async function startApi(
     if (value !== undefined) env[name] = value;
   }
   Object.assign(env, {
-    CADRE_API_ADDR: `127.0.0.1:${apiPort}`,
-    CADRE_API_ISSUER: "cadre-web-e2e",
-    RELAY_TOKEN_AUDIENCE: "cadre-relay",
-    RELAY_UPLINK_AUDIENCE: "cadre-relay-uplink",
-    CADRE_API_SIGNING_KEY: randomBytes(32).toString("base64"),
-    DATABASE_URL: required("CADRE_WEB_E2E_DSN"),
-    CADRE_API_DB_SCHEMA: "api",
+    KAX_API_ADDR: `127.0.0.1:${apiPort}`,
+    KAX_API_ISSUER: "kax-web-e2e",
+    RELAY_TOKEN_AUDIENCE: "kax-relay",
+    RELAY_UPLINK_AUDIENCE: "kax-relay-uplink",
+    KAX_API_SIGNING_KEY: randomBytes(32).toString("base64"),
+    DATABASE_URL: required("KAX_WEB_E2E_DSN"),
+    KAX_API_DB_SCHEMA: "api",
     // Registration, login and approval all spend the credential bucket (10 a minute by default,
     // sized for credential stuffing). The suite makes a few dozen such calls from one loopback
     // address in well under a minute, and a 429 there would be a test artefact, not a finding.
-    CADRE_API_AUTH_RATE_LIMIT_MAX: "1000",
-    CADRE_API_RATE_LIMIT_MAX: "5000",
+    KAX_API_AUTH_RATE_LIMIT_MAX: "1000",
+    KAX_API_RATE_LIMIT_MAX: "5000",
   });
   if (options.altcha) env.ALTCHA_HMAC_KEY = randomBytes(32).toString("hex");
   if (options.publicNoMail) {
     if (!options.altcha || options.verification) throw new Error("publicNoMail needs altcha and excludes verification");
-    env.CADRE_API_DEPLOYMENT = "public";
-    env.WEB_BASE_URL = "https://relay.cadre-e2e.zz";
+    env.KAX_API_DEPLOYMENT = "public";
+    env.WEB_BASE_URL = "https://relay.kax-e2e.zz";
   }
   if (options.verification) {
-    env.CADRE_API_REQUIRE_EMAIL_VERIFICATION = "true";
+    env.KAX_API_REQUIRE_EMAIL_VERIFICATION = "true";
     // Console, which prints the mail -- verification link and all -- to stderr. internal/config
     // refuses verification mode unless the transport is *stated*, so this is not a default.
     env.EMAIL_TRANSPORT = "console";
     env.WEB_BASE_URL = webOrigin;
   }
   if (options.clerk) Object.assign(env, {
-    CADRE_API_AUTH_MODE: options.clerk.mode,
-    CADRE_CLERK_ISSUER: options.clerk.issuer,
-    CADRE_CLERK_CLIENT_ID: "cadre-web-e2e",
-    CADRE_CLERK_CLIENT_SECRET: "e2e-client-secret",
+    KAX_API_AUTH_MODE: options.clerk.mode,
+    KAX_CLERK_ISSUER: options.clerk.issuer,
+    KAX_CLERK_CLIENT_ID: "kax-web-e2e",
+    KAX_CLERK_CLIENT_SECRET: "e2e-client-secret",
     WEB_BASE_URL: webOrigin,
   });
 
-  const child: ChildProcess = spawn(required("CADRE_WEB_E2E_API_BIN"), [], {
+  const child: ChildProcess = spawn(required("KAX_WEB_E2E_API_BIN"), [], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -204,10 +204,10 @@ async function startApi(
   child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
 
   await new Promise<void>((ready, fail) => {
-    const timer = setTimeout(() => fail(new Error(`cadre-api did not report listening within 60s:\n${output}`)), 60_000);
+    const timer = setTimeout(() => fail(new Error(`kax-api did not report listening within 60s:\n${output}`)), 60_000);
     const check = () => {
-      // A JSON record since #749 -- `{"level":"INFO","msg":"listening on :8788 (...)","service":"cadre-api"}`
-      // -- so the match is on the message rather than on the old `cadre-api ` line prefix.
+      // A JSON record since #749 -- `{"level":"INFO","msg":"listening on :8788 (...)","service":"kax-api"}`
+      // -- so the match is on the message rather than on the old `kax-api ` line prefix.
       if (/"msg":"listening on /.test(output)) {
         clearTimeout(timer);
         ready();
@@ -217,12 +217,12 @@ async function startApi(
     child.stdout?.on("data", check);
     child.once("exit", (code) => {
       clearTimeout(timer);
-      fail(new Error(`cadre-api exited with ${code} before listening:\n${output}`));
+      fail(new Error(`kax-api exited with ${code} before listening:\n${output}`));
     });
   });
 
   /*
-   * "listening on" is logged *before* `ListenAndServe` binds (cmd/cadre-api/main.go), so a port
+   * "listening on" is logged *before* `ListenAndServe` binds (cmd/kax-api/main.go), so a port
    * taken in the meantime surfaces as an exit just after it. Wait for the socket to answer, which
    * is also what turns that exit into a retryable error above rather than a 502 mid-test.
    */
@@ -237,7 +237,7 @@ async function startApi(
       // the 200; poll briefly rather than race it.
       //
       // The whole URL, not just the token, so the spec opens exactly what a user would click: the
-      // link used to name cadre-api's JSON route and showed a browser raw JSON (#787).
+      // link used to name kax-api's JSON route and showed a browser raw JSON (#787).
       //
       // Since #819 that line is the `msg` of a JSON log record, where every `"` arrives as `\"`,
       // so each record is decoded first and the pattern runs on the message the transport wrote.
@@ -251,7 +251,7 @@ async function startApi(
         }
         await new Promise((wait) => setTimeout(wait, 100));
       }
-      throw new Error(`no verification mail for ${email} in cadre-api's output:\n${output}`);
+      throw new Error(`no verification mail for ${email} in kax-api's output:\n${output}`);
     },
     async mailedLink(email: string, prefix: string): Promise<string> {
       // The text is JSON-quoted in the line, and a link is base64url after `token=`, so the link
@@ -268,7 +268,7 @@ async function startApi(
         }
         await new Promise((wait) => setTimeout(wait, 100));
       }
-      throw new Error(`no ${prefix} mail for ${email} in cadre-api's output:\n${output}`);
+      throw new Error(`no ${prefix} mail for ${email} in kax-api's output:\n${output}`);
     },
     async stop(): Promise<void> {
       if (child.exitCode === null) {
@@ -282,9 +282,9 @@ async function startApi(
 }
 
 /**
- * The message of every line cadre-api has logged: a JSON record's `msg`, or the line itself when it
- * is not one, so a plain-text logger would still match. cadre-api writes every record to stderr and
- * nothing to stdout on the serving path (`cmd/cadre-api/main.go`), so one buffer holding both cannot
+ * The message of every line kax-api has logged: a JSON record's `msg`, or the line itself when it
+ * is not one, so a plain-text logger would still match. kax-api writes every record to stderr and
+ * nothing to stdout on the serving path (`cmd/kax-api/main.go`), so one buffer holding both cannot
  * cut a record in half.
  */
 function logMessages(output: string): string[] {
@@ -304,7 +304,7 @@ function logMessages(output: string): string[] {
 /** Resolves once something accepts a TCP connection on `port`; rejects if `exited()` first. */
 async function waitForSocket(port: number, exited: () => boolean, log: () => string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (exited()) throw new Error(`cadre-api exited after reporting its address:\n${log()}`);
+    if (exited()) throw new Error(`kax-api exited after reporting its address:\n${log()}`);
     const open = await new Promise<boolean>((done) => {
       const socket = connect(port, "127.0.0.1");
       socket.once("connect", () => {
@@ -316,7 +316,7 @@ async function waitForSocket(port: number, exited: () => boolean, log: () => str
     if (open) return;
     await new Promise((wait) => setTimeout(wait, 50));
   }
-  throw new Error(`cadre-api never accepted a connection on ${port}:\n${log()}`);
+  throw new Error(`kax-api never accepted a connection on ${port}:\n${log()}`);
 }
 
 /** A fresh address per call, so tests sharing the database never collide on `User_email_key`. */

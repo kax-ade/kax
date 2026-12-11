@@ -215,7 +215,7 @@ describe("inspectDeviceSignIn and decideDeviceSignIn", () => {
           deviceKind: "desktop",
           devicePublicKey: "pub-key",
           requestedFrom: "203.0.113.10",
-          userAgent: "CadreDesktop/0.3",
+          userAgent: "KaxDesktop/0.3",
           createdAt: "2026-12-08T00:00:00.000Z",
           expiresAt: "2026-12-08T00:10:00.000Z",
         });
@@ -238,7 +238,7 @@ describe("inspectDeviceSignIn and decideDeviceSignIn", () => {
         deviceKind: "desktop",
         devicePublicKey: "pub-key",
         requestedFrom: "203.0.113.10",
-        userAgent: "CadreDesktop/0.3",
+        userAgent: "KaxDesktop/0.3",
         createdAt: "2026-12-08T00:00:00.000Z",
         expiresAt: "2026-12-08T00:10:00.000Z",
       },

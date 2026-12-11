@@ -9,7 +9,7 @@ func clerkEnv() map[string]string {
 	e := minimalEnv()
 	e[EnvWebBaseURL] = "https://relay.zz"
 	e[EnvClerkIssuer] = "https://clerk.alayalab.ai"
-	e[EnvClerkClientID] = "cadre-web"
+	e[EnvClerkClientID] = "kax-web"
 	e[EnvClerkClientSecret] = "test-secret-do-not-log"
 	return e
 }

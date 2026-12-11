@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 // seedDoomedAccount builds an account that touches every table an account can: its own

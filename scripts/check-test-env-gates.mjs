@@ -10,7 +10,7 @@
  * wire-conformance suite for the client the desktop app and the CLI ship skipped everywhere, for
  * months, reporting green. It is an honest `describe.skipIf` rather than a lie, and that is exactly
  * why nobody noticed: a satisfiable gate nobody satisfies looks identical to a suite that passes.
- * Issue #245, and #150's Perforce fixture behind `CADRE_LIVE_P4=1` before it.
+ * Issue #245, and #150's Perforce fixture behind `KAX_LIVE_P4=1` before it.
  *
  * Both were found by **audit**. An audit is not a mechanism, so this is the mechanism.
  *
@@ -28,8 +28,8 @@
  * **Not scanned, deliberately, and therefore not covered by anything here:**
  *
  *   - **Rust unit tests inside a crate's `src/`.** A `#[cfg(test)] mod tests` shares its file with
- *     production code, where an `env::var` is usually configuration — `CADRE_STARTED_BY` and
- *     `CADRE_REQUIRE_TOKEN` are read by the daemon itself, not by a test deciding whether to run.
+ *     production code, where an `env::var` is usually configuration — `KAX_STARTED_BY` and
+ *     `KAX_REQUIRE_TOKEN` are read by the daemon itself, not by a test deciding whether to run.
  *     Separating the two needs a Rust parser, not a regex, and every live or gated Rust suite in
  *     this repo is an integration test. A gate added to a `src` unit test is invisible here.
  *   - **Test-support helpers**, e.g. `packages/client/src/test-support/` and
@@ -91,10 +91,10 @@ const REGISTRY = {
     kind: "gate",
     enablingValue: "1",
     why:
-      "The TypeScript relay client against a real `cadre-relay`. `=1` runs it; unset skips all of " +
+      "The TypeScript relay client against a real `kax-relay`. `=1` runs it; unset skips all of " +
       "it. Satisfied by ci.yml's `relay wire conformance` job, which is the entire subject of #245.",
   },
-  CADRE_REQUIRE_PLUGINS: {
+  KAX_REQUIRE_PLUGINS: {
     kind: "gate",
     enablingValue: "1",
     why:
@@ -103,7 +103,7 @@ const REGISTRY = {
       "set, a missing `plugins/` fails the config and `pluginsMode.test.ts` asserts none were " +
       "skipped. Assigned by every workflow that runs `checkout-plugins`, so CI cannot skip them.",
   },
-  CADRE_ARCHIVE_S3_TEST: {
+  KAX_ARCHIVE_S3_TEST: {
     kind: "allowlisted-skip",
     allowlistedTest: "TestPresignedURLsRoundTripThroughRealObjectStorage",
     why:
@@ -111,25 +111,25 @@ const REGISTRY = {
       "skips in CI - but `go-db`'s skip guard allowlists that test **by name**, and any other skip " +
       "in those suites is red. That named exception is the difference between this and #245.",
   },
-  CADRE_GO_RELAY_BIN: {
+  KAX_GO_RELAY_BIN: {
     kind: "input",
     why:
-      "A `cadre-relay` that is already built, for the TS conformance suite and the Rust " +
+      "A `kax-relay` that is already built, for the TS conformance suite and the Rust " +
       "`live_relay` suites. Absent, each builds one with `go build`; it is a ~20s saving, not a gate.",
   },
-  CADRE_PACKAGED_APP: {
+  KAX_PACKAGED_APP: {
     kind: "input",
     why: "Where `packaged.spec.ts` looks for the installed application, overriding the default path.",
   },
-  CADRE_AUTHORED_SAVES_ARTIFACT: {
+  KAX_AUTHORED_SAVES_ARTIFACT: {
     kind: "input",
     why: "The private artifact directory emitted by the authored-saves native producer.",
   },
-  CADRE_PHONE_RUNTIME_ARTIFACT: {
+  KAX_PHONE_RUNTIME_ARTIFACT: {
     kind: "input",
     why: "The private artifact directory emitted by the phone-runtime native producer.",
   },
-  CADRE_REPLY_OWNER_FIXTURE: {
+  KAX_REPLY_OWNER_FIXTURE: {
     kind: "input",
     why: "The private Windows reply-owner fixture directory used by the ignored integration test.",
   },
@@ -155,75 +155,75 @@ const REGISTRY = {
       "Where `live_codex_bypass.rs` copies the user's Codex provider and login from, falling back " +
       "to `~/.codex`. Not a gate: those tests are `#[ignore]`d and only run by hand.",
   },
-  CADRE_OFFICIAL_RELAY_URL: {
+  KAX_OFFICIAL_RELAY_URL: {
     kind: "input",
     why:
       "The relay URL the client offers when none is configured. Has a compiled-in default, and " +
       "`officialRelay.test.ts` sets and restores it around its own cases.",
   },
-  CADRE_ACP_LIVE: {
+  KAX_ACP_LIVE: {
     kind: "opt-out",
     why:
-      "`=require` turns `cadre-acp`'s live suite from availability-based skip into a failure when " +
+      "`=require` turns `kax-acp`'s live suite from availability-based skip into a failure when " +
       "no `gemini` can be spawned. Unset, the suite runs whenever one is present.",
   },
-  CADRE_PTY_LIVE: {
+  KAX_PTY_LIVE: {
     kind: "opt-out",
     why: "`=skip` declines the real-PTY suites. Unset, they run and fail if no vendor binary exists.",
   },
-  CADRE_LIVE_RELAY: {
+  KAX_LIVE_RELAY: {
     kind: "opt-out",
     why:
       "`=skip` declines the Rust live-relay suites. Unset, they run and fail without a relay, which " +
       "is the pattern #245 holds up as the honest one. ci.yml's `crates` job builds the relay instead.",
   },
-  CADRE_CLAUDE_PATH: {
+  KAX_CLAUDE_PATH: {
     kind: "input",
     why: "A `claude` to drive instead of PATH's. vendor-drift.yml sets it to the CLI it installed.",
   },
-  CADRE_CODEX_PATH: {
+  KAX_CODEX_PATH: {
     kind: "input",
     why: "A `codex` to drive instead of PATH's. vendor-drift.yml sets it to the CLI it installed.",
   },
-  CADRE_CODEX_SCHEMA_BLESS: {
+  KAX_CODEX_SCHEMA_BLESS: {
     kind: "tooling",
     why: "`=1` rewrites the app-server schema snapshot instead of asserting against it.",
   },
-  CADRE_RELAY_RECORD: {
+  KAX_RELAY_RECORD: {
     kind: "tooling",
     why: "Records a relay wire transcript for a vector file rather than checking one.",
   },
-  CADRE_CONFIG_DIR: {
+  KAX_CONFIG_DIR: {
     kind: "input",
-    why: "The daemon's config root. `cadre-archive`'s fence test saves, redirects and restores it.",
+    why: "The daemon's config root. `kax-archive`'s fence test saves, redirects and restores it.",
   },
-  CADRE_TS_REPO: {
+  KAX_TS_REPO: {
     kind: "ignored-by-default",
     why:
-      "The checkout whose `packages/transport/dist` and `node_modules` `cadre-transport`'s interop " +
+      "The checkout whose `packages/transport/dist` and `node_modules` `kax-transport`'s interop " +
       "test drives. The test is `#[ignore]`d and panics rather than skips when it is unset, so " +
       "cargo reports it as ignored rather than as passing.",
   },
-  CADRE_CORPUS: {
+  KAX_CORPUS: {
     kind: "ignored-by-default",
     why:
-      "The root of Claude transcripts `cadre-adapter`'s `corpus_thread_replay` walks, replacing the " +
+      "The root of Claude transcripts `kax-adapter`'s `corpus_thread_replay` walks, replacing the " +
       "`~/.claude/projects` it defaults to. The whole test is `#[ignore]`d because CI has no such " +
       "directory, so cargo reports it as not run rather than as passing — and the variable is an " +
       "override for where to look, never the thing that decides whether it looks.",
   },
-  CADRE_CODEX_CORPUS: {
+  KAX_CODEX_CORPUS: {
     kind: "ignored-by-default",
     why:
-      "The root of Codex rollouts `cadre-adapter`'s `corpus_codex_rollouts` walks, replacing the " +
-      "`~/.codex/sessions` it defaults to: `CADRE_CORPUS`'s twin for Codex. The test is `#[ignore]`d " +
+      "The root of Codex rollouts `kax-adapter`'s `corpus_codex_rollouts` walks, replacing the " +
+      "`~/.codex/sessions` it defaults to: `KAX_CORPUS`'s twin for Codex. The test is `#[ignore]`d " +
       "because CI has no person's Codex history, so cargo reports it as not run rather than as " +
       "passing -- and the variable says where to look, never whether to.",
   },
-  CADRE_TRANSCRIPT: {
+  KAX_TRANSCRIPT: {
     kind: "ignored-by-default",
     why:
-      "The `.jsonl` `cadre-adapter`'s `live_transcript_probe` tails to report what the real " +
+      "The `.jsonl` `kax-adapter`'s `live_transcript_probe` tails to report what the real " +
       "`ClaudeTailAdapter` makes of it. A diagnostic rather than an assertion, `#[ignore]`d and " +
       "named as needing this in its own `#[ignore]` reason, so an unset variable is a visible " +
       "non-run.",
@@ -231,7 +231,7 @@ const REGISTRY = {
   ANTHROPIC_AUTH_TOKEN: {
     kind: "ignored-by-default",
     why:
-      "The bearer token `cadred`'s `live_provider_auth` suite stores in a provider profile and then " +
+      "The bearer token `kaxd`'s `live_provider_auth` suite stores in a provider profile and then " +
       "proves is what authenticated a real turn. The whole suite is `#[ignore]`d because it spends " +
       "real API calls against a real endpoint, so cargo reports it as not run rather than as passing; " +
       "absent the variable, the case returns early as well. No workflow assigns it and none should - " +
@@ -252,7 +252,7 @@ const REGISTRY = {
       "`~/.codex/auth.json` itself, so the key has to arrive through a profile; leaving it in this " +
       "environment would defeat that case rather than help it. Same `#[ignore]`, no workflow.",
   },
-  CADRE_LIVE_PROVIDER_MODEL: {
+  KAX_LIVE_PROVIDER_MODEL: {
     kind: "input",
     why:
       "Which model that suite asks for, overriding its `claude-fable-5` default - the one measured " +

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	registrymigrations "github.com/AlayaGear/gear-cadre/services/api/migrations/registry"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	registrymigrations "github.com/kax-ade/kax/services/api/migrations/registry"
 )
 
 // requireDatabaseURL fails -- it does not skip -- when there is no Postgres configured.
@@ -72,7 +72,7 @@ func TestMigrateFSAppliesACallersSetUnderTheGivenTableName(t *testing.T) {
 		}
 	}
 
-	// Recorded under the name it was *given*, and not under cadre-api's. Two assertions rather
+	// Recorded under the name it was *given*, and not under kax-api's. Two assertions rather
 	// than one: an implementation that ignored the parameter and used GooseTableName would still
 	// have applied the migrations above, so only the absence of the default name catches it.
 	if !tableExists(t, database, ctx, database.Schema(), registryGooseTable) {
@@ -80,7 +80,7 @@ func TestMigrateFSAppliesACallersSetUnderTheGivenTableName(t *testing.T) {
 			database.Schema(), registryGooseTable)
 	}
 	if tableExists(t, database, ctx, database.Schema(), GooseTableName) {
-		t.Errorf("%s.%s exists; MigrateFS used cadre-api's table name instead of the caller's",
+		t.Errorf("%s.%s exists; MigrateFS used kax-api's table name instead of the caller's",
 			database.Schema(), GooseTableName)
 	}
 
@@ -101,7 +101,7 @@ func TestMigrateFSAppliesACallersSetUnderTheGivenTableName(t *testing.T) {
 }
 
 // Boot applies migrations on every start, so a second call must be a no-op rather than an error
-// -- the property TestMigrateIsIdempotent asserts for cadre-api's own set.
+// -- the property TestMigrateIsIdempotent asserts for kax-api's own set.
 //
 // This is also the test that falsifies a wrong table name: pointed at a different one, the second
 // call finds an empty version table, re-applies 00001, and `CREATE TABLE mapfs_first` fails
@@ -132,11 +132,11 @@ func TestMigrateFSIsANoOpOnASecondCall(t *testing.T) {
 	}
 }
 
-// cadre-api's Migrate must keep meaning exactly what it meant before the extraction: its own
+// kax-api's Migrate must keep meaning exactly what it meant before the extraction: its own
 // embedded set, under its own table name, in its own schema.
-func TestMigrateStillMeansCadreApisOwnSet(t *testing.T) {
+func TestMigrateStillMeansKaxApisOwnSet(t *testing.T) {
 	// openTestDB goes through dbtest.RequireDSN, which skips. This assertion is the one that
-	// would go quiet if the extraction broke cadre-api's own meaning, so it fails instead.
+	// would go quiet if the extraction broke kax-api's own meaning, so it fails instead.
 	requireDatabaseURL(t)
 	database, _ := openTestDB(t, "migratefs_api_unchanged")
 	ctx := testContext(t)
@@ -151,18 +151,18 @@ func TestMigrateStillMeansCadreApisOwnSet(t *testing.T) {
 		t.Errorf("goose version tables in %s are %v, want exactly [%s]",
 			database.Schema(), tables, GooseTableName)
 	}
-	// The `public."User"` table migration 00003 takes over -- proof this is cadre-api's set and
+	// The `public."User"` table migration 00003 takes over -- proof this is kax-api's set and
 	// not some other, and a count a skipped test could not produce.
 	if !tableExists(t, database, ctx, "public", "User") {
-		t.Error(`public."User" is missing after Migrate; that is cadre-api's own set, not a caller's`)
+		t.Error(`public."User" is missing after Migrate; that is kax-api's own set, not a caller's`)
 	}
 }
 
-// The fence, for a caller's set rather than cadre-api's.
+// The fence, for a caller's set rather than kax-api's.
 //
 // This is the same property TestUnqualifiedMigrationsCreateNothingInPublic states, and the reason
 // it is worth restating here is that MigrateFS moves the *set* out of this package: nothing else
-// checks that a set arriving through the new parameter still lands where cadre-api's does. The
+// checks that a set arriving through the new parameter still lands where kax-api's does. The
 // property, not the letter: that test stops at 00002 because 00003 writes to public on purpose,
 // whereas a caller's set has no such exception, so this one runs the whole set.
 func TestMigrateFSCreatesNothingInPublicForAnUnqualifiedSet(t *testing.T) {
@@ -217,7 +217,7 @@ func TestRegistryBaselineCreatesItsTables(t *testing.T) {
 	}
 }
 
-// A publisher name is the prefix of every plugin id it owns, so `Cadre` beside `cadre` would be
+// A publisher name is the prefix of every plugin id it owns, so `Kax` beside `kax` would be
 // two owners of one namespace. The rule lives only in the migration, so it needs a test here or
 // it is a comment.
 //
@@ -231,12 +231,12 @@ func TestPublisherNamesCollideCaseInsensitively(t *testing.T) {
 	}
 
 	if _, err := database.Writer.ExecContext(ctx,
-		`INSERT INTO publisher (name, owner_user_id) VALUES ('cadre', 'user_1')`); err != nil {
+		`INSERT INTO publisher (name, owner_user_id) VALUES ('kax', 'user_1')`); err != nil {
 		t.Fatalf("inserting the first publisher: %v", err)
 	}
 	if _, err := database.Writer.ExecContext(ctx,
-		`INSERT INTO publisher (name, owner_user_id) VALUES ('Cadre', 'user_2')`); err == nil {
-		t.Error("'Cadre' was accepted beside 'cadre'; a publisher name is the prefix of every " +
+		`INSERT INTO publisher (name, owner_user_id) VALUES ('Kax', 'user_2')`); err == nil {
+		t.Error("'Kax' was accepted beside 'kax'; a publisher name is the prefix of every " +
 			"plugin id it owns, so the two names are two owners of one namespace")
 	}
 
@@ -266,7 +266,7 @@ func TestVersionSortOrdersTenAboveNine(t *testing.T) {
 
 	var newest string
 	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT version FROM plugin_version WHERE plugin_id = 'cadre.demo'
+		`SELECT version FROM plugin_version WHERE plugin_id = 'kax.demo'
 		 ORDER BY version_sort DESC LIMIT 1`).Scan(&newest); err != nil {
 		t.Fatalf("ordering by version_sort: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestVersionSortOrdersTenAboveNine(t *testing.T) {
 	// the record rather than in a comment.
 	var newestByText string
 	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT version FROM plugin_version WHERE plugin_id = 'cadre.demo'
+		`SELECT version FROM plugin_version WHERE plugin_id = 'kax.demo'
 		 ORDER BY version COLLATE "C" DESC LIMIT 1`).Scan(&newestByText); err != nil {
 		t.Fatalf("ordering by version text: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestVersionSortOrdersTenAboveNine(t *testing.T) {
 	// A prerelease sorts below the release it precedes.
 	var lowest string
 	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT version FROM plugin_version WHERE plugin_id = 'cadre.demo'
+		`SELECT version FROM plugin_version WHERE plugin_id = 'kax.demo'
 		 ORDER BY version_sort ASC LIMIT 1`).Scan(&lowest); err != nil {
 		t.Fatalf("ordering by version_sort ascending: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestVersionSortOrdersAHyphenatedIdentifier(t *testing.T) {
 
 	var first string
 	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT version FROM plugin_version WHERE plugin_id = 'cadre.demo'
+		`SELECT version FROM plugin_version WHERE plugin_id = 'kax.demo'
 		 ORDER BY version_sort ASC LIMIT 1`).Scan(&first); err != nil {
 		t.Fatalf("ordering by version_sort: %v", err)
 	}
@@ -409,8 +409,8 @@ func TestVersionSortRefusesANonCanonicalKey(t *testing.T) {
 	wantRows := 0
 	for i, c := range cases {
 		_, err := database.Writer.ExecContext(ctx,
-			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_cadre, published_by)
-			 VALUES ('cadre.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, fmt.Sprintf("0.0.%d", i), c.key)
+			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_kax, published_by)
+			 VALUES ('kax.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, fmt.Sprintf("0.0.%d", i), c.key)
 		switch {
 		case c.accepted && err != nil:
 			t.Errorf("version_sort %q was refused (%s): %v", c.key, c.why, err)
@@ -437,11 +437,11 @@ type version struct{ text, sort string }
 func seedPlugin(t *testing.T, database *DB, ctx context.Context) {
 	t.Helper()
 	if _, err := database.Writer.ExecContext(ctx,
-		`INSERT INTO publisher (name, owner_user_id) VALUES ('cadre', 'user_1')`); err != nil {
+		`INSERT INTO publisher (name, owner_user_id) VALUES ('kax', 'user_1')`); err != nil {
 		t.Fatalf("seeding the publisher: %v", err)
 	}
 	if _, err := database.Writer.ExecContext(ctx,
-		`INSERT INTO plugin (id, publisher_name, display_name) VALUES ('cadre.demo', 'cadre', 'Demo')`); err != nil {
+		`INSERT INTO plugin (id, publisher_name, display_name) VALUES ('kax.demo', 'kax', 'Demo')`); err != nil {
 		t.Fatalf("seeding the plugin: %v", err)
 	}
 }
@@ -451,8 +451,8 @@ func seedVersions(t *testing.T, database *DB, ctx context.Context, rows ...versi
 	t.Helper()
 	for _, row := range rows {
 		if _, err := database.Writer.ExecContext(ctx,
-			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_cadre, published_by)
-			 VALUES ('cadre.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, row.text, row.sort); err != nil {
+			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_kax, published_by)
+			 VALUES ('kax.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, row.text, row.sort); err != nil {
 			t.Fatalf("seeding version %s with sort key %q: %v", row.text, row.sort, err)
 		}
 	}
@@ -545,7 +545,7 @@ func probePublic(t *testing.T, database *DB, ctx context.Context) []map[string]i
 	return snapshot
 }
 
-// assertPublicUnchanged diffs `public` both ways -- created and removed -- as the cadre-api fence
+// assertPublicUnchanged diffs `public` both ways -- created and removed -- as the kax-api fence
 // does, because an added-only check is green for a migration that drops another service's table.
 func assertPublicUnchanged(t *testing.T, database *DB, ctx context.Context, before []map[string]int, what string) {
 	t.Helper()

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { b64, b64decode, generateSigningKeyPair, splitShares } from "@cadre/crypto";
+import { b64, b64decode, generateSigningKeyPair, splitShares } from "@kax/crypto";
 import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 

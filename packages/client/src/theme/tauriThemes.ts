@@ -12,12 +12,12 @@ export type { ThemeFileReader } from "./load.js";
  * `fs:allow-mkdir`, `fs:allow-read-dir`, `fs:allow-read-text-file`, `fs:allow-write-text-file` and
  * an `fs:scope` over the tree - which is arbitrary read and write of anything the page could name
  * inside it. All five are **gone**, and so is the plugin: themes are documents under
- * `~/.cadre/gui/themes/` now, named rather than pathed, and the Rust side decides where a name
+ * `~/.kax/gui/themes/` now, named rather than pathed, and the Rust side decides where a name
  * lands.
  *
  * Two things follow from the move beyond the permissions. Themes are on the machine instead of in a
  * webview profile, so they survive the things that used to lose them; and `$APPCONFIG` stops being a
- * third config root beside `~/.cadre` and `localStorage`.
+ * third config root beside `~/.kax` and `localStorage`.
  *
  * `isTauri` is kept because it is what the `Platform` branches on, but nothing here tests it any
  * more: the store passed in already falls back to `localStorage` when there is no IPC bridge, which

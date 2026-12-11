@@ -1,4 +1,4 @@
-import type { MachineProvider, ProviderExecutable } from "@cadre/protocol";
+import type { MachineProvider, ProviderExecutable } from "@kax/protocol";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -22,7 +22,7 @@ const FOUND: ProviderExecutable = {
   version: "2.1.251",
   raw: "2.1.251 (Claude Code)",
   method: "auto",
-  envVar: "CADRE_CLAUDE_PATH",
+  envVar: "KAX_CLAUDE_PATH",
   state: "ok",
   configVersion: "exec-1",
 };
@@ -118,14 +118,14 @@ describe("ProvidersSection - Executable / CLI", () => {
     const data = snapshot(undefined);
     data.providers[1]!.executable = { ...FOUND, path: "/usr/local/bin/codex" };
     mount(stubController(undefined, { readMachineProviders: vi.fn(async () => data) }));
-    const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
+    const chooser = await screen.findByRole("radiogroup", { name: "how KAX finds the Claude executable" });
     expect(chooser.querySelectorAll('input:checked')).toHaveLength(0);
     await userEvent.setup().click(screen.getByRole("radio", { name: /^Path/ }));
     expect(screen.getByRole("textbox", { name: "path to the Claude executable" })).toBeTruthy();
   });
   it("shows the auto-detected path and version in its choice and edits a path inside the Path choice", async () => {
     mount(stubController(FOUND));
-    const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
+    const chooser = await screen.findByRole("radiogroup", { name: "how KAX finds the Claude executable" });
     expect(chooser.querySelector('[data-configuration-choice="auto"]')?.textContent).toContain("v2.1.251 · /usr/local/bin/claude");
     expect(screen.queryByRole("textbox", { name: "path to the Claude executable" })).toBeNull();
     await userEvent.setup().click(screen.getByRole("radio", { name: /^Path/ }));
@@ -140,12 +140,12 @@ describe("ProvidersSection - Executable / CLI", () => {
 
   it("does not present a configured executable as auto-detected", async () => {
     mount(stubController({ ...FOUND, method: "path", configuredPath: FOUND.path }));
-    const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
+    const chooser = await screen.findByRole("radiogroup", { name: "how KAX finds the Claude executable" });
     expect(chooser.querySelector('[data-configuration-choice="auto"]')?.textContent).not.toContain(FOUND.path);
   });
   it("places diagnostics above choices and recommends updating an older installed CLI", async () => {
     mount(stubController(FOUND));
-    const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
+    const chooser = await screen.findByRole("radiogroup", { name: "how KAX finds the Claude executable" });
     const details = screen.getByTestId("provider-executable-status");
     expect(details.compareDocumentPosition(chooser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/older than the recommended 2.1.332/)).toBeDefined();
@@ -157,7 +157,7 @@ describe("ProvidersSection - Executable / CLI", () => {
   it("is called Executable / CLI and offers the supported methods as a radio list", async () => {
     mount(stubController(FOUND));
     expect(await screen.findByText("Executable / CLI")).toBeTruthy();
-    const group = screen.getByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
+    const group = screen.getByRole("radiogroup", { name: "how KAX finds the Claude executable" });
     const radios = group.querySelectorAll('input[type="radio"]');
     expect([...radios].map((radio) => (radio as HTMLInputElement).value)).toEqual(["auto", "path"]);
     expect((screen.getByRole("radio", { name: /Auto-detect/ }) as HTMLInputElement).checked).toBe(true);
@@ -167,18 +167,18 @@ describe("ProvidersSection - Executable / CLI", () => {
     mount(
       stubController({
         method: "env",
-        envVar: "CADRE_CLAUDE_PATH",
+        envVar: "KAX_CLAUDE_PATH",
         state: "missing",
-        detail: "CADRE_CLAUDE_PATH is not set in the CADRE daemon's environment",
+        detail: "KAX_CLAUDE_PATH is not set in the KAX daemon's environment",
         configVersion: "exec-1",
       }),
     );
-    expect(await screen.findByText(/Authentication and models appear here once CADRE can find Claude/)).toBeTruthy();
+    expect(await screen.findByText(/Authentication and models appear here once KAX can find Claude/)).toBeTruthy();
     expect(screen.queryByText("Authentication")).toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
     // The method list stays, because it is how the page gets fixed.
     expect(screen.getByRole("radio", { name: /Environment variable/ })).toBeTruthy();
-    expect(screen.getByText("CADRE_CLAUDE_PATH is not set for the daemon. Set it and restart the daemon to use this.")).toBeTruthy();
+    expect(screen.getByText("KAX_CLAUDE_PATH is not set for the daemon. Set it and restart the daemon to use this.")).toBeTruthy();
   });
 
   it("hides them for a program whose --version failed outright, and says why", async () => {
@@ -361,7 +361,7 @@ describe("ProvidersSection - Executable / CLI", () => {
   it("offers no methods to a daemon that predates the choice", async () => {
     mount(stubController({ path: "/usr/local/bin/claude", version: "2.1.251" }));
     expect(await screen.findByText("/usr/local/bin/claude")).toBeTruthy();
-    expect(screen.queryByRole("radiogroup", { name: "how CADRE finds the Claude executable" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "how KAX finds the Claude executable" })).toBeNull();
     expect(screen.getByText("Authentication")).toBeTruthy();
   });
 });

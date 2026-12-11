@@ -9,7 +9,7 @@
  * project rule) start to be followed less reliably, so this is the point to say so.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 
 /** The share of the context window at which the hint appears. */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import type { FolderVerdictMsg } from "@cadre/protocol";
+import type { FolderVerdictMsg } from "@kax/protocol";
 import { useController } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import type { DiscoveredFolder } from "./session-list.js";
@@ -9,7 +9,7 @@ import { normalizePath } from "./machine-overview.js";
  * Which detected folders are worth offering as a project (#1382), as the machine judged them.
  *
  * The import page lists every folder a local session ran in, and on a real machine that list holds
- * the home directory, `System32`, the temp directory, CADRE's own install folder, Codex's dated
+ * the home directory, `System32`, the temp directory, KAX's own install folder, Codex's dated
  * scratch folders and folders deleted since. Only the machine can tell those apart, so the page asks
  * it (`project.vetFolders`) and keeps the answers here, per controller, so the page and auto register
  * ask once between them.

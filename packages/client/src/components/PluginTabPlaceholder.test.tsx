@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { AppProvider } from "../react/context.js";
@@ -15,18 +15,18 @@ vi.mock("../workbench/pluginPane.js", () => ({ registerPluginEditor: async () =>
 const studio: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "cadre.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-      { kind: "editor", id: "cadre.asset-studio.editor", title: "2D Asset Studio", entry: "cadre.asset-studio.html", scope: { min: "project", max: "session" } },
+    id: "kax.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "kax.asset-studio.editor", title: "2D Asset Studio", entry: "kax.asset-studio.html", scope: { min: "project", max: "session" } },
     ],
   },
 };
-const target = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m1", workspacePath: "/game", sessionId: "s1", contextId: "local" };
+const target = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m1", workspacePath: "/game", sessionId: "s1", contextId: "local" };
 
 function mount(state: Parameters<typeof PluginTabPlaceholder>[0]["state"], onClose = vi.fn()) {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Studio PC", online: true, capabilities: [], lastSeenAt: "" }]);
   store.getState().setMachinePlugins("m1", [studio], { supportedLevels: ["machine", "project", "session"] });
-  store.getState().setPluginInstalled("cadre.asset-studio", true);
+  store.getState().setPluginInstalled("kax.asset-studio", true);
   mirrorMachinePlugins("m1", [studio]);
   store.getState().applyEvent({ type: "project.list.result", projects: [{ projectId: "p1", machineId: "m1", name: "Game", path: "/game", health: "ok",
     vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" } }] });
@@ -42,14 +42,14 @@ afterEach(() => { open.mockClear(); resetPluginRegistry(); });
 it("names the machine it waits for, as a status", () => {
   mount({ kind: "waiting", reason: "machine-offline" });
   expect(screen.getByRole("status").textContent).toContain("Waiting for Studio PC to come online.");
-  expect(screen.getByRole("status").getAttribute("data-cadre-plugin-reason")).toBe("machine-offline");
+  expect(screen.getByRole("status").getAttribute("data-kax-plugin-reason")).toBe("machine-offline");
   expect(screen.queryByRole("button", { name: /Reopen/ })).toBeNull();
 });
 
 it("blames the build, not the package, when the app ships no loader -- and the package when it names no document", () => {
   mount({ kind: "gone", reason: "no-loader" });
-  expect(screen.getByRole("alert").textContent).toContain("This build of CADRE ships no plugin loader");
-  expect(screen.getByRole("alert").getAttribute("data-cadre-plugin-reason")).toBe("no-loader");
+  expect(screen.getByRole("alert").textContent).toContain("This build of KAX ships no plugin loader");
+  expect(screen.getByRole("alert").getAttribute("data-kax-plugin-reason")).toBe("no-loader");
 });
 
 it("a gone tab is an alert with a way out, and Close is the reader's", async () => {

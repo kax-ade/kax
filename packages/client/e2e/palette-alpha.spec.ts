@@ -474,7 +474,7 @@ for (const mode of MODES) {
     /**
      * The menu row is the case that had a *partial* mitigation: `components/ui/focus.ts` gave these
      * rows `FOCUS_RING_INSET` precisely because `focus:bg-accent` - the shadcn default - was
-     * invisible on a CADRE palette. The ring made the keyboard position visible; it did nothing for
+     * invisible on a KAX palette. The ring made the keyboard position visible; it did nothing for
      * the pointer, which does not draw a focus ring. So the fill had to come back, and this is it.
      */
     await hoverToAccent(page, item);
@@ -549,7 +549,7 @@ for (const mode of MODES) {
       this token is the reason the badge is legible wherever it is drawn.
     */
     // Hovered, not clicked: a click on the name folds the project, and the card opens on rest.
-    await page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]").first().hover();
+    await page.locator("div[role='group'][aria-label='kax'] [data-project-fold]").first().hover();
     const badge = page.locator("button[aria-label^='reconnect']").first();
     await expect(badge).toBeVisible();
     const paint = await paintOf(badge);

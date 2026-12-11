@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SessionSummary } from "@cadre/protocol";
+import { SessionSummary } from "@kax/protocol";
 import { groupSessionsByMachine } from "./machine-overview.js";
 
 /**
@@ -20,7 +20,7 @@ describe("a legacy daemon's sessions still reach the chat list", () => {
       sessionId,
       machineId: "m-1",
       vendor: "claude",
-      cwd: "/work/cadre",
+      cwd: "/work/kax",
       status: "running",
       startedAt: "2026-06-15T09:30:00.000Z",
       lastSeq: 0,

@@ -1,8 +1,8 @@
 -- Drop the writer generation: the fence has nothing left to fence.
 --
 -- `writer_generation` was created by 00001 and existed for one purpose -- to make ownership of
--- the `identity` table group transfer from `cadre-relay` to `cadre-api` without ever having two
--- writers. Every write on `cadre-api` asserted its claimed generation against this row inside its
+-- the `identity` table group transfer from `kax-relay` to `kax-api` without ever having two
+-- writers. Every write on `kax-api` asserted its claimed generation against this row inside its
 -- own transaction, so a stale writer's commit failed rather than racing. With the TypeScript
 -- relay deleted there is one writer, and a row naming it is a row that can only ever agree.
 --
@@ -16,10 +16,10 @@
 --
 -- # The Down path restores the row, not just the table
 --
--- Recreating an empty `writer_generation` would leave `cadre-api` starting against a database
+-- Recreating an empty `writer_generation` would leave `kax-api` starting against a database
 -- whose fence exists and names nobody, and the fence's own design refuses that: generation 0 is
 -- not a valid holder state. So Down reproduces 00001's seed exactly -- `identity` at generation 1
--- held by `cadre-relay` -- which is the state a rollback of this migration is a rollback *to*.
+-- held by `kax-relay` -- which is the state a rollback of this migration is a rollback *to*.
 --
 -- It is also the only honest thing a Down can do here. Nothing records what generation the row
 -- held when it was dropped, because the code that read it is gone in the same commit; restoring
@@ -46,5 +46,5 @@ CREATE TABLE writer_generation (
 
 -- +goose StatementBegin
 INSERT INTO writer_generation (table_group, generation, holder)
-VALUES ('identity', 1, 'cadre-relay');
+VALUES ('identity', 1, 'kax-relay');
 -- +goose StatementEnd

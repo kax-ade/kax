@@ -1,5 +1,5 @@
-import { decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "@cadre/protocol";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import { decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "@kax/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 
 export function encodeFrame(message: ClientCommandMsg | DaemonEventMsg): string {
   return JSON.stringify(message);

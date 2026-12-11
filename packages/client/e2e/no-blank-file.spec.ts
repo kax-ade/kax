@@ -100,7 +100,7 @@ test.describe("no blank file from a double-click", () => {
     await settle(page);
     await expect(page.locator(".tabs-container .tab", { hasText: /^Untitled/ })).toHaveCount(0);
     await expect(tabs).toHaveCount(before);
-    await expect(page.locator("[data-cadre-preview-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-preview-pane]")).toHaveCount(1);
   });
 
   /**
@@ -113,7 +113,7 @@ test.describe("no blank file from a double-click", () => {
    */
   test("double-clicking an editor group with nothing in it opens nothing", async ({ page }) => {
     await gotoScenario(page, "editor-file");
-    await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.closeAllEditors"));
+    await page.evaluate(() => window.__kaxWorkbench!.runCommand("workbench.action.closeAllEditors"));
     await expect(page.locator(".tabs-container .tab")).toHaveCount(0);
 
     // The class the guard reads, asserted before it is relied on: this is the vendored name that
@@ -126,7 +126,7 @@ test.describe("no blank file from a double-click", () => {
       this guards - it is live under the page, and reachable the moment the page is not there - so
       the page is taken out of the way here rather than the case being dropped.
     */
-    const home = page.locator("[data-cadre-workspace-page='home']");
+    const home = page.locator("[data-kax-workspace-page='home']");
     await expect(home).toBeVisible();
     await home.evaluate((el) => { (el as HTMLElement).style.display = "none"; });
 

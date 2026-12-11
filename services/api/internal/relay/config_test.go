@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends
@@ -32,9 +32,9 @@ func TestLoadConfigDefaultsWhatItCanAndRequiresWhatItCannot(t *testing.T) {
 	t.Parallel()
 	jwks := writeJWKS(t, oneKey)
 	cfg, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    jwks,
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -73,9 +73,9 @@ func TestLoadConfigReportsEveryProblemAtOnce(t *testing.T) {
 func TestLoadConfigRefusesTwoStores(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 		EnvFixture:     "fixture.json",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "both set") {
@@ -84,12 +84,12 @@ func TestLoadConfigRefusesTwoStores(t *testing.T) {
 }
 
 // Port 0 is accepted, because a test harness needs an arbitrary free port and racing another
-// process for a fixed one is worse. internal/config refuses it for cadre-api; the divergence is
+// process for a fixed one is worse. internal/config refuses it for kax-api; the divergence is
 // deliberate and documented on validateAddr.
 func TestLoadConfigAcceptsPortZeroForAHarness(t *testing.T) {
 	t.Parallel()
 	if _, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:   "cadre-api",
+		EnvIssuer:   "kax-api",
 		EnvJWKSFile: writeJWKS(t, oneKey),
 		EnvFixture:  "fixture.json",
 		EnvAddr:     "127.0.0.1:0",
@@ -112,13 +112,13 @@ func TestLoadFixtureStoreRefusesUnknownMembers(t *testing.T) {
 }
 
 // §4.3's floor must be on by default in every production shape. Setting DATABASE_URL is setting
-// it: a deployment that never heard of CADRE_RELAY_EPOCH_URL still enforces revocation, which is
+// it: a deployment that never heard of KAX_RELAY_EPOCH_URL still enforces revocation, which is
 // the opposite of the state this binary shipped in.
 func TestTheEpochFloorDefaultsToTheStoreDatabase(t *testing.T) {
 	t.Parallel()
-	const dsn = "postgresql://user:pw@127.0.0.1:5432/cadre"
+	const dsn = "postgresql://user:pw@127.0.0.1:5432/kax"
 	cfg, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
 		EnvDatabaseURL: dsn,
 	}))
@@ -138,9 +138,9 @@ func TestTheEpochFloorDefaultsToTheStoreDatabase(t *testing.T) {
 // questions, and only one of them decides what this relay authorizes against.
 func TestAFixtureStoreMayStillHaveARealEpochFloor(t *testing.T) {
 	t.Parallel()
-	const dsn = "postgresql://user:pw@127.0.0.1:5432/cadre_api_test_x"
+	const dsn = "postgresql://user:pw@127.0.0.1:5432/kax_api_test_x"
 	cfg, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:   "cadre-api",
+		EnvIssuer:   "kax-api",
 		EnvJWKSFile: writeJWKS(t, oneKey),
 		EnvFixture:  "fixture.json",
 		EnvEpochURL: dsn,
@@ -154,7 +154,7 @@ func TestAFixtureStoreMayStillHaveARealEpochFloor(t *testing.T) {
 	}
 }
 
-// The schema name is interpolated into every query against `cadre-api`'s tables, so it is
+// The schema name is interpolated into every query against `kax-api`'s tables, so it is
 // validated at the point of configuration as well as at the point of use -- and `public` is
 // refused, because a floor read from Prisma's schema would find no table and answer "nothing has
 // been revoked" for every principal.
@@ -162,7 +162,7 @@ func TestLoadConfigRefusesAnUnusableSchema(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"public", "not a schema", "api;drop"} {
 		_, err := LoadConfig(envMap(map[string]string{
-			EnvIssuer:   "cadre-api",
+			EnvIssuer:   "kax-api",
 			EnvJWKSFile: writeJWKS(t, oneKey),
 			EnvFixture:  "fixture.json",
 			EnvSchema:   name,
@@ -180,9 +180,9 @@ func TestLoadConfigValidatesTheVisibilityInterval(t *testing.T) {
 	t.Parallel()
 	jwks := writeJWKS(t, oneKey)
 	base := map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    jwks,
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}
 
 	cfg, err := LoadConfig(envMap(base))
@@ -223,9 +223,9 @@ func TestLoadConfigValidatesTheVisibilityInterval(t *testing.T) {
 func rateLimitEnv(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}
 }
 
@@ -293,12 +293,12 @@ func TestLoadConfigRefusesAnUnusableRateLimit(t *testing.T) {
 func baseEnvWithStorage(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	values := map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 		EnvS3AccessKey: "key",
 		EnvS3Secret:    "s3-test-secret-0123456789",
-		EnvS3Bucket:    "cadre-archives",
+		EnvS3Bucket:    "kax-archives",
 	}
 	for name, value := range extra {
 		values[name] = value
@@ -393,9 +393,9 @@ func TestTheArchiveSweepReadsTheSpellingsAComposeFileInvites(t *testing.T) {
 func TestEnablingTheArchiveSweepWithNoObjectStoreIsRefused(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 		EnvArchiveGC:   "true",
 	}))
 	var configError *ConfigError
@@ -441,7 +441,7 @@ func TestTheArchiveSweepDurationsAreValidatedEvenWhileItIsOff(t *testing.T) {
 	}
 }
 
-// --- CADRE_API_JWKS_URL ---------------------------------------------------------------------
+// --- KAX_API_JWKS_URL ---------------------------------------------------------------------
 //
 // The URL mode exists so the relay fetches its own key set instead of reading one a one-shot
 // container copied into a shared volume. The rules below are the TypeScript relay's, ported: it
@@ -450,9 +450,9 @@ func TestTheArchiveSweepDurationsAreValidatedEvenWhileItIsOff(t *testing.T) {
 func TestLoadConfigAcceptsAJWKSURLInsteadOfAFile(t *testing.T) {
 	t.Parallel()
 	cfg, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSURL:     "https://relay.example.com/.well-known/jwks.json",
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -470,10 +470,10 @@ func TestLoadConfigAcceptsAJWKSURLInsteadOfAFile(t *testing.T) {
 func TestLoadConfigRefusesBothAJWKSFileAndURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSFile:    writeJWKS(t, oneKey),
 		EnvJWKSURL:     "https://relay.example.com/.well-known/jwks.json",
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "both set") {
 		t.Fatalf("LoadConfig error = %v, want a refusal naming both key sources", err)
@@ -486,9 +486,9 @@ func TestLoadConfigRefusesBothAJWKSFileAndURL(t *testing.T) {
 func TestLoadConfigRefusesAPlaintextJWKSURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSURL:     "http://relay.example.com/.well-known/jwks.json",
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("LoadConfig error = %v, want plaintext refused", err)
@@ -496,14 +496,14 @@ func TestLoadConfigRefusesAPlaintextJWKSURL(t *testing.T) {
 }
 
 // http is allowed exactly where there is no path to be on, which is what makes the compose
-// stack's `http://cadre-api:8788` workable in dev without weakening the rule in production.
+// stack's `http://kax-api:8788` workable in dev without weakening the rule in production.
 func TestLoadConfigAllowsPlaintextJWKSURLOnLoopback(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{"localhost", "127.0.0.1", "[::1]"} {
 		if _, err := LoadConfig(envMap(map[string]string{
-			EnvIssuer:      "cadre-api",
+			EnvIssuer:      "kax-api",
 			EnvJWKSURL:     "http://" + host + ":8788/.well-known/jwks.json",
-			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 		})); err != nil {
 			t.Errorf("LoadConfig with a loopback JWKS URL (%s): %v", host, err)
 		}
@@ -512,15 +512,15 @@ func TestLoadConfigAllowsPlaintextJWKSURLOnLoopback(t *testing.T) {
 
 // The string deploy/docker-compose.yml actually sets. Pinned because omitting it is the defect
 // this test was added for: the first rule allowed plaintext for loopback only, so the relay
-// refused `http://cadre-api:8788` and restart-looped on its own configuration while every unit
+// refused `http://kax-api:8788` and restart-looped on its own configuration while every unit
 // test passed.
 func TestLoadConfigAllowsPlaintextJWKSURLWhenTheDeploymentSaysSo(t *testing.T) {
 	t.Parallel()
 	cfg, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:             "cadre-api",
-		EnvJWKSURL:            "http://cadre-api:8788/.well-known/jwks.json",
+		EnvIssuer:             "kax-api",
+		EnvJWKSURL:            "http://kax-api:8788/.well-known/jwks.json",
 		EnvAllowPlaintextJWKS: "true",
-		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err != nil {
 		t.Fatalf("LoadConfig with the compose stack's own JWKS URL: %v", err)
@@ -537,11 +537,11 @@ func TestLoadConfigAllowsPlaintextJWKSURLWhenTheDeploymentSaysSo(t *testing.T) {
 // through the check meant to exclude exactly that.
 func TestLoadConfigRefusesPlaintextWithoutTheOptIn(t *testing.T) {
 	t.Parallel()
-	for _, host := range []string{"cadre-api:8788", "relay.example.com", "10.0.0.5", "[fe80::1%25eth0]"} {
+	for _, host := range []string{"kax-api:8788", "relay.example.com", "10.0.0.5", "[fe80::1%25eth0]"} {
 		_, err := LoadConfig(envMap(map[string]string{
-			EnvIssuer:      "cadre-api",
+			EnvIssuer:      "kax-api",
 			EnvJWKSURL:     "http://" + host + "/.well-known/jwks.json",
-			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+			EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 		}))
 		if err == nil || !strings.Contains(err.Error(), "https") {
 			t.Errorf("LoadConfig with http://%s = %v, want plaintext refused", host, err)
@@ -554,10 +554,10 @@ func TestLoadConfigRefusesPlaintextWithoutTheOptIn(t *testing.T) {
 func TestLoadConfigOptInDoesNotWaiveTheOtherJWKSRules(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:             "cadre-api",
-		EnvJWKSURL:            "http://user:secret@cadre-api:8788/.well-known/jwks.json",
+		EnvIssuer:             "kax-api",
+		EnvJWKSURL:            "http://user:secret@kax-api:8788/.well-known/jwks.json",
 		EnvAllowPlaintextJWKS: "true",
-		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL:        "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "credentials") {
 		t.Fatalf("LoadConfig error = %v, want credentials still refused under the opt-in", err)
@@ -569,9 +569,9 @@ func TestLoadConfigOptInDoesNotWaiveTheOtherJWKSRules(t *testing.T) {
 func TestLoadConfigRefusesCredentialsInTheJWKSURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSURL:     "https://user:secret@relay.example.com/.well-known/jwks.json",
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err == nil || !strings.Contains(err.Error(), "credentials") {
 		t.Fatalf("LoadConfig error = %v, want credentials refused", err)
@@ -587,9 +587,9 @@ func TestLoadConfigRefusesCredentialsInTheJWKSURL(t *testing.T) {
 func TestLoadConfigDoesNotEchoAnUnparseableJWKSURL(t *testing.T) {
 	t.Parallel()
 	_, err := LoadConfig(envMap(map[string]string{
-		EnvIssuer:      "cadre-api",
+		EnvIssuer:      "kax-api",
 		EnvJWKSURL:     "https://user:hunter2@exa\x7fmple.com/.well-known/jwks.json",
-		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/kax",
 	}))
 	if err == nil {
 		t.Fatalf("an unparseable JWKS URL was accepted")
@@ -656,7 +656,7 @@ func TestLoadConfigRefusesAnUnusableConnectionCap(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%v was accepted", values)
 			}
-			if !strings.Contains(err.Error(), "CADRE_RELAY_MAX_") {
+			if !strings.Contains(err.Error(), "KAX_RELAY_MAX_") {
 				t.Errorf("error %q does not name the variable", err)
 			}
 		})
@@ -700,15 +700,15 @@ func TestTighteningOneConnectionCapAloneClampsTheOthers(t *testing.T) {
 	}
 }
 
-// #748: cadre-relay refuses the same placeholder and weak secrets cadre-api does, plus the TURN
+// #748: kax-relay refuses the same placeholder and weak secrets kax-api does, plus the TURN
 // secret only it reads. The refusal names the variable and never quotes the value.
 func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 	const strong = "3f9c2a7be41d0856c3b9e27f10a4d6c85b2e9f7a1c3d0e4b6a8f2c5d7e9b1a30"
 	base := func() map[string]string {
 		return map[string]string{
-			EnvIssuer:      "cadre-api",
+			EnvIssuer:      "kax-api",
 			EnvJWKSFile:    writeJWKS(t, oneKey),
-			EnvDatabaseURL: "postgresql://cadre:" + strong + "@postgres:5432/cadre",
+			EnvDatabaseURL: "postgresql://kax:" + strong + "@postgres:5432/kax",
 		}
 	}
 	cases := []struct {
@@ -717,13 +717,13 @@ func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 		leak   string
 		refuse string
 	}{
-		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://cadre:change-me@postgres:5432/cadre"}, "change-me", EnvDatabaseURL},
+		{"example postgres password", map[string]string{EnvDatabaseURL: "postgresql://kax:change-me@postgres:5432/kax"}, "change-me", EnvDatabaseURL},
 		{"example turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "CHANGE_ME_openssl_rand_hex_32"}, "CHANGE_ME", EnvTurnSecret},
 		{"short turn secret", map[string]string{EnvTurnURL: "turn:turn.example.com:3478", EnvTurnSecret: "s3cret-but-short"}, "s3cret", EnvTurnSecret},
-		{"example s3 secret", map[string]string{EnvS3AccessKey: "cadre-access", EnvS3Secret: "cadre-dev-secret-please-change", EnvS3Bucket: "cadre-archives"}, "please-change", EnvS3Secret},
+		{"example s3 secret", map[string]string{EnvS3AccessKey: "kax-access", EnvS3Secret: "kax-dev-secret-please-change", EnvS3Bucket: "kax-archives"}, "please-change", EnvS3Secret},
 		{"weak redis password", map[string]string{EnvRedisURL: "redis://:redis@redis:6379"}, ":redis@", EnvRedisURL},
-		{"keyword/value DSN", map[string]string{EnvDatabaseURL: "host=db.remote user=cadre password=change-me dbname=cadre"}, "change-me", EnvDatabaseURL},
-		{"weak epoch database password", map[string]string{EnvEpochURL: "postgresql://cadre:hunter2@epoch.internal:5432/cadre"}, "hunter2", EnvEpochURL},
+		{"keyword/value DSN", map[string]string{EnvDatabaseURL: "host=db.remote user=kax password=change-me dbname=kax"}, "change-me", EnvDatabaseURL},
+		{"weak epoch database password", map[string]string{EnvEpochURL: "postgresql://kax:hunter2@epoch.internal:5432/kax"}, "hunter2", EnvEpochURL},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -747,7 +747,7 @@ func TestLoadConfigRefusesPlaceholderAndWeakSecrets(t *testing.T) {
 	env := base()
 	env[EnvTurnURL], env[EnvTurnSecret] = "turn:turn.example.com:3478", strong
 	env[EnvRedisURL] = "redis://:" + strong + "@redis:6379"
-	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "cadre-access", strong, "cadre-archives"
+	env[EnvS3AccessKey], env[EnvS3Secret], env[EnvS3Bucket] = "kax-access", strong, "kax-archives"
 	if _, err := LoadConfig(envMap(env)); err != nil {
 		t.Fatalf("LoadConfig refused generated secrets: %v", err)
 	}

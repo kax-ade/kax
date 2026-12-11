@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useId, useMemo, useState } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";

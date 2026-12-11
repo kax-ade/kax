@@ -7,8 +7,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, SlashCommand } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import type { ClientCommandMsg, DaemonEventMsg, SlashCommand } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import type { Engine } from "../engine/engine.js";
@@ -42,7 +42,7 @@ function harness(deliver = true) {
   return { store, engine, controller };
 }
 
-const GOAL: SlashCommand = { name: "goal", source: "cadre" };
+const GOAL: SlashCommand = { name: "goal", source: "kax" };
 const COMPACT: SlashCommand = { name: "compact", source: "vendor", description: "Compact" };
 
 describe("the command advertisement", () => {
@@ -62,7 +62,7 @@ describe("the command advertisement", () => {
 
   /**
    * A restarted daemon re-advertises on attach; until it has, offering nothing is the honest state.
-   * Sharper than the queue's version of this rule: a stale `cadre` command is one the client would
+   * Sharper than the queue's version of this rule: a stale `kax` command is one the client would
    * *dispatch*, not merely draw.
    */
   it("is dropped when the connection goes", async () => {

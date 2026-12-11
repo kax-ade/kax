@@ -4,7 +4,7 @@ import { MachineId, RequestId } from "./primitives.js";
 /**
  * # Node runtime
  *
- * Which Node.js a machine's daemon runs a plugin's background service with. CADRE ships none:
+ * Which Node.js a machine's daemon runs a plugin's background service with. KAX ships none:
  * the runtime is found on the machine (an explicit path from settings, else `node` on `PATH`),
  * or downloaded once into the state directory when a person asks for that from Settings. The
  * shape follows Zed's `NodeRuntime`, minus the automatic download -- nothing here fetches
@@ -49,7 +49,7 @@ export const NodeRuntimeResolution = z.object({
   system: NodeRuntimeLocated.nullable(),
   /** Why the system Node was not acceptable: absent, or the version it reported. `null` when it is. */
   systemError: z.string().nullable(),
-  /** The runtime CADRE downloaded into its state directory, when one is installed and runs. */
+  /** The runtime KAX downloaded into its state directory, when one is installed and runs. */
   managed: NodeRuntimeLocated.nullable(),
   /** The version a download would install -- what the Settings button offers. */
   managedVersion: z.string().min(1),

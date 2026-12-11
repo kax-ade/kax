@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestGeneratedGoIsFresh mirrors crates/cadre-protocol/tests/generated_fresh.rs: the committed
+// TestGeneratedGoIsFresh mirrors crates/kax-protocol/tests/generated_fresh.rs: the committed
 // generated.go must be byte-identical to a fresh run of Generate against protocol.schema.json.
 func TestGeneratedGoIsFresh(t *testing.T) {
 	artifact, err := os.ReadFile(artifactPath)

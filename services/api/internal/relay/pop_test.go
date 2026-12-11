@@ -10,7 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -198,7 +198,7 @@ func TestAProofForAnotherMachineIsRefused(t *testing.T) {
 }
 
 // TestABareNonceSignatureIsNotAProof pins the domain separator. `POST /auth/challenge` makes the
-// same key sign a bare 32-byte nonce; without the `cadre-relay-pop:v1:` prefix a signature
+// same key sign a bare 32-byte nonce; without the `kax-relay-pop:v1:` prefix a signature
 // obtained from this relay would be a valid answer to that route, making the relay a signing
 // oracle for the identity service.
 func TestABareNonceSignatureIsNotAProof(t *testing.T) {

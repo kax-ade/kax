@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
+import type { DaemonEventMsg, SessionEventMsg } from "@kax/protocol";
 import { createSessionStore } from "./store.js";
 import { emptyContext } from "./context.js";
 import { createMessageMemo } from "../components/transcript/convert.js";

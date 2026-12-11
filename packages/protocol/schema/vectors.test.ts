@@ -13,7 +13,7 @@ import { compileArtifact, validatorFor } from "./testing.js";
  * runner or the Go one.
  *
  * `rust-serde` is "deserialise the input into the type
- * `crates/cadre-protocol/src/generated.rs` declares for this `$def`", which is the only consumer
+ * `crates/kax-protocol/src/generated.rs` declares for this `$def`", which is the only consumer
  * in the corpus that reads a document with something other than a JSON-Schema validator and can
  * therefore refuse one the artifact admits. Adding a member is a three-runner edit on purpose:
  * whoever adds it has to say which runner enforces it, and the two that cannot must still refuse
@@ -489,7 +489,7 @@ describe("conformance vectors", () => {
   });
 
   it("refuses an empty corpus directory", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "cadre-vectors-"));
+    const dir = await mkdtemp(join(tmpdir(), "kax-vectors-"));
     try {
       await expect(collectVectors(new URL(`${pathToFileURL(dir).href}/`))).rejects.toThrow(
         /no vectors found/,
@@ -509,7 +509,7 @@ describe("conformance vectors", () => {
    * by the runner rather than the loader, because it is a claim about *this* engine's parser.
    */
   it("refuses a vector whose expectation cannot fail", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "cadre-vectors-"));
+    const dir = await mkdtemp(join(tmpdir(), "kax-vectors-"));
     const url = new URL(`${pathToFileURL(dir).href}/`);
     const write = async (body: unknown) =>
       writeFile(new URL("probe.json", url), JSON.stringify(body), "utf8");

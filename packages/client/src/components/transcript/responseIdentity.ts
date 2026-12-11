@@ -1,4 +1,4 @@
-import type { SessionEventMsg, Vendor } from "@cadre/protocol";
+import type { SessionEventMsg, Vendor } from "@kax/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 
 export interface ResponseIdentity { vendor?: Vendor; model?: string; reasoningEffort?: string }

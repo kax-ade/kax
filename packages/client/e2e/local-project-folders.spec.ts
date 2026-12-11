@@ -25,23 +25,23 @@ test("adds a detected folder to a local project from the project menu", async ({
   await gotoScenario(page, "sidebar-default");
 
   const chats = page.getByRole("region", { name: "chats" });
-  await chats.getByRole("button", { name: "actions for cadre" }).click();
+  await chats.getByRole("button", { name: "actions for kax" }).click();
   await page.getByRole("menuitem", { name: "Add folder…" }).click();
 
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Add a folder to cadre" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Add a folder to kax" })).toBeVisible();
   await dialog.getByRole("button", { name: "register D:/scratch/api" }).click();
 
-  // Filed under cadre by the daemon: one `project.add` naming the project to file it under.
+  // Filed under kax by the daemon: one `project.add` naming the project to file it under.
   await expect.poll(async () => page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add"),
-  )).toEqual([expect.objectContaining({ type: "project.add", path: "D:/scratch/api", parentProjectId: "project-cadre" })]);
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add"),
+  )).toEqual([expect.objectContaining({ type: "project.add", path: "D:/scratch/api", parentProjectId: "project-kax" })]);
 });
 
 /**
- * The whole round trip against the scenario's daemon double (which answers `project.add` as cadred
+ * The whole round trip against the scenario's daemon double (which answers `project.add` as kaxd
  * does): add a registered project's folder to an **inferred** project. The add registers the inferred
- * folder first -- which re-keys its group, and the dialog must survive that -- then files `cadre`
+ * folder first -- which re-keys its group, and the dialog must survive that -- then files `kax`
  * under it, and the sidebar regroups on the answers.
  */
 test("adding to an inferred project registers it, files the folder, and regroups the sidebar", async ({ page }) => {
@@ -50,21 +50,21 @@ test("adding to an inferred project registers it, files the folder, and regroups
   await chats.getByRole("button", { name: "actions for api" }).click();
   await page.getByRole("menuitem", { name: "Add folder…" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "register C:/work/cadre" }).click();
+  await dialog.getByRole("button", { name: "register C:/work/kax" }).click();
 
-  // `cadre` is its own project's only folder, so no confirm: it moves, and its project goes with it.
-  await expect(dialog.getByRole("status")).toContainText("Added C:/work/cadre to api.");
+  // `kax` is its own project's only folder, so no confirm: it moves, and its project goes with it.
+  await expect(dialog.getByRole("status")).toContainText("Added C:/work/kax to api.");
   const adds = await page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add"));
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add"));
   expect(adds).toEqual([
     expect.objectContaining({ path: "D:/scratch/api" }),
-    expect.objectContaining({ path: "C:/work/cadre", parentProjectId: "project-api-machine-studio" }),
+    expect.objectContaining({ path: "C:/work/kax", parentProjectId: "project-api-machine-studio" }),
   ]);
   expect(adds[0]).not.toHaveProperty("parentProjectId");
 
   await dialog.getByRole("button", { name: "Done" }).click();
   const headings = chats.getByRole("heading", { level: 3 });
-  await expect(headings.filter({ hasText: /^cadre$/ })).toHaveCount(0);
+  await expect(headings.filter({ hasText: /^kax$/ })).toHaveCount(0);
   await expect(
     chats.getByRole("group", { name: "api" }).getByRole("button", { name: /^open session .*Fix the transport race/ }),
   ).toBeVisible();
@@ -76,11 +76,11 @@ test("a folder filed under a project is part of it, and its own project is gone"
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats.getByRole("heading", { level: 3 }).filter({ hasText: /^api$/ })).toHaveCount(0);
   await expect(
-    chats.getByRole("group", { name: "cadre" }).getByRole("button", { name: /^open session .*Sketch the ingest endpoint/ }),
+    chats.getByRole("group", { name: "kax" }).getByRole("button", { name: /^open session .*Sketch the ingest endpoint/ }),
   ).toBeVisible();
   // The card names both folders the project now owns.
   const card = page.getByRole("dialog");
-  await expect(card).toContainText("C:/work/cadre");
+  await expect(card).toContainText("C:/work/kax");
   await expect(card).toContainText("D:/scratch/api");
 });
 

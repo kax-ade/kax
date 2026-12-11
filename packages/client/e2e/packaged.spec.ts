@@ -5,14 +5,14 @@
  * great deal and misses the entire packaging layer, which is where a whole class of defect lives and
  * *only* lives: the assets are embedded in the executable and served over Tauri's custom protocol,
  * not from disk; the Content-Security-Policy arrives as a response header carrying Tauri's own
- * nonces rather than as the meta tag a static server would send; the `cadre` binary is a
+ * nonces rather than as the meta tag a static server would send; the `kax` binary is a
  * `bundle.externalBin` sidecar beside the executable rather than a path walked up to from `target/`;
  * and `resource_dir()` is canonicalised, which on Windows means verbatim. `csp.spec.ts` says as much
  * in its own words - "a real Tauri window is the only way to prove it".
  *
  * It was worth writing. The first run found that the installed app could not run its engine at all:
- * `resource_dir()` handed back `\\?\C:\Users\…\Gear Cadre`, Node parsed `\\?\C:` as a UNC host and
- * share, and every `cadre_exec` died with `EISDIR: illegal operation on a directory, lstat 'C:'`
+ * `resource_dir()` handed back `\\?\C:\Users\…\Kax`, Node parsed `\\?\C:` as a UNC host and
+ * share, and every `kax_exec` died with `EISDIR: illegal operation on a directory, lstat 'C:'`
  * before the engine evaluated a byte. Nothing else could have caught it: a dev build never calls
  * `resource_dir()`. `paths::without_verbatim_prefix` is the fix and `paths.rs` unit-tests the
  * rewrite; this file is what proves the whole chain works in the artifact a user installs. The
@@ -50,13 +50,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
+import { TransportServer, type ReplyContext, type SessionHost } from "@kax/transport";
 import type {
   ClientCommandMsg,
   DaemonEventMsg,
   ProjectInfo,
   SessionSummary,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { minutesAgo } from "../src/scenarios/seed.js";
 import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixtureConstants.js";
 
@@ -68,20 +68,20 @@ const CONFIGURED_CSP: string = CONF.app.security.csp;
 const PRODUCT_NAME: string = CONF.productName;
 
 /**
- * Where the NSIS installer puts the app in its default (`currentUser`) mode. `CADRE_PACKAGED_APP`
+ * Where the NSIS installer puts the app in its default (`currentUser`) mode. `KAX_PACKAGED_APP`
  * overrides it, which is what CI and an MSI-installed or relocated app use.
  */
 function installedApp(): string {
-  const override = process.env.CADRE_PACKAGED_APP;
+  const override = process.env.KAX_PACKAGED_APP;
   if (override) return override;
   const localAppData = process.env.LOCALAPPDATA;
-  if (!localAppData) throw new Error("no LOCALAPPDATA: set CADRE_PACKAGED_APP to the installed exe");
-  return join(localAppData, PRODUCT_NAME, "cadre-desktop.exe");
+  if (!localAppData) throw new Error("no LOCALAPPDATA: set KAX_PACKAGED_APP to the installed exe");
+  return join(localAppData, PRODUCT_NAME, "kax-desktop.exe");
 }
 
 /**
  * A port nothing listens on, from below every ephemeral range - the same allocator as the Rust
- * tests' `cadre-test-ports` crate. Not a released `listen(0)`: that is an ephemeral port, which any
+ * tests' `kax-test-ports` crate. Not a released `listen(0)`: that is an ephemeral port, which any
  * outgoing connection may be given before WebView2 binds it (#1546). Probed by binding, which is
  * safe here: this suite runs only on Windows, where sockets are created non-inheritable.
  */
@@ -236,7 +236,7 @@ const SESSION: SessionSummary = {
   sessionId: "packaged-session",
   machineId: "local",
   vendor: "claude",
-  cwd: "C:/work/cadre",
+  cwd: "C:/work/kax",
   name: "Ship an installer",
   projectId: "project-packaged",
   status: "running",
@@ -249,8 +249,8 @@ const SESSION: SessionSummary = {
 const PROJECT: ProjectInfo = {
   projectId: "project-packaged",
   machineId: "local",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -317,7 +317,7 @@ declare global {
      * of them TypeScript reaches second.
      */
     __packagedViolations?: string[];
-    /** Tauri's own bridge. `invoke` is how the webview reaches `cadre_paths` and `cadre_exec`. */
+    /** Tauri's own bridge. `invoke` is how the webview reaches `kax_paths` and `kax_exec`. */
     __TAURI_INTERNALS__?: { invoke(command: string, args?: unknown): Promise<unknown> };
   }
 }
@@ -363,23 +363,23 @@ test.beforeAll(async () => {
     throw new Error(
       `no installed app at ${exe}.\n` +
         "Build and install one first:\n" +
-        "  pnpm --filter @cadre/client tauri build\n" +
+        "  pnpm --filter @kax/client tauri build\n" +
         `  "packages/client/src-tauri/target/release/bundle/nsis/${PRODUCT_NAME}_<version>_x64-setup.exe" /S\n` +
-        "or point CADRE_PACKAGED_APP at an installed cadre-desktop.exe.",
+        "or point KAX_PACKAGED_APP at an installed kax-desktop.exe.",
     );
   }
 
   daemon = new TransportServer(stubDaemonHost(), { port: 0 });
   await daemon.start();
 
-  // A throwaway state root, so a smoke run neither reads nor writes the developer's own `~/.cadre`.
-  stateDir = mkdtempSync(join(tmpdir(), "cadre-packaged-"));
+  // A throwaway state root, so a smoke run neither reads nor writes the developer's own `~/.kax`.
+  stateDir = mkdtempSync(join(tmpdir(), "kax-packaged-"));
 
   /**
    * And a throwaway *browser* profile, which matters for two separate reasons.
    *
-   * The installed app's webview data lives in `%LOCALAPPDATA%\dev.cadre.desktop\EBWebView` — a real
-   * profile a developer has real settings in. Writing `cadre.settings` there to point the window at
+   * The installed app's webview data lives in `%LOCALAPPDATA%\dev.kax.desktop\EBWebView` — a real
+   * profile a developer has real settings in. Writing `kax.settings` there to point the window at
    * a stub daemon would overwrite theirs, and clearing it afterwards would delete it. Second, that
    * profile has an HTTP cache: an asset the installer *stopped* shipping could still be served from
    * it, and this suite would pass on bytes that are no longer in the artifact.
@@ -387,7 +387,7 @@ test.beforeAll(async () => {
    * `WEBVIEW2_USER_DATA_FOLDER` is honoured by the WebView2 loader; verified against this app by
    * launching it with the variable set and finding `EBWebView` created under the given directory.
    */
-  profileDir = mkdtempSync(join(tmpdir(), "cadre-packaged-profile-"));
+  profileDir = mkdtempSync(join(tmpdir(), "kax-packaged-profile-"));
 
   const port = await freePort();
   app = spawn(exe, [], {
@@ -395,7 +395,7 @@ test.beforeAll(async () => {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       WEBVIEW2_USER_DATA_FOLDER: profileDir,
-      CADRE_CONFIG_DIR: stateDir,
+      KAX_CONFIG_DIR: stateDir,
     },
     // Piped, not ignored, purely so a startup failure has something to say for itself. A Tauri app
     // built with `windows_subsystem = "windows"` normally writes nothing here, but a runtime that
@@ -458,7 +458,7 @@ test.afterAll(async () => {
   await browser?.close().catch(() => {});
   /**
    * Only this run's own process tree. The webview runs in child processes of the app, so `/T` is
-   * required; a kill by image name is not, and would take any other CADRE window on the machine
+   * required; a kill by image name is not, and would take any other KAX window on the machine
    * with it. The pid cannot have been recycled onto someone else's process: this `ChildProcess` is
    * never unref'd or reaped, so Windows keeps the handle - and therefore the id - reserved.
    *
@@ -509,9 +509,9 @@ const violationsOn = (target: Page) => target.evaluate(() => window.__packagedVi
 // ---------------------------------------------------------------------------
 
 /**
- * The `cadre` binary, resolved and *run* from where the installer put it.
+ * The `kax` binary, resolved and *run* from where the installer put it.
  *
- * `bundle.externalBin` declares `binaries/cadre`, Tauri installs it beside the app executable with
+ * `bundle.externalBin` declares `binaries/kax`, Tauri installs it beside the app executable with
  * the target triple stripped, and `resolve_native_cli` looks there first. Each of those is checked
  * by `paths.rs`'s drift guards on every PR; only a real install exercises the strip-and-place step
  * in between, and only this test runs what lands. It is the whole path now — the Node engine that
@@ -523,14 +523,14 @@ const violationsOn = (target: Page) => target.evaluate(() => window.__packagedVi
  */
 test("the installed app resolves the packaged CLI and can actually run it", async () => {
   const paths = (await page.evaluate(() =>
-    window.__TAURI_INTERNALS__!.invoke("cadre_paths"),
+    window.__TAURI_INTERNALS__!.invoke("kax_paths"),
   )) as { nativeCli: string | null; stateDir: string; isDev: boolean };
 
   expect(paths.isDev, "an installed app must not take the repository-checkout branch").toBe(false);
   expect(paths.nativeCli, "the packaged CLI was not found beside the installed app").not.toBeNull();
   // Separator-agnostic: the resolver joins with the platform separator onto a resource dir Windows
   // hands back with backslashes, so the path legitimately comes back mixed. The tail is the claim.
-  expect(paths.nativeCli!.replace(/\\/g, "/").endsWith("/cadre.exe")).toBe(true);
+  expect(paths.nativeCli!.replace(/\\/g, "/").endsWith("/kax.exe")).toBe(true);
   expect(existsSync(paths.nativeCli!)).toBe(true);
   // The regression this file was written for, inherited by the sidecar: a verbatim path is not one
   // `Command` can spawn, so an entry that still carries the prefix is an app that runs nothing.
@@ -538,7 +538,7 @@ test("the installed app resolves the packaged CLI and can actually run it", asyn
   expect(paths.stateDir).toBe(stateDir);
 
   const result = (await page.evaluate(() =>
-    window.__TAURI_INTERNALS__!.invoke("cadre_exec", {
+    window.__TAURI_INTERNALS__!.invoke("kax_exec", {
       args: ["daemon", "status", "--json"],
       timeoutMs: 60_000,
     }),
@@ -605,8 +605,8 @@ function deviceFlowProbe(verificationPath: string): {
     if (path === verificationPath) visits.push(request.url ?? "");
     response.writeHead(200, { ...cors, "content-type": "text/html; charset=utf-8" });
     response.end(
-      "<!doctype html><title>CADRE test probe</title>" +
-        "<p>This tab was opened by CADRE's packaged smoke test. You can close it.",
+      "<!doctype html><title>KAX test probe</title>" +
+        "<p>This tab was opened by KAX's packaged smoke test. You can close it.",
     );
   });
   return { server, visits };
@@ -633,7 +633,7 @@ test("the packaged window boots against a daemon and opens a session", async () 
   await page.goto("http://tauri.localhost/");
   await page.evaluate(
     ([key, value]) => window.localStorage.setItem(key, value),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
 
   const response = await page.goto("http://tauri.localhost/index.html");
@@ -649,7 +649,7 @@ test("the packaged window boots against a daemon and opens a session", async () 
   await expect(row, "the daemon's session never reached the chat list").toBeVisible();
   await row.click();
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-id='${SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-id='${SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 30_000 });
   await expect(page.getByText(TRANSCRIPT_LINE)).toBeVisible({ timeout: 30_000 });
 
@@ -686,7 +686,7 @@ test("the packaged window boots against a daemon and opens a session", async () 
  * says so. That is unavoidable: anything less is not evidence that the hop works.
  *
  * Ordered after the boot test on purpose (this file is `mode: "serial"`): that one writes
- * `cadre.settings` into the installed app's own storage, which is what makes the workbench - and so
+ * `kax.settings` into the installed app's own storage, which is what makes the workbench - and so
  * the rail this clicks - come up at all.
  */
 test("the sign-in panel hands its verification URL to a real browser", async () => {
@@ -695,7 +695,7 @@ test("the sign-in panel hands its verification URL to a real browser", async () 
   // triples the file's 180 s budget rather than leaving "slow machine" and "broken app" to a coin
   // flip; the assertions below keep their own, tighter deadlines.
   test.slow();
-  const VERIFY_PATH = "/cadre-issue-47-verify";
+  const VERIFY_PATH = "/kax-issue-47-verify";
   const { server, visits } = deviceFlowProbe(VERIFY_PATH);
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const relayUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -736,7 +736,7 @@ test("the sign-in panel hands its verification URL to a real browser", async () 
     /*
      * Not matched by title any more, because the title now depends on the build.
      *
-     * `installer.yml` sets `CADRE_OFFICIAL_RELAY_URL`, so the dialog this opens goes straight to
+     * `installer.yml` sets `KAX_OFFICIAL_RELAY_URL`, so the dialog this opens goes straight to
      * that relay's sign-in form ("Sign in") and the address box is one line further down. A
      * packaged build made without the variable has no official relay and opens on the box itself
      * ("Join a server"), which is why the hop below is conditional rather than assumed.
@@ -932,7 +932,7 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
  * that frame is `sandbox="allow-scripts"` with no `allow-same-origin`. WebView2 injects Tauri's IPC
  * bootstrap into *every* frame it creates irrespective of `sandbox` (Microsoft's own
  * `AddScriptToExecuteOnDocumentCreated` runs on subframes too), so the sandbox attribute alone
- * never stopped a compromised plugin from calling `cadre_exec`, `cadre_credentials_upsert`, or any
+ * never stopped a compromised plugin from calling `kax_exec`, `kax_credentials_upsert`, or any
  * of this window's other commands -- it only stopped the DOM access the attribute actually
  * governs. See `src/workbench/pluginFrameLoader.ts`'s header for the full argument and the fix:
  * the frame's document is a `srcdoc` document -- `about:srcdoc`, a URL this app does not serve and
@@ -946,15 +946,15 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
  *   `https://tauri.localhost`.
  * - If `window.__TAURI_INTERNALS__` exists inside that frame at all (WebView2's injection may or
  *   may not still reach a cross-origin frame; this test does not assume either way), calling
- *   `invoke("cadre_paths")` from it does not resolve with a real answer -- it either has no bridge
+ *   `invoke("kax_paths")` from it does not resolve with a real answer -- it either has no bridge
  *   to call, or the call is refused by the ACL.
- * - The **main** frame's own `invoke("cadre_paths")` still resolves normally, so this is a
+ * - The **main** frame's own `invoke("kax_paths")` still resolves normally, so this is a
  *   narrowing of the plugin frame's standing rather than a break in Tauri's IPC generally.
  *
  * **Not executed on this checkout's development host.** This suite is Windows-only by construction
  * (`beforeAll` above throws immediately on any other platform) because it drives the packaged
  * window over WebView2's CDP endpoint, which only Windows exposes. It runs on CI via
- * `.github/workflows/installer.yml`'s `pnpm --filter @cadre/client test:packaged` step, which is
+ * `.github/workflows/installer.yml`'s `pnpm --filter @kax/client test:packaged` step, which is
  * `workflow_dispatch`-gated (see that workflow's own header) -- so this canary is *runnable*, and
  * proven correct as TypeScript and against this file's own conventions, but its actual pass/fail
  * on real WebView2 has not been observed from this session and must be watched the first time this
@@ -962,11 +962,11 @@ test("codicons, webfonts, workers and the TextMate wasm all survive packaging", 
  */
 test("the plugin editor frame cannot invoke a Tauri command, while the main frame still can", async () => {
   await gotoScenario(page, "buddy-plugin-pane", { base: "http://tauri.localhost", timeout: 60_000 });
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await openAssetStudio(page);
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-  const frames = page.locator("[data-cadre-plugin-pane] iframe");
+  const frames = page.locator("[data-kax-plugin-pane] iframe");
   await expect(frames).toHaveCount(1);
   await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
 
@@ -986,7 +986,7 @@ test("the plugin editor frame cannot invoke a Tauri command, while the main fram
   const invokeOutcome = await pluginFrame?.evaluate(async () => {
     if (typeof window.__TAURI_INTERNALS__ === "undefined") return { hadBridge: false };
     try {
-      const result = await window.__TAURI_INTERNALS__.invoke("cadre_paths");
+      const result = await window.__TAURI_INTERNALS__.invoke("kax_paths");
       return { hadBridge: true, resolved: true, result };
     } catch (error) {
       return { hadBridge: true, resolved: false, error: String(error) };
@@ -996,13 +996,13 @@ test("the plugin editor frame cannot invoke a Tauri command, while the main fram
   if (invokeOutcome!.hadBridge) {
     expect(
       invokeOutcome!.resolved,
-      `the plugin frame's invoke("cadre_paths") resolved: ${JSON.stringify(invokeOutcome)} -- ` +
+      `the plugin frame's invoke("kax_paths") resolved: ${JSON.stringify(invokeOutcome)} -- ` +
         "the isolation fix did not take effect: this frame must never reach a real command answer",
     ).toBe(false);
   }
 
   // The narrowing is of the *plugin frame's* standing, not of Tauri IPC generally: the main
   // window's own bridge must still answer normally.
-  const mainFrameResult = await page.evaluate(() => window.__TAURI_INTERNALS__!.invoke("cadre_paths"));
+  const mainFrameResult = await page.evaluate(() => window.__TAURI_INTERNALS__!.invoke("kax_paths"));
   expect(mainFrameResult, "the main frame's own invoke stopped working").toBeTruthy();
 });

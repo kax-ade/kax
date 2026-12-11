@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION } from "@kax/protocol";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
@@ -24,10 +24,10 @@ function running(overrides: Partial<NonNullable<DaemonStatus["info"]>> = {}, can
     info: {
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy: "app",
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: PROTOCOL_VERSION,
       nodeVersion: "v22.14.0",
       capabilities: ["claude", "codex"],
@@ -53,8 +53,8 @@ describe("daemon status helpers", () => {
       const payload = JSON.stringify({
         error: {
           kind: "port-in-use",
-          message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon.",
-          hint: "Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.",
+          message: "Port 7878 is in use by pid 4216 (node.exe), which is not a KAX daemon.",
+          hint: "Change the daemon port (`kax up --port <n>`) or stop whatever holds it.",
           conflict: { pid: 4216, processName: "node.exe", port: 7878 },
         },
       });
@@ -100,7 +100,7 @@ describe("daemon status helpers", () => {
     /**
      * The runtime gate lives in Rust (`src-tauri/src/node.rs`), because nothing else runs before it:
      * on a machine with no supported Node the engine cannot report that it could not be started.
-     * That failure therefore arrives as a rejected `cadre_exec`, and Tauri rejects a
+     * That failure therefore arrives as a rejected `kax_exec`, and Tauri rejects a
      * `Result<_, String>` with the **bare string** — not an `Error` — so the two cases above are
      * both half of this one. These payloads are byte-for-byte what `NodeError::to_json()` emits;
      * `node.rs`'s `both_failures_reach_the_gui_as_the_error_shape_the_panel_renders` holds the other
@@ -110,16 +110,16 @@ describe("daemon status helpers", () => {
      */
     it("unwraps the Rust runtime gate's refusal, which arrives as a bare string", () => {
       const missing = daemonStatusFromError(
-        '{"error":{"hint":"Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.","kind":"node-missing","message":"CADRE needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\\\Program Files\\\\nodejs\\\\node.exe"}}',
+        '{"error":{"hint":"Install Node.js 22 or newer, or set KAX_NODE to a specific node executable.","kind":"node-missing","message":"KAX needs Node.js 22 or newer to run the local engine, and could not find it. Tried: C:\\\\Program Files\\\\nodejs\\\\node.exe"}}',
         URL,
       );
       expect(missing.state).toBe("failed");
       expect(missing.error?.kind).toBe("node-missing");
       expect(missing.error?.message).toContain("Node.js 22 or newer");
-      expect(missing.error?.hint).toContain("CADRE_NODE");
+      expect(missing.error?.hint).toContain("KAX_NODE");
 
       const tooOld = daemonStatusFromError(
-        '{"error":{"hint":"Upgrade to Node.js 22 or newer, or set CADRE_NODE to a newer node executable.","kind":"node-too-old","message":"Found Node v18.20.4 at C:\\\\Program Files\\\\nodejs\\\\node.exe — CADRE needs Node.js 22 or newer."}}',
+        '{"error":{"hint":"Upgrade to Node.js 22 or newer, or set KAX_NODE to a newer node executable.","kind":"node-too-old","message":"Found Node v18.20.4 at C:\\\\Program Files\\\\nodejs\\\\node.exe — KAX needs Node.js 22 or newer."}}',
         URL,
       );
       expect(tooOld.error?.kind).toBe("node-too-old");
@@ -176,7 +176,7 @@ describe("daemon status helpers", () => {
      *
      * The old rule read `canStop`, i.e. "the engine says this session started it", and produced the
      * dead end this replaced: a daemon that outlives the app can never be stopped from a later app,
-     * because authorship cannot survive the process that had it. `cadre daemon stop` has always
+     * because authorship cannot survive the process that had it. `kax daemon stop` has always
      * stopped any daemon whose token it can read, and the app reads the same token as the same user.
      */
     it("offers Stop for a daemon it did not start", () => {
@@ -197,9 +197,9 @@ describe("daemon status helpers", () => {
      */
     it("names where a daemon it did not start came from", () => {
       expect(daemonOriginNote(running({ startedBy: "cli", pid: 87408 }, false)))
-        .toBe("This daemon was started from a terminal (cadre daemon start, pid 87408).");
+        .toBe("This daemon was started from a terminal (kax daemon start, pid 87408).");
       expect(daemonOriginNote(running({ startedBy: "app", pid: 61176 }, false)))
-        .toBe("This daemon was started by an earlier CADRE session, pid 61176.");
+        .toBe("This daemon was started by an earlier KAX session, pid 61176.");
       // No instruction to go elsewhere, because there is nowhere else to go now.
       for (const startedBy of ["cli", "app", "foreground"] as const) {
         expect(daemonOriginNote(running({ startedBy, pid: 1 }, false)), startedBy)
@@ -215,7 +215,7 @@ describe("daemon status helpers", () => {
     it("warns that a supervised daemon comes back", () => {
       const note = daemonOriginNote(running({ startedBy: "login", pid: 4242 } as never, false));
       expect(note).toMatch(/will not keep it stopped/);
-      expect(note).toMatch(/cadre daemon disable/);
+      expect(note).toMatch(/kax daemon disable/);
     });
 
     it("stays quiet for a daemon this session started", () => {
@@ -229,21 +229,21 @@ describe("daemon status helpers", () => {
      * that made it necessary. The origin is still named - a reader deciding whether to stop a daemon
      * wants to know a terminal is watching it - but the app no longer sends them elsewhere to do it.
      */
-    it("names the terminal for a hand-run cadre up, and says it is being watched", () => {
+    it("names the terminal for a hand-run kax up, and says it is being watched", () => {
       const note = daemonOriginNote(running({ startedBy: "foreground" }, false));
-      expect(note).toBe("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
+      expect(note).toBe("This daemon was started from a terminal (kax up, pid 61176), which is watching it.");
     });
 
-    it("names the CLI verb for a cadre daemon start", () => {
+    it("names the CLI verb for a kax daemon start", () => {
       const note = daemonOriginNote(running({ startedBy: "cli" }, false));
-      expect(note).toContain("cadre daemon start, pid 61176");
+      expect(note).toContain("kax daemon start, pid 61176");
       expect(note).not.toContain("stop it there");
     });
 
     it("explains an app-started daemon from an earlier session", () => {
       const note = daemonOriginNote(running({ startedBy: "app" }, false));
-      expect(note).toContain("earlier CADRE session");
-      expect(note).not.toContain("cadre daemon stop");
+      expect(note).toContain("earlier KAX session");
+      expect(note).not.toContain("kax daemon stop");
     });
 
     it("says nothing about origin when this session owns the daemon", () => {
@@ -272,7 +272,7 @@ describe("daemon status helpers", () => {
   });
 
   /**
-   * The state an app update deliberately leaves behind: a new `cadre` on disk, the old one still
+   * The state an app update deliberately leaves behind: a new `kax` on disk, the old one still
    * running. See the 2026-08-29 auto-update design §4.
    */
   describe("daemon version skew", () => {
@@ -311,7 +311,7 @@ describe("daemon status helpers", () => {
      * (restart onto what this app ships) is right in both directions.
      */
     it("reports a daemon newer than the app too", () => {
-      expect(daemonVersionSkew(running({ cadreVersion: "0.3.0" }), "0.2.0")).toEqual({
+      expect(daemonVersionSkew(running({ kaxVersion: "0.3.0" }), "0.2.0")).toEqual({
         expected: "0.2.0",
         actual: "0.3.0",
         activeSessions: undefined,

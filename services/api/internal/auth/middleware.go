@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/observe"
 )
 
 // bearerPrefix is the credential presentation the relay states in app-helpers.ts
@@ -14,7 +14,7 @@ import (
 //
 // Case-sensitivity is a real decision rather than an oversight. RFC 7235 says the scheme token
 // is case-insensitive, so being lenient would be *more* correct in the abstract; being lenient
-// here would mean a request the relay refuses and `cadre-api` admits, i.e. the two halves of
+// here would mean a request the relay refuses and `kax-api` admits, i.e. the two halves of
 // one origin disagreeing about whether a request carries a credential. Under §3.2 they sit
 // behind one Caddy and clients cannot tell which answered.
 const bearerPrefix = "Bearer "

@@ -13,9 +13,9 @@
  * storage that throws or is absent, for the same reason: pinning is a defence, not a precondition
  * for connecting.
  */
-import type { MachineKeyPinStore } from "@cadre/transport/client";
+import type { MachineKeyPinStore } from "@kax/transport/client";
 
-const STORAGE_KEY = "cadre.machineKeyPins.v1";
+const STORAGE_KEY = "kax.machineKeyPins.v1";
 
 type Pins = Record<string, Record<string, string>>;
 

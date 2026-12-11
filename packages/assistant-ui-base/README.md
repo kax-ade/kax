@@ -1,13 +1,13 @@
 # Base UI Transcript Integration
 
-CADRE uses the headless runtime from `@assistant-ui/core` and `@assistant-ui/store`.
-This package adapts the React rendering components CADRE uses from
+KAX uses the headless runtime from `@assistant-ui/core` and `@assistant-ui/store`.
+This package adapts the React rendering components KAX uses from
 `@assistant-ui/react` 0.15.8 to Base UI's `useRender` composition. It keeps transcript
 scrolling, message rendering, attachments, and composer behavior without importing
 the upstream Radix controls.
 
 The upstream files retain the MIT license in [LICENSE](./LICENSE). The public
-entry point deliberately exports only CADRE's integration surface. The runtime
+entry point deliberately exports only KAX's integration surface. The runtime
 dependencies are pinned with the rest of the workspace.
 
 To update the rendering integration, unpack the chosen upstream package and run

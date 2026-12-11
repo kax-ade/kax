@@ -3,7 +3,7 @@ import { emptyCredentialStore } from "../store/credentials.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrgProjectNode, OrgTree, ProjectInfo, SessionSummary, WorkspaceRole } from "@cadre/protocol";
+import type { OrgProjectNode, OrgTree, ProjectInfo, SessionSummary, WorkspaceRole } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -57,11 +57,11 @@ const RELAY_URL = "wss://relay.test";
 const SERVER_ID = `${RELAY_URL}#u-1`;
 const RECENT = new Date(Date.now() - 11 * 60_000).toISOString();
 
-const cadreProject: ProjectInfo = {
+const kaxProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "local",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -173,15 +173,15 @@ describe("the PROJECTS header", () => {
         createdAt: "2026-06-25T00:00:00.000Z",
         projects: [
           {
-            projectId: "op-cadre",
+            projectId: "op-kax",
             workspaceId: "w-1",
-            name: "Cadre",
+            name: "Kax",
             createdAt: "2026-06-25T00:00:00.000Z",
             checkouts: [{
-              checkoutId: "co-cadre",
-              projectId: "op-cadre",
+              checkoutId: "co-kax",
+              projectId: "op-kax",
               machineId: "m-1",
-              path: "C:/work/cadre",
+              path: "C:/work/kax",
               daemonProjectId: null,
               createdAt: "2026-06-25T00:00:00.000Z",
             }],
@@ -225,10 +225,10 @@ describe("the PROJECTS header", () => {
     const chats = screen.getByRole("region", { name: "chats" });
     expect(within(chats).getByRole("heading", { name: /empty/i })).toBeDefined();
     expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
-    const cadre = within(chats).getByRole("group", { name: "Cadre" });
-    expect(within(cadre).queryByText("No local folder")).toBeNull();
-    await user.click(within(cadre).getByRole("button", { name: "New chat in Cadre" }));
-    expect(store.getState().drafts["m-1"]).toMatchObject({ path: "C:/work/cadre" });
+    const kax = within(chats).getByRole("group", { name: "Kax" });
+    expect(within(kax).queryByText("No local folder")).toBeNull();
+    await user.click(within(kax).getByRole("button", { name: "New chat in Kax" }));
+    expect(store.getState().drafts["m-1"]).toMatchObject({ path: "C:/work/kax" });
     expect(store.getState().drafts["m-2"]).toBeUndefined();
     const remote = within(chats).getByRole("group", { name: "Remote project" });
     expect(within(remote).getByText("No local folder")).toBeDefined();
@@ -244,7 +244,7 @@ describe("the PROJECTS header", () => {
     await user.click(await screen.findByRole("menuitemcheckbox", { name: filterName, checked: false }));
     expect(within(chats).queryByRole("heading", { name: /empty/i })).toBeNull();
     expect(within(chats).queryByRole("heading", { name: /remote project/i })).toBeNull();
-    expect(within(chats).getByRole("heading", { name: /cadre/i })).toBeDefined();
+    expect(within(chats).getByRole("heading", { name: /kax/i })).toBeDefined();
     expect(within(chats).getByRole("button", { name: /^open session Remote chat/ })).toBeDefined();
 
     act(() => { store.getState().setDaemonBindings([]); });
@@ -253,7 +253,7 @@ describe("the PROJECTS header", () => {
 
     await openProjectsList(user);
     const page = await screen.findByTestId("projects-page");
-    expect(within(page).getByRole("button", { name: /^Cadre$/ })).toBeDefined();
+    expect(within(page).getByRole("button", { name: /^Kax$/ })).toBeDefined();
     expect(within(page).getByRole("button", { name: /^Empty$/ })).toBeDefined();
     expect(within(page).getByRole("button", { name: /^Remote project$/ })).toBeDefined();
 
@@ -261,20 +261,20 @@ describe("the PROJECTS header", () => {
     await user.click(await screen.findByRole("menuitemcheckbox", { name: filterName, checked: true }));
     expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
 
-    await user.click(within(page).getByRole("button", { name: "edit Cadre" }));
-    expect(await screen.findByRole("dialog", { name: "Edit Cadre" })).toBeDefined();
+    await user.click(within(page).getByRole("button", { name: "edit Kax" }));
+    expect(await screen.findByRole("dialog", { name: "Edit Kax" })).toBeDefined();
   });
 
   it("lists an idle local project on the all-projects page", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     localMachine(store);
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     mount(store);
 
     await openProjectsList(user);
     const page = await screen.findByTestId("projects-page");
-    expect(within(page).getByRole("button", { name: /^cadre$/i })).toBeDefined();
+    expect(within(page).getByRole("button", { name: /^kax$/i })).toBeDefined();
   });
 
   it("returns focus to the Projects menu when the page closes", async () => {
@@ -318,7 +318,7 @@ describe("the PROJECTS header", () => {
     store.getState().setActiveMachineId("local");
     store.getState().applyEvent({
       type: "project.list.result",
-      projects: [{ ...cadreProject, machineId: "other" }],
+      projects: [{ ...kaxProject, machineId: "other" }],
     });
     mount(store);
 
@@ -337,7 +337,7 @@ describe("the PROJECTS header", () => {
     const listed = createSessionStore();
     localMachine(listed);
     listed.getState().setConnection("connected");
-    listed.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    listed.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     mount(listed);
     expect(addButton().className).not.toContain("opacity-0");
   });
@@ -703,7 +703,7 @@ describe("the empty state", () => {
     const store = createSessionStore();
     localMachine(store);
     store.getState().setConnection("connected");
-    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [kaxProject] });
     mount(store);
 
     expect(screen.queryByText(/No projects yet/)).toBeNull();

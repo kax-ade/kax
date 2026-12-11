@@ -71,7 +71,7 @@ describe("SettingsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Experiments" }));
     expect(screen.getByRole("switch", { name: "turn lock experiment" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "About" }));
-    expect(screen.getByText("CADRE")).toBeDefined();
+    expect(screen.getByText("KAX")).toBeDefined();
   });
 
   /** The person's name is gone (design 2026-09-06 D4): it set an identity nobody reads. */

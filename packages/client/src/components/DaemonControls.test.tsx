@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION } from "@kax/protocol";
 import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus, MirrorSetting } from "../platform/localDaemon.js";
@@ -10,16 +10,16 @@ import { DaemonActions, LocalDaemonSettings, mirrorStatus } from "./DaemonContro
 const URL = "ws://127.0.0.1:7878";
 
 /** The label the switch is found by, spelled once so a rewording moves every test with it. */
-const MIRROR_LABEL = "mirror sessions started outside CADRE";
+const MIRROR_LABEL = "mirror sessions started outside KAX";
 
-const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" };
+const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.kax/config.json" };
 
 function runningStatus(
   startedBy: "app" | "cli" | "foreground" = "app",
   canStop = true,
   // The app's own version, so a fixture that says nothing about skew has none (#995 moved it to 0.1.1).
   protocolVersion = PROTOCOL_VERSION,
-  // What `cadred` actually reports: a static Rust binary spawns `claude`/`codex` directly and
+  // What `kaxd` actually reports: a static Rust binary spawns `claude`/`codex` directly and
   // resolves no interpreter. The fixture used to claim `v22.14.0`, which is why the panel's copy
   // could be wrong about Node for as long as it was.
   nodeVersion = "none",
@@ -31,10 +31,10 @@ function runningStatus(
     info: {
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy,
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion,
       nodeVersion,
       capabilities: ["claude", "codex"],
@@ -46,7 +46,7 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
   return {
     available: true,
     status: null,
-    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    paths: { nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false },
     busy: null,
     actionError: null,
     logLines: null,
@@ -116,14 +116,14 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
         url: URL,
         error: {
           kind: "node-missing",
-          message: "CADRE needs Node.js 22 or newer to run the local engine, and couldn't find it.",
-          hint: "Install Node.js 22 or newer, or set CADRE_NODE to a specific node executable.",
+          message: "KAX needs Node.js 22 or newer to run the local engine, and couldn't find it.",
+          hint: "Install Node.js 22 or newer, or set KAX_NODE to a specific node executable.",
         },
       },
     }));
 
     expect(screen.getByText(/couldn't find it/)).toBeDefined();
-    expect(screen.getByText(/set CADRE_NODE/)).toBeDefined();
+    expect(screen.getByText(/set KAX_NODE/)).toBeDefined();
     expect(screen.queryByLabelText("start daemon")).toBeNull();
   });
 
@@ -185,8 +185,8 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
         url: URL,
         error: {
           kind: "port-in-use",
-          message: "Port 7878 is in use by pid 4216 (node.exe), which is not a CADRE daemon.",
-          hint: "Change the daemon port (`cadre up --port <n>`) or stop whatever holds it.",
+          message: "Port 7878 is in use by pid 4216 (node.exe), which is not a KAX daemon.",
+          hint: "Change the daemon port (`kax up --port <n>`) or stop whatever holds it.",
         },
       },
     }));
@@ -206,7 +206,7 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
     mount(<DaemonActions />, controls({ status: runningStatus("foreground", false) }));
 
     expect(screen.getByLabelText("daemon origin").textContent)
-      .toBe("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
+      .toBe("This daemon was started from a terminal (kax up, pid 61176), which is watching it.");
     expect(screen.queryByLabelText("stop daemon")).not.toBeNull();
     expect(screen.queryByLabelText("restart daemon")).not.toBeNull();
   });
@@ -234,7 +234,7 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
   it("reports a refused action", () => {
     mount(<DaemonActions />, controls({
       status: runningStatus("foreground", false),
-      actionError: "This daemon was not started by this app, so CADRE will not stop it.",
+      actionError: "This daemon was not started by this app, so KAX will not stop it.",
     }));
     expect(screen.getByText(/will not stop it/)).toBeDefined();
   });
@@ -268,38 +268,38 @@ describe("LocalDaemonSettings", () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
-  it("names the daemon's version as cadred's own, with no Node it does not spawn", () => {
-    // The defect: `cadreVersion` *is* the running daemon's version, but the line labelled it
-    // `cadre` and then printed `node none (rust cadred 0.0.0)` — the daemon's version smuggled
+  it("names the daemon's version as kaxd's own, with no Node it does not spawn", () => {
+    // The defect: `kaxVersion` *is* the running daemon's version, but the line labelled it
+    // `kax` and then printed `node none (rust kaxd 0.0.0)` — the daemon's version smuggled
     // into a field about a runtime it never launches.
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true) }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
+      .toBe(`kaxd 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("hides the Node segment for a daemon still running the pre-fix build", () => {
-    // The upgrade case, and the one that matters most: this app can adopt a `cadre up` started
-    // before the fix, which still answers `none (rust cadred 0.0.0)`. Suppressing only the bare
-    // sentinel would put the smuggled version straight back on screen, beside the `cadred 0.1.0`
+    // The upgrade case, and the one that matters most: this app can adopt a `kax up` started
+    // before the fix, which still answers `none (rust kaxd 0.0.0)`. Suppressing only the bare
+    // sentinel would put the smuggled version straight back on screen, beside the `kaxd 0.1.0`
     // that now states it properly.
     mount(<LocalDaemonSettings />, controls({
-      status: runningStatus("app", true, PROTOCOL_VERSION, "none (rust cadred 0.0.0)"),
+      status: runningStatus("app", true, PROTOCOL_VERSION, "none (rust kaxd 0.0.0)"),
     }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
+      .toBe(`kaxd 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("says nothing about Node when the engine reports no version at all", () => {
-    // `status.info` is a cast over `cadre daemon status --json`, not a validated message, so an
+    // `status.info` is a cast over `kax daemon status --json`, not a validated message, so an
     // engine that omits the field must not turn into `node undefined`.
     mount(<LocalDaemonSettings />, controls({
       status: runningStatus("app", true, PROTOCOL_VERSION, undefined as unknown as string),
     }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
+      .toBe(`kaxd 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("names the Node a daemon that does spawn Node-based adapters uses", () => {
@@ -308,11 +308,11 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true, PROTOCOL_VERSION, "v22.14.0") }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} · node v22.14.0 - claude, codex`);
+      .toBe(`kaxd 0.1.0 · protocol ${PROTOCOL_VERSION} · node v22.14.0 - claude, codex`);
   });
 
   /**
-   * #451. `cadred 0.1.0 · protocol 0.1.0` is what *every* build ever made reports, so this line —
+   * #451. `kaxd 0.1.0 · protocol 0.1.0` is what *every* build ever made reports, so this line —
    * the one a person reads to find out what they are running — said nothing that could distinguish
    * two engines. The revision is the part that can.
    */
@@ -322,7 +322,7 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} · build 14a58b1 - claude, codex`);
+      .toBe(`kaxd 0.1.0 · protocol ${PROTOCOL_VERSION} · build 14a58b1 - claude, codex`);
   });
 
   it("says nothing about a revision the engine does not report", () => {
@@ -489,7 +489,7 @@ describe("mirrorStatus", () => {
   it("distinguishes a running daemon from the next one", () => {
     expect(mirrorStatus(true, false, true, true).message).toMatch(/appear here/);
     expect(mirrorStatus(true, false, false, false).message).toContain("next daemon");
-    expect(mirrorStatus(false, false, true, true).message).toContain("Only sessions CADRE started");
+    expect(mirrorStatus(false, false, true, true).message).toContain("Only sessions KAX started");
     expect(mirrorStatus(true, false, true, true).pending).toBe(false);
   });
 
@@ -505,7 +505,7 @@ describe("mirrorStatus", () => {
   });
 
   it("makes no claim about a daemon this app did not start", () => {
-    // The one case the boot value is genuinely unknown: `cadre up --no-mirror` beats the file, and
+    // The one case the boot value is genuinely unknown: `kax up --no-mirror` beats the file, and
     // nothing in `daemon.info` reports which won. So the sentence drops to what is actually known -
     // what is saved, and that a restart is what reads it.
     const adopted = mirrorStatus(true, false, true, false);

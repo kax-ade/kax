@@ -27,16 +27,16 @@ describe("shell identity URI", () => {
   /** Buddy mode decides an editor's role by scheme, so a shell must never alias a session or a subagent. */
   it("answers nothing for a session resource, a subagent resource, or any other scheme", () => {
     expect(shellRefFromResource(sessionResource({ sessionId: "s-1" }))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre-subagent:/s-1"))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre://m/x.ts"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-subagent:/s-1"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax://m/x.ts"))).toBeUndefined();
   });
 
   it("accepts only the canonical shape", () => {
-    expect(shellRefFromResource(URI.parse("cadre-shell://host/s-1/t1"))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre-shell:/s-1/t1?v=2"))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre-shell:/s-1"))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre-shell:/s-1/"))).toBeUndefined();
-    expect(shellRefFromResource(URI.parse("cadre-shell:/"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-shell://host/s-1/t1"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-shell:/s-1/t1?v=2"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-shell:/s-1"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-shell:/s-1/"))).toBeUndefined();
+    expect(shellRefFromResource(URI.parse("kax-shell:/"))).toBeUndefined();
   });
 });
 
@@ -57,7 +57,7 @@ describe("buddy mode's exists for a remembered shell", () => {
   /** A shell exists while its session does; `IFileService` would throw on the scheme and drop the tab. */
   it("asks the roster for the shell's session, not the file service", () => {
     const known = { sessionExists: (id: string) => id === "s-parent" };
-    expect(subagentExists("cadre-shell:/s-parent/bn0zrmlgx", known, parse)).toBe(true);
-    expect(subagentExists("cadre-shell:/s-gone/bn0zrmlgx", known, parse)).toBe(false);
+    expect(subagentExists("kax-shell:/s-parent/bn0zrmlgx", known, parse)).toBe(true);
+    expect(subagentExists("kax-shell:/s-gone/bn0zrmlgx", known, parse)).toBe(false);
   });
 });

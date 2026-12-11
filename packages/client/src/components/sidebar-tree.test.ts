@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { buildChatListModel } from "./session-list.js";
 import { buildSidebarTree, entryKeyForSession, foldersForEntry, type SidebarTreeInput } from "./sidebar-tree.js";
 import { resolveActiveMachine } from "./use-sidebar-tree.js";
@@ -19,7 +19,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: sessionId,
     status: "running",
     startedAt: "2026-06-15T09:00:00.000Z",
@@ -92,35 +92,35 @@ const rows = (result: { groups: { sessions: SessionSummary[] }[] }) =>
 describe("buildSidebarTree", () => {
   it("groups one machine's sessions under the projects they belong to", () => {
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-arkive", "arkive", "C:/work/arkive")],
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-arkive", "arkive", "C:/work/arkive")],
       sessions: [
-        session("a", { cwd: "C:/work/cadre", modifiedAt: "2026-06-15T11:00:00.000Z" }),
+        session("a", { cwd: "C:/work/kax", modifiedAt: "2026-06-15T11:00:00.000Z" }),
         session("b", { cwd: "C:/work/arkive", modifiedAt: "2026-06-15T10:00:00.000Z" }),
       ],
     });
-    expect(names(result)).toEqual(["cadre", "arkive"]);
+    expect(names(result)).toEqual(["kax", "arkive"]);
     expect(rows(result)).toEqual([["a"], ["b"]]);
   });
 
   it("folds a sibling worktree into the project it was cut from", () => {
     // The defining case. `projectIdForCwd` matches by path prefix and deliberately refuses
-    // `C:/work/cadre-sidebar` against `C:/work/cadre`, so without the worktree record these are two
+    // `C:/work/kax-sidebar` against `C:/work/kax`, so without the worktree record these are two
     // look-alike projects rather than one.
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
-      worktrees: new Map([["p-cadre", [
-        worktree("p-cadre", "C:/work/cadre", "main", true),
-        worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar"),
+      projects: [project("p-kax", "kax", "C:/work/kax")],
+      worktrees: new Map([["p-kax", [
+        worktree("p-kax", "C:/work/kax", "main", true),
+        worktree("p-kax", "C:/work/kax-sidebar", "feat/sidebar"),
       ]]]),
       sessions: [
-        session("a", { cwd: "C:/work/cadre" }),
-        session("b", { cwd: "C:/work/cadre-sidebar" }),
+        session("a", { cwd: "C:/work/kax" }),
+        session("b", { cwd: "C:/work/kax-sidebar" }),
       ],
     });
-    expect(names(result)).toEqual(["cadre"]);
+    expect(names(result)).toEqual(["kax"]);
     expect(rows(result)).toEqual([["a", "b"]]);
     // And the worktree is not listed as a folder of the project either (#914).
-    expect(result.groups[0]!.folders.map((f) => f.path)).toEqual(["C:/work/cadre"]);
+    expect(result.groups[0]!.folders.map((f) => f.path)).toEqual(["C:/work/kax"]);
   });
 
   it("files a worktree's sessions under the checkout it was cut from when grouping by folder", () => {
@@ -128,16 +128,16 @@ describe("buildSidebarTree", () => {
     // of its own here, which showed one repository as several folders.
     const result = tree({
       view: { groupBy: "folder" },
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
-      worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
+      projects: [project("p-kax", "kax", "C:/work/kax")],
+      worktrees: new Map([["p-kax", [worktree("p-kax", "C:/work/kax-sidebar", "feat/sidebar")]]]),
       sessions: [
-        session("a", { cwd: "C:/work/cadre", modifiedAt: "2026-06-15T11:00:00.000Z" }),
-        session("b", { cwd: "C:/work/cadre-sidebar", modifiedAt: "2026-06-15T10:00:00.000Z" }),
+        session("a", { cwd: "C:/work/kax", modifiedAt: "2026-06-15T11:00:00.000Z" }),
+        session("b", { cwd: "C:/work/kax-sidebar", modifiedAt: "2026-06-15T10:00:00.000Z" }),
       ],
     });
-    expect(names(result)).toEqual(["cadre"]);
+    expect(names(result)).toEqual(["kax"]);
     expect(rows(result)).toEqual([["a", "b"]]);
-    expect(result.groups.map((group) => group.entryKey)).toEqual(["p-cadre"]);
+    expect(result.groups.map((group) => group.entryKey)).toEqual(["p-kax"]);
   });
 
   it("places a worktree outside the repository by the repo root the daemon resolved", () => {
@@ -146,13 +146,13 @@ describe("buildSidebarTree", () => {
     for (const groupBy of ["project", "folder"] as const) {
       const result = tree({
         view: { groupBy },
-        projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+        projects: [project("p-kax", "kax", "C:/work/kax")],
         sessions: [
-          session("a", { cwd: "C:/work/cadre" }),
-          session("b", { cwd: "D:/elsewhere/cadre-sidebar", repoRoot: "C:/work/cadre" }),
+          session("a", { cwd: "C:/work/kax" }),
+          session("b", { cwd: "D:/elsewhere/kax-sidebar", repoRoot: "C:/work/kax" }),
         ],
       });
-      expect(names(result)).toEqual(["cadre"]);
+      expect(names(result)).toEqual(["kax"]);
       expect(rows(result)[0]!.sort()).toEqual(["a", "b"]);
     }
   });
@@ -174,12 +174,12 @@ describe("buildSidebarTree", () => {
 
   it("lists a registered project with no sessions, but never an inferred one", () => {
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-idle", "idle", "C:/work/idle")],
-      sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "C:/scratch/loose" })],
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-idle", "idle", "C:/work/idle")],
+      sessions: [session("a", { cwd: "C:/work/kax" }), session("b", { cwd: "C:/scratch/loose" })],
     });
     // `loose` is inferred and has a session, so it is listed; `idle` is registered and empty, and is
     // listed because the `+` that starts its first chat lives on its heading.
-    expect(names(result).sort()).toEqual(["cadre", "idle", "loose"]);
+    expect(names(result).sort()).toEqual(["idle", "kax", "loose"]);
     const idle = result.groups.find((group) => group.name === "idle")!;
     expect(idle.sessions).toEqual([]);
     expect(idle.sessionCount).toBe(0);
@@ -194,7 +194,7 @@ describe("buildSidebarTree", () => {
    */
   it("takes archived sessions out of the groups and counts them instead", () => {
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
       sessions: [session("live"), session("filed", { done: true })],
     });
     expect(rows(result)).toEqual([["live"]]);
@@ -225,10 +225,10 @@ describe("buildSidebarTree", () => {
     // It has a `+` on it, so it is where the next conversation starts -- which is a claim about the
     // project rather than about what happens to be in it.
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
-      sessions: [session("filed", { cwd: "C:/work/cadre", done: true })],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
+      sessions: [session("filed", { cwd: "C:/work/kax", done: true })],
     });
-    expect(names(result)).toEqual(["cadre"]);
+    expect(names(result)).toEqual(["kax"]);
     expect(rows(result)).toEqual([[]]);
   });
 
@@ -236,7 +236,7 @@ describe("buildSidebarTree", () => {
     // Archiving wins over pinning, and the pin is deliberately *not* cleared: unarchiving puts the
     // row back where its owner left it rather than quietly dropping a preference they set.
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
       sessions: [session("live"), session("filed", { done: true })],
       pinnedSessions: { [sessionPinKey("m-1", "filed")]: true },
     });
@@ -246,7 +246,7 @@ describe("buildSidebarTree", () => {
 
   it("hoists pinned sessions without removing them from their group", () => {
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
       sessions: [session("a"), session("b")],
       pinnedSessions: { [sessionPinKey("m-1", "b")]: true },
     });
@@ -256,20 +256,20 @@ describe("buildSidebarTree", () => {
 
   it("sorts a pinned project above a more recently active one", () => {
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-arkive", "arkive", "C:/work/arkive")],
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-arkive", "arkive", "C:/work/arkive")],
       sessions: [
-        session("a", { cwd: "C:/work/cadre", modifiedAt: "2026-06-15T11:00:00.000Z" }),
+        session("a", { cwd: "C:/work/kax", modifiedAt: "2026-06-15T11:00:00.000Z" }),
         session("b", { cwd: "C:/work/arkive", modifiedAt: "2026-06-15T10:00:00.000Z" }),
       ],
       pinnedProjects: { [projectPinKey("p-arkive")]: true },
     });
-    expect(names(result)).toEqual(["arkive", "cadre"]);
+    expect(names(result)).toEqual(["arkive", "kax"]);
   });
 
   it("counts what the horizon hid, and keeps the open session regardless", () => {
     const stale = { modifiedAt: "2026-01-01T00:00:00.000Z", startedAt: "2026-01-01T00:00:00.000Z" };
     const result = tree({
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
       sessions: [session("old", stale), session("older", stale)],
       keepSessionId: "old",
       view: { window: "7d" },
@@ -283,7 +283,7 @@ describe("buildSidebarTree", () => {
   it("shows only the selected machine, and nothing at all without one", () => {
     const over = {
       machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-two", "other", "C:/other", "m-2")],
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-two", "other", "C:/other", "m-2")],
       sessions: [session("a"), session("b", { machineId: "m-2", cwd: "C:/other" })],
     };
     expect(rows(tree({ ...over, machineId: "m-1" }))).toEqual([["a"]]);
@@ -296,17 +296,17 @@ describe("buildSidebarTree", () => {
 describe("entryKeyForSession", () => {
   const model = () => buildChatListModel({
     machines: [machine("m-1", "Studio")],
-    projects: [project("p-cadre", "cadre", "C:/work/cadre")],
-    worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
-    sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "C:/work/cadre-sidebar" })],
+    projects: [project("p-kax", "kax", "C:/work/kax")],
+    worktrees: new Map([["p-kax", [worktree("p-kax", "C:/work/kax-sidebar", "feat/sidebar")]]]),
+    sessions: [session("a", { cwd: "C:/work/kax" }), session("b", { cwd: "C:/work/kax-sidebar" })],
     transcripts: new Map(),
   });
 
   it("reads the project straight out of the model's own buckets", () => {
-    expect(entryKeyForSession(model(), "a", "m-1")).toBe("p-cadre");
+    expect(entryKeyForSession(model(), "a", "m-1")).toBe("p-kax");
     // The worktree session resolves to the *same* project, which is the whole point of the fold:
     // focusing it must not re-root the explorer at a look-alike project of its own.
-    expect(entryKeyForSession(model(), "b", "m-1")).toBe("p-cadre");
+    expect(entryKeyForSession(model(), "b", "m-1")).toBe("p-kax");
   });
 
   it("has no answer for no session, or one the model is not carrying", () => {
@@ -321,14 +321,14 @@ describe("entryKeyForSession", () => {
     // machine was bucketed first and re-rooted the explorer at the wrong checkout.
     const both = buildChatListModel({
       machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-arkive", "arkive", "D:/arkive", "m-2")],
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-arkive", "arkive", "D:/arkive", "m-2")],
       sessions: [
-        session("s1", { machineId: "m-1", cwd: "C:/work/cadre" }),
+        session("s1", { machineId: "m-1", cwd: "C:/work/kax" }),
         session("s1", { machineId: "m-2", cwd: "D:/arkive" }),
       ],
       transcripts: new Map(),
     });
-    expect(entryKeyForSession(both, "s1", "m-1")).toBe("p-cadre");
+    expect(entryKeyForSession(both, "s1", "m-1")).toBe("p-kax");
     expect(entryKeyForSession(both, "s1", "m-2")).toBe("p-arkive");
   });
 });
@@ -358,13 +358,13 @@ describe("grouping by folder", () => {
     // checkout into a heading per subdirectory is the flat list again with extra chrome on it.
     const result = tree({
       view: { groupBy: "folder" },
-      projects: [project("p-cadre", "cadre", "C:/work/cadre")],
+      projects: [project("p-kax", "kax", "C:/work/kax")],
       sessions: [
-        session("root", { cwd: "C:/work/cadre" }),
-        session("deep", { cwd: "C:/work/cadre/packages/client" }),
+        session("root", { cwd: "C:/work/kax" }),
+        session("deep", { cwd: "C:/work/kax/packages/client" }),
       ],
     });
-    expect(names(result)).toEqual(["cadre"]);
+    expect(names(result)).toEqual(["kax"]);
     expect(rows(result)).toEqual([["root", "deep"]]);
   });
 
@@ -390,16 +390,16 @@ describe("grouping by folder", () => {
     const result = tree({
       view: { groupBy: "folder" },
       projects: [
-        project("p-cadre", "cadre", "C:/work/cadre"),
-        { ...project("p-docs", "docs", "C:/work/docs"), parentProjectId: "p-cadre" },
+        project("p-kax", "kax", "C:/work/kax"),
+        { ...project("p-docs", "docs", "C:/work/docs"), parentProjectId: "p-kax" },
       ],
-      worktrees: new Map([["p-cadre", [worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar")]]]),
-      sessions: [session("only", { cwd: "C:/work/cadre" })],
+      worktrees: new Map([["p-kax", [worktree("p-kax", "C:/work/kax-sidebar", "feat/sidebar")]]]),
+      sessions: [session("only", { cwd: "C:/work/kax" })],
     });
-    expect(names(result).sort()).toEqual(["cadre", "docs"]);
+    expect(names(result).sort()).toEqual(["docs", "kax"]);
     const idle = result.groups.find((group) => group.name === "docs")!;
     expect(idle.sessions).toEqual([]);
-    expect(idle.entryKey).toBe("p-cadre");
+    expect(idle.entryKey).toBe("p-kax");
   });
 });
 
@@ -408,17 +408,17 @@ describe("foldersForEntry", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
       sessions: [],
-      projects: [project("p-cadre", "cadre", "C:/work/cadre"), project("p-cadre-2", "cadre", "D:/elsewhere", "m-2")],
-      worktrees: new Map([["p-cadre", [
-        worktree("p-cadre", "C:/work/cadre-sidebar", "feat/sidebar"),
-        worktree("p-cadre", "C:/work/cadre", "main", true),
+      projects: [project("p-kax", "kax", "C:/work/kax"), project("p-kax-2", "kax", "D:/elsewhere", "m-2")],
+      worktrees: new Map([["p-kax", [
+        worktree("p-kax", "C:/work/kax-sidebar", "feat/sidebar"),
+        worktree("p-kax", "C:/work/kax", "main", true),
       ]]]),
       transcripts: new Map(),
     });
-    const entry = model.entries.find((e) => e.key === "p-cadre")!;
+    const entry = model.entries.find((e) => e.key === "p-kax")!;
     // #914: a worktree is part of the checkout it was cut from, not a folder of its own.
     const folders = foldersForEntry(entry, "m-1");
-    expect(folders.map((f) => f.path)).toEqual(["C:/work/cadre"]);
-    expect(folders.map((f) => f.name)).toEqual(["cadre"]);
+    expect(folders.map((f) => f.path)).toEqual(["C:/work/kax"]);
+    expect(folders.map((f) => f.name)).toEqual(["kax"]);
   });
 });

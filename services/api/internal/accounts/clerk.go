@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 var ErrClerkConflict = errors.New("accounts: Clerk identity conflicts with an existing account")
@@ -39,7 +39,7 @@ func (s *Session) ResolveClerk(ctx context.Context, issuer string, profile clerk
 	}
 	name := strings.TrimSpace(profile.Name)
 	if name == "" {
-		name = "CADRE user"
+		name = "KAX user"
 	}
 	_, err = s.tx.ExecContext(ctx, `INSERT INTO public."User" (id, "displayName", email, "emailVerifiedAt", "isAdmin") VALUES ($1, $2, $3, $4, false)`, id, name, email, verified)
 	if isUniqueViolation(err, "User_email_key") || isUniqueViolation(err, EmailCaseInsensitiveKey) {

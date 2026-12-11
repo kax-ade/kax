@@ -32,7 +32,7 @@ if (process.platform !== "darwin") {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tauri = join(here, "..", "src-tauri");
-const work = mkdtempSync(join(tmpdir(), "cadre-macos-icon-"));
+const work = mkdtempSync(join(tmpdir(), "kax-macos-icon-"));
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: ["ignore", "ignore", "inherit"] });
 
 try {

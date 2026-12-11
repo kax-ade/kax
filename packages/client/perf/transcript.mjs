@@ -1,6 +1,6 @@
 /**
  * Transcript throughput against the **production build**, driven through the real
- * `engine.onEvent` path (`window.__cadreScenario.emit` -> mock transport -> engine -> controller ->
+ * `engine.onEvent` path (`window.__kaxScenario.emit` -> mock transport -> engine -> controller ->
  * store -> React).
  *
  *   node perf/transcript.mjs [--sizes 500,2000,5000]
@@ -107,7 +107,7 @@ async function pass(origin) {
       window.__perf = {
         async feed(n) {
           const viewport = document.querySelector("[aria-label=transcript]");
-          const emit = window.__cadreScenario.emit;
+          const emit = window.__kaxScenario.emit;
           const sessionId = window.__perfSessionId;
           const times = [];
           for (let i = 0; i < n; i++) {

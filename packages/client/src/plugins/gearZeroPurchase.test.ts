@@ -3,7 +3,7 @@ import { GEAR_ZERO_PURCHASE_CONFIRM, GEAR_ZERO_PURCHASE_QUOTE, purchaseGearZeroA
 import { confirmPluginAction } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 vi.mock("./pluginConfirm.js",()=>({confirmPluginAction:vi.fn()}));
-const identity={pluginId:"cadre.gear-zero-assets",contributionId:"cadre.gear-zero-assets.editor",machineId:"local",instanceId:"frame",workspacePath:"/project"};
+const identity={pluginId:"kax.gear-zero-assets",contributionId:"kax.gear-zero-assets.editor",machineId:"local",instanceId:"frame",workspacePath:"/project"};
 const quote={token:"a".repeat(32),cost:7,coins:20,server:"https://gearzero.ai",accountId:"account-one",accountName:"Owner",assetId:"genasset_one"};
 function fixture() {
   const call=vi.fn(async (_identity:unknown,method:string,_params?:unknown)=>method===GEAR_ZERO_PURCHASE_QUOTE ? {ok:true,value:{...quote}} : {ok:true,value:{assetId:quote.assetId,charged:7}});

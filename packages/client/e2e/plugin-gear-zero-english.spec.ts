@@ -38,7 +38,7 @@ for (const width of [1280, 720, 390]) {
     await expect(view.locator("#complete")).toBeDisabled();
     expect(await view.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await iframe.screenshot({ path: `screenshots/gear-zero-assistant-en-${width}.png` });
-    await view.getByRole("button", { name: "Download & open in Cadre", exact: true }).click();
+    await view.getByRole("button", { name: "Download & open in Kax", exact: true }).click();
     await expect(view.locator("#project-path")).toHaveText("/games/zero-help");
     await page.evaluate(() => window.__gearZeroSyncFixture?.({ helpImportId: "delivered", phase: "ready" }, false));
     await expect(view.locator("#complete")).toBeEnabled();

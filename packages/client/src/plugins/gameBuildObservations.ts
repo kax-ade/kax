@@ -1,4 +1,4 @@
-import type { BoardObservation, ObservedVersion } from "@cadre/game-build-plugin/board";
+import type { BoardObservation, ObservedVersion } from "@kax/game-build-plugin/board";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import type { SessionState } from "../store/store.js";
 import { pluginDataSourceOf, pluginSessions, pluginSubagents, pluginSessionRounds, pluginSessionPlan } from "./pluginData.js";

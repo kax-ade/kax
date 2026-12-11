@@ -43,7 +43,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionSearchHitMsg } from "@cadre/protocol";
+import type { SessionSearchHitMsg } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { onSearchIntent, takeSearchIntent } from "../../search/intent.js";
@@ -369,7 +369,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
 
   return (
     <div
-      data-cadre-search-panel
+      data-kax-search-panel
       aria-label={t("search.panel.regionAria")}
       role="region"
       className="flex h-full w-full flex-col gap-2 px-3 py-2"
@@ -423,7 +423,7 @@ export function SearchPanel({ opener = workbenchOpener }: SearchPanelProps = {})
 
       {coverage ? (
         <div
-          data-cadre-search-coverage
+          data-kax-search-coverage
           aria-label={t("search.coverage.partialAria")}
           className={`flex flex-col gap-0.5 rounded-md border px-2 py-1 text-xs ${
             coverage.partial

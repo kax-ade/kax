@@ -39,7 +39,7 @@ export function SearchEmpty({
   const t = useT();
   const state = stopped ? "stopped" : searched === undefined ? "idle" : "none";
   return (
-    <div data-cadre-search-empty className="flex flex-col gap-4 p-2">
+    <div data-kax-search-empty className="flex flex-col gap-4 p-2">
       <div className="flex flex-col gap-1">
         <p className="text-sm">
           {state === "idle"
@@ -79,7 +79,7 @@ export function SearchEmpty({
               <li key={query}>
                 <button
                   type="button"
-                  data-cadre-search-recent
+                  data-kax-search-recent
                   aria-label={t("search.empty.recentApplyAria", { query })}
                   onClick={() => onPick(query)}
                   className={`w-full truncate rounded-md px-1 py-0.5 text-left font-mono text-xs hover:bg-accent ${FOCUS_RING_ROW}`}

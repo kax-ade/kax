@@ -24,7 +24,7 @@ export function MachineSettingsDialog({ fetchImpl }: { fetchImpl?: typeof fetch 
   return (
     <Modal open={request !== undefined} title={title} onClose={closeMachineSettingsDialog}>
       {request !== undefined ? (
-        <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-cadre-machine-settings={request.machineId}>
+        <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-kax-machine-settings={request.machineId}>
           <div className="flex items-center justify-between border-b border-divider px-4 py-2">
             <span className="truncate text-sm font-semibold">{title}</span>
             <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeMachineSettingsDialog}>

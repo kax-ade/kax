@@ -19,7 +19,7 @@ import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_ready";
 
-const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
+const SAMPLE = "C:/work/kax/packages/client/src/sample.ts";
 
 /**
  * What the sidebar is called, which is the only handle the DOM offers.
@@ -44,7 +44,7 @@ const CHAT_PANE = "Projects";
  * `AppShell` re-opens the *active* session from its own effect on every boot, so
  * that tab is a live open rather than a restore. Replace the editor serializer's
  * `canSerialize()` with `return false` - session tabs then never persist at all -
- * and every such assertion stays green, including the `[data-cadre-session-pane]`
+ * and every such assertion stays green, including the `[data-kax-session-pane]`
  * count, which the same live open satisfies.
  *
  * This id is nobody's active session and no scenario seeds it, so nothing on the
@@ -58,8 +58,8 @@ const RESTORE_ONLY_SESSION = "session-restore-only";
 
 /** Open {@link RESTORE_ONLY_SESSION} as an extra tab and wait for its pane. */
 async function openRestoreOnlySession(page: Page): Promise<void> {
-  await page.evaluate((id) => window.__cadreWorkbench!.panes.openSession(id), RESTORE_ONLY_SESSION);
-  await expect(page.locator(`[data-cadre-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
+  await page.evaluate((id) => window.__kaxWorkbench!.panes.openSession(id), RESTORE_ONLY_SESSION);
+  await expect(page.locator(`[data-kax-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
 }
 
 /**
@@ -77,7 +77,7 @@ async function expectRestoreOnlySession(page: Page): Promise<void> {
     `the restore-only session tab is missing from ${tabs} - is the editor serializer registered?`,
   ).toBe(true);
   await page.locator(".tabs-container .tab", { hasText: RESTORE_ONLY_SESSION }).click();
-  await expect(page.locator(`[data-cadre-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
+  await expect(page.locator(`[data-kax-session-pane][data-session-id='${RESTORE_ONLY_SESSION}']`)).toHaveCount(1);
 }
 
 test.describe("layout contracts", () => {
@@ -110,7 +110,7 @@ test.describe("layout contracts", () => {
 
     const resolved = await page.evaluate(() => {
       const part = document.querySelector<HTMLElement>("[data-workbench-part='sidebar'] .part");
-      // The sidebar's `.composite.title` is intentionally hidden in favor of Cadre's chat list
+      // The sidebar's `.composite.title` is intentionally hidden in favor of Kax's chat list
       // header, so verify `.monaco-workbench` CSS scoping on the visible editor title bar instead.
       const title = document.querySelector<HTMLElement>(".part.editor .tabs-and-actions-container");
       const sidebarTitle = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
@@ -217,7 +217,7 @@ test.describe("layout contracts", () => {
    */
   test("a sidebar hidden by an older build comes back", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.hideChatsInMemento());
+    await page.evaluate(() => window.__kaxWorkbench!.hideChatsInMemento());
 
     // `reloadWorkbench` flushes storage first, so the write is on disk before the
     // navigation - otherwise this tests nothing and passes.
@@ -233,7 +233,7 @@ test.describe("layout contracts", () => {
   test("the session pane fills the editor part", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
-    const host = page.locator("[data-cadre-session-pane]");
+    const host = page.locator("[data-kax-session-pane]");
     await expect(host).toHaveCount(1);
     const box = await host.boundingBox();
     expect(box!.width).toBeGreaterThan(200);
@@ -257,7 +257,7 @@ test.describe("layout contracts", () => {
    */
   test("activating a session tab focuses the composer, not the rename box", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-editor"));
 
     await expect
       .poll(async () =>
@@ -288,10 +288,10 @@ test.describe("layout contracts", () => {
  * possible at all.
  *
  * There is no file tree to look at any more - `views.tsx` deregisters it - so
- * these are measured through `window.__cadreWorkbench.roots()` / `.folders()`,
+ * these are measured through `window.__kaxWorkbench.roots()` / `.folders()`,
  * which read `IWorkspaceContextService` itself. That is the state the tree only
  * ever rendered, and it is still the state that decides which files the
- * `cadre://` provider will open and which the decorations land on.
+ * `kax://` provider will open and which the decorations land on.
  *
  * VS Code has one workspace per page and only a `WorkbenchState.WORKSPACE` one
  * accepts folders afterwards: on a single-folder workspace `addFolders` routes
@@ -313,40 +313,40 @@ test.describe("layout contracts", () => {
  * what `workbench-loose-session` selects.
  */
 test.describe("project roots in the workspace", () => {
-  const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
-  const WORKTREE_ROOT = "cadre://machine-studio/c%3A/work/cadre-sidebar";
-  const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
+  const KAX_ROOT = "kax://machine-studio/c%3A/work/kax";
+  const WORKTREE_ROOT = "kax://machine-studio/c%3A/work/kax-sidebar";
+  const SIDECAR_ROOT = "kax://machine-studio/c%3A/work/sidecar";
 
   test("the selected project's worktrees are the roots, labelled project (ref)", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     // The primary checkout leads, whether or not anything is running in it, and
     // the sibling worktree is beside it rather than nested: VS Code roots are
-    // flat, and `~/.cadre/worktrees` is outside the project directory anyway.
+    // flat, and `~/.kax/worktrees` is outside the project directory anyway.
     // The names are asserted, not just the URIs: two folders whose basenames differ only
     // by a suffix are indistinguishable without them, and `name` is what any surface that
     // labels a folder - quick open, the editor's breadcrumb - reads.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
-      { uri: CADRE_ROOT, name: "cadre (main)" },
-      { uri: WORKTREE_ROOT, name: "cadre (feat/sidebar)" },
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
+      { uri: KAX_ROOT, name: "kax (main)" },
+      { uri: WORKTREE_ROOT, name: "kax (feat/sidebar)" },
     ]);
   });
 
   /**
    * The defect: a session is running in `C:/work/sidecar`, which belongs to no
-   * project and is its own switcher entry - so while `cadre` is selected, the
+   * project and is its own switcher entry - so while `kax` is selected, the
    * workspace must not carry it.
    */
   test("a directory belonging to another entry is not a root of the selected project", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).not.toContain(SIDECAR_ROOT);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).not.toContain(SIDECAR_ROOT);
     // ...and its files are still *readable*, because a chat in it can open one. Scoping
     // fewer folders than we can read is the deliberate asymmetry; reading fewer than we
     // scope would be the bug.
-    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
+    await page.evaluate(() => window.__kaxWorkbench!.openFile("C:/work/sidecar/notes.md"));
     await expect
-      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .poll(async () => (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource)
       .toContain("notes.md");
   });
 
@@ -362,16 +362,16 @@ test.describe("project roots in the workspace", () => {
    */
   test("opening a session does not add a root", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const before = await page.evaluate(() => window.__cadreWorkbench!.roots());
-    expect(before).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+    const before = await page.evaluate(() => window.__kaxWorkbench!.roots());
+    expect(before).toEqual([KAX_ROOT, WORKTREE_ROOT]);
 
     // Opened through the pane API rather than the chat row: driving the row would
     // test the chat list on the way here. The session runs in the project's *other*
     // worktree, which is a root already in the workspace.
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-worktree"));
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-worktree']")).toHaveCount(1);
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-worktree"));
+    await expect(page.locator("[data-kax-session-pane][data-session-id='session-worktree']")).toHaveCount(1);
 
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual(before);
   });
 
   /**
@@ -380,20 +380,20 @@ test.describe("project roots in the workspace", () => {
    */
   test("sessions coming and going inside a project do not move the roots", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const before = await page.evaluate(() => window.__cadreWorkbench!.roots());
+    const before = await page.evaluate(() => window.__kaxWorkbench!.roots());
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         sessions: [
-          { sessionId: "a", cwd: "C:/work/cadre/packages/client", machineId: "machine-studio" },
-          { sessionId: "b", cwd: "C:/work/cadre-sidebar", machineId: "machine-studio" },
+          { sessionId: "a", cwd: "C:/work/kax/packages/client", machineId: "machine-studio" },
+          { sessionId: "b", cwd: "C:/work/kax-sidebar", machineId: "machine-studio" },
         ],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual(before);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ sessions: [] }));
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
+    await page.evaluate(() => window.__kaxWorkbench!.setWorkspace({ sessions: [] }));
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual(before);
   });
 
   /**
@@ -409,15 +409,15 @@ test.describe("project roots in the workspace", () => {
     // same `explorerScope`/`explorerRoots` the app runs, from a store the scenario
     // seeded - so this is the real rule, not a hand-written list.
     await gotoScenario(page, "workbench-loose-session");
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
       { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
 
     // And its files are actually reachable, which is the whole reason it is a root:
     // a session whose files the workbench refuses to open is the outcome this rejected.
-    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
+    await page.evaluate(() => window.__kaxWorkbench!.openFile("C:/work/sidecar/notes.md"));
     await expect
-      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .poll(async () => (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource)
       .toContain("notes.md");
   });
 
@@ -432,15 +432,15 @@ test.describe("project roots in the workspace", () => {
    */
   test("switching project re-scopes the roots in both directions", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([KAX_ROOT, WORKTREE_ROOT]);
 
     await selectProject(page, "sidecar");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
 
-    await selectProject(page, "cadre");
+    await selectProject(page, "kax");
     await expect
-      .poll(() => page.evaluate(() => window.__cadreWorkbench!.roots()))
-      .toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+      .poll(() => page.evaluate(() => window.__kaxWorkbench!.roots()))
+      .toEqual([KAX_ROOT, WORKTREE_ROOT]);
   });
 
   /**
@@ -455,11 +455,11 @@ test.describe("project roots in the workspace", () => {
    */
   test("tabs still restore after a project switch", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
     await selectProject(page, "sidecar");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
 
     // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here.
     await openRestoreOnlySession(page);
@@ -480,21 +480,21 @@ test.describe("project roots in the workspace", () => {
     await gotoScenario(page, "workbench-multi-root");
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
-        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
+      window.__kaxWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" }],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([KAX_ROOT]);
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         roots: [
-          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
-          { machineId: "machine-studio", path: "C:/work/cadre-sidebar", label: "cadre (feat/sidebar)" },
+          { machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" },
+          { machineId: "machine-studio", path: "C:/work/kax-sidebar", label: "kax (feat/sidebar)" },
         ],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([KAX_ROOT, WORKTREE_ROOT]);
   });
 
   /**
@@ -502,34 +502,34 @@ test.describe("project roots in the workspace", () => {
    *
    * `addFolders` has no index and always appends, so without an indexed insert a
    * worktree list arriving after another project was registered would put
-   * `cadre (feat/sidebar)` at the bottom of the tree, nowhere near the
-   * `cadre (main)` it is meant to read as a sibling of - and nothing recomputes
+   * `kax (feat/sidebar)` at the bottom of the tree, nowhere near the
+   * `kax (main)` it is meant to read as a sibling of - and nothing recomputes
    * the order afterwards, so it would stay there.
    */
   test("a root added later is inserted at its place, not appended", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         roots: [
-          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" },
           { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
         ],
       }),
     );
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         roots: [
-          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
-          { machineId: "machine-studio", path: "C:/work/cadre-sidebar", label: "cadre (feat/sidebar)" },
+          { machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" },
+          { machineId: "machine-studio", path: "C:/work/kax-sidebar", label: "kax (feat/sidebar)" },
           { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
         ],
       }),
     );
 
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([
-      CADRE_ROOT,
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([
+      KAX_ROOT,
       WORKTREE_ROOT,
       SIDECAR_ROOT,
     ]);
@@ -537,8 +537,8 @@ test.describe("project roots in the workspace", () => {
 
   /**
    * The rename nobody would think to test, and the one that happens on every cold
-   * start: `project.list.result` arrives first and the root is called `cadre`,
-   * then `worktree.list.result` lands and it has to become `cadre (main)`.
+   * start: `project.list.result` arrives first and the root is called `kax`,
+   * then `worktree.list.result` lands and it has to become `kax (main)`.
    *
    * `WorkspaceService.doUpdateFolders` skips any folder whose URI it already
    * holds, so a plain `addFolders` here is a silent no-op and the stale label
@@ -548,30 +548,30 @@ test.describe("project roots in the workspace", () => {
     await gotoScenario(page, "workbench-multi-root");
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         roots: [
-          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre" },
+          { machineId: "machine-studio", path: "C:/work/kax", label: "kax" },
           { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
         ],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
-      { uri: CADRE_ROOT, name: "cadre" },
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
+      { uri: KAX_ROOT, name: "kax" },
       { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
+      window.__kaxWorkbench!.setWorkspace({
         roots: [
-          { machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" },
+          { machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" },
           { machineId: "machine-studio", path: "C:/work/sidecar", label: "sidecar" },
         ],
       }),
     );
     // Renamed, and still first: the relabel is an in-place replacement, not a
     // remove-and-append that would shuffle the folder list under the user.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
-      { uri: CADRE_ROOT, name: "cadre (main)" },
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
+      { uri: KAX_ROOT, name: "kax (main)" },
       { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
   });
@@ -591,7 +591,7 @@ test.describe("project roots in the workspace", () => {
    */
   test("roots survive the workspace emptying and refilling", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([KAX_ROOT, WORKTREE_ROOT]);
 
     /**
      * Both transitions are also what re-arms VS Code's own views, so the sidebar
@@ -607,20 +607,20 @@ test.describe("project roots in the workspace", () => {
     const sidebar = page.locator(".part.sidebar .pane");
     await expect(sidebar, "the sidebar should start as one pane").toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ roots: [], sessions: [] }));
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([]);
+    await page.evaluate(() => window.__kaxWorkbench!.setWorkspace({ roots: [], sessions: [] }));
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([]);
     // The sidebar is untouched by the workspace being empty - which is the whole
     // point of the chat view being the container's permanent, only view.
     await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
     await expect(sidebar, "the empty-explorer placeholder came back").toHaveCount(1);
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
-        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
+      window.__kaxWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/kax", label: "kax (main)" }],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
-      { uri: CADRE_ROOT, name: "cadre (main)" },
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
+      { uri: KAX_ROOT, name: "kax (main)" },
     ]);
     await expect(sidebar, "the file tree came back with the first root").toHaveCount(1);
     await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
@@ -635,17 +635,17 @@ test.describe("project roots in the workspace", () => {
    */
   test("tabs still restore after roots have been added, removed and relabelled", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setWorkspace({
-        roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre" }],
+      window.__kaxWorkbench!.setWorkspace({
+        roots: [{ machineId: "machine-studio", path: "C:/work/kax", label: "kax" }],
         sessions: [],
       }),
     );
-    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
-      { uri: CADRE_ROOT, name: "cadre" },
+    expect(await page.evaluate(() => window.__kaxWorkbench!.folders())).toEqual([
+      { uri: KAX_ROOT, name: "kax" },
     ]);
 
     // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here.
@@ -658,7 +658,7 @@ test.describe("project roots in the workspace", () => {
     await expectRestoreOnlySession(page);
     // And the roots are back, rebuilt from the store rather than from a stale
     // workspace file: the config lives in an in-memory provider on purpose.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.roots())).toEqual([KAX_ROOT, WORKTREE_ROOT]);
   });
 
 });
@@ -700,12 +700,12 @@ test.describe("behaviour parity with the deleted dock", () => {
     await gotoScenario(page, "workbench-shell");
     await expect(page.locator(".tab.dirty")).toHaveCount(0);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.setSessionDirty("session-editor", true));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.setSessionDirty("session-editor", true));
 
     await expect(page.locator(".tab.dirty")).toHaveCount(1);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.panes.isSessionDirty("session-editor"))).toBe(true);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.panes.isSessionDirty("session-editor"))).toBe(true);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.setSessionDirty("session-editor", false));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.setSessionDirty("session-editor", false));
     await expect(page.locator(".tab.dirty")).toHaveCount(0);
   });
 
@@ -719,7 +719,7 @@ test.describe("behaviour parity with the deleted dock", () => {
   test("an edited file is dirty, because autosave is off", async ({ page }) => {
     await gotoScenario(page, "editor-dirty-tab");
 
-    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    const active = await page.evaluate(() => window.__kaxWorkbench!.activeEditor());
     expect(active?.resource).toContain("sample.ts");
     expect(active?.dirty).toBe(true);
     await expect(page.locator(".tab.dirty")).toHaveCount(1);
@@ -739,7 +739,7 @@ test.describe("behaviour parity with the deleted dock", () => {
       void dialog.dismiss();
     });
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.closeSession("session-editor"));
 
     await expect(page.locator(".tabs-container .tab")).toHaveCount(0);
     expect(dialogs).toBe(0);
@@ -753,21 +753,21 @@ test.describe("behaviour parity with the deleted dock", () => {
    */
   test("closing a session tab leaves the session running and reopenable", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-session-pane]")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-editor"));
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(0);
+    await page.evaluate(() => window.__kaxWorkbench!.panes.closeSession("session-editor"));
+    await expect(page.locator("[data-kax-session-pane]")).toHaveCount(0);
 
     // The mock transport records every command the controller sent.
     const sent = await page.evaluate(() =>
-      (window.__cadreScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""),
+      (window.__kaxScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""),
     );
     expect(sent.filter((type: string) => /end|stop|kill|terminate/i.test(type))).toEqual([]);
 
     // Still listed, and still openable.
     await expect(page.getByRole("button", { name: /open session/i }).first()).toBeVisible();
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor"));
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-editor"));
+    await expect(page.locator("[data-kax-session-pane]")).toHaveCount(1);
   });
 
   /**
@@ -778,18 +778,18 @@ test.describe("behaviour parity with the deleted dock", () => {
    */
   test("back and forward move between editors", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
-    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource).toContain("sample.ts");
+    expect((await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource).toContain("sample.ts");
 
-    await page.evaluate(() => window.__cadreWorkbench!.back());
+    await page.evaluate(() => window.__kaxWorkbench!.back());
     await expect
-      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId)
-      .toBe("cadre.sessionEditor");
+      .poll(async () => (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.typeId)
+      .toBe("kax.sessionEditor");
 
-    await page.evaluate(() => window.__cadreWorkbench!.forward());
+    await page.evaluate(() => window.__kaxWorkbench!.forward());
     await expect
-      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .poll(async () => (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource)
       .toContain("sample.ts");
   });
 });
@@ -800,28 +800,28 @@ test.describe("behaviour parity with the deleted dock", () => {
  * `IHistoryService` only records a close when `EditorInput.toUntyped()` returns
  * something, and `SimpleEditorInput.toUntyped()` returns `undefined` without a
  * `resource` - so the failure was silent in both directions: nothing recorded,
- * nothing reopened, no error. The fix is an identity-only `cadre-session:` URI
+ * nothing reopened, no error. The fix is an identity-only `kax-session:` URI
  * plus an editor resolver confined to that scheme, and the thing to prove is that
  * the resolver stays confined: a reopened **file** must still come back as a file.
  */
 test.describe("reopen closed editor", () => {
   test("a closed session tab comes back as a session", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+    await expect(page.locator("[data-kax-session-pane][data-session-id='session-editor']")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.closeSession("session-editor"));
     await expect(page.locator(".tabs-container .tab")).toHaveCount(0);
 
-    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+    await page.evaluate(() => window.__kaxWorkbench!.reopenClosed());
 
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
-    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
-    expect(active?.typeId).toBe("cadre.sessionEditor");
+    await expect(page.locator("[data-kax-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+    const active = await page.evaluate(() => window.__kaxWorkbench!.activeEditor());
+    expect(active?.typeId).toBe("kax.sessionEditor");
     // The resource names the **session and nothing else**. It used to carry the view kind
-    // (`cadre-session:/chat/session-editor`) because a session was open as several tabs at once and
+    // (`kax-session:/chat/session-editor`) because a session was open as several tabs at once and
     // a resource is an editor's identity; with the views collapsed into one tab, a kind in the URI
     // would re-create that duplicate one layer down.
-    expect(active?.resource).toBe("cadre-session:/session-editor");
+    expect(active?.resource).toBe("kax-session:/session-editor");
   });
 
   /**
@@ -837,14 +837,14 @@ test.describe("reopen closed editor", () => {
     await gotoScenario(page, "workbench-shell");
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "diff"));
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-editor", "diff"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-editor", "terminal"));
 
     // Still one tab. Before this change each of those calls added one, and the user was left with
     // three tabs called the same thing for one conversation.
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
-    const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
-    expect(active?.resource).toBe("cadre-session:/session-editor");
+    const active = await page.evaluate(() => window.__kaxWorkbench!.activeEditor());
+    expect(active?.resource).toBe("kax-session:/session-editor");
   });
 
   /**
@@ -855,10 +855,10 @@ test.describe("reopen closed editor", () => {
     await gotoScenario(page, "workbench-shell");
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-other"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-other"));
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(3);
   });
 
@@ -869,19 +869,19 @@ test.describe("reopen closed editor", () => {
    */
   test("a closed file tab still comes back as a file", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
     await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.reopenClosed());
+    await page.evaluate(() => window.__kaxWorkbench!.reopenClosed());
 
     await expect
-      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .poll(async () => (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource)
       .toContain("sample.ts");
-    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).not.toBe(
-      "cadre.sessionEditor",
+    expect((await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.typeId).not.toBe(
+      "kax.sessionEditor",
     );
   });
 });
@@ -897,10 +897,10 @@ test.describe("reopen closed editor", () => {
 test.describe("restart persistence", () => {
   test("file and session tabs both come back after a reload", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
     // See RESTORE_ONLY_SESSION: `session-editor` alone would prove nothing here, and
-    // neither would the `[data-cadre-session-pane]` count below - the boot's own
+    // neither would the `[data-kax-session-pane]` count below - the boot's own
     // live open satisfies both.
     await openRestoreOnlySession(page);
 
@@ -920,7 +920,7 @@ test.describe("restart persistence", () => {
    */
   test("a session that no longer exists restores as a tab that explains itself", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-that-vanished"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-that-vanished"));
     await expect(page.locator("[data-session-id='session-that-vanished']")).toHaveCount(1);
 
     await reloadWorkbench(page);
@@ -953,14 +953,14 @@ test.describe("restart persistence", () => {
    */
   test("a tab left on the terminal view restores on the terminal view", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-editor", "terminal"));
-    await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-editor", "terminal"));
+    await expect(page.locator("[data-kax-session-pane][data-session-kind='terminal']")).toHaveCount(1);
 
     // `ForRestore`, not an ordinary reload: the boot re-opens its own fixture, so a dropped tab would
     // be recreated a moment later and the test would pass either way.
     await reloadWorkbenchForRestore(page);
 
-    await expect(page.locator("[data-cadre-session-pane][data-session-kind='terminal']")).toHaveCount(1);
+    await expect(page.locator("[data-kax-session-pane][data-session-kind='terminal']")).toHaveCount(1);
   });
 
   /**
@@ -977,8 +977,8 @@ test.describe("restart persistence", () => {
    */
   test("a draft tab does not come back after a reload", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("draft:machine-studio"));
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='draft:machine-studio']")).toHaveCount(1);
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("draft:machine-studio"));
+    await expect(page.locator("[data-kax-session-pane][data-session-id='draft:machine-studio']")).toHaveCount(1);
 
     /*
       Tabs rather than panes, because a group renders only the pane it is showing: the draft is the
@@ -1008,13 +1008,13 @@ test.describe("pane lifecycle", () => {
    */
   test("a reused pane follows its new input", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+    await expect(page.locator("[data-kax-session-pane][data-session-id='session-editor']")).toHaveCount(1);
 
     // A second session in the same group reuses the same pane instance.
-    await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-other"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-other"));
 
-    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-other']")).toHaveCount(1);
-    const mounted = await page.evaluate(() => window.__cadreWorkbench!.mounted());
+    await expect(page.locator("[data-kax-session-pane][data-session-id='session-other']")).toHaveCount(1);
+    const mounted = await page.evaluate(() => window.__kaxWorkbench!.mounted());
     // One pane, one entry: the registry is keyed by pane identity, so a reused
     // pane replaces its entry instead of accumulating one per session.
     expect(mounted).toEqual(["session-other"]);
@@ -1022,12 +1022,12 @@ test.describe("pane lifecycle", () => {
 
   test("closing every tab unregisters the pane", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.evaluate(() => window.__cadreWorkbench!.panes.closeSession("session-editor"));
+    await page.evaluate(() => window.__kaxWorkbench!.panes.closeSession("session-editor"));
 
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.mounted())).toEqual([]);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.mounted())).toEqual([]);
     // Nothing left behind in the DOM either - a portal into a detached host
     // would leave the node here with its React content still inside it.
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-session-pane]")).toHaveCount(0);
   });
 });
 
@@ -1043,7 +1043,7 @@ test.describe("markdown editor", () => {
   test("opening a .md file resolves to the rendered view", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
 
-    const pane = page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+    const pane = page.locator("[data-kax-markdown-pane] [data-markdown-pane]");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("h1", { hasText: "Bundle budgets" })).toBeVisible();
     await expect(pane.locator("table tbody tr")).toHaveCount(2);
@@ -1058,7 +1058,7 @@ test.describe("markdown editor", () => {
 
   test("raw HTML in a file is shown, not rendered", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
-    const pane = page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+    const pane = page.locator("[data-kax-markdown-pane] [data-markdown-pane]");
     await expect(pane.locator("aside")).toHaveCount(0);
     await expect(pane.getByText("<aside>", { exact: false })).toBeVisible();
   });
@@ -1070,14 +1070,14 @@ test.describe("markdown editor", () => {
 
     // The text editor, on the same file, in the same one tab - not a second tab with one name.
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
-    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-markdown-pane] [data-markdown-pane]")).toHaveCount(0);
     await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
 
     // Back again through the editor-title action - **clicked**, not executed as a command. It is
     // the only route that exists once the pane and its own switch are off screen, so a test that
     // drove the command instead would keep passing with no button on screen to press.
     await page.locator('[aria-label="Editor actions"]').getByLabel("Open Preview", { exact: true }).click();
-    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
     await expect(page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" })).toHaveCount(1);
   });
 
@@ -1093,7 +1093,7 @@ test.describe("markdown editor", () => {
     await expect(title.getByLabel(/preview to the side/i)).toHaveCount(1);
     await expect(title.getByLabel("Open Preview", { exact: true })).toHaveCount(0);
 
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("Sample module");
     await expect(title.getByLabel(/open (source|preview)/i)).toHaveCount(0);
   });
@@ -1101,7 +1101,7 @@ test.describe("markdown editor", () => {
   test("a .ts file still opens as text", async ({ page }) => {
     await gotoScenario(page, "editor-file");
     await expect(page.locator(".monaco-editor")).toHaveCount(1);
-    await expect(page.locator("[data-cadre-markdown-pane]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-markdown-pane]")).toHaveCount(0);
   });
 
   /**
@@ -1114,7 +1114,7 @@ test.describe("markdown editor", () => {
    */
   test("a restored layout brings the rendered view back, not a text editor", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
-    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
 
     await reloadWorkbenchForRestore(page);
 
@@ -1124,7 +1124,7 @@ test.describe("markdown editor", () => {
     // front on every boot, and with nothing reopening the file this tab comes back
     // in the background. Clicking it can only work if the input restored.
     await tab.click();
-    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
     // The rendered document, not merely the pane's host: a restored input whose
     // pane cannot resolve its model would satisfy the line above and show nothing.
     await expect(page.locator("[data-markdown-pane] h1", { hasText: "Bundle budgets" })).toBeVisible();
@@ -1142,10 +1142,10 @@ test.describe("markdown editor", () => {
    */
   test("an inactive markdown tab survives a restore that reopens nothing", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
-    await expect(page.locator("[data-cadre-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-markdown-pane] [data-markdown-pane]")).toHaveCount(1);
     // A second tab, opened after the markdown one, so the markdown tab is not the
     // active editor when the layout is written.
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("Sample module");
 
     await reloadWorkbenchForRestore(page);
@@ -1166,12 +1166,12 @@ test.describe("markdown editor", () => {
  */
 test.describe("markdown view modes", () => {
   test.use({ viewport: { width: 1920, height: 800 } }); // side by side; see BUDDY_STACK_BELOW_PX
-  const PREVIEW_TYPE = "cadre.markdownPreview";
-  const pane = (page: Page) => page.locator("[data-cadre-markdown-pane] [data-markdown-pane]");
+  const PREVIEW_TYPE = "kax.markdownPreview";
+  const pane = (page: Page) => page.locator("[data-kax-markdown-pane] [data-markdown-pane]");
   const previewScrollTop = (page: Page) =>
     page.evaluate(() => document.querySelector("[data-markdown-scroll]")!.scrollTop);
   const editorScrollTop = (page: Page) =>
-    page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll());
+    page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll());
   const scrollPreview = (page: Page, top: number) =>
     page.evaluate((value) => {
       const scroller = document.querySelector("[data-markdown-scroll]")!;
@@ -1210,7 +1210,7 @@ test.describe("markdown view modes", () => {
    */
   test("side by side is two groups, source left and preview right", async ({ page }) => {
     await goSideBySide(page);
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     const previewGroup = layout.findIndex((group) => group.typeIds.includes(PREVIEW_TYPE));
     const sourceGroup = layout.findIndex((group) =>
       group.typeIds.some((id) => id !== PREVIEW_TYPE && id.toLowerCase().includes("file")),
@@ -1235,7 +1235,7 @@ test.describe("markdown view modes", () => {
   test("leaving side by side gives the split back", async ({ page }) => {
     await gotoScenario(page, "editor-markdown");
     await expect(pane(page)).toHaveCount(1);
-    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(before).toHaveLength(1);
 
     await page.locator('[data-markdown-mode-button="sideBySide"]').click();
@@ -1243,7 +1243,7 @@ test.describe("markdown view modes", () => {
     // is before the swap that puts the real editor on screen has finished moving tabs about.
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
 
     await page.locator('[data-markdown-mode-button="preview"]').click();
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
@@ -1253,9 +1253,9 @@ test.describe("markdown view modes", () => {
     // it here would make this test fail for something it is not about.
     await expect
       .poll(() =>
-        page.evaluate(() => window.__cadreWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds.sort()))),
+        page.evaluate(() => window.__kaxWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds.sort()))),
       )
-      .toEqual([[PREVIEW_TYPE, "cadre.sessionEditor"].sort()]);
+      .toEqual([[PREVIEW_TYPE, "kax.sessionEditor"].sort()]);
   });
 
   /**
@@ -1272,7 +1272,7 @@ test.describe("markdown view modes", () => {
       await page.locator(`[data-markdown-mode-button="${mode}"]`).click();
       await expect(pane(page)).toHaveAttribute("data-markdown-mode", mode);
     }
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
   });
 
   /**
@@ -1306,9 +1306,9 @@ test.describe("markdown view modes", () => {
 
     // Two groups, and the markdown tab alone in the right one: no stranded preview, and nothing
     // flashed. Polled, because buddy mode arranges reactively.
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds)))).toEqual(
-      [["cadre.sessionEditor"], [PREVIEW_TYPE]],
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds)))).toEqual(
+      [["kax.sessionEditor"], [PREVIEW_TYPE]],
     );
   });
 
@@ -1325,12 +1325,12 @@ test.describe("markdown view modes", () => {
     await gotoScenario(page, "buddy-markdown-no-side-by-side");
     await expect(pane(page)).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.markdown.showPreviewToSide"));
+    await page.evaluate(() => window.__kaxWorkbench!.runCommand("kax.markdown.showPreviewToSide"));
 
     await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
     // Said, not done: still two groups, still one markdown tab, still Preview.
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
   });
 
   /**
@@ -1367,7 +1367,7 @@ test.describe("markdown view modes", () => {
     await gotoScenario(page, "editor-markdown");
     await expect(pane(page)).toHaveCount(1);
     await page.evaluate(() =>
-      window.__cadreWorkbench!.runCommand("workbench.action.quickOpen", ">Markdown: "),
+      window.__kaxWorkbench!.runCommand("workbench.action.quickOpen", ">Markdown: "),
     );
     const rows = page.locator(".quick-input-list .monaco-list-row");
     await expect(rows.filter({ hasText: "Open Source" })).toHaveCount(1);
@@ -1394,7 +1394,7 @@ test.describe("markdown view modes", () => {
     // Playwright a promise that settles behind several workbench awaits, and it collects it.
     await page.evaluate(() => {
       document.querySelector<HTMLElement>('[data-markdown-mode-button="source"]')!.click();
-      void window.__cadreWorkbench!.runCommand("cadre.markdown.showPreviewToSide");
+      void window.__kaxWorkbench!.runCommand("kax.markdown.showPreviewToSide");
     });
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
@@ -1431,7 +1431,7 @@ test.describe("markdown view modes", () => {
       )
       .toBe(1);
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "sideBySide");
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
   });
 
   /**
@@ -1476,7 +1476,7 @@ test.describe("markdown view modes", () => {
   test("scrolling the source carries the preview with it", async ({ page }) => {
     await goSideBySide(page);
     expect(await previewScrollTop(page)).toBe(0);
-    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(600));
     await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
   });
 
@@ -1497,7 +1497,7 @@ test.describe("markdown view modes", () => {
    */
   test("neither side keeps moving after the other has settled", async ({ page }) => {
     await goSideBySide(page);
-    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(600));
     await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
     const settled = await previewScrollTop(page);
     await page.waitForTimeout(1000);
@@ -1513,7 +1513,7 @@ test.describe("markdown view modes", () => {
    */
   test("does not oscillate at the bottom of the document", async ({ page }) => {
     await goSideBySide(page);
-    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(100_000));
+    await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(100_000));
     await page.waitForTimeout(300);
     const editorSettled = (await editorScrollTop(page)) ?? -1;
     const previewSettled = await previewScrollTop(page);
@@ -1536,16 +1536,16 @@ test.describe("markdown view modes", () => {
   test("each sync direction can be turned off on its own", async ({ page }) => {
     await goSideBySide(page);
     const reset = async () => {
-      await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(0));
+      await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(0));
       await scrollPreview(page, 0);
       await page.waitForTimeout(200);
     };
 
     await page.evaluate(() =>
-      window.__cadreWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", false),
+      window.__kaxWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", false),
     );
     await reset();
-    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(600));
     await page.waitForTimeout(300);
     expect(await previewScrollTop(page)).toBe(0);
     // …while the direction this setting does not govern is untouched.
@@ -1554,15 +1554,15 @@ test.describe("markdown view modes", () => {
     await expect.poll(() => editorScrollTop(page)).toBeGreaterThan(0);
 
     await page.evaluate(async () => {
-      await window.__cadreWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", true);
-      await window.__cadreWorkbench!.setSetting("markdown.preview.scrollEditorWithPreview", false);
+      await window.__kaxWorkbench!.setSetting("markdown.preview.scrollPreviewWithEditor", true);
+      await window.__kaxWorkbench!.setSetting("markdown.preview.scrollEditorWithPreview", false);
     });
     await reset();
     await scrollPreview(page, 500);
     await page.waitForTimeout(300);
     expect(await editorScrollTop(page)).toBe(0);
     await reset();
-    await page.evaluate(() => window.__cadreWorkbench!.markdownEditorScroll(600));
+    await page.evaluate(() => window.__kaxWorkbench!.markdownEditorScroll(600));
     await expect.poll(() => previewScrollTop(page)).toBeGreaterThan(0);
   });
 
@@ -1570,7 +1570,7 @@ test.describe("markdown view modes", () => {
   test("closing the source half leaves the preview alone, in Preview mode", async ({ page }) => {
     await goSideBySide(page);
     await focusSource(page);
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
     await expect(page.locator(".monaco-editor")).toHaveCount(0);
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
   });
@@ -1617,7 +1617,7 @@ test.describe("markdown view modes", () => {
     // to whichever editor happens to hold focus.
     await page.locator(".tabs-container .tab", { hasText: "BUDGETS.md" }).first().click();
     await expect(page.locator(".monaco-editor .view-lines")).toContainText("# Bundle budgets");
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
     await expect(page.locator(".monaco-editor")).toHaveCount(0);
     await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
   });
@@ -1654,7 +1654,7 @@ test.describe("markdown view modes", () => {
     await gotoScenario(page, "editor-markdown");
     const failure = await page.evaluate(async () => {
       try {
-        await window.__cadreWorkbench!.openFile("C:/work/cadre/docs/img/budget.png");
+        await window.__kaxWorkbench!.openFile("C:/work/kax/docs/img/budget.png");
         return null;
       } catch (err) {
         return String(err);
@@ -1672,7 +1672,7 @@ test.describe("markdown view modes", () => {
     const image = pane(page).locator('img[data-markdown-image="painted"]');
     await expect(image).toHaveCount(1);
     await expect(image).toHaveAttribute("data-markdown-image-source", "local");
-    // From a `data:` URL, never a `cadre://` one: the shipped CSP is `img-src 'self' data:`, so an
+    // From a `data:` URL, never a `kax://` one: the shipped CSP is `img-src 'self' data:`, so an
     // `<img>` pointed at the provider would be refused and `csp.spec.ts` would fail.
     expect(await image.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
   });
@@ -1715,8 +1715,8 @@ test.describe("buddy mode", () => {
    */
   test("Split Editor never flashes a third column", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(before).toHaveLength(2);
 
     const split = page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/);
@@ -1760,12 +1760,12 @@ test.describe("buddy mode", () => {
     await split.click();
     expect(await peak).toBe(2);
 
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(before);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toEqual(before);
     // A press with a file open focuses the column rather than closing it - one press must never
     // destroy a file tab - so the file is both still open and now the active editor.
-    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).not.toBe(
-      "cadre.sessionEditor",
+    expect((await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.typeId).not.toBe(
+      "kax.sessionEditor",
     );
     // An answered press is not a problem to report.
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
@@ -1781,25 +1781,25 @@ test.describe("buddy mode", () => {
    */
   test("Split Editor opens a file previewer, and a second press closes it", async ({ page }) => {
     await gotoScenario(page, "buddy-session-only");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual([
-      { typeIds: ["cadre.sessionEditor"] },
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toEqual([
+      { typeIds: ["kax.sessionEditor"] },
     ]);
 
     const split = page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/);
     await expect(split).toHaveCount(1);
     await split.click();
     await expect
-      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-      .toEqual([{ typeIds: ["cadre.sessionEditor"] }, { typeIds: ["cadre.previewPlaceholder"] }]);
+      .poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["kax.sessionEditor"] }, { typeIds: ["kax.previewPlaceholder"] }]);
     // The React body, not just the tab: the placeholder is the one editor here whose whole purpose
     // is what it renders, and a pane that registered but never mounted would still pass above.
-    await expect(page.locator("[data-cadre-preview-empty]")).toContainText("No file open");
+    await expect(page.locator("[data-kax-preview-empty]")).toContainText("No file open");
 
     await split.first().click();
     await expect
-      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-      .toEqual([{ typeIds: ["cadre.sessionEditor"] }]);
+      .poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["kax.sessionEditor"] }]);
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
   });
 
@@ -1822,24 +1822,24 @@ test.describe("buddy mode", () => {
       // pass just as well - so each route is asked the one question only the previewer can answer:
       // make a column that is not there.
       await gotoScenario(page, "buddy-session-only");
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
       // The editor part restores what the previous route left open - the placeholder's serializer
       // is doing its job - so the previewer is put away first. Asserted rather than assumed,
       // because "the previewer opened" means nothing from a page that already had one.
-      if ((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).length > 1) {
-        await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditor"));
-        await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      if ((await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).length > 1) {
+        await page.evaluate(() => window.__kaxWorkbench!.runCommand("workbench.action.splitEditor"));
+        await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
       }
-      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toEqual([
-        { typeIds: ["cadre.sessionEditor"] },
+      expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout()), command).toEqual([
+        { typeIds: ["kax.sessionEditor"] },
       ]);
 
-      await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await page.evaluate((id) => window.__kaxWorkbench!.runCommand(id), command);
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toEqual([
-        { typeIds: ["cadre.sessionEditor"] },
-        { typeIds: ["cadre.previewPlaceholder"] },
+      expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout()), command).toEqual([
+        { typeIds: ["kax.sessionEditor"] },
+        { typeIds: ["kax.previewPlaceholder"] },
       ]);
       await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
     }
@@ -1854,12 +1854,12 @@ test.describe("buddy mode", () => {
    */
   test("a palette command that only means another group is still refused", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     for (const command of ["workbench.action.newGroupRight", "workbench.action.duplicateActiveEditorGroupRight"]) {
-      await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toHaveLength(2);
+      await page.evaluate((id) => window.__kaxWorkbench!.runCommand(id), command);
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+      expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout()), command).toHaveLength(2);
     }
     // Keyed by `what`, so two refusals of the same rule are one message.
     await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
@@ -1874,11 +1874,11 @@ test.describe("buddy mode", () => {
    */
   test("workbench mode still splits into a real second group", async ({ page }) => {
     await gotoScenario(page, "workbench-mode-tabs");
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(1);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(1);
 
     await page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/).click();
 
-    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
   });
 
@@ -1895,51 +1895,51 @@ test.describe("buddy mode", () => {
    */
   test("switching to workbench mode gives Split Editor back in the same window", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight"));
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.runCommand("workbench.action.splitEditorRight"));
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     // Ours answered it: two groups, not the three the vendored handler would have made.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+    await page.evaluate(() => window.__kaxWorkbench!.setLayoutMode("workbench"));
 
     // Polled: `AppShell` tears the enforcer down from an effect, and `onStopped` is what hands the
     // commands back - so the split still opens the previewer for as long as that has not run.
     await expect
       .poll(() => page.evaluate(async () => {
-        await window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight");
-        return (await window.__cadreWorkbench!.editorLayout()).length;
+        await window.__kaxWorkbench!.runCommand("workbench.action.splitEditorRight");
+        return (await window.__kaxWorkbench!.editorLayout()).length;
       }))
       .toBeGreaterThan(2);
   });
 
   test("a file opened while working splits the window, and closing it gives the width back", async ({ page }) => {
     await gotoScenario(page, "buddy-session-only");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual([
-      { typeIds: ["cadre.sessionEditor"] },
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toEqual([
+      { typeIds: ["kax.sessionEditor"] },
     ]);
 
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const split = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const split = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(split).toHaveLength(2);
     // Left is the session, alone (I1); everything else is on the right (I2).
-    expect(split[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
-    expect(split[1]!.typeIds).not.toContain("cadre.sessionEditor");
+    expect(split[0]!.typeIds).toEqual(["kax.sessionEditor"]);
+    expect(split[1]!.typeIds).not.toContain("kax.sessionEditor");
     expect(split[1]!.typeIds).toHaveLength(1);
 
     // The file's tab is activated first: `closeActiveEditor` closes the active
     // *group's* editor, and after the split that group is the session's - closing
     // that would be a test of the wrong tab.
     await page.locator(".tabs-container .tab", { hasText: "sample.ts" }).click();
-    await page.evaluate(() => window.__cadreWorkbench!.closeActiveEditor());
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.closeActiveEditor());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect
-      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-      .toEqual([{ typeIds: ["cadre.sessionEditor"] }]);
+      .poll(() => page.evaluate(() => window.__kaxWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["kax.sessionEditor"] }]);
   });
 
   /**
@@ -1952,18 +1952,18 @@ test.describe("buddy mode", () => {
    */
   test("a tab dragged into the session's group is moved back, and stays put", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
 
-    await page.evaluate(() => window.__cadreWorkbench!.dragEditor(1, 0, 0));
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.dragEditor(1, 0, 0));
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const corrected = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(corrected[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    const corrected = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(corrected[0]!.typeIds).toEqual(["kax.sessionEditor"]);
     expect(corrected[1]!.typeIds).toHaveLength(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(corrected);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toEqual(corrected);
   });
 
   /**
@@ -1981,13 +1981,13 @@ test.describe("buddy mode", () => {
    */
   test("a file opened while working never appears in the session's group", async ({ page }) => {
     await gotoScenario(page, "buddy-session-only");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.evaluate(() => window.__cadreWorkbench!.watchEditorPlacement());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.watchEditorPlacement());
 
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const placements = await page.evaluate(() => window.__cadreWorkbench!.editorPlacements());
+    const placements = await page.evaluate(() => window.__kaxWorkbench!.editorPlacements());
     const holds = (group: string[] | undefined): boolean =>
       (group ?? []).some((editor) => editor.endsWith("sample.ts"));
     // The recorder saw the open at all - without this the assertion below is vacuous
@@ -1996,9 +1996,9 @@ test.describe("buddy mode", () => {
     expect(placements.filter((layout) => holds(layout[0]))).toEqual([]);
     // And it landed where it belongs, so "never on the left" was not bought by never
     // opening it at all.
-    const settled = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const settled = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(settled).toHaveLength(2);
-    expect(settled[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    expect(settled[0]!.typeIds).toEqual(["kax.sessionEditor"]);
     expect(settled[1]!.typeIds).toHaveLength(1);
   });
 
@@ -2021,7 +2021,7 @@ test.describe("buddy mode", () => {
    */
   test("no editor group clips the editor's overflowing widgets", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const clip = await page.evaluate(() => {
       const widgets = document.querySelector(".monaco-editor .overflowingContentWidgets");
@@ -2053,7 +2053,7 @@ test.describe("buddy mode", () => {
    */
   test("the gap between the groups is paint, not layout: the sash still drags", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const containers = page.locator(".monaco-workbench .part.editor .editor-group-container");
     await expect(containers).toHaveCount(2);
     const before = await containers.first().boundingBox();
@@ -2083,13 +2083,13 @@ test.describe("buddy mode", () => {
   /** I1 in the window rather than in the planner: two sessions, one session tab. */
   test("a second session takes the left group rather than adding a tab to it", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(layout[0]!.typeIds).toEqual(["kax.sessionEditor"]);
     // The scenario opened two sessions. Exactly one session pane is mounted, and it is
     // the one the user last activated - which is the half that says I1 kept the *right*
     // session rather than merely one of them.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.mounted())).toEqual(["session-second"]);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.mounted())).toEqual(["session-second"]);
     /**
      * **Not `panes.activeSessionId()`**, which reads the *focused* editor rather than
      * the left group's.
@@ -2103,7 +2103,7 @@ test.describe("buddy mode", () => {
      * kept is `mounted()`'s answer, and it is the claim this test is about; the focused
      * editor is asserted below so the change is written down rather than absorbed.
      */
-    const focused = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+    const focused = await page.evaluate(() => window.__kaxWorkbench!.activeEditor());
     expect(focused?.resource).toContain("sample.ts");
   });
 
@@ -2125,32 +2125,32 @@ test.describe("buddy mode", () => {
    */
   test("leaving buddy mode stops directing opens, not only correcting them", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.openEditorDirected())).toBe(true);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__kaxWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.openEditorDirected())).toBe(true);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+    await page.evaluate(() => window.__kaxWorkbench!.setLayoutMode("workbench"));
     // The wrapper is *gone*, not merely quiet: an inert one left on the service would
     // behave identically today and be indistinguishable from a bug tomorrow.
     await expect
-      .poll(() => page.evaluate(() => window.__cadreWorkbench!.openEditorDirected()))
+      .poll(() => page.evaluate(() => window.__kaxWorkbench!.openEditorDirected()))
       .toBe(false);
 
     // The session's tab, so the left group is the active one when the file opens.
     await page.locator(".tabs-container .tab", { hasText: "session-second" }).click();
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), "C:/work/cadre/docs/BUDGETS.md");
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), "C:/work/kax/docs/BUDGETS.md");
 
     await expect
       .poll(async () => {
-        const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+        const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
         return layout[0]!.typeIds.length;
       })
       .toBe(2);
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     // `.md` resolves to our own preview pane rather than to Monaco, which is why the
     // type id is ours - the point is only that it is a *second tab in the left group*,
     // where buddy mode would never have let one land.
-    expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor", "cadre.markdownPreview"]);
+    expect(layout[0]!.typeIds).toEqual(["kax.sessionEditor", "kax.markdownPreview"]);
     expect(layout[1]!.typeIds).toHaveLength(1);
   });
 
@@ -2165,17 +2165,17 @@ test.describe("buddy mode", () => {
   test("workbench mode is untouched: two sessions and a file are three tabs in one group", async ({ page }) => {
     await gotoScenario(page, "workbench-mode-tabs");
     await expect(page.locator(".tabs-container .tab")).toHaveCount(3);
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(layout).toHaveLength(1);
-    expect(layout[0]!.typeIds.filter((id) => id === "cadre.sessionEditor")).toHaveLength(2);
+    expect(layout[0]!.typeIds.filter((id) => id === "kax.sessionEditor")).toHaveLength(2);
 
     // And it stays untouched **after** the fixture, which is the half a boot-time
     // assertion cannot see: an enforcement subscription installed in workbench mode
     // by mistake would leave these three tabs alone and rearrange the next open. So
     // another file is opened here, and it must land beside them rather than split.
-    await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), "C:/work/cadre/docs/BUDGETS.md");
+    await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), "C:/work/kax/docs/BUDGETS.md");
     await expect(page.locator(".tabs-container .tab")).toHaveCount(4);
-    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const after = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(after).toHaveLength(1);
     expect(after[0]!.typeIds).toHaveLength(4);
   });
@@ -2187,7 +2187,7 @@ test.describe("buddy mode", () => {
    * was being built - which is the whole reason this is a test and not a screenshot review:
    *
    *  1. The tint rule in `styles.css` has to *match*. It hangs off `.monaco-workbench
-   *     [data-layout-mode="buddy"] ... :has(.cadre-session-pane)`, and a selector that matches
+   *     [data-layout-mode="buddy"] ... :has(.kax-session-pane)`, and a selector that matches
    *     nothing looks exactly like a selector that matches everything it should - the column
    *     just stays the colour it already was. Written the other way round (`[data-layout-mode]
    *     .monaco-workbench`) it matched nothing at all, because `host.ts` mounts React *inside*
@@ -2235,9 +2235,9 @@ test.describe("buddy mode", () => {
       const groups = Array.from(document.querySelectorAll(".part.editor > .content .editor-group-container"));
       // By role, not by position - the same way the stylesheet picks it. Buddy can degrade, and
       // when it does the session is still the session wherever it ended up.
-      const session = groups.find((group) => group.querySelector(".cadre-session-pane"));
-      const files = groups.find((group) => !group.querySelector(".cadre-session-pane"));
-      const pane = session?.querySelector(".cadre-session-pane");
+      const session = groups.find((group) => group.querySelector(".kax-session-pane"));
+      const files = groups.find((group) => !group.querySelector(".kax-session-pane"));
+      const pane = session?.querySelector(".kax-session-pane");
 
       return {
         card: token("--card"),
@@ -2266,7 +2266,7 @@ test.describe("buddy mode", () => {
       page,
     }) => {
       await gotoScenario(page, scenario);
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
       const paint = await columnPaint(page);
       expect(paint.groups).toBe(2);
@@ -2286,7 +2286,7 @@ test.describe("buddy mode", () => {
 
   test("buddy panels draw no ring, including the one VS Code paints inline", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const edges = await page.evaluate(() => {
       const widths = (element: Element | null) =>
@@ -2341,7 +2341,7 @@ test.describe("buddy mode", () => {
     // not in the DOM at all. Bring one to the front first - a colour assertion against an editor
     // that was never rendered passes for the wrong reason.
     await page.locator(".tabs-container > .tab").first().click();
-    await expect(page.locator(".cadre-session-pane")).toHaveCount(1);
+    await expect(page.locator(".kax-session-pane")).toHaveCount(1);
 
     // Same session editors, one group, no `data-layout-mode="buddy"` above them - so the rule must
     // not reach them. Transparent, not "some colour that isn't card": untinted is what the host
@@ -2367,9 +2367,9 @@ test.describe("buddy mode", () => {
    */
   test("the chat has no tab strip, and the file column keeps its own", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const chat = page.locator(".editor-group-container:has(.cadre-session-pane)");
+    const chat = page.locator(".editor-group-container:has(.kax-session-pane)");
     await expect(chat).toHaveCount(1);
     await expect(chat.locator(".tabs-container")).toBeHidden();
     await expect(page.locator(".tabs-container > .tab").filter({ hasText: "sample.ts" })).toBeVisible();
@@ -2390,16 +2390,16 @@ test.describe("buddy mode", () => {
       and the header started halfway across. Asserted as a coordinate because "centred" and
       "left-aligned" are the same DOM.
     */
-    const name = chat.locator(".cadre-session-titlebar input");
+    const name = chat.locator(".kax-session-titlebar input");
     await expect(name).toHaveValue("session-second");
     const edges = await chat.evaluate((group) => ({
       group: group.getBoundingClientRect().left,
-      name: group.querySelector<HTMLElement>(".cadre-session-titlebar input")!.getBoundingClientRect().left,
+      name: group.querySelector<HTMLElement>(".kax-session-titlebar input")!.getBoundingClientRect().left,
     }));
     expect(edges.name - edges.group).toBeLessThan(24);
 
     // One title, not two: hoisting it means the pane below no longer renders a header of its own.
-    await expect(chat.locator(".cadre-session-pane input[aria-label]")).toHaveCount(0);
+    await expect(chat.locator(".kax-session-pane input[aria-label]")).toHaveCount(0);
 
     /*
       And the pane still starts below the strip rather than under it. `MultiEditorTabsControl`
@@ -2410,7 +2410,7 @@ test.describe("buddy mode", () => {
     */
     const boxes = await chat.evaluate((group) => {
       const title = group.querySelector(":scope > .title");
-      const pane = group.querySelector(".cadre-session-pane");
+      const pane = group.querySelector(".kax-session-pane");
       return {
         titleBottom: title ? title.getBoundingClientRect().bottom : -1,
         paneTop: pane ? pane.getBoundingClientRect().top : -1,
@@ -2442,9 +2442,9 @@ test.describe("buddy mode", () => {
   */
   test("the hoisted name still takes the caret and the keystrokes", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const name = page.locator(".cadre-session-titlebar input");
+    const name = page.locator(".kax-session-titlebar input");
     await expect(name).toHaveValue("session-second");
     const box = (await name.boundingBox())!;
     await name.click({ position: { x: box.width - 4, y: box.height / 2 } });
@@ -2477,19 +2477,19 @@ test.describe("buddy mode", () => {
   */
   test("leaving buddy mode gives the tab strip back and returns the name to the pane", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const chat = page.locator(".editor-group-container:has(.cadre-session-pane)");
-    await expect(chat.locator(".cadre-session-titlebar")).toHaveCount(1);
+    const chat = page.locator(".editor-group-container:has(.kax-session-pane)");
+    await expect(chat.locator(".kax-session-titlebar")).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+    await page.evaluate(() => window.__kaxWorkbench!.setLayoutMode("workbench"));
 
     // Polled, because the slot is re-read on the relayout the mode change causes rather than from a
     // subscription -- so "not yet" and "never" look alike for a frame.
-    await expect(page.locator(".cadre-session-titlebar")).toHaveCount(0);
+    await expect(page.locator(".kax-session-titlebar")).toHaveCount(0);
     // Back in the pane, which is where every `SessionPanel` outside a workbench renders it. A slot
     // that had been detached without this would not fall back, it would make the name disappear.
-    await expect(page.locator(".cadre-session-pane input[aria-label]").first()).toBeVisible();
+    await expect(page.locator(".kax-session-pane input[aria-label]").first()).toBeVisible();
     // And the tabs are visible again: the CSS that hides them is scoped to buddy mode too, so both
     // halves of the change come back together.
     await expect(page.locator(".tabs-container").first()).toBeVisible();

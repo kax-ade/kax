@@ -10,7 +10,7 @@
  * - **Background shells.** A `Bash` call Claude ran in the background, or moved there after its
  *   timeout. {@link agentBoard} already pairs the call with the `<task-notification>` that ends it;
  *   its rows are reused here as they are.
- * - **Plugin jobs.** A plugin tool (one the daemon serves as `mcp__cadre__<plugin>__<tool>`) that
+ * - **Plugin jobs.** A plugin tool (one the daemon serves as `mcp__kax__<plugin>__<tool>`) that
  *   answers with a job: an object with a string `id` and a `status` or `state` this file knows
  *   ({@link JOB_STATUSES}), either at the top or under `run`. Asset Studio's operations
  *   (`generate_image`, `edit_image`, `operation_status`) and the Unreal plugins' runs (`build`,
@@ -39,12 +39,12 @@
  * They have been told it is stuck; if the agent asks about it again, its answer lists it again.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { agentBoard } from "./board.js";
 
 /** The prefix of every tool the daemon serves to agents on behalf of plugins (`agent_tools`). */
-export const PLUGIN_TOOL_PREFIX = "mcp__cadre__";
+export const PLUGIN_TOOL_PREFIX = "mcp__kax__";
 
 export type BackgroundTaskStatus = "queued" | "running" | "stuck" | "failed" | "done" | "cancelled";
 
@@ -185,7 +185,7 @@ export function pluginJobOf(output: unknown): PluginJob | undefined {
 }
 
 /**
- * `asset_studio` out of `mcp__cadre__asset_studio__generate_image`: the plugin a tool belongs to.
+ * `asset_studio` out of `mcp__kax__asset_studio__generate_image`: the plugin a tool belongs to.
  * Job ids are the plugin's own, so two plugins may use the same one; a job is keyed by both.
  */
 export function pluginOfTool(name: string): string {
@@ -213,7 +213,7 @@ export function mergeJob(newer: PluginJob, older: PluginJob | undefined): Plugin
   };
 }
 
-/** `generate_image` out of `mcp__cadre__asset_studio__generate_image`, for a job with no label. */
+/** `generate_image` out of `mcp__kax__asset_studio__generate_image`, for a job with no label. */
 function toolShortName(name: string): string {
   const rest = name.slice(PLUGIN_TOOL_PREFIX.length);
   const cut = rest.lastIndexOf("__");

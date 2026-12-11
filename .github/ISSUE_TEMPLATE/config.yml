@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/DASHUIBOJI/gear-cadre/blob/main/SECURITY.md
+    url: https://github.com/kax-ade/kax/blob/main/SECURITY.md
     about: Please do not post vulnerability details in public issues; see SECURITY.md for how to reach the maintainers.
   - name: Architecture and phased build plan
-    url: https://github.com/DASHUIBOJI/gear-cadre/blob/main/DESIGN.md
+    url: https://github.com/kax-ade/kax/blob/main/DESIGN.md
     about: Read DESIGN.md before proposing architectural change — most decisions, and the gaps we deliberately deferred, are already recorded there.
   - name: Contributor guide
-    url: https://github.com/DASHUIBOJI/gear-cadre/blob/main/CONTRIBUTING.md
+    url: https://github.com/kax-ade/kax/blob/main/CONTRIBUTING.md
     about: Commit conventions, project board conventions, and the review loop.

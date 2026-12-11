@@ -19,8 +19,8 @@
 x-logging: &logging
   driver: json-file
   options:
-    max-size: "${CADRE_LOG_MAX_SIZE:-10m}"
-    max-file: "${CADRE_LOG_MAX_FILE:-5}"
+    max-size: "${KAX_LOG_MAX_SIZE:-10m}"
+    max-file: "${KAX_LOG_MAX_FILE:-5}"
 
 # ---------------------------------------------------------------------------------------
 # Archive storage is opt-in, and the bundled object store with it (#782, #997).
@@ -35,35 +35,35 @@ x-logging: &logging
 #   S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET   what the relay stores with
 #   GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN                Garage's own secrets
 #   COMPOSE_PROFILES=s3                                   starts the object store
-#   CADRE_S3=true                                         says it is meant to be running
+#   KAX_S3=true                                         says it is meant to be running
 #
-# CADRE_S3 looks redundant with the profile, and it exists because compose cannot see its own
+# KAX_S3 looks redundant with the profile, and it exists because compose cannot see its own
 # profiles from inside this file. It does two jobs, and both make a half-enabled deployment
 # refuse to start rather than quietly lose its archives:
 #
-#   - **The guard below.** If any S3_* is set but CADRE_S3 is not, every compose command fails
+#   - **The guard below.** If any S3_* is set but KAX_S3 is not, every compose command fails
 #     with the message below. Without it, a stack would come up with the relay pointed at a
 #     `garage` that is not running: healthy, and failing every archive upload. All three
 #     variables are checked, not only the bucket, because the relay counts any one of them as
 #     "archive storage is configured".
-#   - **`required` on the edges to garage-init.** With CADRE_S3=true they are required, so a
-#     missing `s3` profile fails as `service "cadre-relay" depends on undefined service
+#   - **`required` on the edges to garage-init.** With KAX_S3=true they are required, so a
+#     missing `s3` profile fails as `service "kax-relay" depends on undefined service
 #     "garage-init"`. Unset, they are `false`, and compose starts the relay without it.
 #
-# CADRE_S3=false while S3_* is set is not caught: it says "no bundled object store" out loud,
+# KAX_S3=false while S3_* is set is not caught: it says "no bundled object store" out loud,
 # which is also what an external S3 store looks like. backup.sh refuses that state (S3
 # configured, no garage service), so the first scheduled backup names it.
 #
 # `x-` because compose interpolates extension fields and ignores them otherwise. The value is
 # always empty when it does not fail.
-x-archive-guard: "${S3_ACCESS_KEY_ID:+${CADRE_S3:?S3_ACCESS_KEY_ID is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${CADRE_S3:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${CADRE_S3:?S3_BUCKET is set, so archive storage is on, but CADRE_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and CADRE_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
+x-archive-guard: "${S3_ACCESS_KEY_ID:+${KAX_S3:?S3_ACCESS_KEY_ID is set, so archive storage is on, but KAX_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and KAX_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_SECRET_ACCESS_KEY:+${KAX_S3:?S3_SECRET_ACCESS_KEY is set, so archive storage is on, but KAX_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and KAX_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}${S3_BUCKET:+${KAX_S3:?S3_BUCKET is set, so archive storage is on, but KAX_S3 is not. The bundled object store (Garage) is opt-in. To keep archives add COMPOSE_PROFILES=s3 and KAX_S3=true to .env, with GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. To run without archives, unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET. See deploy/README.md, Archive storage.}}"
 # Garage's two secrets, required when the bundled store is meant to run *and* an S3 key is set -
 # which is every configuration that uses it (the relay and a bundled-store registry both sign
-# with S3_*). Keyed on both because compose cannot compare values: `${CADRE_S3:+...}` alone would
-# also fire for CADRE_S3=false, and demand Garage secrets from a stack that turned it off. A
+# with S3_*). Keyed on both because compose cannot compare values: `${KAX_S3:+...}` alone would
+# also fire for KAX_S3=false, and demand Garage secrets from a stack that turned it off. A
 # missing one would otherwise surface as a Garage that exits at boot (rpc_secret) or a
 # garage-init refused by the admin API (admin_token), each named only in a container log.
-x-garage-guard: "${CADRE_S3:+${S3_ACCESS_KEY_ID:+${GARAGE_RPC_SECRET:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_RPC_SECRET is required: openssl rand -hex 32. See deploy/README.md, Archive storage.}${GARAGE_ADMIN_TOKEN:?CADRE_S3 is set, so the bundled Garage runs, and GARAGE_ADMIN_TOKEN is required: openssl rand -base64 32. See deploy/README.md, Archive storage.}}}"
+x-garage-guard: "${KAX_S3:+${S3_ACCESS_KEY_ID:+${GARAGE_RPC_SECRET:?KAX_S3 is set, so the bundled Garage runs, and GARAGE_RPC_SECRET is required: openssl rand -hex 32. See deploy/README.md, Archive storage.}${GARAGE_ADMIN_TOKEN:?KAX_S3 is set, so the bundled Garage runs, and GARAGE_ADMIN_TOKEN is required: openssl rand -base64 32. See deploy/README.md, Archive storage.}}}"
 
 services:
   # TLS terminator and path-splitting gateway, and the only service that publishes a
@@ -76,11 +76,11 @@ services:
       - "443:443"
       - "443:443/udp"  # HTTP/3, which Caddy serves by default
     environment:
-      CADRE_RELAY_DOMAIN: ${CADRE_RELAY_DOMAIN}
+      KAX_RELAY_DOMAIN: ${KAX_RELAY_DOMAIN}
       CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE}
       # The bucket whose objects the Caddyfile's @registry_objects route forwards to Garage, so
       # the route names the same bucket the registry and garage-init use.
-      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-kax-plugins}
       # Caddy's proxy transport is Go's, which reads HTTP_PROXY/HTTPS_PROXY from the
       # environment - and Docker Desktop injects those into every container when the
       # host has a system proxy configured. Without this, the upstream names below
@@ -89,8 +89,8 @@ services:
       # NO_PROXY covered localhost and 127.0.0.1, neither of which the upstreams are.
       # Only the upstreams are excluded, so ACME still goes out through the proxy on
       # hosts that require it.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
+      NO_PROXY: kax-api,kax-relay,kax-registry,garage,web
+      no_proxy: kax-api,kax-relay,kax-registry,garage,web
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # caddydata holds the issued certificates and the ACME account key, and losing it
@@ -106,20 +106,20 @@ services:
     # during an outage could fail to renew a certificate on top of being down. Caddy
     # answering 502 while a service boots is the truthful answer and costs nothing.
     #
-    # cadre-registry is behind the `registry` profile, so its edge is not required: a stack
+    # kax-registry is behind the `registry` profile, so its edge is not required: a stack
     # without the plugin registry starts caddy as before, and /registry/v1 answers 502.
     depends_on:
-      cadre-api: { condition: service_started }
-      cadre-relay: { condition: service_started }
-      cadre-registry: { condition: service_started, required: false }
+      kax-api: { condition: service_started }
+      kax-relay: { condition: service_started }
+      kax-registry: { condition: service_started, required: false }
       web: { condition: service_started }
     restart: unless-stopped
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_CADDY_CPUS:-1}", memory: "${CADRE_CADDY_MEMORY:-256m}", pids: 256 }
+        limits: { cpus: "${KAX_CADDY_CPUS:-1}", memory: "${KAX_CADDY_MEMORY:-256m}", pids: 256 }
     # Every proxied WebSocket holds two descriptors here (client side, upstream side), so
-    # this has to clear twice the relay's CADRE_RELAY_MAX_SOCKETS with room for HTTP.
+    # this has to clear twice the relay's KAX_RELAY_MAX_SOCKETS with room for HTTP.
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
     # Liveness of the process, from its admin API - which Caddy serves on localhost:2019 by
@@ -127,7 +127,7 @@ services:
     # the site: that would go red whenever an upstream is down or a certificate is not yet
     # issued, and a caddy restarted for either reason stops answering the :80 ACME
     # challenge, which is the one thing that could fix the certificate. `--proxy=off` for
-    # the reason the cadre-api healthcheck gives.
+    # the reason the kax-api healthcheck gives.
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
       interval: 30s
@@ -136,85 +136,85 @@ services:
       start_period: 10s
 
   # -----------------------------------------------------------------------------------
-  # cadre-api: identity, accounts, tokens, devices, recovery, and the org model.
+  # kax-api: identity, accounts, tokens, devices, recovery, and the org model.
   #
   # It owns the schema. Both services read the same database and only this one migrates
-  # it - see cadre-relay.Dockerfile for why the second container does not.
-  cadre-api:
-    build: { context: .., dockerfile: deploy/cadre-api.Dockerfile }
-    # No `ports:` on purpose, for the reason the header gives: `cadre login` posts a
+  # it - see kax-relay.Dockerfile for why the second container does not.
+  kax-api:
+    build: { context: .., dockerfile: deploy/kax-api.Dockerfile }
+    # No `ports:` on purpose, for the reason the header gives: `kax login` posts a
     # password here, so the service is reachable only from the compose network and caddy
     # is the way in. `expose` publishes nothing; it documents the port for the proxy.
     expose: ["8788"]
     environment:
       # `:8788`, not the in-process default of `127.0.0.1:8788`. The default is right for
       # a developer running the binary directly and unreachable from outside a container.
-      CADRE_API_ADDR: ":8788"
+      KAX_API_ADDR: ":8788"
       # Structured JSON logs and the internal metrics listener (#749). The metrics port is
       # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
       # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
       # See deploy/monitoring/README.md.
-      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
-      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
-      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      KAX_LOG_LEVEL: ${KAX_LOG_LEVEL:-info}
+      KAX_METRICS_ADDR: ${KAX_METRICS_ADDR:-:9464}
+      DATABASE_URL: postgresql://kax:${POSTGRES_PASSWORD}@postgres:5432/kax
       # No default, deliberately, in the service as well as here: it names the schema
-      # cadre-api owns and creates objects in.
-      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
-      # The `iss` every token carries and cadre-relay pins. The relay reads the same
+      # kax-api owns and creates objects in.
+      KAX_API_DB_SCHEMA: ${KAX_API_DB_SCHEMA:-api}
+      # The `iss` every token carries and kax-relay pins. The relay reads the same
       # variable name, below, so the two cannot disagree.
-      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      KAX_API_ISSUER: ${KAX_API_ISSUER:-kax-api}
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
       # The Ed25519 private key every token is signed with, base64, 32 bytes. There is
       # deliberately no ephemeral fallback: replicas signing with different keys would
       # each publish only their own JWKS, so a token would verify or not depending on
       # which one answered. `openssl rand -base64 32`.
-      CADRE_API_SIGNING_KEY: ${CADRE_API_SIGNING_KEY}
+      KAX_API_SIGNING_KEY: ${KAX_API_SIGNING_KEY}
       # Published, never used to sign: the previous key during a planned rotation. Unset
       # outside one (deploy/README.md, "The JWKS hand-off").
-      CADRE_API_RETIRING_SIGNING_KEYS: ${CADRE_API_RETIRING_SIGNING_KEYS:-}
-      CADRE_API_ACCESS_TOKEN_TTL: ${CADRE_API_ACCESS_TOKEN_TTL}
-      CADRE_API_REFRESH_TOKEN_TTL: ${CADRE_API_REFRESH_TOKEN_TTL}
+      KAX_API_RETIRING_SIGNING_KEYS: ${KAX_API_RETIRING_SIGNING_KEYS:-}
+      KAX_API_ACCESS_TOKEN_TTL: ${KAX_API_ACCESS_TOKEN_TTL}
+      KAX_API_REFRESH_TOKEN_TTL: ${KAX_API_REFRESH_TOKEN_TTL}
       # The public origin of this deployment. Verification links and the device-flow page
       # the desktop app opens are built from it, so an unset value is fatal whenever
       # email verification is on.
       WEB_BASE_URL: ${WEB_BASE_URL}
       # public/private (see .env.example). No default here on purpose: an existing
       # deployment keeps the behaviour it had until its own .env says `public`.
-      CADRE_API_DEPLOYMENT: ${CADRE_API_DEPLOYMENT:-}
-      CADRE_API_AUTH_MODE: ${CADRE_API_AUTH_MODE:-}
-      CADRE_CLERK_ISSUER: ${CADRE_CLERK_ISSUER:-}
-      CADRE_CLERK_CLIENT_ID: ${CADRE_CLERK_CLIENT_ID:-}
-      CADRE_CLERK_CLIENT_SECRET: ${CADRE_CLERK_CLIENT_SECRET:-}
+      KAX_API_DEPLOYMENT: ${KAX_API_DEPLOYMENT:-}
+      KAX_API_AUTH_MODE: ${KAX_API_AUTH_MODE:-}
+      KAX_CLERK_ISSUER: ${KAX_CLERK_ISSUER:-}
+      KAX_CLERK_CLIENT_ID: ${KAX_CLERK_CLIENT_ID:-}
+      KAX_CLERK_CLIENT_SECRET: ${KAX_CLERK_CLIENT_SECRET:-}
       ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
-      CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
-      CADRE_API_REQUIRE_KEY_PROOF: ${CADRE_API_REQUIRE_KEY_PROOF:-}
-      CADRE_API_REQUIRE_ENROLL_PROOF: ${CADRE_API_REQUIRE_ENROLL_PROOF:-}
+      KAX_API_REQUIRE_EMAIL_VERIFICATION: ${KAX_API_REQUIRE_EMAIL_VERIFICATION}
+      KAX_API_REQUIRE_KEY_PROOF: ${KAX_API_REQUIRE_KEY_PROOF:-}
+      KAX_API_REQUIRE_ENROLL_PROOF: ${KAX_API_REQUIRE_ENROLL_PROOF:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
       EMAIL_FROM: ${EMAIL_FROM}
-      CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
+      KAX_BOOTSTRAP_ADMIN_PUBKEY: ${KAX_BOOTSTRAP_ADMIN_PUBKEY}
       # Defaults to trusting one hop here, which is safe *because* of the missing
       # `ports:` above: the only thing that can reach this container is caddy, so the
       # X-Forwarded-For it sets is the only client address there is. Without it the rate
       # limiter keys every request in the deployment on caddy's container IP - one shared
       # bucket for all users. Override it only if you put something else in front of caddy.
       TRUST_PROXY: ${TRUST_PROXY:-1}
-      CADRE_API_RATE_LIMIT_MAX: ${CADRE_API_RATE_LIMIT_MAX}
-      CADRE_API_RATE_LIMIT_WINDOW: ${CADRE_API_RATE_LIMIT_WINDOW}
-      CADRE_API_AUTH_RATE_LIMIT_MAX: ${CADRE_API_AUTH_RATE_LIMIT_MAX}
-      CADRE_API_AUTH_RATE_LIMIT_WINDOW: ${CADRE_API_AUTH_RATE_LIMIT_WINDOW}
-      CADRE_API_MAX_MACHINES_PER_ACCOUNT: ${CADRE_API_MAX_MACHINES_PER_ACCOUNT}
+      KAX_API_RATE_LIMIT_MAX: ${KAX_API_RATE_LIMIT_MAX}
+      KAX_API_RATE_LIMIT_WINDOW: ${KAX_API_RATE_LIMIT_WINDOW}
+      KAX_API_AUTH_RATE_LIMIT_MAX: ${KAX_API_AUTH_RATE_LIMIT_MAX}
+      KAX_API_AUTH_RATE_LIMIT_WINDOW: ${KAX_API_AUTH_RATE_LIMIT_WINDOW}
+      KAX_API_MAX_MACHINES_PER_ACCOUNT: ${KAX_API_MAX_MACHINES_PER_ACCOUNT}
       # The org projection bus (spec §7): how a membership change here reaches the live
-      # sockets on cadre-relay. Unset is a supported and *degraded* deployment - the
+      # sockets on kax-relay. Unset is a supported and *degraded* deployment - the
       # mutations commit and nobody is told until the relay's backstop sweep notices - and
       # `/health` reports `orgbus: "disabled"` with `status: "degraded"` when it is.
       # With the password REDIS_PASSWORD sets on the redis service below. Hex, because it is
       # spliced into a URL unescaped; both services refuse a placeholder or a short one.
-      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
+      KAX_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      KAX_RELAY_REDIS_PREFIX: ${KAX_RELAY_REDIS_PREFIX}
       # The archive credentials are here for one question only: whether this deployment
-      # has an object store at all. cadre-api never talks to S3 - it makes
+      # has an object store at all. kax-api never talks to S3 - it makes
       # `PUT /workspaces/{id}/archive-settings` answer 409 to a request that *enables*
       # archiving where nothing can store it. It reads the same three variables the relay
       # does, and refuses the same partial set, so an environment one accepts and the
@@ -231,7 +231,7 @@ services:
     # (internal/password's MaxConcurrentHashes), so ~150 MiB of the default is hashing.
     deploy:
       resources:
-        limits: { cpus: "${CADRE_API_CPUS:-1}", memory: "${CADRE_API_MEMORY:-512m}", pids: 512 }
+        limits: { cpus: "${KAX_API_CPUS:-1}", memory: "${KAX_API_MEMORY:-512m}", pids: 512 }
     # busybox wget, from the alpine runtime stage - the image ships no curl and adding
     # one to ask a question of localhost is the wrong trade. `GET /health` is liveness,
     # so this goes red only when the process cannot answer at all; the dependency state
@@ -252,41 +252,41 @@ services:
       start_period: 60s
 
   # -----------------------------------------------------------------------------------
-  # cadre-relay: the /relay/v1 WebSocket ingress, the machine plane, the archive control
+  # kax-relay: the /relay/v1 WebSocket ingress, the machine plane, the archive control
   # plane, and the archive GC sweep.
-  cadre-relay:
-    build: { context: .., dockerfile: deploy/cadre-relay.Dockerfile }
+  kax-relay:
+    build: { context: .., dockerfile: deploy/kax-relay.Dockerfile }
     expose: ["8790"]
     environment:
-      CADRE_RELAY_ADDR: ":8790"
+      KAX_RELAY_ADDR: ":8790"
       # Relay-held keys (issue #980): unset is off. See .env.example before setting either.
-      CADRE_RELAY_GRANT_KEY: ${CADRE_RELAY_GRANT_KEY:-}
-      CADRE_RELAY_GRANT_KEY_FILE: ${CADRE_RELAY_GRANT_KEY_FILE:-}
+      KAX_RELAY_GRANT_KEY: ${KAX_RELAY_GRANT_KEY:-}
+      KAX_RELAY_GRANT_KEY_FILE: ${KAX_RELAY_GRANT_KEY_FILE:-}
       # Structured JSON logs and the internal metrics listener (#749). The metrics port is
       # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
       # container on this network -- the monitoring overlay's Prometheus -- can scrape it.
       # See deploy/monitoring/README.md.
-      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
-      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
-      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
-      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
-      # Pinned to cadre-api's, from the same variable, so a staging key set can never
+      KAX_LOG_LEVEL: ${KAX_LOG_LEVEL:-info}
+      KAX_METRICS_ADDR: ${KAX_METRICS_ADDR:-:9464}
+      DATABASE_URL: postgresql://kax:${POSTGRES_PASSWORD}@postgres:5432/kax
+      KAX_API_DB_SCHEMA: ${KAX_API_DB_SCHEMA:-api}
+      # Pinned to kax-api's, from the same variable, so a staging key set can never
       # verify against a production issuer by omission.
-      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      KAX_API_ISSUER: ${KAX_API_ISSUER:-kax-api}
       # The key set this relay verifies against, fetched from the service that publishes it.
       #
       # This used to be a *file*, filled by a `jwks-init` one-shot that copied the document
       # into a volume both containers mounted. That is gone, and the reason it is gone is
       # worth keeping: nothing in either binary carried the key set across, so the gap was
-      # papered over in the deployment - which meant rotating CADRE_API_SIGNING_KEY was a
-      # `docker compose up -d --force-recreate jwks-init cadre-relay` rather than a key
-      # change. cadre-relay now fetches its own keys (internal/auth's RemoteKeySet: 3s
-      # timeout, 30s cooldown, 300s TTL matching the cache-control cadre-api serves, 64 KiB
+      # papered over in the deployment - which meant rotating KAX_API_SIGNING_KEY was a
+      # `docker compose up -d --force-recreate jwks-init kax-relay` rather than a key
+      # change. kax-relay now fetches its own keys (internal/auth's RemoteKeySet: 3s
+      # timeout, 30s cooldown, 300s TTL matching the cache-control kax-api serves, 64 KiB
       # ceiling) and picks up a rotation within the cooldown, with no container recreated.
       #
-      CADRE_API_JWKS_URL: http://cadre-api:8788/.well-known/jwks.json
+      KAX_API_JWKS_URL: http://kax-api:8788/.well-known/jwks.json
       # The deployment asserting that this link is private, which is what permits `http://`
-      # to a name that is not loopback. It is true here for a checkable reason: `cadre-api`
+      # to a name that is not loopback. It is true here for a checkable reason: `kax-api`
       # resolves only on this compose network, and no service in this file publishes a port
       # except caddy.
       #
@@ -297,43 +297,43 @@ services:
       # `http://[fe80::1%25eth0]` parses as a dotless non-IP host, so a link-local address
       # passed the check meant to exclude it. The deployment knows whether its network is
       # private and the process cannot, so the deployment says so, here, where a reviewer
-      # of this file sees it. **Do not set this where cadre-api is reached over a network
+      # of this file sees it. **Do not set this where kax-api is reached over a network
       # anyone else is on** - the JWKS is the trust anchor, and over plaintext substituting
       # it substitutes the signing key for every token the relay accepts.
-      CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      KAX_API_JWKS_ALLOW_PLAINTEXT: "true"
       # Load-bearing, and measured: without it this relay restart-loops on
       # `auth: the key set endpoint answered 502`.
       #
       # Docker Desktop injects HTTP_PROXY/HTTPS_PROXY into every container when the host
       # has a system proxy, and Go's default transport honours them - so a fetch of
-      # `cadre-api`, a name that exists only on this compose network, is dialled through an
+      # `kax-api`, a name that exists only on this compose network, is dialled through an
       # external proxy that cannot resolve it. This is the third service in this file to
       # meet the same trap: caddy carries these two lines for its upstreams (also Go), and
-      # both healthchecks pass `--proxy=off` to busybox wget for it. `cadre-registry` is the
+      # both healthchecks pass `--proxy=off` to busybox wget for it. `kax-registry` is the
       # fourth, for the same fetch.
       #
       # NO_PROXY rather than disabling the proxy inside the binary, so a deployment that
-      # genuinely serves cadre-api from a public origin behind an egress proxy still works.
+      # genuinely serves kax-api from a public origin behind an egress proxy still works.
       # Both spellings because the resolution order is not worth relying on.
       #
       # The object store (`garage`) was missing here until a review of the
       # registry's copy of these lines noticed it. Latent rather than fatal on this service - presigning is arithmetic and opens no
       # socket, so what an injected proxy breaks is the GC sweep's deletes and nothing at boot -
       # but it is the same compose-network name reached by the same Go transport.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
+      NO_PROXY: kax-api,kax-relay,kax-registry,garage,web
+      no_proxy: kax-api,kax-relay,kax-registry,garage,web
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
-      CADRE_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
-      CADRE_RELAY_VISIBILITY_INTERVAL: ${CADRE_RELAY_VISIBILITY_INTERVAL}
+      KAX_RELAY_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      KAX_RELAY_REDIS_PREFIX: ${KAX_RELAY_REDIS_PREFIX}
+      KAX_RELAY_VISIBILITY_INTERVAL: ${KAX_RELAY_VISIBILITY_INTERVAL}
       TRUST_PROXY: ${TRUST_PROXY:-1}
-      CADRE_RELAY_RATE_LIMIT_MAX: ${CADRE_RELAY_RATE_LIMIT_MAX}
-      CADRE_RELAY_RATE_LIMIT_WINDOW: ${CADRE_RELAY_RATE_LIMIT_WINDOW}
-      CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP}
-      CADRE_RELAY_MAX_SOCKETS_PER_IP: ${CADRE_RELAY_MAX_SOCKETS_PER_IP}
-      CADRE_RELAY_MAX_SOCKETS: ${CADRE_RELAY_MAX_SOCKETS}
-      CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE: ${CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE}
+      KAX_RELAY_RATE_LIMIT_MAX: ${KAX_RELAY_RATE_LIMIT_MAX}
+      KAX_RELAY_RATE_LIMIT_WINDOW: ${KAX_RELAY_RATE_LIMIT_WINDOW}
+      KAX_RELAY_MAX_PENDING_SOCKETS_PER_IP: ${KAX_RELAY_MAX_PENDING_SOCKETS_PER_IP}
+      KAX_RELAY_MAX_SOCKETS_PER_IP: ${KAX_RELAY_MAX_SOCKETS_PER_IP}
+      KAX_RELAY_MAX_SOCKETS: ${KAX_RELAY_MAX_SOCKETS}
+      KAX_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE: ${KAX_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE}
       STUN_URL: ${STUN_URL}
       TURN_URL: ${TURN_URL}
       TURN_TLS_URL: ${TURN_TLS_URL}
@@ -344,7 +344,7 @@ services:
       S3_REGION: us-east-1
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
-      # No `:-cadre-archives` default here, unlike the registry's bucket: a
+      # No `:-kax-archives` default here, unlike the registry's bucket: a
       # bucket name with no credentials beside it is a *partial* archive configuration,
       # which the relay refuses. Defaulting it would make "no archive storage" - a
       # supported deployment - impossible to express.
@@ -358,38 +358,38 @@ services:
       # objects and *then* its row, because the row is the only record of where those
       # objects live, so a bucketless sweep would strand ciphertext permanently. The
       # relay refuses that configuration at boot rather than doing it.
-      CADRE_RELAY_ARCHIVE_GC: ${CADRE_RELAY_ARCHIVE_GC}
+      KAX_RELAY_ARCHIVE_GC: ${KAX_RELAY_ARCHIVE_GC}
       ARCHIVE_GC_INTERVAL_MS: ${ARCHIVE_GC_INTERVAL_MS}
       ARCHIVE_UNCONFIRMED_TTL_MS: ${ARCHIVE_UNCONFIRMED_TTL_MS}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
-      # The key set is fetched at boot and a relay that cannot reach cadre-api refuses to
+      # The key set is fetched at boot and a relay that cannot reach kax-api refuses to
       # start, so this is a real ordering constraint rather than a courtesy: without it a
-      # cold start races cadre-api's migrations and the relay restart-loops until they
-      # finish. `service_healthy` and not `service_started`, because cadre-api's health
+      # cold start races kax-api's migrations and the relay restart-loops until they
+      # finish. `service_healthy` and not `service_started`, because kax-api's health
       # check is what reports the migrations done.
-      cadre-api: { condition: service_healthy }
+      kax-api: { condition: service_healthy }
       # garage-init, not garage: a healthy Garage has no layout, key or bucket until the one-shot
       # has run, and a client archiving in the first seconds after a cold start would get
       # avoidable failures. (The Go relay has no startup bucket probe, so this is a request-time
       # race rather than a boot failure.)
       #
-      # Required only when CADRE_S3=true. See `x-archive-guard` at the top for why that switch
+      # Required only when KAX_S3=true. See `x-archive-guard` at the top for why that switch
       # exists. `garage-init` is behind the `s3` profile. Unset, `required: false` lets the
       # default stack start the relay without it. Set, a missing profile is a startup error,
       # not a relay that points at nothing.
-      garage-init: { condition: service_completed_successfully, required: "${CADRE_S3:-false}" }
+      garage-init: { condition: service_completed_successfully, required: "${KAX_S3:-false}" }
     restart: unless-stopped
     logging: *logging
-    # Memory scales with open sockets: CADRE_RELAY_MAX_SOCKETS (default 20000) is the node's
+    # Memory scales with open sockets: KAX_RELAY_MAX_SOCKETS (default 20000) is the node's
     # ceiling, and a gigabyte covers it with headroom. Raise both together.
     deploy:
       resources:
-        limits: { cpus: "${CADRE_RELAY_CPUS:-1}", memory: "${CADRE_RELAY_MEMORY:-1g}", pids: 512 }
+        limits: { cpus: "${KAX_RELAY_CPUS:-1}", memory: "${KAX_RELAY_MEMORY:-1g}", pids: 512 }
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
-    # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
+    # Liveness, exactly like kax-api's above, and deliberately **not** an assertion on
     # the body. `/health` here answers 200 with `status: "degraded"` in several supported
     # configurations - no Redis, no object store, the GC sweep off - so a check that
     # demanded `"status":"ok"` would report a correctly-configured deployment as
@@ -404,93 +404,93 @@ services:
       start_period: 30s
 
   # -----------------------------------------------------------------------------------
-  # cadre-registry: the /registry/v1 plugin registry - the catalog, the publish path and
+  # kax-registry: the /registry/v1 plugin registry - the catalog, the publish path and
   # the presigned archive downloads (plugin-packages design §4.1).
   #
   # It owns the `registry` schema and migrates it from its own embedded set on every boot,
-  # which does **not** contradict cadre-relay.Dockerfile's "only one container has the
+  # which does **not** contradict kax-relay.Dockerfile's "only one container has the
   # migrations": that rule is about two containers racing `goose up` over *one* schema.
-  # `cadre-api` still owns `api` and is the only thing that touches it; this service reads
+  # `kax-api` still owns `api` and is the only thing that touches it; this service reads
   # the revocation floor from there and writes only its own four tables.
   #
   # **Opt-in: `COMPOSE_PROFILES=registry`.** It cannot start without an object store, and the
   # bundled object store is itself opt-in (#782, #997), so a default stack leaves the registry out
   # rather than restart-looping it. Its object store is either that Garage (the shared S3_*
-  # credentials, CADRE_S3=true and the `s3` profile) or an external S3-compatible one
-  # named by the CADRE_REGISTRY_S3_* variables below, which leave the archive switch alone.
-  cadre-registry:
+  # credentials, KAX_S3=true and the `s3` profile) or an external S3-compatible one
+  # named by the KAX_REGISTRY_S3_* variables below, which leave the archive switch alone.
+  kax-registry:
     profiles: ["registry"]
-    build: { context: .., dockerfile: deploy/cadre-registry.Dockerfile }
+    build: { context: .., dockerfile: deploy/kax-registry.Dockerfile }
     expose: ["8792"]
     environment:
-      CADRE_REGISTRY_ADDR: ":8792"
-      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
-      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
-      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      KAX_REGISTRY_ADDR: ":8792"
+      KAX_LOG_LEVEL: ${KAX_LOG_LEVEL:-info}
+      KAX_METRICS_ADDR: ${KAX_METRICS_ADDR:-:9464}
+      DATABASE_URL: postgresql://kax:${POSTGRES_PASSWORD}@postgres:5432/kax
       # The schema this service owns and applies DDL to. No default **in the service**, for
-      # the reason cadre-api's CADRE_API_DB_SCHEMA has none: a default is how a service ends
+      # the reason kax-api's KAX_API_DB_SCHEMA has none: a default is how a service ends
       # up creating its tables in a schema somebody else owns. The deployment states it here,
       # where a reviewer of this file sees it, and the service refuses to invent it.
-      CADRE_REGISTRY_DB_SCHEMA: ${CADRE_REGISTRY_DB_SCHEMA:-registry}
-      # cadre-api's schema, read-only from here: the `authorization_epoch` revocation floor,
+      KAX_REGISTRY_DB_SCHEMA: ${KAX_REGISTRY_DB_SCHEMA:-registry}
+      # kax-api's schema, read-only from here: the `authorization_epoch` revocation floor,
       # and `public."User"."isAdmin"`. Same variable the other two read, so the three cannot
       # disagree about where the identity tables are.
-      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
-      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      KAX_API_DB_SCHEMA: ${KAX_API_DB_SCHEMA:-api}
+      KAX_API_ISSUER: ${KAX_API_ISSUER:-kax-api}
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
-      # §4.4: `cadre plugin publish` mints its bearer through the *relay's* user audience, so
+      # §4.4: `kax plugin publish` mints its bearer through the *relay's* user audience, so
       # this service verifies against the same pair rather than an audience of its own.
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
-      # A base URL where cadre-relay takes a full CADRE_API_JWKS_URL, and the difference is
+      # A base URL where kax-relay takes a full KAX_API_JWKS_URL, and the difference is
       # deliberate rather than an inconsistency: this service is pointed at the *service* and
       # derives /.well-known/jwks.json from it (internal/registry/config.go, JWKSPath), so a
       # second api-side endpoint costs no new variable here.
-      CADRE_API_BASE_URL: http://cadre-api:8788
-      # The same deployment-asserts-the-link-is-private flag cadre-relay carries above, and it
-      # is true here for the same checkable reason: `cadre-api` resolves only on this compose
+      KAX_API_BASE_URL: http://kax-api:8788
+      # The same deployment-asserts-the-link-is-private flag kax-relay carries above, and it
+      # is true here for the same checkable reason: `kax-api` resolves only on this compose
       # network and no service in this file publishes a port except caddy. **Do not set this
-      # where cadre-api is reached over a network anyone else is on** - the JWKS is the trust
+      # where kax-api is reached over a network anyone else is on** - the JWKS is the trust
       # anchor, and over plaintext substituting it substitutes the signing key for every token
       # this service accepts.
-      CADRE_API_JWKS_ALLOW_PLAINTEXT: "true"
+      KAX_API_JWKS_ALLOW_PLAINTEXT: "true"
       # Trusted publishing (.env.example, "Plugin registry"): which GitHub Actions workflows may
       # publish under which publisher with their OIDC token. Empty leaves the publish route
       # people-only. The key set is fetched from token.actions.githubusercontent.com, an external
       # host, so it is deliberately *not* in NO_PROXY below.
-      CADRE_REGISTRY_TRUSTED_PUBLISHERS: ${CADRE_REGISTRY_TRUSTED_PUBLISHERS:-}
-      CADRE_REGISTRY_OIDC_AUDIENCE: ${CADRE_REGISTRY_OIDC_AUDIENCE:-cadre-registry}
+      KAX_REGISTRY_TRUSTED_PUBLISHERS: ${KAX_REGISTRY_TRUSTED_PUBLISHERS:-}
+      KAX_REGISTRY_OIDC_AUDIENCE: ${KAX_REGISTRY_OIDC_AUDIENCE:-kax-registry}
       # The fourth service to meet the injected-proxy trap; see the identical two lines on
-      # cadre-relay above. This one fetches the key set from `cadre-api` at boot and refuses to
+      # kax-relay above. This one fetches the key set from `kax-api` at boot and refuses to
       # start without it, so without these it restart-loops on a 502 from the host's proxy.
       #
       # **`garage` (the object store) is in this list**, and was the first time round only by
       # review. This service makes a signed round trip to the bucket before it listens and dies
-      # when it fails, and `garage` is a compose-network name exactly like `cadre-api` - so an
+      # when it fails, and `garage` is a compose-network name exactly like `kax-api` - so an
       # injected HTTP_PROXY sends the boot probe to a proxy that cannot resolve it, and the
       # service restart-loops while the store sits there healthy.
-      # Found in review. It is added to cadre-relay above for the same reason, where it is
+      # Found in review. It is added to kax-relay above for the same reason, where it is
       # latent rather than fatal: presigning is offline, so only the GC sweep's deletes go out.
-      NO_PROXY: cadre-api,cadre-relay,cadre-registry,garage,web
-      no_proxy: cadre-api,cadre-relay,cadre-registry,garage,web
+      NO_PROXY: kax-api,kax-relay,kax-registry,garage,web
+      no_proxy: kax-api,kax-relay,kax-registry,garage,web
       TRUST_PROXY: ${TRUST_PROXY:-1}
-      CADRE_REGISTRY_RATE_LIMIT_MAX: ${CADRE_REGISTRY_RATE_LIMIT_MAX}
-      CADRE_REGISTRY_RATE_LIMIT_WINDOW: ${CADRE_REGISTRY_RATE_LIMIT_WINDOW}
-      # CADRE_REGISTRY_S3_* first, then the shared S3_*. The registry-only names exist so an
+      KAX_REGISTRY_RATE_LIMIT_MAX: ${KAX_REGISTRY_RATE_LIMIT_MAX}
+      KAX_REGISTRY_RATE_LIMIT_WINDOW: ${KAX_REGISTRY_RATE_LIMIT_WINDOW}
+      # KAX_REGISTRY_S3_* first, then the shared S3_*. The registry-only names exist so an
       # external store for plugin archives does not also switch transcript archives on:
       # S3_ACCESS_KEY_ID alone would trip `x-archive-guard` above and half-configure the relay.
       # The bundled Garage unless an external store is named. With Garage the region must stay
       # us-east-1, garage.toml's `s3_region`.
-      S3_ENDPOINT: ${CADRE_REGISTRY_S3_ENDPOINT:-http://garage:3900}
-      S3_REGION: ${CADRE_REGISTRY_S3_REGION:-us-east-1}
-      S3_ACCESS_KEY_ID: ${CADRE_REGISTRY_S3_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID}}
-      S3_SECRET_ACCESS_KEY: ${CADRE_REGISTRY_S3_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY}}
+      S3_ENDPOINT: ${KAX_REGISTRY_S3_ENDPOINT:-http://garage:3900}
+      S3_REGION: ${KAX_REGISTRY_S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${KAX_REGISTRY_S3_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID}}
+      S3_SECRET_ACCESS_KEY: ${KAX_REGISTRY_S3_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY}}
       # The origin a download or icon redirect is signed for. Unset, it is S3_ENDPOINT above --
       # `http://garage:3900`, a name only this compose network resolves -- so a client following
       # the redirect cannot reach it. Set it to this deployment's public origin; the Caddyfile's
       # @registry_objects route forwards `/<bucket>/*` from there to Garage unchanged.
-      S3_PUBLIC_ENDPOINT: ${CADRE_REGISTRY_S3_PUBLIC_ENDPOINT:-}
+      S3_PUBLIC_ENDPOINT: ${KAX_REGISTRY_S3_PUBLIC_ENDPOINT:-}
       # Its own bucket, not the relay's S3_BUCKET, because it is a different bucket reached
-      # with the same credentials: `cadre-archives` holds end-to-end-encrypted transcript
+      # with the same credentials: `kax-archives` holds end-to-end-encrypted transcript
       # chunks under a retention sweep, and plugin archives are public artefacts nothing
       # sweeps. One name for both would put them in one lifecycle rule.
       #
@@ -500,20 +500,20 @@ services:
       # no registry without a bucket - every read is a redirect to a presigned URL and every
       # write is an archive - so this service refuses to start without one, and the value
       # garage-init below provisions belongs beside it.
-      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
-      CADRE_REGISTRY_URL_TTL: ${CADRE_REGISTRY_URL_TTL}
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-kax-plugins}
+      KAX_REGISTRY_URL_TTL: ${KAX_REGISTRY_URL_TTL}
     depends_on:
       postgres: { condition: service_healthy }
-      # `service_healthy` and not `service_started`, because cadre-api's health check is what
+      # `service_healthy` and not `service_started`, because kax-api's health check is what
       # reports its migrations done - and this service needs two things from the far side of
       # them: the key set it fetches at boot (refusing to start without it, exactly as the
       # relay does) and `api.authorization_epoch`, which its token verifier reads on every
       # request. Without this edge a cold start races those migrations and restart-loops.
-      cadre-api: { condition: service_healthy }
+      kax-api: { condition: service_healthy }
       # Harder than the relay's edge to the same service, and for a reason worth stating: the
       # relay has no boot-time bucket probe at all, while this binary makes one signed round
       # trip to `S3_REGISTRY_BUCKET` before it listens and **fails the start** when it cannot
-      # (cmd/cadre-registry/main.go, probeObjectStore). So garage-init having finished - the
+      # (cmd/kax-registry/main.go, probeObjectStore). So garage-init having finished - the
       # layout applied, the key imported and the bucket granted - is a real ordering constraint
       # here rather than a courtesy against request-time races.
       #
@@ -522,27 +522,27 @@ services:
       # up degraded, because a registry with no bucket is not a degraded registry. Put it
       # behind a compose profile rather than expect it to be soft.
       #
-      # Required only with CADRE_S3=true, as on cadre-relay: with an external store named by
-      # CADRE_REGISTRY_S3_ENDPOINT there is no Garage to wait for. Using the bundled Garage means
+      # Required only with KAX_S3=true, as on kax-relay: with an external store named by
+      # KAX_REGISTRY_S3_ENDPOINT there is no Garage to wait for. Using the bundled Garage means
       # the shared S3_* credentials, which the archive guard then holds to all three.
-      garage-init: { condition: service_completed_successfully, required: "${CADRE_S3:-false}" }
+      garage-init: { condition: service_completed_successfully, required: "${KAX_S3:-false}" }
     restart: unless-stopped
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_REGISTRY_CPUS:-1}", memory: "${CADRE_REGISTRY_MEMORY:-256m}", pids: 256 }
+        limits: { cpus: "${KAX_REGISTRY_CPUS:-1}", memory: "${KAX_REGISTRY_MEMORY:-256m}", pids: 256 }
     # Liveness, exactly like the two above, and deliberately **not** an assertion on the body.
     # `/health` here answers 200 with `degraded` whenever Postgres or the object store stops
     # answering - which a restart cannot fix - so a check that demanded `"status":"ok"` would
     # hand the supervisor authority to kill a working process over somebody else's outage.
     # What is degraded and why is in the body.
     #
-    # `--proxy=off` for the reason cadre-api's carries it: busybox wget honours the injected
+    # `--proxy=off` for the reason kax-api's carries it: busybox wget honours the injected
     # HTTP_PROXY and ignores its own NO_PROXY, so without it this check leaves the container
     # for the host's proxy and comes back 502 against a healthy service.
     #
     # start_period covers this service's own migrations plus the JWKS fetch and the bucket
-    # probe, which all happen before it listens; cmd/cadre-registry bounds the whole sequence
+    # probe, which all happen before it listens; cmd/kax-registry bounds the whole sequence
     # at 30s, so the budget here is that plus room to fail honestly.
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8792/health"]
@@ -551,7 +551,7 @@ services:
       retries: 3
       start_period: 60s
 
-  # The browser sign-in surface: /, /login, /register, /verify, and the `cadre login`
+  # The browser sign-in surface: /, /login, /register, /verify, and the `kax login`
   # device-approval page at /device. Static files - see web.Dockerfile for why they are
   # their own container rather than a route on either Go service.
   web:
@@ -561,7 +561,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_WEB_CPUS:-0.5}", memory: "${CADRE_WEB_MEMORY:-64m}", pids: 256 }
+        limits: { cpus: "${KAX_WEB_CPUS:-0.5}", memory: "${KAX_WEB_MEMORY:-64m}", pids: 256 }
     healthcheck:
       test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8080/index.html"]
       interval: 30s
@@ -571,19 +571,19 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: cadre
+      POSTGRES_USER: kax
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: cadre
+      POSTGRES_DB: kax
     # No `ports:`. The services reach it as postgres:5432 on the compose network, and
     # backup.sh / restore.sh go through `docker compose exec`, so a host port serves only
     # local tooling - which is what docker-compose.dev.yml publishes it for, on
-    # 127.0.0.1:15433. On a production host, `docker compose exec postgres psql -U cadre`.
+    # 127.0.0.1:15433. On a production host, `docker compose exec postgres psql -U kax`.
     volumes: ["pgdata:/var/lib/postgresql/data"]
     restart: unless-stopped
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_POSTGRES_CPUS:-1}", memory: "${CADRE_POSTGRES_MEMORY:-1g}" }
+        limits: { cpus: "${KAX_POSTGRES_CPUS:-1}", memory: "${KAX_POSTGRES_MEMORY:-1g}" }
     # The container default for /dev/shm is 64 MiB, which parallel query workers exhaust
     # long before the memory limit ("could not resize shared memory segment").
     shm_size: 256m
@@ -593,7 +593,7 @@ services:
     # ready while TCP - the only thing the services can reach - is still refused. Checking
     # 127.0.0.1 waits for the real server. -U/-d because the default is the root user.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cadre -d cadre"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U kax -d kax"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -626,7 +626,7 @@ services:
       - --appendonly
       - "no"
       - --maxmemory
-      - "${CADRE_REDIS_MAXMEMORY:-192mb}"
+      - "${KAX_REDIS_MAXMEMORY:-192mb}"
       - --maxmemory-policy
       - volatile-lru
     environment:
@@ -637,7 +637,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_REDIS_CPUS:-1}", memory: "${CADRE_REDIS_MEMORY:-256m}", pids: 64 }
+        limits: { cpus: "${KAX_REDIS_CPUS:-1}", memory: "${KAX_REDIS_MEMORY:-256m}", pids: 64 }
     # The reply is checked, not just the exit code: `redis-cli ping` exits 0 on an error
     # reply, so a server answering "NOAUTH Authentication required" reads as healthy
     # (measured against redis:7-alpine). grep -q PONG is what makes the check mean it.
@@ -692,7 +692,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_COTURN_CPUS:-1}", memory: "${CADRE_COTURN_MEMORY:-512m}", pids: 256 }
+        limits: { cpus: "${KAX_COTURN_CPUS:-1}", memory: "${KAX_COTURN_MEMORY:-512m}", pids: 256 }
     ulimits:
       nofile: { soft: 65536, hard: 65536 }
     # A STUN binding request to itself, with the client tool the image ships. STUN needs no
@@ -717,7 +717,7 @@ services:
     # `/garage server` is the image's own command; it reads /etc/garage.toml, mounted below.
     environment:
       # garage.toml holds no secret; these two are read from the environment instead
-      # (Garage's GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN). Required with CADRE_S3=true by
+      # (Garage's GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN). Required with KAX_S3=true by
       # `x-garage-guard` at the top of this file - not by `:?` here, because compose
       # interpolates every service, profile on or off, so a `:?` would refuse the default stack.
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET}
@@ -733,7 +733,7 @@ services:
     logging: *logging
     deploy:
       resources:
-        limits: { cpus: "${CADRE_GARAGE_CPUS:-1}", memory: "${CADRE_GARAGE_MEMORY:-512m}" }
+        limits: { cpus: "${KAX_GARAGE_CPUS:-1}", memory: "${KAX_GARAGE_MEMORY:-512m}" }
     # Garage's own CLI, because there is nothing else in the image to run. `garage status`
     # connects to this node over RPC (garage.toml's rpc_bind_addr) with the secret above and
     # fails when the daemon does not answer; it succeeds before a layout exists, which is what
@@ -748,11 +748,11 @@ services:
 
   # One-shot: the single-node layout, the stack's S3 key and its buckets, through Garage's admin
   # API (deploy/garage/garage-init.sh, which explains each step). Idempotent, so it runs on every
-  # `up`; cadre-relay and cadre-registry wait for it to exit 0.
+  # `up`; kax-relay and kax-registry wait for it to exit 0.
   garage-init:
     profiles: ["s3"]
     # `alpine` for busybox's sh/wget/grep/sed, and this tag because it is the one
-    # cadre-registry.Dockerfile already builds on - so a host that runs the registry has it,
+    # kax-registry.Dockerfile already builds on - so a host that runs the registry has it,
     # including one that cannot reach Docker Hub.
     image: alpine:3.22
     entrypoint: ["sh", "/garage-init.sh"]
@@ -766,7 +766,7 @@ services:
       S3_BUCKET: ${S3_BUCKET}
       # As the registry reads it, defaulted identically, so the bucket this creates cannot be a
       # different name from the one that service probes at boot.
-      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-cadre-plugins}
+      S3_REGISTRY_BUCKET: ${S3_REGISTRY_BUCKET:-kax-plugins}
       # Not dialled through a proxy Docker Desktop may inject: `garage` is a compose-network name.
       NO_PROXY: garage
       no_proxy: garage

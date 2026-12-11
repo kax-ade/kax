@@ -48,7 +48,7 @@ importers:
 
   packages/adapter:
     dependencies:
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
@@ -129,94 +129,94 @@ importers:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
-      '@cadre/3d-previewer-plugin':
+      '@kax/3d-previewer-plugin':
         specifier: workspace:*
         version: link:../../plugins/3d-previewer
-      '@cadre/adapter':
+      '@kax/adapter':
         specifier: workspace:*
         version: link:../adapter
-      '@cadre/asset-studio-plugin':
+      '@kax/asset-studio-plugin':
         specifier: workspace:*
         version: link:../../plugins/asset-studio
-      '@cadre/assistant-ui-base':
+      '@kax/assistant-ui-base':
         specifier: workspace:*
         version: link:../assistant-ui-base
-      '@cadre/core-plugin':
+      '@kax/core-plugin':
         specifier: workspace:*
         version: link:../../plugins/core
-      '@cadre/crypto':
+      '@kax/crypto':
         specifier: workspace:*
         version: link:../crypto
-      '@cadre/desktop-pet-plugin':
+      '@kax/desktop-pet-plugin':
         specifier: workspace:*
         version: link:../../plugins/desktop-pet
-      '@cadre/game-build-plugin':
+      '@kax/game-build-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-build
-      '@cadre/game-design-plugin':
+      '@kax/game-design-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-design
-      '@cadre/game-export-plugin':
+      '@kax/game-export-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-export
-      '@cadre/game-ideas-plugin':
+      '@kax/game-ideas-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-ideas
-      '@cadre/game-library-plugin':
+      '@kax/game-library-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-library
-      '@cadre/game-preview-plugin':
+      '@kax/game-preview-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-preview
-      '@cadre/gear-zero-assets-plugin':
+      '@kax/gear-zero-assets-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-assets
-      '@cadre/gear-zero-help-plugin':
+      '@kax/gear-zero-help-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-help
-      '@cadre/gear-zero-sync-plugin':
+      '@kax/gear-zero-sync-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-sync
-      '@cadre/git-panel-plugin':
+      '@kax/git-panel-plugin':
         specifier: workspace:*
         version: link:../../plugins/git-panel
-      '@cadre/godot-play-plugin':
+      '@kax/godot-play-plugin':
         specifier: workspace:*
         version: link:../../plugins/godot-play
-      '@cadre/perforce-plugin':
+      '@kax/perforce-plugin':
         specifier: workspace:*
         version: link:../../plugins/perforce
-      '@cadre/phone-check-plugin':
+      '@kax/phone-check-plugin':
         specifier: workspace:*
         version: link:../../plugins/phone-check
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../../plugins/frame-runtime
-      '@cadre/project-coordinator-plugin':
+      '@kax/project-coordinator-plugin':
         specifier: workspace:*
         version: link:../../plugins/project-coordinator
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@cadre/remote-file-manager-plugin':
+      '@kax/remote-file-manager-plugin':
         specifier: workspace:*
         version: link:../../plugins/remote-file-manager
-      '@cadre/transport':
+      '@kax/transport':
         specifier: workspace:*
         version: link:../transport
-      '@cadre/tripo-plugin':
+      '@kax/tripo-plugin':
         specifier: workspace:*
         version: link:../../plugins/tripo
-      '@cadre/ui-studio-plugin':
+      '@kax/ui-studio-plugin':
         specifier: workspace:*
         version: link:../../plugins/ui-studio
-      '@cadre/unreal-build-plugin':
+      '@kax/unreal-build-plugin':
         specifier: workspace:*
         version: link:../../plugins/unreal-build
-      '@cadre/unreal-datatable-plugin':
+      '@kax/unreal-datatable-plugin':
         specifier: workspace:*
         version: link:../../plugins/unreal-datatable
-      '@cadre/unreal-project-plugin':
+      '@kax/unreal-project-plugin':
         specifier: workspace:*
         version: link:../../plugins/unreal-project
       '@capacitor/app':
@@ -540,10 +540,10 @@ importers:
 
   packages/transport:
     dependencies:
-      '@cadre/crypto':
+      '@kax/crypto':
         specifier: workspace:*
         version: link:../crypto
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../protocol
       node-datachannel:
@@ -571,7 +571,7 @@ importers:
 
   packages/web:
     dependencies:
-      '@cadre/crypto':
+      '@kax/crypto':
         specifier: workspace:*
         version: link:../crypto
       i18next:
@@ -641,12 +641,12 @@ importers:
 
   plugins/3d-previewer:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       pbr-render:
-        specifier: file:vendor/pbr-render-0.1.0-cadre.8.tgz
-        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz
+        specifier: file:vendor/pbr-render-0.1.0-kax.8.tgz
+        version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-kax.8.tgz
       three:
         specifier: 0.185.1
         version: 0.185.1
@@ -657,12 +657,12 @@ importers:
 
   plugins/asset-studio:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       dsh-game-asset-studio:
-        specifier: file:vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz
-        version: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz
+        specifier: file:vendor/dsh-game-asset-studio-0.2.1-kax.8.tgz
+        version: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-kax.8.tgz
       react:
         specifier: ^18.3.0
         version: 18.3.1
@@ -685,11 +685,11 @@ importers:
 
   plugins/core:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       jsdom:
@@ -698,19 +698,19 @@ importers:
 
   plugins/desktop-pet:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
 
   plugins/frame-runtime:
     dependencies:
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
 
   plugins/game-build:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -720,7 +720,7 @@ importers:
 
   plugins/game-design:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       fflate:
@@ -739,7 +739,7 @@ importers:
 
   plugins/game-export:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -749,7 +749,7 @@ importers:
 
   plugins/game-ideas:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -759,10 +759,10 @@ importers:
 
   plugins/game-library:
     dependencies:
-      '@cadre/game-ideas-plugin':
+      '@kax/game-ideas-plugin':
         specifier: workspace:*
         version: link:../game-ideas
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -772,7 +772,7 @@ importers:
 
   plugins/game-preview:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -782,10 +782,10 @@ importers:
 
   plugins/gear-zero-assets:
     dependencies:
-      '@cadre/3d-previewer-plugin':
+      '@kax/3d-previewer-plugin':
         specifier: workspace:*
         version: link:../3d-previewer
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       react:
@@ -804,7 +804,7 @@ importers:
 
   plugins/gear-zero-help:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       '@dicebear/adventurer':
@@ -828,7 +828,7 @@ importers:
 
   plugins/gear-zero-sync:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       playwright-core:
@@ -844,11 +844,11 @@ importers:
 
   plugins/git-panel:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       jsdom:
@@ -857,7 +857,7 @@ importers:
 
   plugins/godot-play:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -867,17 +867,17 @@ importers:
 
   plugins/perforce:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
-      '@cadre/protocol':
+      '@kax/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
 
   plugins/phone-check:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       playwright-core:
@@ -890,7 +890,7 @@ importers:
 
   plugins/project-coordinator:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -916,7 +916,7 @@ importers:
 
   plugins/tripo:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -926,7 +926,7 @@ importers:
 
   plugins/ui-studio:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
       react:
@@ -936,8 +936,8 @@ importers:
         specifier: ^18.3.0
         version: 18.3.1(react@18.3.1)
       ui-studio:
-        specifier: file:vendor/ui-studio-0.6.0-cadre.10.tgz
-        version: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz(react@18.3.1)
+        specifier: file:vendor/ui-studio-0.6.0-kax.10.tgz
+        version: file:plugins/ui-studio/vendor/ui-studio-0.6.0-kax.10.tgz(react@18.3.1)
     devDependencies:
       '@types/react':
         specifier: ^18.3.0
@@ -996,7 +996,7 @@ importers:
 
   plugins/unreal-build:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -1010,7 +1010,7 @@ importers:
 
   plugins/unreal-datatable:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -1024,7 +1024,7 @@ importers:
 
   plugins/unreal-project:
     dependencies:
-      '@cadre/plugin-frame-runtime':
+      '@kax/plugin-frame-runtime':
         specifier: workspace:*
         version: link:../frame-runtime
     devDependencies:
@@ -3457,9 +3457,9 @@ packages:
   dompurify@3.5.1:
     resolution: {integrity: sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==}
 
-  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz:
-    resolution: {integrity: sha512-Bc05ddE8G7sLFrHG4WSzPzCkAn1Eb+d63vhBjNudz1Xs1ArqBdBUnBmIxIMWDonGHrAbgsxtwy4HyuKY07BB6A==, tarball: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz}
-    version: 0.2.1-cadre.8
+  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-kax.8.tgz:
+    resolution: {integrity: sha512-Bc05ddE8G7sLFrHG4WSzPzCkAn1Eb+d63vhBjNudz1Xs1ArqBdBUnBmIxIMWDonGHrAbgsxtwy4HyuKY07BB6A==, tarball: file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-kax.8.tgz}
+    version: 0.2.1-kax.8
     engines: {node: '>=22'}
     peerDependencies:
       '@deepseek-ai/cordis': ^4.0.1
@@ -4610,9 +4610,9 @@ packages:
     resolution: {integrity: sha512-//nshmD55c46FuFw26xV/xFAaB5HF9Xdap7HJBBnrKdAd6/GxDBaNA1870O79+9ueg61cZLSVc+OaFlfmObYVQ==}
     engines: {node: '>= 14.16'}
 
-  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz:
-    resolution: {integrity: sha512-ARFfAEEK74E/9VCMQ0ghg/C3yCOiPI7+gC9XD/yIcnQgdLCckpvODpdmHbqBXbAOjqW1Bla4KNpFNM2fWdG4qQ==, tarball: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz}
-    version: 0.1.0-cadre.8
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-kax.8.tgz:
+    resolution: {integrity: sha512-ARFfAEEK74E/9VCMQ0ghg/C3yCOiPI7+gC9XD/yIcnQgdLCckpvODpdmHbqBXbAOjqW1Bla4KNpFNM2fWdG4qQ==, tarball: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-kax.8.tgz}
+    version: 0.1.0-kax.8
 
   pend@1.2.0:
     resolution: {integrity: sha512-F3asv42UuXchdzt+xXqfW1OGlVBe+mxa2mqI0pg5yAHZPvFmY3Y6drSf/GQ1A86WgWEN9Kzh/WrgKa6iGcHXLg==}
@@ -5231,9 +5231,9 @@ packages:
   ufo@1.6.4:
     resolution: {integrity: sha512-JFNbkD1Svwe0KvGi8GOeLcP4kAWQ609twvCdcHxq1oSL8svv39ZuSvajcD8B+5D0eL4+s1Is2D/O6KN3qcTeRA==}
 
-  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz:
-    resolution: {integrity: sha512-tmP/YpiDWB7HguCum66fEx8KTl2PmQYrfQD9+gCJMwVqFanBAsXTjsHvV5ieOMPNV2OSYJW8hLVPh9P+nz4Whw==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz}
-    version: 0.6.0-cadre.10
+  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-kax.10.tgz:
+    resolution: {integrity: sha512-tmP/YpiDWB7HguCum66fEx8KTl2PmQYrfQD9+gCJMwVqFanBAsXTjsHvV5ieOMPNV2OSYJW8hLVPh9P+nz4Whw==, tarball: file:plugins/ui-studio/vendor/ui-studio-0.6.0-kax.10.tgz}
+    version: 0.6.0-kax.10
     engines: {node: '>=22'}
     peerDependencies:
       react: ^18.2.0
@@ -7691,7 +7691,7 @@ snapshots:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
-  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-cadre.8.tgz:
+  dsh-game-asset-studio@file:plugins/asset-studio/vendor/dsh-game-asset-studio-0.2.1-kax.8.tgz:
     dependencies:
       fflate: 0.8.3
       gifenc: 1.0.3
@@ -9174,7 +9174,7 @@ snapshots:
 
   pathval@2.0.1: {}
 
-  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz:
+  pbr-render@file:plugins/3d-previewer/vendor/pbr-render-0.1.0-kax.8.tgz:
     dependencies:
       fflate: 0.8.3
       three: 0.185.1
@@ -9921,7 +9921,7 @@ snapshots:
 
   ufo@1.6.4: {}
 
-  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-cadre.10.tgz(react@18.3.1):
+  ui-studio@file:plugins/ui-studio/vendor/ui-studio-0.6.0-kax.10.tgz(react@18.3.1):
     dependencies:
       pngjs: 7.0.0
     optionalDependencies:

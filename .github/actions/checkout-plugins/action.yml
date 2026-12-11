@@ -1,12 +1,12 @@
 name: Check out plugins/
 description: >
-  Fetch the plugins/ submodule (DASHUIBOJI/gear-cadre-plugins, private) at the commit this
+  Fetch the plugins/ submodule (kax-ade/kax-plugins, private) at the commit this
   checkout pins. Runs after actions/checkout, in the repository root.
 
 # Why a step of its own rather than `submodules: true` on actions/checkout
 #
 # actions/checkout authenticates submodule fetches with the token it was given, and this job's
-# GITHUB_TOKEN reads only gear-cadre. So the fetch needs a second credential (a read-only token for
+# GITHUB_TOKEN reads only kax. So the fetch needs a second credential (a read-only token for
 # the plugins repository), and it needs it for this one command only: checkout has already written
 # the GITHUB_TOKEN into `.git/config` as `http.https://github.com/.extraheader`, which git would
 # send to github.com alongside ours. `-c <key>=` with an empty value resets that multi-valued key for
@@ -15,7 +15,7 @@ description: >
 # runner whose workspace persists.
 inputs:
   token:
-    description: A token with Contents read on DASHUIBOJI/gear-cadre-plugins (secrets.PLUGINS_READ_TOKEN).
+    description: A token with Contents read on kax-ade/kax-plugins (secrets.PLUGINS_READ_TOKEN).
     required: true
 
 runs:
@@ -29,7 +29,7 @@ runs:
         PLUGINS_TOKEN: ${{ inputs.token }}
       run: |
         if [ -z "$PLUGINS_TOKEN" ]; then
-          echo "::error::PLUGINS_READ_TOKEN is not set: plugins/ is a private submodule (DASHUIBOJI/gear-cadre-plugins) and cannot be fetched without it."
+          echo "::error::PLUGINS_READ_TOKEN is not set: plugins/ is a private submodule (kax-ade/kax-plugins) and cannot be fetched without it."
           exit 1
         fi
         # `base64` is coreutils on Linux, BSD on macOS and Git for Windows' coreutils in git-bash; all

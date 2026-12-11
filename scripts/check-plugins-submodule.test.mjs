@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FETCH_COMMAND, absentPluginsNotice, bundledPluginsMode, pluginsRequiredBy, pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
 
-const GITMODULES = '[submodule "plugins"]\n\tpath = plugins\n\turl = https://github.com/DASHUIBOJI/gear-cadre-plugins.git\n';
+const GITMODULES = '[submodule "plugins"]\n\tpath = plugins\n\turl = https://github.com/kax-ade/kax-plugins.git\n';
 
 function checkout({ gitmodules = GITMODULES, plugins } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "cadre-submodule-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-submodule-"));
   if (gitmodules !== null) writeFileSync(join(root, ".gitmodules"), gitmodules);
   if (plugins !== undefined) {
     mkdirSync(join(root, "plugins"));
@@ -47,13 +47,13 @@ test("a tree that does not declare the submodule is left alone", () => {
 test("an absent plugins/ is optional unless the build requires it", () => {
   const empty = checkout({ plugins: {} });
   assert.equal(bundledPluginsMode(empty, {}), "absent");
-  assert.equal(bundledPluginsMode(empty, { CADRE_REQUIRE_PLUGINS: "0" }), "absent");
-  assert.equal(bundledPluginsMode(checkout({ plugins: { core: "manifest.json" } }), { CADRE_REQUIRE_PLUGINS: "1" }), "present");
+  assert.equal(bundledPluginsMode(empty, { KAX_REQUIRE_PLUGINS: "0" }), "absent");
+  assert.equal(bundledPluginsMode(checkout({ plugins: { core: "manifest.json" } }), { KAX_REQUIRE_PLUGINS: "1" }), "present");
 });
 
 test("CI and official builds refuse an absent plugins/ with the fetch command", () => {
   const empty = checkout({ plugins: {} });
-  for (const env of [{ CADRE_REQUIRE_PLUGINS: "1" }, { CADRE_UPDATE_FEED_URL: "https://feed.example" }]) {
+  for (const env of [{ KAX_REQUIRE_PLUGINS: "1" }, { KAX_UPDATE_FEED_URL: "https://feed.example" }]) {
     assert.throws(() => bundledPluginsMode(empty, env), (error) => error.message.includes(FETCH_COMMAND));
   }
 });
@@ -61,18 +61,18 @@ test("CI and official builds refuse an absent plugins/ with the fetch command", 
 test("a requirement it cannot read is refused rather than read as optional", () => {
   // `=true` quietly meaning "not required" would be the silent pass the variable exists to stop.
   for (const value of ["true", "yes", "2"]) {
-    assert.throws(() => pluginsRequiredBy({ CADRE_REQUIRE_PLUGINS: value }), /not understood/);
+    assert.throws(() => pluginsRequiredBy({ KAX_REQUIRE_PLUGINS: value }), /not understood/);
   }
-  assert.equal(pluginsRequiredBy({ CADRE_UPDATE_FEED_URL: "" }), undefined);
+  assert.equal(pluginsRequiredBy({ KAX_UPDATE_FEED_URL: "" }), undefined);
 });
 
 test("the phone app's build does not require plugins/, even where every other build does", () => {
   const root = checkout({ plugins: [] });
-  const env = { CADRE_REQUIRE_PLUGINS: "1", CADRE_UPDATE_FEED_URL: "https://feed.example", CADRE_BUILD_TARGET: "capacitor" };
+  const env = { KAX_REQUIRE_PLUGINS: "1", KAX_UPDATE_FEED_URL: "https://feed.example", KAX_BUILD_TARGET: "capacitor" };
   assert.equal(pluginsRequiredBy(env), undefined);
   assert.equal(bundledPluginsMode(root, env), "absent");
   // Only that target: the same environment without it still refuses.
-  assert.throws(() => bundledPluginsMode(root, { CADRE_REQUIRE_PLUGINS: "1" }), /requires it/);
+  assert.throws(() => bundledPluginsMode(root, { KAX_REQUIRE_PLUGINS: "1" }), /requires it/);
 });
 
 test("the notice for a skipped step names the reason and the command", () => {
@@ -83,7 +83,7 @@ test("the notice for a skipped step names the reason and the command", () => {
 
 test("a partial plugins/ with packages but no manifest is refused, required or not", () => {
   const partial = checkout({ plugins: { "frame-runtime": "package.json" } });
-  for (const env of [{}, { CADRE_REQUIRE_PLUGINS: "1" }]) {
+  for (const env of [{}, { KAX_REQUIRE_PLUGINS: "1" }]) {
     assert.throws(() => bundledPluginsMode(partial, env), /partly checked out/);
   }
 });

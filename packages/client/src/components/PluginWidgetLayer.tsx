@@ -116,7 +116,7 @@ function PluginWidget({ target: offered }: { target: PluginFrameTarget }) {
   const { right, bottom } = widgetPlacement(prefs, viewportSize);
   return (
     <div
-      data-cadre-plugin-widget={`${target.pluginId}:${target.contributionId}`}
+      data-kax-plugin-widget={`${target.pluginId}:${target.contributionId}`}
       className="fixed z-40"
       // `color-scheme: normal` on the host box, matched by the frame's own root: a frame whose
       // colour scheme differs from its embedder is painted on an opaque canvas, and the pet has to

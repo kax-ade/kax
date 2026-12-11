@@ -28,11 +28,11 @@
 import type { IDisposable } from "@codingame/monaco-vscode-api/vscode/vs/base/common/lifecycle";
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 
-import { usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+import { usesWindowsPaths, type PathStyle } from "@kax/protocol";
 
 import type { FileSystem } from "../fs/types.js";
 import { normalize } from "../fs/sandbox.js";
-import { CADRE_SCHEME, CadreFileSystemProvider, toCadreUri } from "./fsProvider.js";
+import { KAX_SCHEME, KaxFileSystemProvider, toKaxUri } from "./fsProvider.js";
 import type { WorkspaceRootSpec } from "./roots.js";
 import { applyTabHeight } from "./chrome.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "./problems.js";
@@ -46,7 +46,7 @@ import {
 } from "./host.js";
 import { installNewFileGuard } from "./newFileGuard.js";
 import { initSessionPanes } from "./panes.js";
-import { FILE_ICON_THEME_ID, registerCadreThemes, registerFileIconTheme } from "./theme.js";
+import { FILE_ICON_THEME_ID, registerKaxThemes, registerFileIconTheme } from "./theme.js";
 import { registerSidebarViews } from "./views.js";
 
 /** Grammars are built-in extensions; importing them registers their contribution. */
@@ -79,7 +79,7 @@ export interface RoutableSession {
  * scoped are not the same set**. `roots` is the workspace's folder list, derived
  * from registered projects and their worktrees (see `roots.ts`). `sessions` is
  * every open session's cwd, and every one of them is registered with the
- * `cadre://` provider whether or not it is a root - otherwise opening a file from
+ * `kax://` provider whether or not it is a root - otherwise opening a file from
  * a chat in a directory nobody registered fails with `NoPermissions`, which looks
  * like a broken link rather than a missing folder.
  */
@@ -180,8 +180,8 @@ function machineFor(machineId: string): MachineEntry | undefined {
 }
 
 /**
- * Register a session root so the `cadre://` provider (and any editor opened over
- * it) can read it. Returns the `cadre://` URI of the root, or undefined when no
+ * Register a session root so the `kax://` provider (and any editor opened over
+ * it) can read it. Returns the `kax://` URI of the root, or undefined when no
  * filesystem is available for that machine.
  */
 export async function registerWorkspaceRoot(machineId: string, root: string): Promise<string | undefined> {
@@ -191,7 +191,7 @@ export async function registerWorkspaceRoot(machineId: string, root: string): Pr
   const machine = machineFor(machineId);
   if (!machine) return undefined;
   machine.roots.add(key);
-  return toCadreUri(machineId, root, { windows: machineWindows(machineId, key) }).toString();
+  return toKaxUri(machineId, root, { windows: machineWindows(machineId, key) }).toString();
 }
 
 /** Test seam: forget every registered machine and root, as a fresh page would. */
@@ -199,12 +199,12 @@ export function resetWorkbenchFileSystems(): void {
   machines.clear();
 }
 
-/** The roots currently registered, as `cadre://` URI strings. */
+/** The roots currently registered, as `kax://` URI strings. */
 export function registeredRoots(): string[] {
   const out: string[] = [];
   for (const [machineId, machine] of machines) {
     for (const root of machine.roots) {
-      out.push(toCadreUri(machineId, root, { windows: machineWindows(machineId, root) }).toString());
+      out.push(toKaxUri(machineId, root, { windows: machineWindows(machineId, root) }).toString());
     }
   }
   return out;
@@ -279,7 +279,7 @@ interface WorkspaceFolderSpec {
  * Two registrations happen here, and they are not the same set. Every **root**
  * is registered because it is about to become a workspace folder. Every **session
  * cwd** is registered too, root or not, because `registerWorkspaceRoot` is what
- * governs what the `cadre://` provider will *read* - and a file opened from a
+ * governs what the `kax://` provider will *read* - and a file opened from a
  * chat whose checkout nobody registered would otherwise fail as `NoPermissions`.
  * Scoping fewer folders than we can read is a deliberate asymmetry; reading
  * fewer than we scope would be a bug.
@@ -306,7 +306,7 @@ async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
     const path = normalize(root.path);
     if (!path) continue;
     if (!(await registerWorkspaceRoot(root.machineId, path))) continue;
-    const uri = toCadreUri(root.machineId, path, { windows: machineWindows(root.machineId, path) });
+    const uri = toKaxUri(root.machineId, path, { windows: machineWindows(root.machineId, path) });
     // The final say on identity is the URI string, not the spec: that is what
     // VS Code compares folders by, and it lower-cases the authority.
     const key = uri.toString();
@@ -343,7 +343,7 @@ async function desiredFolders(): Promise<WorkspaceFolderSpec[]> {
  * half-applied workspace permanent.
  *
  * **What this deliberately does not undo:** removing a folder does **not**
- * unregister that root from the `cadre://` provider. A file from that checkout
+ * unregister that root from the `kax://` provider. A file from that checkout
  * may still be open in a tab, and revoking read access underneath it would break
  * a buffer the user can see, to no benefit - the root was legitimately granted by
  * a session that existed. The consequence is stated rather than hidden: provider
@@ -369,7 +369,7 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
   } catch (err) {
     // Not surfaced: a workbench that never started already has its own card ("The editor could not
     // start", `main.tsx`), and a second one saying its folders did not update would be noise.
-    console.error("[cadre] could not reconcile the workspace roots: the workbench has not started", err);
+    console.error("[kax] could not reconcile the workspace roots: the workbench has not started", err);
     return false;
   }
   try {
@@ -388,7 +388,7 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
     const current = contextService
       .getWorkspace()
       .folders.map((folder, index) => ({ uri: folder.uri, name: folder.name, index }))
-      .filter((folder) => folder.uri.scheme === CADRE_SCHEME);
+      .filter((folder) => folder.uri.scheme === KAX_SCHEME);
 
     const wanted = new Map(desired.map((folder) => [folder.uri.toString(), folder]));
     const held = new Map(current.map((folder) => [folder.uri.toString(), folder]));
@@ -396,7 +396,7 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
     const toRemove = current.filter((folder) => !wanted.has(folder.uri.toString()));
     /**
      * Same folder, different name - a worktree list arriving after its project
-     * (`cadre` becoming `cadre (main)`), a branch renamed, a project renamed.
+     * (`kax` becoming `kax (main)`), a branch renamed, a project renamed.
      *
      * This needs its own path because `WorkspaceService.doUpdateFolders` skips
      * any folder whose URI it already holds, so `addFolders` on a folder that is
@@ -423,10 +423,10 @@ async function reconcileWorkspaceRoots(): Promise<boolean> {
      * call at a time, rather than appended in a batch.
      *
      * `addFolders` has no index parameter and always appends, which would leave
-     * the tree in arrival order: register `zeta` then `cadre` and the tree reads
-     * `zeta, cadre` forever, and worse, a worktree list arriving after another
-     * project was added puts `cadre (feat/x)` at the bottom, nowhere near the
-     * `cadre (main)` it is meant to read as a sibling of. Nothing else recomputes
+     * the tree in arrival order: register `zeta` then `kax` and the tree reads
+     * `zeta, kax` forever, and worse, a worktree list arriving after another
+     * project was added puts `kax (feat/x)` at the bottom, nowhere near the
+     * `kax (main)` it is meant to read as a sibling of. Nothing else recomputes
      * the order, so "the order is wrong" would be permanent rather than transient.
      *
      * Ascending desired order matters: each insert lengthens the list, so by the
@@ -505,7 +505,7 @@ export function markWorkbenchStartedForTests(): void {
   rootsFailing = false;
 }
 
-/** Test/inspection seam: the workspace roots, as `cadre://` URI strings. */
+/** Test/inspection seam: the workspace roots, as `kax://` URI strings. */
 export async function workspaceRoots(): Promise<string[]> {
   return (await workspaceFolders()).map((folder) => folder.uri);
 }
@@ -625,7 +625,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
       { default: getThemeServiceOverride },
       { default: getViewCommonServiceOverride },
       { default: getViewsServiceOverride },
-      { registerCadreFileSystemProvider },
+      { registerKaxFileSystemProvider },
     ] = await Promise.all([
       import("@codingame/monaco-vscode-api"),
       import("@codingame/monaco-vscode-configuration-service-override"),
@@ -675,8 +675,8 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     // retry that reached this line again would throw for a reason that has nothing to do with what
     // actually failed.
     await workbenchStartStep("fs-provider", () => {
-      fileProvider = new CadreFileSystemProvider({ resolve: resolveMachine });
-      return registerCadreFileSystemProvider(fileProvider);
+      fileProvider = new KaxFileSystemProvider({ resolve: resolveMachine });
+      return registerKaxFileSystemProvider(fileProvider);
     });
 
     /**
@@ -697,8 +697,8 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
      *
      * `name` is part of the stored folder (`IRawUriWorkspaceFolder`), and
      * `toWorkspaceFolders` prefers it over the URI's basename - which is what
-     * makes `cadre (main)` and `cadre (feat/x)` legible siblings rather than two
-     * folders called `cadre` and `cadre-feat-x`.
+     * makes `kax (main)` and `kax (feat/x)` legible siblings rather than two
+     * folders called `kax` and `kax-feat-x`.
      */
     await workbenchStartStep("workspace-file", async () => {
       const folders = await desiredFolders();
@@ -794,7 +794,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
             "files.autoSave": "off",
             /**
              * The empty-editor watermark ("Show All Commands", "Open Recent",
-             * "Open File", "Open Folder") advertises four IDE affordances CADRE
+             * "Open File", "Open Folder") advertises four IDE affordances KAX
              * does not implement, on the screen a user sees before anything is
              * open. `EditorGroupWatermark` reads `workbench.tips.enabled`, **not**
              * `workbench.editor.empty.hint` - the latter governs a different hint
@@ -827,7 +827,7 @@ export function initWorkbench(host: WorkbenchHost): Promise<void> {
     });
 
     await workbenchStartStep("grammars", async () => { await Promise.all(GRAMMARS.map((load) => load())); });
-    await workbenchStartStep("themes", registerCadreThemes);
+    await workbenchStartStep("themes", registerKaxThemes);
     await workbenchStartStep("file-icon-theme", registerFileIconTheme);
     await workbenchStartStep("persist-on-hide", persistWorkbenchStateOnHide);
     // Not wrapped in `step`: each of these memoizes its own result and each already drops that memo
@@ -910,12 +910,12 @@ async function persistWorkbenchStateOnHide(): Promise<void> {
   });
 }
 
-let fileProvider: CadreFileSystemProvider | undefined;
+let fileProvider: KaxFileSystemProvider | undefined;
 /** Publish daemon writes through the same event stream as editor writes. */
 export async function notifyImportedFile(machineId: string, path: string): Promise<void> {
   await workbenchReady();
   if (!fileProvider) throw new Error("File provider is not available");
-  await fileProvider.notifyCreated(toCadreUri(machineId, path, { windows: machineWindows(machineId, path) }));
+  await fileProvider.notifyCreated(toKaxUri(machineId, path, { windows: machineWindows(machineId, path) }));
 }
 
 /**
@@ -941,7 +941,7 @@ export async function openFileEditor(
   const { getService, IEditorService } = await import("@codingame/monaco-vscode-api");
   const editorService = await getService(IEditorService);
   await editorService.openEditor({
-    resource: toCadreUri(machineId, path, { windows: machineWindows(machineId, path) }),
+    resource: toKaxUri(machineId, path, { windows: machineWindows(machineId, path) }),
     options: {
       pinned: true,
       ...(position === undefined
@@ -992,7 +992,7 @@ export async function attachWorkbenchPart(
   ]);
 
   const slot = document.createElement("div");
-  slot.className = `cadre-part cadre-part-${name}`;
+  slot.className = `kax-part kax-part-${name}`;
   // A definite box. `layoutPart` reads offsetWidth/offsetHeight, and a flex child
   // with no resolved size lays out at zero and stays there.
   slot.style.position = "relative";

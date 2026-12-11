@@ -1,7 +1,7 @@
 /**
  * The locale *setting* is not the locale. `"system"` is a stored preference meaning "follow the
  * host", the same way `ThemeMode: "system"` means "follow `prefers-color-scheme`" -- so the thing
- * persisted in `cadre.settings` and the thing handed to i18next are two different types, and
+ * persisted in `kax.settings` and the thing handed to i18next are two different types, and
  * conflating them is how a saved preference turns into a resolved value that can never be
  * un-resolved.
  */

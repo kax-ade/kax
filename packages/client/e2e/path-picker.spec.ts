@@ -3,7 +3,7 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 const ROW = '[role="treeitem"]';
-const LABEL = ".cadre-path-label";
+const LABEL = ".kax-path-label";
 
 /** Directory loading and revealing ancestors finish before the picker is ready. */
 async function openedOnHome(page: import("@playwright/test").Page) {
@@ -76,10 +76,10 @@ test.describe("path picker", () => {
     await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code");
     // Revealed *and* expanded, exactly as `initialPath` arrives: the reason to go somewhere is to
     // choose something at or under it.
-    await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
+    await expect(page.locator(LABEL).filter({ hasText: "kax" })).toHaveCount(1);
     // Focus followed, so the keyboard carries on from where the field put you.
     await page.keyboard.press("ArrowDown");
-    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code/cadre");
+    await expect(page.getByTestId("path-selection")).toHaveText("Selecting /home/u/code/kax");
   });
 
   test("the Go button does what Enter does", async ({ page }) => {
@@ -158,7 +158,7 @@ test.describe("path picker", () => {
 
     await page.locator(ROW).filter({ hasText: "code" }).locator("[data-tree-toggle]").click();
 
-    await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
+    await expect(page.locator(LABEL).filter({ hasText: "kax" })).toHaveCount(1);
     await expect(page.locator(LABEL).filter({ hasText: "demo" })).toHaveCount(1);
     /*
       The twisty focuses its row as well as expanding it, so the folder being opened also becomes the
@@ -217,7 +217,7 @@ test.describe("path picker", () => {
     await openedOnHome(page);
 
     await page.locator(ROW).filter({ hasText: "code" }).locator("[data-tree-toggle]").click();
-    await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
+    await expect(page.locator(LABEL).filter({ hasText: "kax" })).toHaveCount(1);
 
     await page.getByTestId("path-input").fill("/home/u/.dotdir");
     await page.keyboard.press("Enter");
@@ -226,7 +226,7 @@ test.describe("path picker", () => {
     // and `code` is still expanded beside it. The old dotfile toggle refreshed the whole tree for
     // this, and an earlier cut of that toggle disposed the widget and collapsed everything.
     await expect(page.locator(LABEL).filter({ hasText: ".dotdir" })).toHaveCount(1);
-    await expect(page.locator(LABEL).filter({ hasText: "cadre" })).toHaveCount(1);
+    await expect(page.locator(LABEL).filter({ hasText: "kax" })).toHaveCount(1);
   });
 
   test("arrow keys move the selection without a click first", async ({ page }) => {

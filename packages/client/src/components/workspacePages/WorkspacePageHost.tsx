@@ -237,7 +237,7 @@ export function WorkspacePageHost({
       tabIndex={-1}
       // A stable handle for the scenario driver and the e2e specs, which need to wait for *a* page
       // rather than for one page's translated title.
-      data-cadre-workspace-page={route.page}
+      data-kax-workspace-page={route.page}
       className="surface-pop absolute inset-0 z-10 flex flex-col overflow-hidden rounded-lg bg-card"
     >
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
@@ -254,8 +254,8 @@ export function WorkspacePageHost({
         className="flex shrink-0 items-center gap-2 border-b border-divider"
         style={{
           height: TAB_HEIGHT,
-          paddingLeft: listHidden ? "calc(var(--cadre-chrome-left, 0px) + 12px)" : 12,
-          paddingRight: "calc(var(--cadre-chrome-right, 0px) + 12px)",
+          paddingLeft: listHidden ? "calc(var(--kax-chrome-left, 0px) + 12px)" : 12,
+          paddingRight: "calc(var(--kax-chrome-right, 0px) + 12px)",
         }}
       >
         <h1 className="min-w-0 flex-[0_1_auto] truncate text-sm font-medium">{title}</h1>

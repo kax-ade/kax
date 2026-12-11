@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { responseIdentities } from "./responseIdentity.js";
 
 const event = (kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg => ({ type: "session.event", sessionId: "s", seq: 0, ts: "2026-10-12T00:00:00Z", event: { kind, data } });

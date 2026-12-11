@@ -9,7 +9,7 @@ import { gotoScenario } from "./_ready.js";
 test("a hovered Review file header stays opaque", async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 900 });
   await gotoScenario(page, "buddy-git-commit-review");
-  const header = page.locator("[data-cadre-review-pane] [data-review-file] > button").first();
+  const header = page.locator("[data-kax-review-pane] [data-review-file] > button").first();
   await expect(header).toBeVisible();
   await header.hover();
   const style = await header.evaluate((el) => {

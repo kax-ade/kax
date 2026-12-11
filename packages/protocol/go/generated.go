@@ -45,8 +45,8 @@ type DaemonInfoResult struct {
 	Adapters        json.RawMessage    `json:"adapters,omitempty"`
 	Bindings        []json.RawMessage  `json:"bindings"`
 	Build           json.RawMessage    `json:"build,omitempty"`
-	CadreVersion    string             `json:"cadreVersion"`
 	Capabilities    []string           `json:"capabilities"`
+	KaxVersion      string             `json:"kaxVersion"`
 	LogFile         string             `json:"logFile"`
 	MachineID       *string            `json:"machineId,omitempty"`
 	Models          json.RawMessage    `json:"models,omitempty"`

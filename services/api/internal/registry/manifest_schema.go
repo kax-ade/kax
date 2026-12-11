@@ -6,7 +6,7 @@ package registry
 //
 // The contract is authored once, in zod (`packages/protocol/src/plugins.ts`), and emitted as
 // draft 2020-12 JSON Schema. The daemon and the client hold a package's manifest to that contract;
-// so must the registry, or it becomes a place where packages that no CADRE can install are
+// so must the registry, or it becomes a place where packages that no KAX can install are
 // successfully published. Writing a Go struct with `json:` tags and a hand-rolled semver check here
 // would be a second description of the same thing, and a second description drifts -- silently,
 // because nothing compares the two.
@@ -24,7 +24,7 @@ package registry
 // The **permissive** one (`protocol.schema.json`), not `protocol.codegen.schema.json`. They differ
 // by one emitter option and the difference is exactly `additionalProperties`
 // (`packages/protocol/schema/README.md`, "Why two artifacts"): zod *strips* unknown keys rather than
-// refusing them, so the permissive artifact is the one that describes what a CADRE actually
+// refusing them, so the permissive artifact is the one that describes what a KAX actually
 // accepts. The closed one exists because `~emersion/go-jsonschema` only generates structs for
 // closed objects, and its README says in as many words that validating real traffic against it
 // rejects legitimate messages. A registry validating with it would refuse a manifest written

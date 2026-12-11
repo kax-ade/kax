@@ -129,7 +129,7 @@ describe("Japanese locale preference", () => {
       await user.click(await screen.findByRole("option", { name: "日本語" }));
       await waitFor(() => expect(screen.getByText("エージェントの返信言語")).toBeDefined());
       expect(store.getState().locale).toBe("ja");
-      expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").locale).toBe("ja");
+      expect(JSON.parse(localStorage.getItem("kax.settings") ?? "{}").locale).toBe("ja");
       expect(createSessionStore().getState().locale).toBe("ja");
       expect(store.getState().replyLanguage).toBe("off");
       expect(replyLanguageForMessage("off", "ja", [])).toBeUndefined();

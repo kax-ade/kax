@@ -1,5 +1,5 @@
 /**
- * "Interrupt and continue" (#1396) against a **real `cadred`** in its own process.
+ * "Interrupt and continue" (#1396) against a **real `kaxd`** in its own process.
  *
  * The acceptance test in the issue is a `sleep 900` that never returns: after the notice, one click
  * must leave a conversation that goes on. The fake agent here never finishes a turn, which is that
@@ -8,7 +8,7 @@
  * thing the agent is given.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { StateUpdateData } from "@cadre/protocol";
+import type { StateUpdateData } from "@kax/protocol";
 import { DAEMON_TEST_TIMEOUT_MS, loopbackTokenOf, startDaemon, waitFor, type RunningDaemon } from "./test-support/rust-daemon.js";
 import { createEngine, type Engine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";

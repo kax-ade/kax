@@ -58,7 +58,7 @@ for (const [width, stacked] of [[1280, true], [1900, false]] as const) {
   test(`at ${width}px the split and maximize buttons point ${stacked ? "up/down" : "left/right"}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
     const [shown, hidden] = stacked ? ["split-vertical", "split-horizontal"] : ["split-horizontal", "split-vertical"];
     await expect.poll(() => bar.locator(`.codicon-${shown}`).count()).toBeGreaterThan(0);
@@ -73,8 +73,8 @@ for (const [width, stacked] of [[1280, true], [1900, false]] as const) {
 test("a split-direction setting changed mid-session does not flip the icon on a wide window", async ({ page }) => {
   await page.setViewportSize({ width: 1900, height: 800 });
   await gotoScenario(page, "buddy-split");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  await page.evaluate(() => window.__cadreWorkbench!.setSetting("workbench.editor.openSideBySideDirection", "down"));
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.setSetting("workbench.editor.openSideBySideDirection", "down"));
   const bar = page.locator(".monaco-workbench .part.editor .editor-actions");
   await expect.poll(() => bar.locator(".codicon-split-horizontal").count()).toBeGreaterThan(0);
   expect(await bar.locator(".codicon-split-vertical").count()).toBe(0);
@@ -86,7 +86,7 @@ for (const width of [1280, 1900]) {
   test(`at ${width}px "..." is the rightmost title-bar button, maximized or not`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const rightmost = () => page.evaluate(() =>
       [...document.querySelectorAll(".part.editor .editor-group-container")]
         .filter((group) => group.getBoundingClientRect().width > 0)

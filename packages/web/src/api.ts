@@ -1,4 +1,4 @@
-const TOKEN_KEY = "cadre.relay.token";
+const TOKEN_KEY = "kax.relay.token";
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -55,7 +55,7 @@ export async function failureOf(response: Response): Promise<ApiFailure> {
     // is still the answer; there is no code to read.
   }
   const header = response.headers.get("Retry-After");
-  // Whole seconds, which is what `cadre-api`'s limiter sends (`ratelimit.refuse`, rounded up and
+  // Whole seconds, which is what `kax-api`'s limiter sends (`ratelimit.refuse`, rounded up and
   // never zero). An HTTP date would be legal and is not worth parsing: without a number the page
   // says "wait a moment" instead, which is still true.
   const parsed = header !== null && /^\d+$/.test(header) ? Number(header) : null;
@@ -217,7 +217,7 @@ export async function fetchAccountExport(): Promise<{ filename: string; blob: Bl
   if (!response.ok) throw new ApiError(await failureOf(response));
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const named = /filename="([^"]+)"/.exec(disposition)?.[1];
-  return { filename: named ?? "cadre-account-export.json", blob: await response.blob() };
+  return { filename: named ?? "kax-account-export.json", blob: await response.blob() };
 }
 
 /** Hands a blob to the browser as a download. */

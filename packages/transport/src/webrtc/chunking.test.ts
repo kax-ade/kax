@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { secretboxSeal, generateSymmetricKey } from "@cadre/crypto";
-import { MAX_RELAY_FRAME_BYTES, type BinaryEnvelopeMsg, type BinaryFrameHeaderMsg } from "@cadre/protocol";
+import { secretboxSeal, generateSymmetricKey } from "@kax/crypto";
+import { MAX_RELAY_FRAME_BYTES, type BinaryEnvelopeMsg, type BinaryFrameHeaderMsg } from "@kax/protocol";
 import { encodeBinaryFrame, fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
 import {
   BinaryChunkReassembler, CHUNK_PAYLOAD_BYTES, DROP_REPORT_BUDGET, MAX_CHUNK_SEQ,
@@ -464,7 +464,7 @@ describe("BinaryChunkReassembler", () => {
    * when it cannot read the value at all (`undefined`, `NaN`, `Infinity`); a finite one carries
    * intent, so `0`, `-5` and `0.5` **clamp to 1** rather than defaulting to 16. Clamping is the safe
    * direction for a memory bound — a caller who says "hold almost nothing" is obeyed, never
-   * overruled — and it is the behaviour `cadre-webrtc`'s ported vectors record.
+   * overruled — and it is the behaviour `kax-webrtc`'s ported vectors record.
    *
    * This asserts the effective cap **exactly**, twice over: `pendingGroups` settles on it, and the
    * eviction message names it. `pendingGroups <= 16` — what this used to assert — is satisfied by

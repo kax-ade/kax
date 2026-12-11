@@ -135,7 +135,7 @@ async function persistWorkbenchState(page: Page): Promise<void> {
   //
   // - blamed on whichever restore test drew the short straw. That is what a windows-latest runner
   // produced before the page's readiness signal was made honest.
-  await page.waitForFunction(() => window.__cadreWorkbench !== undefined);
+  await page.waitForFunction(() => window.__kaxWorkbench !== undefined);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-  await page.evaluate(() => window.__cadreWorkbench!.flush());
+  await page.evaluate(() => window.__kaxWorkbench!.flush());
 }

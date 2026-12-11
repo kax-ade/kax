@@ -10,13 +10,13 @@ export const webPlatform: Platform = {
   hasLocalDaemon: false,
   // No local process to manage from a browser tab.
   localDaemon: null,
-  // `localStorage`, because a tab has no `~/.cadre` and no Rust in the page. Not a preference - the
+  // `localStorage`, because a tab has no `~/.kax` and no Rust in the page. Not a preference - the
   // only option this target has, which is why it is also the weaker one: `localStorage` is
   // XSS-reachable. Narrowing that means not persisting a permanent secret key in the page at all,
   // which is a different change from this one.
   credentials: createLocalCredentialStore(readPersistedServers),
-  // `localStorage` again, and for the same reason: a tab has no `~/.cadre`. The settings document
-  // keeps its historical `cadre.settings` key, so nothing about browser mode changed.
+  // `localStorage` again, and for the same reason: a tab has no `~/.kax`. The settings document
+  // keeps its historical `kax.settings` key, so nothing about browser mode changed.
   config: createLocalConfigStore(),
   // There is no Tauri runtime to ask, so the version comes from the bundle it was built into.
   async getAppVersion() {
@@ -46,7 +46,7 @@ export const webPlatform: Platform = {
     }
     // What `noopener` would have done, done by hand: the opened page must not get a handle on this
     // tab (`window.opener.location = …` is the classic reverse-tabnabbing move). The address may be
-    // a plugin's (#1103), so a page the person merely agreed to visit gets no reach back into CADRE.
+    // a plugin's (#1103), so a page the person merely agreed to visit gets no reach back into KAX.
     opened.opener = null;
   },
   notifications: createWebNotificationSink(),

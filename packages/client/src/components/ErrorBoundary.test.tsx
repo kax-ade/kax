@@ -61,7 +61,7 @@ describe("ErrorBoundary", () => {
     );
 
     expect(onError).toHaveBeenCalledOnce();
-    expect(logged.mock.calls.some((call) => String(call[0]).includes("[cadre] render failed in this panel"))).toBe(true);
+    expect(logged.mock.calls.some((call) => String(call[0]).includes("[kax] render failed in this panel"))).toBe(true);
   });
 
   it("offers a reload only where a reload is the answer", () => {
@@ -157,7 +157,7 @@ describe("installGlobalErrorReporting", () => {
     installGlobalErrorReporting(target as never, log);
     target.fire(rejectionEvent(new Error("the daemon call failed")));
 
-    expect(log).toHaveBeenCalledWith("[cadre] unhandled promise rejection:", expect.any(Error));
+    expect(log).toHaveBeenCalledWith("[kax] unhandled promise rejection:", expect.any(Error));
   });
 
   it("reports an uncaught error too", () => {
@@ -169,7 +169,7 @@ describe("installGlobalErrorReporting", () => {
     event.error = new Error("boom");
     target.fire(event);
 
-    expect(log).toHaveBeenCalledWith("[cadre] uncaught error:", expect.any(Error));
+    expect(log).toHaveBeenCalledWith("[kax] uncaught error:", expect.any(Error));
   });
 
   it("installs once per target, so HMR re-running the entry does not double-report", () => {
@@ -204,7 +204,7 @@ describe("ErrorBoundary diagnostics (#750)", () => {
     expect(text).toContain("relay refused");
     expect(text).not.toContain(token);
     expect(text).not.toContain("alice");
-    expect(text).toContain("cadre daemon logs");
+    expect(text).toContain("kax daemon logs");
     quiet.mockRestore();
   });
 });

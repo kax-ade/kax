@@ -7,7 +7,7 @@ import { emptyConfigStore } from "../store/configStore.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
 import { emptyContext, type JoinedServer } from "../store/context.js";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { notificationInbox } from "../notifications/inbox.js";
 import { NotificationInbox } from "./NotificationInbox.js";
 

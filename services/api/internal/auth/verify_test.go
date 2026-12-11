@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -41,7 +41,7 @@ check existed.
 // sentence rather than a committed blob, matching internal/tokens' contract fixture.
 func testKey(t *testing.T) (ed25519.PrivateKey, tokens.JWKS, *KeySet) {
 	t.Helper()
-	seed := sha256.Sum256([]byte("cadre-api verifier unit test seed v1"))
+	seed := sha256.Sum256([]byte("kax-api verifier unit test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)
@@ -55,9 +55,9 @@ func testKey(t *testing.T) (ed25519.PrivateKey, tokens.JWKS, *KeySet) {
 }
 
 const (
-	testIssuer   = "cadre-api"
-	testUserAud  = "cadre-relay"
-	testMachAud  = "cadre-relay-uplink"
+	testIssuer   = "kax-api"
+	testUserAud  = "kax-relay"
+	testMachAud  = "kax-relay-uplink"
 	testNowUnix  = 1767312000
 	testExpUnix  = 4102444800
 	testSubject  = "u-unit-1"
@@ -252,7 +252,7 @@ func TestRejectsClaimRules(t *testing.T) {
 		mutate func(c map[string]any)
 	}{
 		{"iss-wrong", "iss is pinned; another issuer that borrowed the key set must not verify",
-			func(c map[string]any) { c["iss"] = "cadre-api-staging" }},
+			func(c map[string]any) { c["iss"] = "kax-api-staging" }},
 		{"iss-missing", "an absent iss is not the pinned iss",
 			func(c map[string]any) { delete(c, "iss") }},
 		{"sub-empty", "an empty subject verifies as nobody, which is worse than not verifying",
@@ -268,7 +268,7 @@ func TestRejectsClaimRules(t *testing.T) {
 		{"kind-missing", "a token with no kind names no principal type",
 			func(c map[string]any) { delete(c, "kind") }},
 		{"aud-wrong", "aud is pinned to this service's two audiences",
-			func(c map[string]any) { c["aud"] = "cadre-web" }},
+			func(c map[string]any) { c["aud"] = "kax-web" }},
 		{"aud-missing", "an absent audience satisfies neither audience",
 			func(c map[string]any) { delete(c, "aud") }},
 		{"aud-both", "carrying both audiences satisfies every `is this mine` check at once",
@@ -377,7 +377,7 @@ func TestRejectsJSONNameConfusion(t *testing.T) {
 				`","kind":"user","EXP":4102444800}`},
 		{"aud-shadowed-by-uppercase", "the audience that is checked is the lowercase claim",
 			goodHeader,
-			`{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"cadre-web","AUD":"` +
+			`{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"kax-web","AUD":"` +
 				testUserAud + `","kind":"user","exp":4102444800}`},
 	}
 	for _, tc := range cases {
@@ -400,7 +400,7 @@ func TestRejectsJSONNameConfusion(t *testing.T) {
 	// meaning, and RFC 7515 lets a verifier ignore those -- so the relay accepts this token, and
 	// so must this. The struct decode used to *reject* it, by accident, via the same case-folding
 	// that made the cases above unsafe: a divergence in the safe direction is still a divergence,
-	// and "the relay accepted a token cadre-api refused" is a support ticket during a recovery.
+	// and "the relay accepted a token kax-api refused" is a support ticket during a recovery.
 	//
 	// Deliberately asserted rather than left implied, because the obvious "harden it" instinct
 	// here would re-introduce a difference between the two verifiers.
@@ -748,7 +748,7 @@ func TestNewKeySetRejectsUnusableKeys(t *testing.T) {
 // is what this service can verify. Without it, a change to the JWKS shape would be caught only
 // by the relay.
 func TestSignerKeySetRoundTrip(t *testing.T) {
-	seed := sha256.Sum256([]byte("cadre-api verifier round trip seed v1"))
+	seed := sha256.Sum256([]byte("kax-api verifier round trip seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)

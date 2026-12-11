@@ -5,7 +5,7 @@
  *
  * # Why this exists
  *
- * `crates/cadre-adapter` writes the portable transcript as an ATIF trajectory, and
+ * `crates/kax-adapter` writes the portable transcript as an ATIF trajectory, and
  * `packages/client/src/crypto/portable-transcript.ts` reads it back. Both are checked against each
  * other, which proves they agree and proves nothing about the format: two implementations that
  * share a misreading agree perfectly. Harbor's models are the only outside opinion, so they are run
@@ -15,7 +15,7 @@
  *
  * Each fixture is validated whole — schema version, required members, sequential `step_id`s,
  * tool-call references, timestamps. **Image paths are not checked**
- * (`--no-validate-images`): the goldens carry their blobs in `extra.cadre.assets`, as the sealed
+ * (`--no-validate-images`): the goldens carry their blobs in `extra.kax.assets`, as the sealed
  * archive does, and the `images/` files a consumer reads exist only in an *export*. That an image
  * part names a path the export writes is the property `atif-bundle.test.ts` asserts, in this same
  * repository, and it is the same property Harbor's image check would verify.
@@ -24,15 +24,15 @@
  *
  * `python` must have `harbor` installed: `pip install harbor` (measured with 0.24.0 on Python 3.12).
  * CI builds a venv for it in the job that calls this. Override the interpreter with
- * `CADRE_ATIF_PYTHON` when it is somewhere else.
+ * `KAX_ATIF_PYTHON` when it is somewhere else.
  */
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const FIXTURES = join(ROOT, "crates/cadre-adapter/tests/fixtures/atif");
-const python = process.env["CADRE_ATIF_PYTHON"] ?? "python";
+const FIXTURES = join(ROOT, "crates/kax-adapter/tests/fixtures/atif");
+const python = process.env["KAX_ATIF_PYTHON"] ?? "python";
 
 /** Every golden the producer writes: `trajectory.json`, `media-trajectory.json`, `facts-…`. */
 const fixtures = readdirSync(FIXTURES)

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // Issue #870: a revocation that reaches a live `session:` attachment must take the relay viewer with

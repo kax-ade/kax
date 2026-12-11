@@ -15,7 +15,7 @@ test("switching Upstream off hides the endpoint's models and is saved", async ({
   // A model both sides name stays: it is still the CLI's.
   await expect(page.getByText("claude-sonnet-5", { exact: true }).first()).toBeVisible();
 
-  const saved = await page.evaluate(() => localStorage.getItem("cadre.settings"));
+  const saved = await page.evaluate(() => localStorage.getItem("kax.settings"));
   expect(JSON.parse(saved ?? "{}").hiddenModelSources).toEqual({ claude: ["upstream"] });
 
   await page.getByRole("button", { name: "Upstream", exact: true, pressed: false }).click();

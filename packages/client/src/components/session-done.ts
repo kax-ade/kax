@@ -1,4 +1,4 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { t as translate } from "../i18n/index.js";
 import { selectViewerUserId } from "../store/context.js";

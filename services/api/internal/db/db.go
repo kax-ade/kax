@@ -1,4 +1,4 @@
-// Package db is `cadre-api`'s Postgres access: two bounded pools, a startup connectivity
+// Package db is `kax-api`'s Postgres access: two bounded pools, a startup connectivity
 // check, and the redaction that keeps the connection string out of every error this package
 // can produce.
 //
@@ -37,7 +37,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/schema"
 )
 
 // Pool sizing. Deliberately small and explicit, because `database/sql`'s defaults are the
@@ -76,7 +76,7 @@ const (
 type Config struct {
 	// URL is the Postgres DSN. Carries a password; never logged, never returned in an error.
 	URL string
-	// Schema is the schema `cadre-api` owns, already validated as a bare lower-case
+	// Schema is the schema `kax-api` owns, already validated as a bare lower-case
 	// identifier by internal/config. Interpolated into DDL and into `search_path`, which is
 	// safe precisely because of that validation.
 	Schema string
@@ -94,7 +94,7 @@ type Config struct {
 // enforce: Reader's sessions run with `default_transaction_read_only=on`, so Postgres itself
 // refuses a write on them. See OpenReadOnly.
 type DB struct {
-	// Writer serves the objects `cadre-api` owns: its migrations and the writer-generation
+	// Writer serves the objects `kax-api` owns: its migrations and the writer-generation
 	// row. Read-write, and scoped by `search_path` to the owned schema only.
 	Writer *sql.DB
 	// Reader serves the identity tables in `public`, which the relay still owns (§10.1:
@@ -116,7 +116,7 @@ type DB struct {
 	schema string
 }
 
-// Schema returns the schema `cadre-api` owns.
+// Schema returns the schema `kax-api` owns.
 func (d *DB) Schema() string { return d.schema }
 
 // Open builds both pools and proves the connection works before returning.
@@ -321,7 +321,7 @@ func redactError(err error, dsn string) error {
 // passwordParams are the query-parameter names that carry a secret in a Postgres URL.
 //
 // `?password=` is a real pgx spelling, not a hypothetical: pgx accepts connection settings as
-// URL query parameters, so `postgresql://cadre@host/db?password=secret` is a valid DSN with no
+// URL query parameters, so `postgresql://kax@host/db?password=secret` is a valid DSN with no
 // userinfo at all. An earlier version of this function scanned only the authority and stopped
 // at the first `/`, which kept that query string verbatim -- the password survived redaction.
 // Caught in review; the fix is to treat the whole URL token as one unit (below) and to test
@@ -339,7 +339,7 @@ var passwordKeywords = []string{"password", "sslpassword", "passfile"}
 // The unit of replacement is the whole URL token -- scheme through query string -- not just the
 // authority. Splitting more finely is what let `?password=` through, and a host is not worth
 // the risk of getting the split wrong again. A URL with no credential anywhere in it is kept,
-// because `postgres://db.internal:5432/cadre` tells an operator which host failed and reveals
+// because `postgres://db.internal:5432/kax` tells an operator which host failed and reveals
 // nothing.
 //
 // Hand-rolled rather than regexp: this runs on an error path that may already be a failure

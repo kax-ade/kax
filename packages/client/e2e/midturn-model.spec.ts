@@ -7,9 +7,9 @@ test("a model picked mid-turn is sent for the next turn while the engine stays i
   if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
   await expect(page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true })).toBeEnabled();
   await page.getByRole("option", { name: "Sonnet", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.setModel")))
+  await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.setModel")))
     .toEqual([expect.objectContaining({ type: "session.setModel", model: "sonnet" })]);
-  expect(await page.evaluate(() => window.__cadreScenario!.sent.some((command) => command.type === "session.input"))).toBe(false);
+  expect(await page.evaluate(() => window.__kaxScenario!.sent.some((command) => command.type === "session.input"))).toBe(false);
 });
 
 test("a model the daemon holds for the next turn says so beside the picker", async ({ page }) => {

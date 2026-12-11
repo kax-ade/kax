@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@cadre/protocol";
+import type { MachineProvider, NodeRuntimeResolutionMsg, Vendor } from "@kax/protocol";
 import {
   agentStatus,
   agentStatuses,
@@ -86,7 +86,7 @@ describe("setupSteps", () => {
    * The engine step reads the **connection**, not the local process probe.
    *
    * A browser can dial `ws://127.0.0.1:7878` and drive a real daemon over it while having no host to
-   * run `cadre daemon status` on. A step derived from the probe therefore parked a healthy web
+   * run `kax daemon status` on. A step derived from the probe therefore parked a healthy web
    * client on "the engine is not running" for ever — and with no Start button either, since the
    * renderer withholds one where there is nothing to start with. Raised by an independent review.
    */
@@ -216,7 +216,7 @@ describe("agentStatus", () => {
   });
 
   it("carries the daemon's own sentence rather than composing one", () => {
-    const reason = "CADRE_CLAUDE_PATH points at C:/nope/claude.exe, which is not executable";
+    const reason = "KAX_CLAUDE_PATH points at C:/nope/claude.exe, which is not executable";
     const status = agentStatus("claude", { capabilities: [], unavailable: [{ vendor: "claude", reason }] }, []);
     expect(status.reason).toBe(reason);
   });
@@ -364,12 +364,12 @@ describe("agentStatus", () => {
    * The dead end an independent review found: a machine whose only agent is Gemini could never
    * finish setup.
    *
-   * CADRE reads no gemini configuration at all, so `reference` is absent there **permanently** —
+   * KAX reads no gemini configuration at all, so `reference` is absent there **permanently** —
    * running the offered command cannot change what the next read finds. Classified as
    * `no-credential`, that machine's agent step stayed outstanding for ever, the hub never appeared,
    * and the provider poll ran for the life of the page.
    */
-  it("judges a vendor CADRE reads nothing for on launchability alone", () => {
+  it("judges a vendor KAX reads nothing for on launchability alone", () => {
     expect(agentStatus("gemini", { capabilities: ["gemini"] }, []).state).toBe("configured");
     // And without waiting for a read that could not speak to it either way.
     expect(agentStatus("gemini", { capabilities: ["gemini"] }, undefined).state).toBe("configured");

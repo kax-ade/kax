@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { automatedFilterOf, hiddenSessionIds, isAutomatedSession, partitionAutomated } from "./automated.js";
 
 function s(sessionId: string, over: Partial<SessionSummary> = {}): Pick<SessionSummary, "sessionId" | "automated" | "tracked" | "parentSessionId" | "spawnSource"> {
@@ -19,13 +19,13 @@ describe("isAutomatedSession (#977)", () => {
     expect(isAutomatedSession(s("gem-headless", { spawnSource: "gemini-headless" }))).toBe(true);
     expect(isAutomatedSession(s("gem-cli", { spawnSource: "gemini-cli" }))).toBe(false);
     expect(isAutomatedSession(s("gem-ide", { spawnSource: "gemini-desktop" }))).toBe(false);
-    // Explicit `automated: false` from the daemon (e.g. a kept/taken-over or CADRE-spawned
+    // Explicit `automated: false` from the daemon (e.g. a kept/taken-over or KAX-spawned
     // Gemini session after restart) overrides an automated `spawnSource`.
     expect(isAutomatedSession(s("kept-after-restart", { spawnSource: "gemini-headless", automated: false, tracked: false }))).toBe(false);
     expect(isAutomatedSession(s("taken-over-restart", { spawnSource: "claude-sdk", automated: false, tracked: false }))).toBe(false);
   });
 
-  it("never hides a conversation CADRE tracks, whatever the transcript said", () => {
+  it("never hides a conversation KAX tracks, whatever the transcript said", () => {
     expect(isAutomatedSession(s("taken-over", { automated: true, tracked: true }))).toBe(false);
   });
 });

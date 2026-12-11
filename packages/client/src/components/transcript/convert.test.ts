@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 // `unstable_convertExternalMessages` is the non-hook form of the conversion
 // `useExternalStoreRuntime` runs internally; it is exercised here so the folding claims below are
 // checked against the library rather than assumed. Test-only: `convert.ts` imports types alone.
-import { unstable_convertExternalMessages as convertExternalMessages } from "@cadre/assistant-ui-base";
-import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@cadre/protocol";
+import { unstable_convertExternalMessages as convertExternalMessages } from "@kax/assistant-ui-base";
+import { OUT_OF_BAND_SEQ, type SessionEventMsg } from "@kax/protocol";
 import {
   DATA_PART,
   TIME_DIVIDER_GAP_MS,
@@ -47,7 +47,7 @@ function idOf(message: ConverterMessage): string | undefined {
 }
 
 /**
- * The `CadreLogData` on a message's first part, which is how every machinery row now arrives.
+ * The `KaxLogData` on a message's first part, which is how every machinery row now arrives.
  *
  * A helper rather than a literal `toEqual` per case, because the shape has five fields of which
  * most rows use three, and spelling all five out per assertion is how a test ends up pinning the
@@ -77,7 +77,7 @@ describe("eventsToMessages - event kinds", () => {
   it("maps assistant_text to a text part", () => {
     const [message] = eventsToMessages([evt(0, "assistant_text", { text: "hello there" })], SESSION);
     expect(message).toMatchObject({ role: "assistant", id: "s-1:0:0" });
-    expect(firstPart(message)).toEqual({ type: "text", text: "hello there", providerMetadata: { cadre: { sourceSeq: 0 } } });
+    expect(firstPart(message)).toEqual({ type: "text", text: "hello there", providerMetadata: { kax: { sourceSeq: 0 } } });
   });
 
   it("maps tool_call to a tool-call part carrying name and input", () => {
@@ -163,7 +163,7 @@ describe("eventsToMessages - event kinds", () => {
       ],
       SESSION,
     );
-    expect(parts(messages[0]!)[0]!.providerMetadata).toEqual({ cadre: { exitCode: 2, durationMs: 900, elapsedMs: 3000 } });
+    expect(parts(messages[0]!)[0]!.providerMetadata).toEqual({ kax: { exitCode: 2, durationMs: 900, elapsedMs: 3000 } });
   });
 
   it("stamps no elapsed time when the result is not later than its call", () => {
@@ -404,7 +404,7 @@ describe("eventsToMessages - event kinds", () => {
    *
    * A warning is the case where interrupting the reader is the point; at `debug` a paragraph per row
    * is the wall this whole change removes. Same field on the wire, two placements, decided by level
-   * alone — see {@link CadreLogData.note}.
+   * alone — see {@link KaxLogData.note}.
    */
   it("keeps the prose behind the disclosure below warn", () => {
     const [message] = eventsToMessages(
@@ -472,7 +472,7 @@ describe("eventsToMessages - event kinds", () => {
   });
 
   it("reads an ACP note out of `message`, which no renderer has ever looked at", () => {
-    // `cadre-acp` puts its `capability` and `approval` notes in `message` rather than `detail`, so
+    // `kax-acp` puts its `capability` and `approval` notes in `message` rather than `detail`, so
     // the old rule saw a frame that "said only its own name" and dropped both without trace.
     const [message] = eventsToMessages(
       [evt(0, "status", { phase: "capability", message: "this agent offered no reject-once option" })],
@@ -1073,7 +1073,7 @@ describe("eventsToMessages - event kinds", () => {
   });
 
   it("degrades an unknown event kind to an inert part instead of dropping it", () => {
-    // A kind this build of `@cadre/protocol` does not know - a newer daemon on the other end.
+    // A kind this build of `@kax/protocol` does not know - a newer daemon on the other end.
     const rogue = {
       ...evt(0, "assistant_text", { x: 1 }),
       event: { kind: "future_kind", data: { x: 1 } },
@@ -1138,7 +1138,7 @@ describe("eventsToMessages - time separators", () => {
   });
 
   /**
-   * **An hour, not the half hour most chat apps use, and the reason is what a CADRE turn is.** In a
+   * **An hour, not the half hour most chat apps use, and the reason is what a KAX turn is.** In a
    * messaging app the gap between two messages is a person deciding to reply; here it is very often
    * an agent working — a build, a long test run, a permission prompt nobody has answered yet — and
    * those routinely run past thirty minutes inside a single turn. At half an hour the divider would
@@ -1323,7 +1323,7 @@ describe("eventsToMessages - time separators", () => {
   it("numbers the messages as though no divider existed", () => {
     const events = [evt(0, "user_message", { text: "a" }, NOON), evt(1, "user_message", { text: "b" }, after(120))];
     const withDivider = eventsToMessages(events, SESSION);
-    expect(withDivider.map(idOf)).toEqual(["s-1:0:0", "cadre-time:s-1:1", "s-1:1:0"]);
+    expect(withDivider.map(idOf)).toEqual(["s-1:0:0", "kax-time:s-1:1", "s-1:1:0"]);
   });
 
   /**
@@ -1339,7 +1339,7 @@ describe("eventsToMessages - time separators", () => {
     ];
     const ids = eventsToMessages(events, SESSION).map(idOf);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.filter((id) => id?.startsWith("cadre-time:"))).toEqual(["cadre-time:s-1:1"]);
+    expect(ids.filter((id) => id?.startsWith("kax-time:"))).toEqual(["kax-time:s-1:1"]);
   });
 });
 
@@ -1527,7 +1527,7 @@ describe("eventsToMessages - tool call/result pairing", () => {
     );
     const kinds = messages.flatMap((m) => parts(m).map((part) => part.type as string));
     expect(kinds.filter((k) => k === "tool-call")).toHaveLength(1);
-    expect(kinds).toContain("data-cadre-plan");
+    expect(kinds).toContain("data-kax-plan");
   });
 
   it("draws a TodoWrite that no plan replaced, rather than deleting the list", () => {
@@ -1572,7 +1572,7 @@ describe("eventsToMessages - tool call/result pairing", () => {
     expect(toolParts[0]).toMatchObject({
       toolCallId: "acp-1",
       toolName: "Read README",
-      providerMetadata: { cadre: { acpKind: "read" } },
+      providerMetadata: { kax: { acpKind: "read" } },
     });
   });
 
@@ -1592,7 +1592,7 @@ describe("eventsToMessages - tool call/result pairing", () => {
       toolCallId: "ghost",
       toolName: UNKNOWN_TOOL_NAME,
       result: "orphaned body",
-      providerMetadata: { cadre: { orphanResult: true } },
+      providerMetadata: { kax: { orphanResult: true } },
     });
 
     // The library drops a `{role:"tool"}` message with no matching call, so the synthesized part
@@ -1994,7 +1994,7 @@ describe("createMessageMemo", () => {
 /**
  * The end-of-turn `result` status, which was a copy of the answer above it.
  *
- * `crates/cadre-adapter/src/claude/normalize.rs` puts claude's final text into
+ * `crates/kax-adapter/src/claude/normalize.rs` puts claude's final text into
  * `status { phase: "result", detail }`, and the `assistant_text` events just above it already
  * carried that same text — so every reply was followed by a collapsed row repeating it verbatim.
  * Dropped at render only: the event stays on the wire, in the daemon, and in archives.
@@ -2203,7 +2203,7 @@ describe("media an archive carried", () => {
       SESSION,
     );
     const call = parts(messages[0] as ConverterMessage)[0] as AnyPart;
-    expect(call.providerMetadata.cadre.attachments).toEqual([image]);
+    expect(call.providerMetadata.kax.attachments).toEqual([image]);
   });
 });
 

@@ -97,7 +97,7 @@ run_backup() {
   env -i PATH="$work/bin:$PATH" HOME="$work" \
     STUB_LOG="$work/log" STUB_SERVICES="$services" STUB_CONTAINERS="$containers" \
     STUB_RUNNING_FILE="$work/running" \
-    CADRE_ENV_FILE="$work/.env" CADRE_BACKUP_DIR="$work/backups" \
+    KAX_ENV_FILE="$work/.env" KAX_BACKUP_DIR="$work/backups" \
     "$@" \
     bash "$script" > "$work/out" 2>&1 < /dev/null
   echo $? > "$work/status"
@@ -127,7 +127,7 @@ stopped_tarred_started() {
 }
 manifest_says_garage() { grep -q '"objectStore": "garage"' "$work"/backups/*/manifest.json; }
 
-no_garage="postgres redis cadre-api cadre-relay caddy web coturn"
+no_garage="postgres redis kax-api kax-relay caddy web coturn"
 with_garage="$no_garage garage garage-init"
 
 # --- 1. The default: no garage, no S3 ------------------------------------------
@@ -139,20 +139,20 @@ check "writes a complete backup" completed
 # Empty and commented-out values are not "configured".
 run_backup empty-values "$no_garage" "postgres" 'S3_ACCESS_KEY_ID=
 S3_SECRET_ACCESS_KEY=""
-# S3_BUCKET=cadre-archives
+# S3_BUCKET=kax-archives
 S3_BUCKET= # archives off'
 check "empty, quoted-empty, commented and comment-only S3_* count as unset" status_is -eq
 
 # --- 2. The silent case this change closes -------------------------------------
-run_backup s3-no-garage "$no_garage" "postgres" 'S3_ACCESS_KEY_ID=cadre-access
+run_backup s3-no-garage "$no_garage" "postgres" 'S3_ACCESS_KEY_ID=kax-access
 S3_SECRET_ACCESS_KEY=a-long-enough-secret
-S3_BUCKET=cadre-archives'
+S3_BUCKET=kax-archives'
 check "refuses when S3 is configured and there is no garage service" status_is -ne
 check "names the variable and the missing profile" out_has "S3_ACCESS_KEY_ID is set, so this deployment is configured to store archives, but this project has no garage service"
 check "leaves no completed backup behind" no_backup
 
 # Any one of the three is enough: the relay refuses a partial set rather than ignoring it.
-run_backup bucket-only "$no_garage" "postgres" 'S3_BUCKET=cadre-archives'
+run_backup bucket-only "$no_garage" "postgres" 'S3_BUCKET=kax-archives'
 check "refuses on S3_BUCKET alone" status_is -ne
 check "and names S3_BUCKET" out_has "S3_BUCKET is set"
 
@@ -163,24 +163,24 @@ check "naming the variable from the CRLF line" out_has "S3_SECRET_ACCESS_KEY is 
 
 # compose's dotenv accepts an `export ` prefix and leading whitespace; so must backup.sh, or
 # `export S3_BUCKET=...` would read as "archives are off".
-run_backup export-prefix "$no_garage" "postgres" 'export S3_BUCKET=cadre-archives'
+run_backup export-prefix "$no_garage" "postgres" 'export S3_BUCKET=kax-archives'
 check "refuses on an export-prefixed S3_BUCKET" status_is -ne
 check "naming it" out_has "S3_BUCKET is set"
-run_backup leading-space "$no_garage" "postgres" '   S3_ACCESS_KEY_ID=cadre-access'
+run_backup leading-space "$no_garage" "postgres" '   S3_ACCESS_KEY_ID=kax-access'
 check "refuses on an indented S3_ACCESS_KEY_ID" status_is -ne
 check "naming it too" out_has "S3_ACCESS_KEY_ID is set"
 
 # Compose lets the shell environment override the file, and so does backup.sh.
-run_backup shell-env "$no_garage" "postgres" "" S3_BUCKET=cadre-archives
+run_backup shell-env "$no_garage" "postgres" "" S3_BUCKET=kax-archives
 check "refuses when S3_* comes from the shell environment rather than the file" status_is -ne
 check "naming the shell's S3_BUCKET" out_has "S3_BUCKET is set"
-run_backup shell-overrides-file "$no_garage" "postgres" 'S3_BUCKET=cadre-archives' S3_BUCKET=
+run_backup shell-overrides-file "$no_garage" "postgres" 'S3_BUCKET=kax-archives' S3_BUCKET=
 check "a shell S3_BUCKET= overrides the file, as it does for compose" status_is -eq
 
 # --- 3. garage present -------------------------------------------------------------
-s3_env='S3_ACCESS_KEY_ID=cadre-access
+s3_env='S3_ACCESS_KEY_ID=kax-access
 S3_SECRET_ACCESS_KEY=a-long-enough-secret
-S3_BUCKET=cadre-archives'
+S3_BUCKET=kax-archives'
 run_backup garage "$with_garage" "postgres garage" "$s3_env" STUB_RUNNING_INIT="postgres garage"
 check "backs up with garage running and S3 configured" status_is -eq
 check "tars both garage volumes" tarred_garage
@@ -215,7 +215,7 @@ check "a garage that cannot be started again fails the run" status_is -ne
 check "naming the outage and the fix" out_has "garage could not be started again: run docker compose start garage"
 check "but keeps the backup it took" completed
 
-run_backup garage-no-container "$with_garage" "postgres" 'S3_BUCKET=cadre-archives'
+run_backup garage-no-container "$with_garage" "postgres" 'S3_BUCKET=kax-archives'
 check "refuses a garage service whose volumes cannot be resolved" status_is -ne
 check "with its message" out_has "garage is a service in this project but its volumes could not be resolved"
 

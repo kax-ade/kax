@@ -41,7 +41,7 @@ type Keep = "head" | "tail";
  * Where each tool's headline comes from, and which end survives clipping.
  *
  * Keyed on the vendor's name verbatim — the same reason `activity.ts` gives, and the same reason
- * the display name is the vendor's own rather than Claude Code's relabelling of it. CADRE mirrors
+ * the display name is the vendor's own rather than Claude Code's relabelling of it. KAX mirrors
  * Codex as well as Claude, and a rename table would have to answer for a second vendor's tool
  * names to stay honest.
  *

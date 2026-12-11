@@ -6,7 +6,7 @@
  * `autoAllowedTools` were each dropped here, one layer below the code that produced them, while the
  * tests on either side stayed green. So this is its own module, and `test/start-args.test.mjs` runs
  * it over every key listed in `test/fixtures/start-frame-keys.json` -- the list a Rust test in
- * `crates/cadre-adapter/src/claude_host/adapter.rs` holds equal to the frame `start_frame` builds.
+ * `crates/kax-adapter/src/claude_host/adapter.rs` holds equal to the frame `start_frame` builds.
  */
 export function startArgs(params) {
   return {
@@ -19,7 +19,7 @@ export function startArgs(params) {
     resume: params.resume,
     forkSession: params.forkSession,
     resumeSessionAt: params.resumeSessionAt,
-    // CADRE's own id for the conversation, so the transcript is `<sessionId>.jsonl` (#1476).
+    // KAX's own id for the conversation, so the transcript is `<sessionId>.jsonl` (#1476).
     sessionId: params.sessionId,
     settings: params.settings,
     /*
@@ -33,7 +33,7 @@ export function startArgs(params) {
     // Forwarded for the same reason, and pinned by the same kind of test: `host.test.mjs`
     // reads it back off the argv of the process the SDK spawned.
     extraArgs: params.extraArgs,
-    // The MCP server whose calls CADRE's daemon gates itself; see `Session#onPermission`.
+    // The MCP server whose calls KAX's daemon gates itself; see `Session#onPermission`.
     daemonToolServer: params.daemonToolServer,
     // The calls of a server the daemon injected that only read; see `Session#onPermission`.
     autoAllowedTools: params.autoAllowedTools,

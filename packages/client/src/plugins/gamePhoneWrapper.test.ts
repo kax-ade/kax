@@ -9,7 +9,7 @@ const phoneHtmlPath = resolve(
   "../../../../plugins/web-preview-native/src/web_preview/phone.html",
 );
 const hasPlugins = existsSync(phoneHtmlPath);
-if (!hasPlugins && process.env.CADRE_REQUIRE_PLUGINS === "1") {
+if (!hasPlugins && process.env.KAX_REQUIRE_PLUGINS === "1") {
   throw new Error(`Missing required plugin fixture: ${phoneHtmlPath}`);
 }
 const html = hasPlugins ? readFileSync(phoneHtmlPath, "utf8") : "";

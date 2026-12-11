@@ -3,7 +3,7 @@
  *
  * # Why this is a module and not a `catch` block in each page
  *
- * All four pages that talk to `cadre-api` had the same two lines in their `catch`: pass
+ * All four pages that talk to `kax-api` had the same two lines in their `catch`: pass
  * `err.message` straight through, or show a generic translated string. That is wrong in both
  * directions at once.
  *
@@ -43,7 +43,7 @@ import { ApiError, type ApiFailure } from "./api.js";
 export type MessageKey = ParseKeys;
 
 /**
- * The three refusals `cadre-api` answers to a registration that needs a proof of work.
+ * The three refusals `kax-api` answers to a registration that needs a proof of work.
  *
  * A documented contract, not incidental prose: `accounts_writes.go`'s `write` switch puts the
  * sentinel's own text in the body *so that a client can branch on it*, and

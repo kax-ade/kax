@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Cpu, GitBranch, ExternalLink, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { stageRewindInput } from "./rewindAttachments.js";
-import type { SessionRewindResultMsg } from "@cadre/protocol";
+import type { SessionRewindResultMsg } from "@kax/protocol";
 import { BranchPendingError } from "../../store/controller.js";
 import { configWritesSettled, persistSettingsNow } from "../../store/store.js";
 import { joinHistory } from "../transcript/joinHistory.js";

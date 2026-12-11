@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/identity"
 )
 
 // #871: a machine's public key is not a secret, so no account may register it as a device -- or

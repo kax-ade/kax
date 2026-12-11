@@ -1,7 +1,7 @@
 // Package rolelattice is the role lattice, and the only implementation of it.
 //
 // `packages/relay/src/effective-role.ts`, layer for layer and short-circuit for short-circuit.
-// Two services resolve roles -- `cadre-api`'s org surface (internal/org) and the relay
+// Two services resolve roles -- `kax-api`'s org surface (internal/org) and the relay
 // (internal/relay) -- and each of them used to carry its own transcription of this algorithm,
 // deliberately, because the objection to sharing was real: the two become two binaries (spec §3)
 // and they resolve against different stores, one of them a connection-plane interface holding
@@ -15,7 +15,7 @@
 // only thing it gets back is a role string. So the store objection does not reach this package:
 // internal/org depends on it, internal/relay depends on it, and neither depends on the other. The
 // reads themselves stay where they were, one set per service, with their own SQL, their own
-// not-found sentinel and (on `cadre-api`'s write path) their own `FOR UPDATE`.
+// not-found sentinel and (on `kax-api`'s write path) their own `FOR UPDATE`.
 //
 // # Why the shared part is the resolver and not a `Decide(facts) Role`
 //

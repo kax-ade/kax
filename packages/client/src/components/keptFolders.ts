@@ -1,4 +1,4 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { NO_DIRECTORY_KEY, normalizePath, sessionFolder } from "./machine-overview.js";
 
 /**

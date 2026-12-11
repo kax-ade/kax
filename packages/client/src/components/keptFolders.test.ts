@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { folderEntryKey, keptFolderAdditions, shownKeptFolders } from "./keptFolders.js";
 import { buildChatListModel } from "./session-list.js";
 

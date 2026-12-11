@@ -3,7 +3,7 @@ import { Check, ChevronLeft, ChevronUp } from "lucide-react";
 import type { ProviderForkControls } from "./branch/ProviderForkPicker.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 import { VENDOR_LABELS } from "./machine/sections.js";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { COMPOSER_PILL } from "./composer-chrome.js";

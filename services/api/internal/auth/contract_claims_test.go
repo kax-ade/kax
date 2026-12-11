@@ -50,9 +50,9 @@ agreement" used to provide.
 // input this file shares with the generator, and they are inputs, not outputs: every value derived
 // from them below is derived here.
 const (
-	independentFixtureSeed = "cadre-api relay contract fixture seed v1"
-	independentForeignSeed = "cadre-api relay contract intruder seed v1"
-	independentMachineSeed = "cadre-api relay contract machine key seed v1"
+	independentFixtureSeed = "kax-api relay contract fixture seed v1"
+	independentForeignSeed = "kax-api relay contract intruder seed v1"
+	independentMachineSeed = "kax-api relay contract machine key seed v1"
 )
 
 // expectedToken is one row of the contract. `$KID` and `$JKT` stand for the
@@ -67,8 +67,8 @@ type expectedToken struct {
 }
 
 const (
-	contractUserClaims    = `{"aud":"cadre-relay","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`
-	contractMachineClaims = `{"aud":"cadre-relay-uplink","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"machine","sub":"m-fixture-1"}`
+	contractUserClaims    = `{"aud":"kax-relay","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`
+	contractMachineClaims = `{"aud":"kax-relay-uplink","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"machine","sub":"m-fixture-1"}`
 	contractEdHeader      = `{"alg":"EdDSA","kid":"$KID","typ":"JWT"}`
 )
 
@@ -76,29 +76,29 @@ var expectedContract = map[string]expectedToken{
 	// --- accepted ---
 	"user-valid":             {"accept", contractEdHeader, contractUserClaims, "fixture"},
 	"machine-valid":          {"accept", contractEdHeader, contractMachineClaims, "fixture"},
-	"user-with-aze-no-floor": {"accept", contractEdHeader, `{"aud":"cadre-relay","aze":41,"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"aze-at-floor":           {"accept", contractEdHeader, `{"aud":"cadre-relay","aze":7,"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
+	"user-with-aze-no-floor": {"accept", contractEdHeader, `{"aud":"kax-relay","aze":41,"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"aze-at-floor":           {"accept", contractEdHeader, `{"aud":"kax-relay","aze":7,"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
 
 	// --- rejected ---
-	"wrong-iss":                        {"reject", contractEdHeader, `{"aud":"cadre-relay","exp":4102444800,"iat":1767225600,"iss":"cadre-api-staging","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"wrong-aud":                        {"reject", contractEdHeader, `{"aud":"cadre-web","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"both-audiences":                   {"reject", contractEdHeader, `{"aud":["cadre-relay","cadre-relay-uplink"],"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"machine-token-with-user-audience": {"reject", contractEdHeader, `{"aud":"cadre-relay","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
-	"machine-without-cnf":              {"reject", contractEdHeader, `{"aud":"cadre-relay-uplink","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
-	"machine-with-empty-cnf-jkt":       {"reject", contractEdHeader, `{"aud":"cadre-relay-uplink","cnf":{"jkt":""},"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
-	"user-with-cnf":                    {"reject", contractEdHeader, `{"aud":"cadre-relay","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"user-token-with-uplink-audience":  {"reject", contractEdHeader, `{"aud":"cadre-relay-uplink","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
-	"unknown-kind":                     {"reject", contractEdHeader, `{"aud":"cadre-relay","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"admin","sub":"u-fixture-1"}`, "fixture"},
-	"kind-wrong-case":                  {"reject", contractEdHeader, `{"aud":"cadre-relay","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"User","sub":"u-fixture-1"}`, "fixture"},
+	"wrong-iss":                        {"reject", contractEdHeader, `{"aud":"kax-relay","exp":4102444800,"iat":1767225600,"iss":"kax-api-staging","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"wrong-aud":                        {"reject", contractEdHeader, `{"aud":"kax-web","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"both-audiences":                   {"reject", contractEdHeader, `{"aud":["kax-relay","kax-relay-uplink"],"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"machine-token-with-user-audience": {"reject", contractEdHeader, `{"aud":"kax-relay","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
+	"machine-without-cnf":              {"reject", contractEdHeader, `{"aud":"kax-relay-uplink","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
+	"machine-with-empty-cnf-jkt":       {"reject", contractEdHeader, `{"aud":"kax-relay-uplink","cnf":{"jkt":""},"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"machine","sub":"m-fixture-1"}`, "fixture"},
+	"user-with-cnf":                    {"reject", contractEdHeader, `{"aud":"kax-relay","cnf":{"jkt":"$JKT"},"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"user-token-with-uplink-audience":  {"reject", contractEdHeader, `{"aud":"kax-relay-uplink","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"unknown-kind":                     {"reject", contractEdHeader, `{"aud":"kax-relay","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"admin","sub":"u-fixture-1"}`, "fixture"},
+	"kind-wrong-case":                  {"reject", contractEdHeader, `{"aud":"kax-relay","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"User","sub":"u-fixture-1"}`, "fixture"},
 	"missing-kid":                      {"reject", `{"alg":"EdDSA","typ":"JWT"}`, contractUserClaims, "fixture"},
 	"unknown-kid":                      {"reject", `{"alg":"EdDSA","kid":"k-not-published","typ":"JWT"}`, contractUserClaims, "fixture"},
-	"expired":                          {"reject", contractEdHeader, `{"aud":"cadre-relay","exp":1767225660,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
+	"expired":                          {"reject", contractEdHeader, `{"aud":"kax-relay","exp":1767225660,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-1"}`, "fixture"},
 	"alg-hs256-eddsa-key":              {"reject", `{"alg":"HS256","kid":"$KID","typ":"JWT"}`, contractUserClaims, "fixture"},
 	"alg-none":                         {"reject", `{"alg":"none","kid":"$KID","typ":"JWT"}`, contractUserClaims, "fixture"},
 	"alg-none-unsigned":                {"reject", `{"alg":"none","kid":"$KID","typ":"JWT"}`, contractUserClaims, ""},
 	"foreign-signature":                {"reject", contractEdHeader, contractUserClaims, "foreign"},
-	"aze-below-floor":                  {"reject", contractEdHeader, `{"aud":"cadre-relay","aze":6,"exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
-	"aze-missing-below-floor":          {"reject", contractEdHeader, `{"aud":"cadre-relay","exp":4102444800,"iat":1767225600,"iss":"cadre-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
+	"aze-below-floor":                  {"reject", contractEdHeader, `{"aud":"kax-relay","aze":6,"exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
+	"aze-missing-below-floor":          {"reject", contractEdHeader, `{"aud":"kax-relay","exp":4102444800,"iat":1767225600,"iss":"kax-api","kind":"user","sub":"u-fixture-revoked"}`, "fixture"},
 }
 
 // independentKey derives an Ed25519 public key from a seed sentence with the standard library
@@ -276,15 +276,15 @@ func TestContractClaimsAreIndependentlyExpected(t *testing.T) {
 	// The configuration the verifier is built from, pinned for the same reason as the tokens: a
 	// signer and a fixture that drifted together would otherwise take the verifier's settings with
 	// them.
-	if document.Issuer != "cadre-api" {
-		t.Errorf("issuer %q, want cadre-api", document.Issuer)
+	if document.Issuer != "kax-api" {
+		t.Errorf("issuer %q, want kax-api", document.Issuer)
 	}
 	for _, pinned := range []struct {
 		what string
 		got  json.RawMessage
 		want string
 	}{
-		{"audiences", document.Audiences, `{"user":"cadre-relay","machine":"cadre-relay-uplink"}`},
+		{"audiences", document.Audiences, `{"user":"kax-relay","machine":"kax-relay-uplink"}`},
 		{"epochFloors", document.Floors, `{"user:u-fixture-revoked":7}`},
 		{"jwks", document.JWKS, `{"keys":[{"crv":"Ed25519","kty":"OKP","x":"` +
 			base64.RawURLEncoding.EncodeToString(fixtureKey) + `","alg":"EdDSA","kid":"` + kid + `","use":"sig"}]}`},

@@ -12,7 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // The Redis implementations of cluster.go's two seams: pub/sub for fan-out, and one Lua script for
@@ -29,16 +29,16 @@ import (
 // command set here is four commands wide; the reconnect logic is the part that is not four commands
 // wide, and it is the part a Redis failover exercises.
 //
-// It is the **only** new dependency in this change, and it lands in a module `cadre-api` shares.
+// It is the **only** new dependency in this change, and it lands in a module `kax-api` shares.
 // internal/relay's package doc anticipated exactly this ("if the relay later grows dependencies
-// cadre-api must not carry -- an S3 SDK for the archive plane, a Redis client for cross-node
+// kax-api must not carry -- an S3 SDK for the archive plane, a Redis client for cross-node
 // fan-out -- that is the point to revisit it"). Revisited, and not yet.
 //
-// **`cadre-api` now links this file**, which the first version of this comment said it did not.
+// **`kax-api` now links this file**, which the first version of this comment said it did not.
 // orgbus.go gave it a reason to: the org plane's wire format lives in this package because it must
 // be one definition rather than two, so the api imports the types, the publisher and NewRedis. See
 // doc.go for why that makes splitting the module worse rather than better -- it would put a
-// protocol's definition and one of its two speakers in different modules. What `cadre-api` still
+// protocol's definition and one of its two speakers in different modules. What `kax-api` still
 // does not link is the connection plane: no hub, no conn, no archive, no S3 SDK.
 //
 // # Key space
@@ -52,28 +52,28 @@ import (
 
 // DefaultKeyPrefix is prepended to every key this relay writes.
 //
-// Namespaced twice on purpose: `cadre:` says whose it is and `go-relay:` says which implementation,
+// Namespaced twice on purpose: `kax:` says whose it is and `go-relay:` says which implementation,
 // because the TypeScript relay may be running against the same Redis during the migration and a
 // half-migrated deployment must not have two services fighting over one hash. The TypeScript keys
 // are unprefixed, so this cannot alias them however the prefix is configured.
-const DefaultKeyPrefix = "cadre:go-relay:"
+const DefaultKeyPrefix = "kax:go-relay:"
 
 // fanoutChannel is the pub/sub channel, under the same prefix.
 const fanoutChannel = "fanout"
 
-// orgChannel carries `cadre-api`'s org decisions to every relay node, under the same prefix.
+// orgChannel carries `kax-api`'s org decisions to every relay node, under the same prefix.
 //
 // A second channel rather than a second message shape on `fanout`, for two reasons that are not
 // tidiness. **Ordering**: one channel is delivered to one subscriber in publish order, and mixing a
 // per-frame stream into it would make an org sequence's position depend on how much unrelated
 // traffic was in flight. **Capability**: a `fanout` message names *rooms*, which is safe between
 // relay nodes because each already addresses its own sockets, and is a wider capability than
-// `cadre-api` -- which holds no sockets -- should be handed. An OrgMessage names subjects and the
+// `kax-api` -- which holds no sockets -- should be handed. An OrgMessage names subjects and the
 // relay derives the rooms. See orgbus.go.
 //
 // **The capability argument is about the API, not about Redis**, and an independent review was
 // right to press on the difference. Both binaries hold the same DSN, so nothing here stops a
-// *compromised* `cadre-api` from opening a client and publishing a forged FanoutMessage onto
+// *compromised* `kax-api` from opening a client and publishing a forged FanoutMessage onto
 // `fanout` with any rooms it likes. What the split buys is that no such capability is handed to it
 // by design, so the ordinary code path cannot address a room by accident or by a bug in a handler,
 // and a reviewer reading DeliverOrg sees the whole of what the api is *meant* to be able to cause.
@@ -120,7 +120,7 @@ type RedisCluster struct {
 //
 // A PING at construction rather than lazily on first use, because the alternative is a relay that
 // starts, reports itself multi-node, and discovers at the first frame that it has been single-node
-// all along. cmd/cadre-relay treats a failure here as fatal for the same reason it does for the
+// all along. cmd/kax-relay treats a failure here as fatal for the same reason it does for the
 // revocation watcher's priming: a deployment that asked for two nodes and got one silently is worse
 // than one that failed to start.
 func NewRedis(ctx context.Context, config RedisConfig) (*RedisCluster, error) {
@@ -164,7 +164,7 @@ func NewRedis(ctx context.Context, config RedisConfig) (*RedisCluster, error) {
 		// that writes the field, not to the thing that happens to have read the environment.
 		//
 		// This must be the same id the Cluster was built with; NewCluster sanitises identically, so
-		// passing one value to both (as cmd/cadre-relay does) cannot produce two. A mismatch would
+		// passing one value to both (as cmd/kax-relay does) cannot produce two. A mismatch would
 		// stop the subscriber filtering this node's own echo and stop the script recognising this
 		// node's fields as its own to renew.
 		nodeID: sanitiseNodeID(config.NodeID),
@@ -235,7 +235,7 @@ func (r *RedisCluster) PublishOrg(ctx context.Context, message OrgMessage) error
 //
 // **No echo filter**, which is the one place this differs from Subscribe and it is deliberate. On
 // `fanout` a node drops its own messages because it already emitted them locally. Here the
-// publisher is `cadre-api`, which has no sockets and no local emit, and a relay never publishes --
+// publisher is `kax-api`, which has no sockets and no local emit, and a relay never publishes --
 // so filtering on the node id would only be able to drop a message this process did not send. The
 // filter is left out rather than written as a no-op, because a no-op filter is one refactor away
 // from silently swallowing the api's traffic if the two ever shared an id by accident.
@@ -285,7 +285,7 @@ func (r *RedisCluster) SubscribeOrg(ctx context.Context, deliver func(OrgMessage
 // # A read that writes nothing
 //
 // EXISTS, pipelined -- not Apply. Apply would be a legitimate read of one key, but it also evicts
-// lapsed fields and renews *this handle's* fields, and `cadre-api` is not a node: it holds no
+// lapsed fields and renews *this handle's* fields, and `kax-api` is not a node: it holds no
 // sockets, so it must never appear in, renew, or reclaim the presence set. One round trip for the
 // whole directory rather than one per user, and no SCAN or KEYS -- the key space this package writes
 // is never enumerated, which is the rule redisbus.go's header states.

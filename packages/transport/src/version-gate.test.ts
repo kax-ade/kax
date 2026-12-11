@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket } from "ws";
-import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_VERSION } from "@cadre/protocol";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import { PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_VERSION } from "@kax/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { TransportClient } from "./client.js";
 import type { SessionHost, ReplyContext } from "./host.js";
 import { TransportServer } from "./server.js";

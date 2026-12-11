@@ -23,8 +23,8 @@ for why the artifact exists and what it is for.
 ## Regenerating
 
 ```sh
-pnpm --filter @cadre/protocol generate   # writes both files in generated/
-pnpm --filter @cadre/protocol test       # vitest, then `go test -count=1 ./...`
+pnpm --filter @kax/protocol generate   # writes both files in generated/
+pnpm --filter @kax/protocol test       # vitest, then `go test -count=1 ./...`
 ```
 
 Both artifacts are **committed**, and `generated.test.ts` byte-compares each against a fresh
@@ -83,7 +83,7 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `fence.ts` | `findConstraintSites()` — textual scan of the zod sources for constraint sites |
 | `vectors/*.json` | 90 conformance vectors over 20 schemas, executed by all three runners |
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
-| `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
+| `../../../crates/kax-protocol` | the Rust runner, over generated types as well as the artifact |
 
 **What the 708 `$defs` are, and which ones you dispatch on.** 708 are the barrel's exported
 zod schemas, one `$def` per export name, and that is all of them. (Before the zod 4 migration
@@ -182,7 +182,7 @@ three runners so a corpus cannot load in one and not another.
 ## The fences
 
 Fourteen test files, each guarding one class of silent loss.
-`pnpm --filter @cadre/protocol test` runs all of them.
+`pnpm --filter @kax/protocol test` runs all of them.
 
 - **`emit.test.ts`** — census: 708 exported zod schemas found, 708 `$defs` emitted pre-hoist
   (the committed artifact has 708 too — see above), 0 conversion failures. Catches a schema that
@@ -269,7 +269,7 @@ a second implementation that passes the artifact and is still wrong.
    the absent `class`; `vectors.test.ts` asserts the divergence itself, so if either artifact
    ever agrees with zod here the corpus's reason to exist is gone and the test says so. Both
    second-language runners port the migration and run all 15: Rust in
-   `crates/cadre-protocol/src/legacy.rs`, Go in `go/conformance_test.go`
+   `crates/kax-protocol/src/legacy.rs`, Go in `go/conformance_test.go`
    (`migrateLegacyClass`, #1000). The Go runner checks each vector's `output.state` and
    `absent: ["class"]`, not just its verdict, because the verdict cannot tell the two orders
    apart — measured: with the migration deleted, all 15 still return the corpus verdict, and
@@ -372,7 +372,7 @@ a second implementation that passes the artifact and is still wrong.
    `pathStyle` and loses the capabilities, sessions and URL travelling with it (#108).
 
    Closed for both Rust and Go (#108, #161). The Rust types port the fallback per field
-   (`crates/cadre-protocol/src/serde_support.rs`, `optional_degrading`) from `OPEN_ENUMS`
+   (`crates/kax-protocol/src/serde_support.rs`, `optional_degrading`) from `OPEN_ENUMS`
    (`codegen.rs`), and the Go module ports it in generated structs (`packages/protocol/go/generated.go`,
    emitted by `codegen.go`, with `degrading.go` implementing the `.catch(undefined)` unmarshaller
    and wire omission). Both generators' openness lists (`OPEN_ENUM_DEFS` in `generated.rs` and
@@ -384,7 +384,7 @@ a second implementation that passes the artifact and is still wrong.
    **That argument has since been acted on, for the *other* forward-compatibility mechanism.**
    `openEnum` (`../src/open-enum.ts`) is "preserve any unknown string" rather than "degrade an
    unreadable one", and it writes itself into both artifacts as **`x-open-enum`**, carrying the
-   member list — so `crates/cadre-protocol/src/codegen.rs` derives an enum plus an
+   member list — so `crates/kax-protocol/src/codegen.rs` derives an enum plus an
    `Unknown(String)` arm from the artifact instead of transcribing a side table, and there is
    nothing for a cross-language fence to compare because there is only one list. 38 `$defs` carry
    the marker today (`AgentQuestionKind`, `AutomationOrigin`, `AutomationSource`, `ConfigEditAction`, `ConfigEditTarget`, `EnvironmentIssueKind`, `FolderCaution`, `FolderRefusal`, `FsDenialReason`, `FsNativeAction`, `GoalStatus`,
@@ -405,7 +405,7 @@ a second implementation that passes the artifact and is still wrong.
    has one number type and so does JavaScript: a double. `JSON.parse` rounds `9007199254740993` to
    `9007199254740992` before zod or ajv is asked, while Go's `json.Number` and Rust's `i64` keep the
    exact digits (`a_json_integer_above_2_pow_53_keeps_its_digits` in
-   `crates/cadre-protocol/tests/generated_types.rs`). Under zod 3 the rounded value was a perfectly
+   `crates/kax-protocol/tests/generated_types.rs`). Under zod 3 the rounded value was a perfectly
    good integer, so a TypeScript peer and a Rust peer held different sequence numbers for the same
    bytes and both considered the message valid.
 

@@ -10,20 +10,20 @@ describe("fileTabTitle", () => {
 
 describe("fileTabDescription", () => {
   it("answers each verbosity the way a file tab does", () => {
-    const path = "/work/cadre/docs/README.md";
+    const path = "/work/kax/docs/README.md";
     expect(fileTabDescription(path, VERBOSITY.SHORT)).toBe("docs");
-    expect(fileTabDescription(path, VERBOSITY.MEDIUM)).toBe("/work/cadre/docs");
-    expect(fileTabDescription(path, VERBOSITY.LONG)).toBe("/work/cadre/docs/README.md");
+    expect(fileTabDescription(path, VERBOSITY.MEDIUM)).toBe("/work/kax/docs");
+    expect(fileTabDescription(path, VERBOSITY.LONG)).toBe("/work/kax/docs/README.md");
     // VS Code calls it without an argument too; that is the short form.
     expect(fileTabDescription(path)).toBe("docs");
   });
 
   it("tells two same-named files in different folders apart", () => {
-    expect(fileTabDescription("/work/cadre/README.md")).not.toBe(fileTabDescription("/work/cadre/docs/README.md"));
+    expect(fileTabDescription("/work/kax/README.md")).not.toBe(fileTabDescription("/work/kax/docs/README.md"));
   });
 
   it("reads Windows separators and a file at the root", () => {
-    expect(fileTabDescription("C:\\work\\cadre\\a.png")).toBe("cadre");
+    expect(fileTabDescription("C:\\work\\kax\\a.png")).toBe("kax");
     expect(fileTabDescription("/a.png")).toBe("/");
     expect(fileTabDescription("C:\\a.png", VERBOSITY.MEDIUM)).toBe("C:/");
     expect(fileTabDescription("C:\\a.png")).toBe("C:/");

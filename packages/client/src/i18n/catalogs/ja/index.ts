@@ -1,5 +1,5 @@
 /**
- * Japanese interface catalog, independently translated from Cadre's MIT-licensed English.
+ * Japanese interface catalog, independently translated from Kax's MIT-licensed English.
  * Keep both plural forms for the exact Catalog shape; Japanese selects `other` for all counts.
  * Coverage, interpolation and rich-text structure are checked in japanese.test.tsx.
  */

@@ -1,5 +1,5 @@
-import { b64, signDetached, utf8ToBytes, verifyDetached } from "@cadre/crypto";
-import type { DeviceCertBody } from "@cadre/protocol";
+import { b64, signDetached, utf8ToBytes, verifyDetached } from "@kax/crypto";
+import type { DeviceCertBody } from "@kax/protocol";
 
 /**
  * Device certificates: the account root's signature over a device key.

@@ -20,11 +20,11 @@
 /** A document above this many UTF-8 bytes is refused before it is parsed. */
 export const PLUGIN_FRAME_MAX_BYTES = 32 * 1024 * 1024;
 /** Host → loader: `{ type, html, autoHeight? }`, the package's self-contained frame document. */
-export const PLUGIN_FRAME_DOCUMENT_MESSAGE = "cadre-plugin-bridge.document";
+export const PLUGIN_FRAME_DOCUMENT_MESSAGE = "kax-plugin-bridge.document";
 /** Loader → host: `{ type }` once every module ran, or `{ type, error }` when one could not. */
-export const PLUGIN_FRAME_LOADED_MESSAGE = "cadre-plugin-bridge.loaded";
+export const PLUGIN_FRAME_LOADED_MESSAGE = "kax-plugin-bridge.loaded";
 /** Loader → host: `{ type, height }`, intrinsic content height in CSS pixels for auto-sized sections (#1103). */
-export const PLUGIN_FRAME_HEIGHT_MESSAGE = "cadre-plugin-bridge.frame.height";
+export const PLUGIN_FRAME_HEIGHT_MESSAGE = "kax-plugin-bridge.frame.height";
 
 export type DocumentPlan = { kind: "run"; html: string; autoHeight?: boolean } | { kind: "refuse"; reason: string };
 

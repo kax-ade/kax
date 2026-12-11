@@ -24,7 +24,7 @@ function server(user: string, extra: Partial<JoinedServer> = {}): JoinedServer {
 }
 
 /**
- * A stand-in for `~/.cadre`, recording what it was asked to do.
+ * A stand-in for `~/.kax`, recording what it was asked to do.
  *
  * `signOut` **flags** rather than deletes, exactly as the machine store does. A fake that deleted would
  * have hidden the resurrection defect this file now tests for.
@@ -146,14 +146,14 @@ describe("resolveCredentials", () => {
   it("falls back to localStorage when the machine store cannot be read, and says why", async () => {
     const broken: CredentialStore = {
       external: true,
-      load: () => Promise.reject(new Error("no cadre binary")),
+      load: () => Promise.reject(new Error("no kax binary")),
       upsert: async () => {},
       signOut: async () => {},
     };
     const resolved = await resolveCredentials(broken, [server("dee")]);
     expect(resolved.external).toBe(false);
     expect(resolved.servers.map((s) => s.userId)).toEqual(["dee"]);
-    expect(resolved.problem).toContain("no cadre binary");
+    expect(resolved.problem).toContain("no kax binary");
   });
 
   it("falls back when the migration write fails rather than reporting success", async () => {
@@ -238,7 +238,7 @@ describe("the Tauri credential store", () => {
     const loaded = await store.load();
     // Both, flagged - the migration needs the signed-out one to avoid resurrecting it.
     expect(loaded.map((a) => [a.server.userId, a.signedOut])).toEqual([["live", false], ["gone", true]]);
-    expect(invoke).toHaveBeenCalledWith("cadre_credentials_list");
+    expect(invoke).toHaveBeenCalledWith("kax_credentials_list");
   });
 
   it("sends an upsert as JSON on the accountJson argument", async () => {
@@ -248,7 +248,7 @@ describe("the Tauri credential store", () => {
 
     await store.upsert(server("dee", { usk: "usk-value" }));
     const [command, args] = invoke.mock.calls[0] as [string, { accountJson: string }];
-    expect(command).toBe("cadre_credentials_upsert");
+    expect(command).toBe("kax_credentials_upsert");
     expect(JSON.parse(args.accountJson)).toMatchObject({ userId: "dee", usk: "usk-value" });
   });
 
@@ -258,7 +258,7 @@ describe("the Tauri credential store", () => {
     const store = createTauriCredentialStore(createLocalCredentialStore(() => []), async () => invoke as never);
 
     await store.signOut("https://relay.test", "dee");
-    expect(invoke).toHaveBeenCalledWith("cadre_credentials_sign_out", {
+    expect(invoke).toHaveBeenCalledWith("kax_credentials_sign_out", {
       relayUrl: "https://relay.test",
       userId: "dee",
     });

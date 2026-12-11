@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /**
  * What happens to the editor registries when a workbench start fails half way.
  *
- * `initSessionPanes()` writes three entries - the editor pane, the `cadre-session:` resolver and the
+ * `initSessionPanes()` writes three entries - the editor pane, the `kax-session:` resolver and the
  * serializer - and *then* awaits sibling pane registrations, two `getService` calls and the editor
  * part's layout restore. The memo is deliberately dropped on rejection so a failure is never
  * cached, which means the next `openSessionEditor` re-runs the body and reaches those three writes
  * a second time.
  *
  * Only one of the three refuses a duplicate, and that is the one the report named: "Could not open
- * the new chat", then "A editor serializer with type ID 'cadre.sessionEditor' was already
+ * the new chat", then "A editor serializer with type ID 'kax.sessionEditor' was already
  * registered." for the life of the page. The other two are quieter and worse - a second pane
  * descriptor and a second *exclusive* resolver for one scheme, one more set of each per retry.
  *
@@ -79,7 +79,7 @@ vi.mock("./markdownPane.js", () => ({
     if (failFirst === "markdown" && attempts.markdown === 1) {
       return Promise.reject(new Error("markdown editor failed to register"));
     }
-    return Promise.resolve(register("markdown", "cadre.markdownPreview"));
+    return Promise.resolve(register("markdown", "kax.markdownPreview"));
   },
 }));
 
@@ -89,7 +89,7 @@ vi.mock("./previewPane.js", () => ({
     if (failFirst === "preview" && attempts.preview === 1) {
       return Promise.reject(new Error("preview pane failed to register"));
     }
-    const handle = register("preview", "cadre.previewPlaceholder");
+    const handle = register("preview", "kax.previewPlaceholder");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
 }));
@@ -101,7 +101,7 @@ vi.mock("./subagentPane.js", () => ({
     if (failFirst === "subagent" && attempts.subagent === 1) {
       return Promise.reject(new Error("subagent pane failed to register"));
     }
-    const handle = register("subagent", "cadre.subagentEditor");
+    const handle = register("subagent", "kax.subagentEditor");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
   setSubagentLabelSource: () => {},
@@ -112,7 +112,7 @@ vi.mock("./subagentPane.js", () => ({
 // to fail here for the reason the MCP one below is not.
 vi.mock("./shellPane.js", () => ({
   registerShellPane: () => {
-    const handle = register("preview", "cadre.shellEditor");
+    const handle = register("preview", "kax.shellEditor");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
   refreshShellLabels: () => {},
@@ -122,7 +122,7 @@ vi.mock("./shellPane.js", () => ({
 // release it too. Never made to fail here — the ones above already exercise both orders of the race.
 vi.mock("./mcpPane.js", () => ({
   registerMcpPane: () => {
-    const handle = register("preview", "cadre.mcpStatus");
+    const handle = register("preview", "kax.mcpStatus");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
 }));
@@ -130,7 +130,7 @@ vi.mock("./mcpPane.js", () => ({
 // The Review tab (`reviewPane.tsx`), mocked the same way and for the MCP pane's reason.
 vi.mock("./reviewPane.js", () => ({
   registerReviewPane: () => {
-    const handle = register("preview", "cadre.reviewEditor");
+    const handle = register("preview", "kax.reviewEditor");
     return Promise.resolve({ open: async () => {}, dispose: () => handle.dispose() });
   },
 }));
@@ -231,7 +231,7 @@ describe("a workbench start that fails after the registry writes", () => {
     const api = await initSessionPanes();
     expect(typeof api.openSession).toBe("function");
     // Held once by the attempt that succeeded - not twice, which is a duplicate exclusive resolver
-    // for `cadre-session:`, and not zero, which is a cleanup that swept the live start away too.
+    // for `kax-session:`, and not zero, which is a cleanup that swept the live start away too.
     expect(registered).toHaveLength(FULL_START);
   });
 
@@ -345,9 +345,9 @@ describe("a workbench start that fails after the registry writes", () => {
    * written down here with its source anchored in the header.
    */
   it("models a disposed registration as unregistered, so a retry can re-register", () => {
-    const handle = register("serializer", "cadre.sessionEditor");
-    expect(() => register("serializer", "cadre.sessionEditor")).toThrow("was already registered");
+    const handle = register("serializer", "kax.sessionEditor");
+    expect(() => register("serializer", "kax.sessionEditor")).toThrow("was already registered");
     handle.dispose();
-    expect(() => register("serializer", "cadre.sessionEditor")).not.toThrow();
+    expect(() => register("serializer", "kax.sessionEditor")).not.toThrow();
   });
 });

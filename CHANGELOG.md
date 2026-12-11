@@ -1,8 +1,8 @@
 # Changelog
 
-What changed in each published build of the Gear Cadre desktop app and the `cadre` CLI it
+What changed in each published build of the Kax desktop app and the `kax` CLI it
 bundles. Installers live in
-[gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases/releases); each version
+[kax-releases](https://github.com/kax-ade/kax-releases/releases); each version
 here has a matching `v<version>` tag in this repository at the commit it was built from.
 
 **This file is the single source of every version's release notes.** The GitHub release page, the
@@ -29,7 +29,7 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 
 - **Public-alpha readiness.** Abuse controls for a public relay (Redis-backed rate limiting with
   IPv6 `/64` keying, per-IP and per-node WebSocket caps verified by load test, coturn quotas,
-  soft machine/session quotas, `cadre-api admin` tooling, self-service account deletion, and
+  soft machine/session quotas, `kax-api admin` tooling, self-service account deletion, and
   self-service account data export in the desktop app and web UI).
 - **Multi-account isolation on one machine.** One daemon can enrol with multiple accounts on one
   or more relays with per-account storage roots, canonical path-ownership conflict checks, and
@@ -54,26 +54,26 @@ by following the Gatekeeper / SmartScreen steps in [docs/install.md](docs/instal
 
 ### Security
 
-- The app and `cadre` now make the local engine prove it holds its loopback token before they
+- The app and `kax` now make the local engine prove it holds its loopback token before they
   send it, so a program that takes over the engine's port after a crash is not handed the token
   (#995). Before authentication the engine no longer reports its boot nonce or its state and log
   paths.
 - Proofs that a device or machine key belongs to you are now signed differently from sign-in
   signatures, so neither can be replayed as the other. Enrolling a machine now also proves the
-  machine key, and relays can require it with `CADRE_API_REQUIRE_ENROLL_PROOF` (#995).
+  machine key, and relays can require it with `KAX_API_REQUIRE_ENROLL_PROOF` (#995).
 
 ### Known issues
 
 - **Unsigned installers.** macOS and Windows builds are not code-signed or notarized yet; follow
   the Gatekeeper and SmartScreen steps in [docs/install.md](docs/install.md) (#743).
 - **Sessions live on one machine (`distributed` storage only).** Server-side session archives are
-  off for the alpha; if a machine's `~/.cadre` data is lost, its session history is lost too
+  off for the alpha; if a machine's `~/.kax` data is lost, its session history is lost too
   (#169).
 - **Local security boundary.** Agents run as the same OS user as the daemon (unless the Windows
   sandbox is enabled), and account keys are trusted on first use; see
   [docs/known-limitations.md](docs/known-limitations.md#local-security-boundary) and
   [DESIGN.md](DESIGN.md).
-- **Clerk sign-in and recovery.** Clerk sign-in does not recover CADRE encryption keys; keep your
+- **Clerk sign-in and recovery.** Clerk sign-in does not recover KAX encryption keys; keep your
   first-device recovery code or exported recovery key, or approve new devices from an existing
   device.
 - **Provider scope.** Claude Code and Codex are supported; Gemini and Antigravity are
@@ -109,7 +109,7 @@ and a faster, more compact desktop. The relay minimum version is unchanged.
 - **Faster conversation opening.** Reopening a conversation paints its cached transcript first.
   Large conversations load their round index in windows, and the engine avoids repeatedly
   resolving every session folder for file requests (#1549, #1551, #1552, #1554, #1557).
-- CADRE recommends Claude CLI 2.1.310 or later, matching the bundled Claude Agent SDK.
+- KAX recommends Claude CLI 2.1.310 or later, matching the bundled Claude Agent SDK.
 - Daemon startup diagnostics name the boot step that is taking time (#1548).
 
 ### Fixed
@@ -160,7 +160,7 @@ handling. The relay's minimum desktop version is unchanged.
 - **How full the context is** shows on the model line under the message box, such as
   **42% · 84K / 200K**, with exact counts on hover or keyboard focus. It turns amber at 60% and red
   at 90%, and clears after a model switch or a compaction until the next turn reports (#1520).
-- The `cadre` relay commands accept `--account <id>`, and a revocation error names the account
+- The `kax` relay commands accept `--account <id>`, and a revocation error names the account
   and relay and says how to sign in again (#1483).
 - The phone layout's drawer can sign out of the selected server (#1495).
 
@@ -175,7 +175,7 @@ handling. The relay's minimum desktop version is unchanged.
   those sessions too (#1479, #1482).
 - Codex's **Ask for approval** and **Approve for me** run under a workspace-write sandbox, falling
   back to read-only if its settings cannot be read, never full access (#1460).
-- CADRE recommends Codex CLI 0.164.0 or later; older versions can still be configured (#1463).
+- KAX recommends Codex CLI 0.164.0 or later; older versions can still be configured (#1463).
 - **Git is on by default**, and turned on once on upgrade so the Summary card has its Git section,
   with GitHub beside it. Plugins awaiting a permission approval stay off, and either can be turned
   off again (#1470).
@@ -189,7 +189,7 @@ handling. The relay's minimum desktop version is unchanged.
 - **After connection trouble, a message whose delivery is unconfirmed** shows a notice with
   **Send again**, keeping its text and mentions; a later confirmation clears it (#1505).
 - **Sessions re-attach after a reconnect** the engine did not see (#1493).
-- Claude chats started in CADRE are linked to their transcripts, which fixes duplicate mirrored
+- Claude chats started in KAX are linked to their transcripts, which fixes duplicate mirrored
   entries and missing history or provider switching. Older missing links are repaired where the
   conversation can be identified unambiguously (#1509).
 - A turn keeps its attribution when it is rebuilt from the vendor's transcript (#1469).
@@ -197,9 +197,9 @@ handling. The relay's minimum desktop version is unchanged.
   leaves empty project directories behind (#1465).
 - Mirrored sessions report liveness correctly, and a very long archive-retention setting keeps
   archives indefinitely instead of expiring them early (#1478).
-- On Windows, plugin file operations work again in CADRE-managed worktrees (#1494), and a stopped
+- On Windows, plugin file operations work again in KAX-managed worktrees (#1494), and a stopped
   engine is no longer reported as running but unresponsive (#1464).
-- On Windows, `cadre daemon restart` no longer crashes with a stack overflow (#1519).
+- On Windows, `kax daemon restart` no longer crashes with a stack overflow (#1519).
 
 ### Security
 
@@ -282,7 +282,7 @@ Engine plugins. No new minimum version.
 - Chat links end where the address or path ends (#1399), and preview tabs name their file (#1423).
 - Older messages stay reachable when you scroll beyond the history first loaded for a chat
   (#1422).
-- `cadre daemon stop` and `restart` act on the daemon a `--state-dir` names, and a session command
+- `kax daemon stop` and `restart` act on the daemon a `--state-dir` names, and a session command
   waits for its key instead of failing (#1305).
 
 ### Security
@@ -388,8 +388,8 @@ Source: `befd547e`.
 
 ## [0.2.19] — 2026-10-12
 
-**Contains a security fix for remote commands. Update every machine that runs Gear Cadre or the
-`cadre` CLI**, not only the one you use the app on: the fix is in the machine's daemon. There is no
+**Contains a security fix for remote commands. Update every machine that runs Kax or the
+`kax` CLI**, not only the one you use the app on: the fix is in the machine's daemon. There is no
 new minimum version, so 0.2.18 still signs in to the hosted relay.
 
 ### Security
@@ -397,7 +397,7 @@ new minimum version, so 0.2.18 still signs in to the hosted relay.
 - **Remote commands.** A machine now checks a command that arrives over a relay against the
   sender identity the relay stamps on it, and does not serve a command without that stamp. The
   hosted relay stamps every command, and so does any relay built from 0.2.18 source or later. If a
-  relay does not, `cadre daemon status` says so (#1006).
+  relay does not, `kax daemon status` says so (#1006).
 
 ### Added
 
@@ -430,7 +430,7 @@ new minimum version, so 0.2.18 still signs in to the hosted relay.
   tab is hidden. The chat keeps running in the sidebar. On macOS, closing the window moves to
   Cmd+Shift+W (#986, #989).
 - **Plugins are packages**: the Plugin Store can add one from a file or a URL, shows where each
-  plugin came from, and says what failed to load. The `cadre` CLI can pack, install and list
+  plugin came from, and says what failed to load. The `kax` CLI can pack, install and list
   plugin packages.
 - The About box links to the alpha's known issues.
 - Workspace settings show the workspace's trust mode, once the relay reports one.
@@ -482,7 +482,7 @@ minimum version for the hosted relay: older desktop builds are asked to update a
 
 ### Security
 
-- **Device-key proof.** When the app or the `cadre` CLI registers a device key with an account, it
+- **Device-key proof.** When the app or the `kax` CLI registers a device key with an account, it
   now proves that it holds that key. A relay can require the proof: see "Self-hosted relays" below
   (#903).
 - **Key sharing.** Stronger device-certificate checks and account-root pinning before a machine
@@ -518,8 +518,8 @@ server is configured.
 **Self-hosted relays.** The `v0.2.18` source still reports `minClientVersion` 0.2.17: the floor
 moved to 0.2.18 on `main` right after this release. Once your relay is rebuilt from a tree whose
 `GET /version` reports 0.2.18, and your users are on 0.2.18, you can set
-`CADRE_API_REQUIRE_KEY_PROOF=true` to refuse device keys registered without proof. Older desktop
-builds are then asked to update at sign-in. An older `cadre` CLI fails `cadre login` with `key proof
+`KAX_API_REQUIRE_KEY_PROOF=true` to refuse device keys registered without proof. Older desktop
+builds are then asked to update at sign-in. An older `kax` CLI fails `kax login` with `key proof
 required`, and the fix is to update it. See "Device-key proof" in the source repository's
 `deploy/README.md`.
 
@@ -545,7 +545,7 @@ you share a machine with other people.
 
 ### Added
 
-- `cadre uninstall`, offered by the Windows uninstaller too (#786).
+- `kax uninstall`, offered by the Windows uninstaller too (#786).
 - Copy diagnostics from Settings and from the error screen (#855).
 - Delete your account from the app (#829).
 
@@ -557,7 +557,7 @@ you share a machine with other people.
 
 ### Fixed
 
-- `cadre spawn` ends when the daemon closes its socket (#861).
+- `kax spawn` ends when the daemon closes its socket (#861).
 - A version probe the OS refuses as "text file busy" is retried (#887).
 
 Relay-side security fixes are in the source too: revoking a device now revokes its tokens and
@@ -573,16 +573,16 @@ Source: `4a466863`.
 ### Security
 
 - The daemon now refuses connections that do not present its local token, and refuses WebSocket
-  upgrades from browser origins it does not recognise. The desktop app, the `cadre` CLI and the
+  upgrades from browser origins it does not recognise. The desktop app, the `kax` CLI and the
   Godot bridge present the token automatically (#771).
-- If you cannot update yet and drive the daemon **only from the `cadre` CLI**, start it with
-  `CADRE_REQUIRE_TOKEN=1`: older CLIs already present the token. The desktop app before 0.2.16
+- If you cannot update yet and drive the daemon **only from the `kax` CLI**, start it with
+  `KAX_REQUIRE_TOKEN=1`: older CLIs already present the token. The desktop app before 0.2.16
   cannot present it and would be locked out of its own daemon, so for desktop users the
   mitigation is to update.
-- `CADRE_REQUIRE_TOKEN=0` now turns the token requirement **off**. That is an escape hatch for
+- `KAX_REQUIRE_TOKEN=0` now turns the token requirement **off**. That is an escape hatch for
   clients that cannot read `daemon.lock`. It is logged on every start, and it makes the socket
   reachable again by any other local user on the machine.
-- New installs keep `~/.cadre` private to their user (#762).
+- New installs keep `~/.kax` private to their user (#762).
 
 ### Added
 
@@ -593,7 +593,7 @@ Source: `4a466863`.
 ### Changed
 
 - The chat UI is polished to match Codex (#683).
-- A crash of the `cadre` CLI prints a report instead of a bare panic (#769).
+- A crash of the `kax` CLI prints a report instead of a bare panic (#769).
 
 ### Fixed
 
@@ -828,7 +828,7 @@ The first build of the 0.2 line, published from the public releases repository.
 ### Changed
 
 - Releases are published from
-  [gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases/releases), and the
+  [kax-releases](https://github.com/kax-ade/kax-releases/releases), and the
   version restarts at 0.2.1 above the 0.1.x nightlies (#570).
 
 ### Fixed
@@ -923,7 +923,7 @@ Source: `81fe8d0a`.
 
 ## [0.1.14] — 2026-09-01
 
-The first published build of the Gear Cadre desktop app and the `cadre` CLI: one place to run,
+The first published build of the Kax desktop app and the `kax` CLI: one place to run,
 watch and share Claude Code and Codex sessions across your machines.
 
 ### Added
@@ -946,7 +946,7 @@ watch and share Claude Code and Codex sessions across your machines.
 - **Projects and folders**: browse a machine's folders, open a new chat in a folder, and rename a
   project.
 - English and Simplified Chinese, light and dark themes, profile pictures, and automatic updates.
-- The `cadre` CLI, bundled with the app: run the engine, enrol machines, and drive sessions from a
+- The `kax` CLI, bundled with the app: run the engine, enrol machines, and drive sessions from a
   terminal.
 
 Source: `f28c623a`.

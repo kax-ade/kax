@@ -20,4 +20,4 @@ export const EMPTY_EXPLORER_VIEW_ID = "workbench.explorer.emptyView";
 export const OPEN_EDITORS_VIEW_ID = "workbench.explorer.openEditorsView";
 
 /** The sidebar's only view. */
-export const CHAT_VIEW_ID = "cadre.chats";
+export const CHAT_VIEW_ID = "kax.chats";

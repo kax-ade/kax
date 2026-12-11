@@ -4,7 +4,7 @@ import { durableForkDrafts, loadForkDrafts, type ForkDraft, type ForkDraftMap } 
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { MachineDialFailure, TransportInfo } from "@cadre/transport/client";
+import type { MachineDialFailure, TransportInfo } from "@kax/transport/client";
 import type {
   DaemonEventMsg,
   FileStatusEntry,
@@ -28,8 +28,8 @@ import type {
   WorkspaceTrustMode,
   WorktreeInfo,
   WorktreeStatus,
-} from "@cadre/protocol";
-import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
+} from "@kax/protocol";
+import { DEFAULT_REGISTRY_URL } from "@kax/protocol";
 import { parseRegistryUrl } from "../plugins/registryUrl.js";
 import type { PluginCatalogSnapshot } from "../plugins/catalogCheck.js";
 import {
@@ -78,7 +78,7 @@ import {
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
-import type { SelectionMemoryState } from "@cadre/protocol";
+import type { SelectionMemoryState } from "@kax/protocol";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
 import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
@@ -145,7 +145,7 @@ export interface KeyBindings { navBack: string; navForward: string; openSearch: 
  * Two causes, one slot. It began as "a command that never left the client" - `engine.send` reports
  * non-delivery, and this is where that report is kept so a human can see it - and PTY mode adds the
  * other half: a write the daemon **received and refused**. §7.2 R3 puts lease enforcement in
- * `cadred`, so a keystroke sent while somebody else holds the turn is answered by name and reaches
+ * `kaxd`, so a keystroke sent while somebody else holds the turn is answered by name and reaches
  * no process. Both are "you did something and nothing happened", both need the same dismissable
  * notice in the same place, and splitting them would mean two mechanisms for one sentence.
  *
@@ -159,7 +159,7 @@ export interface KeyBindings { navBack: string; navForward: string; openSearch: 
  * mechanism that exists to stop text disappearing would be the thing that lost it.
  */
 /**
- * A take-over that has to stop a process outside CADRE, per session.
+ * A take-over that has to stop a process outside KAX, per session.
  *
  * Held in the store rather than in the pane because "one stop per session at a time" is a property
  * of the session, not of a view: the overlay over the composer and the terminal note both send
@@ -223,7 +223,7 @@ export interface SendFailure {
  * A spawn that never produced a session, and why.
  *
  * Deliberately **not** a {@link SendFailure}: that one is keyed by session, and a spawn that fails
- * has no session to key it by. `cadred` refuses a spawn by `emitError(this.newId(), …)` - a session
+ * has no session to key it by. `kaxd` refuses a spawn by `emitError(this.newId(), …)` - a session
  * event stamped with an id it invents on the spot and then never registers - so the refusal arrives
  * for a `sessionId` nothing in the store has ever heard of. `applyEvent` files it under
  * `transcripts`, no panel is watching that id, no sidebar row exists for it, and the whole failure
@@ -281,7 +281,7 @@ export const RECENT_SEARCH_LIMIT = 10;
  * There is no sidebar-section state here any more. The sidebar held two stacked, independently
  * hideable sections - chats and files - and the file tree has been deleted (`workbench/views.tsx`).
  * What is left is one permanently visible view, so there is nothing to record: the `sidebarSections`
- * key that older installs wrote to `cadre.settings` is simply not read, and drops out of the file on
+ * key that older installs wrote to `kax.settings` is simply not read, and drops out of the file on
  * the next save.
  */
 
@@ -545,7 +545,7 @@ export interface SessionState {
    * see {@link localKeptBefore}, which fills this list as the daemon reports its sessions.
    *
    * Nothing here writes to the daemon. Registering a folder widens what its conversations may be
-   * published to (`cadred::mirror::publish_scope`), so an upgrade must not register anything the
+   * published to (`kaxd::mirror::publish_scope`), so an upgrade must not register anything the
    * user did not ask for. Keeping a folder listed is a client-side view; importing it is the user's
    * action.
    */
@@ -733,7 +733,7 @@ export interface SessionState {
    * no `session.commands`, so `/` opens nothing and a command typed by hand still travels to the
    * vendor as text, exactly as it did before.
    *
-   * Dropping on disconnect matters more here than it does for a queue. A `cadre` entry is one this
+   * Dropping on disconnect matters more here than it does for a queue. A `kax` entry is one this
    * client *dispatches*, so a stale list does not merely show something untrue — it would act on
    * the session through a daemon that never advertised the capability.
    */
@@ -1604,7 +1604,7 @@ export interface SessionState {
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
 }
 
-const STORAGE_KEY = "cadre.settings";
+const STORAGE_KEY = "kax.settings";
 
 interface PersistedSettings {
   quickSetup: QuickSetupProgress;
@@ -1983,7 +1983,7 @@ export const LOCAL_CONTEXT_ID = "local";
 /**
  * The remembered names, minus the one entry that should never have been written.
  *
- * `"local"` is cadred's id for itself while it is bound to no relay, so no relay roster ever carries
+ * `"local"` is kaxd's id for itself while it is bound to no relay, so no relay roster ever carries
  * that id and **nothing can correct an entry filed under it**. Builds before `setMachines` stopped
  * recording the local context's placeholder wrote `{"local": "This machine"}` into this document,
  * and `nameFor` then titled every off-roster row for the seed id after it — a machine called "This
@@ -2002,7 +2002,7 @@ function loadMachineNames(value: unknown): Record<string, string> {
 /**
  * Parse and upgrade one stored settings blob, whoever stored it.
  *
- * Split out of `loadSettings` when config moved to `~/.cadre`, so that **both** sources go through
+ * Split out of `loadSettings` when config moved to `~/.kax`, so that **both** sources go through
  * the same parser: every legacy upgrade below (`relayUser`, `accountId`, relay-url-keyed pins and
  * `lastContextId`, and the single global `activeProjectKey`) has to apply to a blob read out of a
  * file exactly as it did to one read out of `localStorage`. Two parsers would mean a desktop install
@@ -2173,14 +2173,14 @@ function parseSettings(raw: string | null | undefined): {
     let installedPlugins = loadInstalledPlugins(parsed.installedPlugins);
     let disabledAppPlugins = loadInstalledPlugins(parsed.disabledAppPlugins);
     if ((parsed.zeroPluginsSplitVersion ?? 0) < 1) {
-      if (installedPlugins?.includes("cadre.gear-zero-sync") && !installedPlugins.includes("cadre.gear-zero-help")) {
-        installedPlugins = [...installedPlugins, "cadre.gear-zero-help"];
-        if (disabledAppPlugins?.includes("cadre.gear-zero-sync")) disabledAppPlugins = [...disabledAppPlugins, "cadre.gear-zero-help"];
+      if (installedPlugins?.includes("kax.gear-zero-sync") && !installedPlugins.includes("kax.gear-zero-help")) {
+        installedPlugins = [...installedPlugins, "kax.gear-zero-help"];
+        if (disabledAppPlugins?.includes("kax.gear-zero-sync")) disabledAppPlugins = [...disabledAppPlugins, "kax.gear-zero-help"];
       }
-      if (installedPlugins?.includes("cadre.gear-zero-sync")) upgraded = true;
+      if (installedPlugins?.includes("kax.gear-zero-sync")) upgraded = true;
     }
     /*
-      The Summary card's git section is the `cadre.git-panel` plugin's and nothing else's since the
+      The Summary card's git section is the `kax.git-panel` plugin's and nothing else's since the
       built-in copy was removed (#1226), so an install whose set was seeded before Git joined
       `DEFAULT_INSTALLED_PLUGINS` would show no git at all (#1157). Added once, the way the daemon
       turns it on once (`migrate_git_default`): an uninstall afterwards holds.
@@ -2258,7 +2258,7 @@ function parseSettings(raw: string | null | undefined): {
       lastContextId,
       // After the spread too, and for `installedPlugins`' reason: a plugin theme's id is derived
       // from its contribution id, so the built-ins' rename moved `zero-theme-zero` to
-      // `cadre-zero-theme-zero` and a stored choice would otherwise resolve to nothing and fall
+      // `kax-zero-theme-zero` and a stored choice would otherwise resolve to nothing and fall
       // back to another theme (`selectThemeId`). A `themeId` that is not a renamed one -- every
       // built-in theme, every user file -- is returned as it came.
       themeId: migratedPluginThemeId(typeof persistedFields.themeId === "string" ? persistedFields.themeId : fallback.themeId),
@@ -2412,7 +2412,7 @@ function parseSettings(raw: string | null | undefined): {
     // theme, locale and keybindings reset with nothing anywhere to explain why. The damaged document
     // is left on disk: boot only writes when it is migrating (see `ResolvedSettings.migrated`), so
     // it stays recoverable by hand. Raised by an independent review.
-    console.warn("[cadre] stored settings could not be read and were ignored", error);
+    console.warn("[kax] stored settings could not be read and were ignored", error);
     // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
     // folders are kept rather than hidden. Not written, for the reason above.
     return {
@@ -2583,7 +2583,7 @@ function queueConfigWrite(store: ConfigStore, body: string): void {
             lastConfigWriteFailed = true;
             reportWorkbenchProblem(SETTINGS_WRITE_FAILED, error);
           } else {
-            console.error("[cadre] a settings write for a store since replaced failed", error);
+            console.error("[kax] a settings write for a store since replaced failed", error);
           }
         }
       }
@@ -2666,7 +2666,7 @@ export interface ResolvedSettings {
  * of it. And the migration deliberately does **not** write here - `persistSettingsNow` does, after
  * `adoptCredentials` has run, so the first external write is already redacted of `servers`. Writing
  * it here would copy the device secret key and the `usk` into the config file, which is precisely
- * what moving credentials to `~/.cadre/accounts` was for.
+ * what moving credentials to `~/.kax/accounts` was for.
  */
 export async function resolveSettings(config: ConfigStore): Promise<ResolvedSettings> {
   if (!config.external) return { settings: loadSettings(), external: false, migrated: false };
@@ -2703,7 +2703,7 @@ export function adoptConfig(resolved: ResolvedSettings, config: ConfigStore): Pe
     // Not thrown: the fallback already kept the app usable, and a launch that works with a warning
     // beats one that refuses to start. Worth seeing, though - it means config will not persist to
     // the machine and this window is running on the webview copy.
-    console.warn(`[cadre] the machine config store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    console.warn(`[kax] the machine config store could not be used (${resolved.problem}) -- falling back to localStorage`);
     // Said, too (#750): a window running on its own copy will not share settings with the machine.
     reportWorkbenchProblem(CONFIG_STORE_UNAVAILABLE, resolved.problem);
   }
@@ -2755,7 +2755,7 @@ export async function flushConfigWritesForTests(): Promise<void> {
 }
 
 /**
- * Whether `~/.cadre` holds this launch's credentials, so `localStorage` must not.
+ * Whether `~/.kax` holds this launch's credentials, so `localStorage` must not.
  *
  * Module-level rather than store state because {@link saveSettings} is a free function and this is a
  * property of the *target*, not of a session: it is decided once at boot by `resolveCredentials` and
@@ -2776,7 +2776,7 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
     // Not thrown: the fallback already kept the app usable, and a launch that works with a warning is
     // better than one that refuses to start. Worth seeing, though - it means the machine store is
     // unreachable and this window is running on the older, plaintext copy.
-    console.warn(`[cadre] the machine credential store could not be used (${resolved.problem}) -- falling back to localStorage`);
+    console.warn(`[kax] the machine credential store could not be used (${resolved.problem}) -- falling back to localStorage`);
     // Said, too (#750): every sign-in and sign-out in this window now skips the machine's store, so
     // an account signed out here stays signed in there, with nothing else to say so.
     reportWorkbenchProblem(CREDENTIAL_STORE_UNAVAILABLE, resolved.problem);
@@ -3146,13 +3146,13 @@ function reproject(
  *
  * # Why the servers arrive as an argument
  *
- * Reading `~/.cadre` needs `await invoke(...)` and this function is synchronous, called at module
+ * Reading `~/.kax` needs `await invoke(...)` and this function is synchronous, called at module
  * scope by `main.tsx`. The alternative - construct empty and hydrate - was rejected: it renders a
  * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
  * restore, so it would race the hydration and land on the wrong one.
  */
 /** The Git plugin: since #1226 it draws the Summary card's only git section. */
-export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
+export const GIT_PANEL_PLUGIN_ID = "kax.git-panel";
 
 /**
  * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
@@ -3173,7 +3173,7 @@ export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
  * uninstalled comes back. Git and the core set are added once to an existing set by the settings loader
  * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", ...CORE_PLUGIN_IDS];
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["kax.zero-theme", "kax.desktop-pet", ...CORE_PLUGIN_IDS];
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
@@ -3195,7 +3195,7 @@ export function createSessionStore(options: {
    * The identity collapse, **again**, and this is the call that matters on a packaged desktop.
    *
    * `loadSettings` already ran it, and on the browser path that is enough. On the desktop it is not:
-   * `resolveCredentials` reads `~/.cadre` and `options.servers` overrides the settings copy
+   * `resolveCredentials` reads `~/.kax` and `options.servers` overrides the settings copy
    * wholesale, so the list the app actually runs on never went through that upgrade -- and the
    * machine store keys accounts on `(relayUrl, userId)` too, so it holds the duplicate pair and
    * would re-materialise it on every launch. Collapsing only in `loadSettings` would have fixed the
@@ -3205,9 +3205,9 @@ export function createSessionStore(options: {
    * untouched whenever the first left nothing to do. Both are kept rather than one moved here,
    * because `loadSettings`' copy is also the *migration source* -- `main.tsx` hands
    * `resolvedSettings.settings.servers` to `resolveCredentials`, which upserts anything the machine
-   * has no record of, so an uncollapsed blob would seed the duplicate into `~/.cadre` on first run.
+   * has no record of, so an uncollapsed blob would seed the duplicate into `~/.kax` on first run.
    *
-   * Nothing is deleted from the machine store. The dropped row's record stays in `~/.cadre`, unread:
+   * Nothing is deleted from the machine store. The dropped row's record stays in `~/.kax`, unread:
    * the alternative is `signOut`, which is the only primitive that would stop it being loaded again,
    * and spending a destructive write to tidy a row that is already inert is the wrong trade.
    */
@@ -3259,7 +3259,7 @@ export function createSessionStore(options: {
         (error: unknown) => { reportWorkbenchProblem(what, error); },
       )
       // The chain must stay settled whatever a handler above does, or every later write is skipped.
-      .catch((error: unknown) => { console.error("[cadre] credential write bookkeeping failed", error); });
+      .catch((error: unknown) => { console.error("[kax] credential write bookkeeping failed", error); });
   };
   const localContext = emptyContext("local", "local");
   const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // `uplink.key.grant`: the write, the address, and the one check that makes it safe.

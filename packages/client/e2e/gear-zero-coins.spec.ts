@@ -27,7 +27,7 @@ for(const theme of ["light","dark"])test(`exact-price purchase precedes separate
   await expect(dialog).toContainText("Environment: https://gearzero.ai");
   await expect(dialog.getByRole("button",{name:"Allow for this chat"})).toHaveCount(0);
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.purchases ?? 0)).toBe(0);
-  await page.screenshot({path:`/tmp/cadre-g28-purchase-${theme}.png`});
+  await page.screenshot({path:`/tmp/kax-g28-purchase-${theme}.png`});
   await dialog.getByRole("button",{name:"Allow once",exact:true}).click();
   await expect(view.locator(".coins-panel summary")).toHaveText("24 Gear Zero coins");
   await expect(view.getByRole("list",{name:"Latest coin movements"})).toContainText("-6");
@@ -37,7 +37,7 @@ for(const theme of ["light","dark"])test(`exact-price purchase precedes separate
   await expect(view.locator(".receipt")).toContainText("Import complete");
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.purchases)).toBe(1);
   await view.locator(".coins-panel").scrollIntoViewIfNeeded();
-  await page.screenshot({path:`/tmp/cadre-g28-wallet-${theme}.png`});
+  await page.screenshot({path:`/tmp/kax-g28-wallet-${theme}.png`});
 });
 test("declining host confirmation never purchases or imports",async({page})=>{
   const view=await coins(page);await view.getByRole("button",{name:"Review purchase · 6 coins"}).click();
@@ -49,9 +49,9 @@ test("declining host confirmation never purchases or imports",async({page})=>{
 test("uncertain reply never triggers another submit and stale wallet never becomes zero",async({page})=>{
   const view=await coins(page);await page.evaluate(()=>{window.__gearZeroAssetsFixture!.purchaseUncertain=true;});
   await view.getByRole("button",{name:"Review purchase · 6 coins"}).click();await page.getByRole("dialog").getByRole("button",{name:"Allow once",exact:true}).click();
-  await expect(view.getByRole("alert")).toContainText("Cadre will not submit it again");
+  await expect(view.getByRole("alert")).toContainText("Kax will not submit it again");
   await view.getByRole("button",{name:"Review purchase · 6 coins"}).click();
-  await expect(view.getByRole("alert")).toContainText("Cadre will not submit it again");
+  await expect(view.getByRole("alert")).toContainText("Kax will not submit it again");
   expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.purchases)).toBe(1);
   await view.getByRole("button",{name:"Refresh ownership",exact:true}).click();
   await expect(view.getByRole("button",{name:"↓ Import into project"})).toBeDisabled();

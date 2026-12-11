@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket } from "ws";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { SessionHost } from "./host.js";
 import { TransportServer, isLoopbackAddress } from "./server.js";
 

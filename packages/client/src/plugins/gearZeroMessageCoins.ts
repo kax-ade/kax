@@ -2,7 +2,7 @@ import { confirmPluginAction, MESSAGE_COINS_EFFECT } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 import type { PluginIdentity } from "./pluginClient.js";
 
-const PREFIX = "cadre-plugin-bridge.gearZero.message.";
+const PREFIX = "kax-plugin-bridge.gearZero.message.";
 export const MESSAGE_STATUS = `${PREFIX}status`;
 export const MESSAGE_QUOTE = `${PREFIX}quote`;
 export const MESSAGE_CONFIRM = `${PREFIX}confirm`;

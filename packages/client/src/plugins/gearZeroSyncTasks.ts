@@ -1,4 +1,4 @@
-import type { Reply, State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { Reply, State } from "@kax/gear-zero-sync-plugin/contract";
 import type { PluginIdentity } from "./pluginClient.js";
 
 export type SyncNotice = { key: string; identity: PluginIdentity; project: string; flow?: "upload" | "download"; operation?: string; accountId?: string; server?: string; title: string; message: string; messageValues?: number[]; expiresAt?: number };
@@ -63,10 +63,10 @@ export class GearZeroSyncTasks {
   observe(identity: PluginIdentity, method: string, params: Record<string, unknown>, envelope: unknown, requestGeneration?: number): unknown {
     const response = envelope as { ok?: boolean; value?: Reply };
     if (!response?.ok || !response.value || this.disposed) return envelope;
-    if (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" && response.value.state) {
+    if (identity.pluginId === "kax.gear-zero-help" && identity.contributionId === "kax.gear-zero-help.editor" && response.value.state) {
       // Lobby replies name the authorized project; task.poll belongs to its delivery contribution.
       if (!response.value.path) return envelope;
-      identity = { ...identity, contributionId: "cadre.gear-zero-help.delivery", workspacePath: response.value.path, sessionId: undefined };
+      identity = { ...identity, contributionId: "kax.gear-zero-help.delivery", workspacePath: response.value.path, sessionId: undefined };
       params = { ...params, project: "." };
       if (method === "help.resume") method = "task.start";
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { AwaitApproval } from "./AwaitApproval.js";
 import { deviceSas } from "../../crypto/device-sas.js";
 import type { JoinedServer } from "../../store/context.js";

@@ -34,7 +34,7 @@ test("the + beside the Projects heading opens the new-project panel and gives fo
   await panel.getByLabel("project path").fill("C:/work/new-thing");
   await panel.getByRole("button", { name: "Create", exact: true }).click();
   await expect(panel).toHaveCount(0);
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ type: "project.add", machineId: "machine-studio", path: "C:/work/new-thing" }),
@@ -66,7 +66,7 @@ test("the new-project panel creates one project from several folders", async ({ 
   await expect(panel).toHaveCount(0);
 
   const adds = await page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add"));
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add"));
   expect(adds).toHaveLength(3);
   expect(adds[0]).toMatchObject({ path: "C:/work/ledger" });
   expect(adds[0]).not.toHaveProperty("parentProjectId");
@@ -96,7 +96,7 @@ test("the workbench Projects heading opens the add-project flow directly", async
   await panel.getByRole("button", { name: "Create", exact: true }).click();
   await expect(panel).toHaveCount(0);
   await expect.poll(async () => page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
   )).toEqual(["C:/work/new-thing"]);
 });
 

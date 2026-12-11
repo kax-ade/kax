@@ -30,16 +30,16 @@
  */
 
 import { useMemo } from "react";
-import type { SlashCommand } from "@cadre/protocol";
+import type { SlashCommand } from "@kax/protocol";
 import type { TFunction } from "i18next";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useComposerTypeahead, type TypeaheadSpec } from "./composerTypeahead.js";
 import { TypeaheadPopover } from "./TypeaheadPopover.js";
 import {
-  CADRE_COMMANDS,
+  KAX_COMMANDS,
   COMMANDS_WITH_ARGUMENTS,
-  type CadreCommand,
+  type KaxCommand,
   type CommandWithArguments,
 } from "./slashCommands.js";
 import {
@@ -53,8 +53,8 @@ import { EYEBROW } from "../ui/typography.js";
 
 const NO_MODELS: readonly ModelChoice[] = [];
 
-const isCadreCommand = (name: string): name is CadreCommand =>
-  (CADRE_COMMANDS as readonly string[]).includes(name);
+const isKaxCommand = (name: string): name is KaxCommand =>
+  (KAX_COMMANDS as readonly string[]).includes(name);
 
 const takesArgument = (name: string): name is CommandWithArguments =>
   (COMMANDS_WITH_ARGUMENTS as readonly string[]).includes(name);
@@ -62,15 +62,15 @@ const takesArgument = (name: string): name is CommandWithArguments =>
 /**
  * What to show beside a command's name.
  *
- * CADRE's own prose comes from the catalogue and the vendor's comes off the wire — see
- * `SlashCommand` in the protocol for why the two travel differently. A `cadre` command this build
+ * KAX's own prose comes from the catalogue and the vendor's comes off the wire — see
+ * `SlashCommand` in the protocol for why the two travel differently. A `kax` command this build
  * does not know has neither, and shows nothing rather than a key.
  */
 function describe(command: SlashCommand, t: TFunction): { hint: string; description: string } {
   if (command.source === "vendor") {
     return { hint: command.argumentHint ?? "", description: command.description ?? "" };
   }
-  if (!isCadreCommand(command.name)) return { hint: "", description: "" };
+  if (!isKaxCommand(command.name)) return { hint: "", description: "" };
   return {
     // Only the three that take one have a key; see `COMMANDS_WITH_ARGUMENTS`.
     hint: takesArgument(command.name) ? t(`session.commands.hint.${command.name}`) : "",
@@ -87,7 +87,7 @@ function refusalText(command: SlashCommand, vendorName: string, t: TFunction): s
 }
 
 /**
- * The name, which is unique within one advertisement: the daemon merges CADRE's commands over the
+ * The name, which is unique within one advertisement: the daemon merges KAX's commands over the
  * vendor's, so a collision has already been resolved before this list arrives. An argument word is
  * unique within its grammar, a model id within its roster, and the two kinds never share a list.
  * Using the visible text keeps `aria-activedescendant` pointing at something a reader can also see.
@@ -101,7 +101,7 @@ export function SlashCommandMenu({
   models = NO_MODELS,
   disabled = false,
 }: {
-  /** This session's advertisement, CADRE's commands already ahead of the vendor's. */
+  /** This session's advertisement, KAX's commands already ahead of the vendor's. */
   commands: readonly SlashCommand[];
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
@@ -131,7 +131,7 @@ export function SlashCommandMenu({
   const menu = useComposerTypeahead<SlashCommand, SlashRow>({ spec, items: commands, disabled });
 
   /*
-    Where each section after CADRE's own starts, and the heading drawn above it: one per plugin
+    Where each section after KAX's own starts, and the heading drawn above it: one per plugin
     whose prompts are listed (under the plugin's name), then the vendor's.
 
     Computed from the *matched* rows rather than from the advertisement: filtering can leave a
@@ -140,12 +140,12 @@ export function SlashCommandMenu({
   */
   const headings = useMemo(() => {
     const at = new Map<number, string>();
-    let previous = "cadre";
+    let previous = "kax";
     menu.matches.forEach((row, index) => {
       if (row.kind !== "command") return;
       const { command } = row;
       const section = command.plugin === undefined ? command.source : `plugin:${command.plugin.id}`;
-      if (section !== previous && section !== "cadre") {
+      if (section !== previous && section !== "kax") {
         at.set(
           index,
           command.plugin === undefined

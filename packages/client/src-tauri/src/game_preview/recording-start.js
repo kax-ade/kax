@@ -2,7 +2,7 @@
 // bounds the resulting tape before returning it to the plugin frame.
 (() => {
   try {
-    if (window.__cadreInputTape) return JSON.stringify({ started: false, reason: "already-recording" });
+    if (window.__kaxInputTape) return JSON.stringify({ started: false, reason: "already-recording" });
     const started = performance.now();
     const events = [];
     const keySet = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Space"]);
@@ -10,7 +10,7 @@
     const remember = event => {
       if (!event.isTrusted) return;
       const at = Math.max(0, Math.round(performance.now() - started));
-      if (at > 10000 || events.length >= 256) { if (window.__cadreInputTape) window.__cadreInputTape.complete = false; return; }
+      if (at > 10000 || events.length >= 256) { if (window.__kaxInputTape) window.__kaxInputTape.complete = false; return; }
       let item;
       const key = event.code === "Space" ? "Space" : event.key;
       if ((event.type === "keydown" || event.type === "keyup") && allowedKey(key)) {
@@ -29,10 +29,10 @@
       for (const type of types) removeEventListener(type, remember, { capture: true });
       removeEventListener("visibilitychange", cleanup);
       if (tape.timer !== undefined) clearTimeout(tape.timer);
-      if (window.__cadreInputTape === tape) delete window.__cadreInputTape;
+      if (window.__kaxInputTape === tape) delete window.__kaxInputTape;
     };
     tape.cleanup = cleanup;
-    window.__cadreInputTape = tape;
+    window.__kaxInputTape = tape;
     for (const type of types) addEventListener(type, remember, { capture: true, passive: true });
     addEventListener("visibilitychange", cleanup);
     tape.timer = setTimeout(() => { tape.complete = false; }, 10000);

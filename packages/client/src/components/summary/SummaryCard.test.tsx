@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { useRef, useState } from "react";
-import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { PluginManifestMsg, SessionEventMsg, SessionSummary } from "@kax/protocol";
 
 const openedSubagent = vi.hoisted(() => vi.fn(async (_id: string) => {}));
 vi.mock("../openSubagent.js", async (importOriginal) => ({
@@ -497,7 +497,7 @@ describe("a contributed section", () => {
     entry: "frame/notes.html", scope: { min: "session", max: "session" }, sizeHint: "compact",
   };
   const manifest = (contribution: unknown): PluginManifestMsg => ({
-    id: "acme.notes", name: "Notes", version: "1.0.0", engines: { cadre: "*" },
+    id: "acme.notes", name: "Notes", version: "1.0.0", engines: { kax: "*" },
     permissions: [], contributions: [contribution],
   } as unknown as PluginManifestMsg);
 
@@ -520,9 +520,9 @@ describe("a contributed section", () => {
     mount({ store: seeded(SECTION) });
     openCard();
 
-    const node = card()!.querySelector("[data-cadre-plugin-section]");
+    const node = card()!.querySelector("[data-kax-plugin-section]");
     expect(node).not.toBeNull();
-    expect(node!.getAttribute("data-cadre-plugin-section")).toBe("acme.notes:acme.notes.commits");
+    expect(node!.getAttribute("data-kax-plugin-section")).toBe("acme.notes:acme.notes.commits");
     // The host draws the title row, so the section cannot look unlike a built-in one.
     expect(node!.querySelector("h3")!.textContent).toContain("Commits");
     // And it is in the same list as the built-ins, drawn after every one of them.
@@ -533,19 +533,19 @@ describe("a contributed section", () => {
   it("is absent while the machine has the plugin off, and appears when it turns it on", () => {
     mount({ store: seeded(SECTION, false) });
     openCard();
-    expect(card()!.querySelector("[data-cadre-plugin-section]")).toBeNull();
+    expect(card()!.querySelector("[data-kax-plugin-section]")).toBeNull();
 
     cleanup();
     mount({ store: seeded(SECTION) });
     openCard();
-    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
+    expect(card()!.querySelector("[data-kax-plugin-section]")).not.toBeNull();
   });
 
   it("collapses to its title row and takes the frame host away with it", () => {
     mount({ store: seeded(SECTION) });
     openCard();
-    const section = () => card()!.querySelector("[data-cadre-plugin-section]")!;
-    expect(section().querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+    const section = () => card()!.querySelector("[data-kax-plugin-section]")!;
+    expect(section().querySelector("[data-kax-plugin-section-body]")).not.toBeNull();
 
     // `sizeHint: "compact"` is what makes the control exist at all.
     const collapse = within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
@@ -555,7 +555,7 @@ describe("a contributed section", () => {
     // The title row stays -- the section is still findable -- and the body does not. A hidden-but-
     // live frame would keep its MessagePort, which is the authority to call host methods.
     expect(section().querySelector("h3")!.textContent).toContain("Commits");
-    expect(section().querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+    expect(section().querySelector("[data-kax-plugin-section-body]")).toBeNull();
     expect(within(section() as HTMLElement).getByTestId("summary-section-toggle-acme.notes-acme.notes.commits")
       .getAttribute("aria-expanded")).toBe("false");
   });
@@ -564,7 +564,7 @@ describe("a contributed section", () => {
     const { sizeHint: _dropped, ...noHint } = SECTION;
     mount({ store: seeded(noHint) });
     openCard();
-    const section = card()!.querySelector("[data-cadre-plugin-section]") as HTMLElement;
+    const section = card()!.querySelector("[data-kax-plugin-section]") as HTMLElement;
     expect(within(section).queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits")).toBeNull();
   });
 
@@ -579,7 +579,7 @@ describe("a contributed section", () => {
     const collapse = () => screen.queryByTestId("summary-section-toggle-acme.notes-acme.notes.commits");
     fireEvent.click(collapse()!);
     expect(collapse()!.getAttribute("aria-expanded")).toBe("false");
-    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).toBeNull();
+    expect(card()!.querySelector("[data-kax-plugin-section-body]")).toBeNull();
 
     // The machine re-reports the same plugin with the section asking for full room.
     const { sizeHint: _dropped, ...full } = SECTION;
@@ -593,7 +593,7 @@ describe("a contributed section", () => {
 
     // No control, and therefore no collapse: the body is back.
     expect(collapse()).toBeNull();
-    expect(card()!.querySelector("[data-cadre-plugin-section-body]")).not.toBeNull();
+    expect(card()!.querySelector("[data-kax-plugin-section-body]")).not.toBeNull();
   });
 
   it("draws in a chat where nothing else has happened", () => {
@@ -620,7 +620,7 @@ describe("a contributed section", () => {
     */
     expect(card()!.querySelector("[data-summary-section='subagents']")).not.toBeNull();
     // ...and the contributed section is there regardless.
-    expect(card()!.querySelector("[data-cadre-plugin-section]")).not.toBeNull();
+    expect(card()!.querySelector("[data-kax-plugin-section]")).not.toBeNull();
   });
 });
 
@@ -649,7 +649,7 @@ describe("the card's remembered state", () => {
       lastSeenAt: "2026-09-03T00:00:00.000Z",
       plugins: [{
         manifest: {
-          id: "acme.notes", name: "Notes", version: "1.0.0", engines: { cadre: "*" }, permissions: [],
+          id: "acme.notes", name: "Notes", version: "1.0.0", engines: { kax: "*" }, permissions: [],
           contributions: [{
             kind: "panelSection", panel: "summary", id: "acme.notes.commits", title: "Commits",
             entry: "frame/notes.html", scope: { min: "session", max: "session" }, sizeHint: "compact",
@@ -725,7 +725,7 @@ describe("the card's remembered state", () => {
 
     // What the next launch reads. `settingsFromDocument` is the boot path's own parser, so this is
     // the whole round trip rather than a read of the in-memory map.
-    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const written = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     const reloaded = createSessionStore({ settings: settingsFromDocument(JSON.stringify(written)) });
     expect(reloaded.getState().summaryCardSections).toEqual({ subagents: true, outputs: true });
 
@@ -733,7 +733,7 @@ describe("the card's remembered state", () => {
     // accumulates one — and the document stays as small as the reader's actual choices.
     fireEvent.click(sectionToggle("subagents"));
     await flushConfigWritesForTests();
-    const after = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const after = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(after.summaryCardSections).toEqual({ outputs: true });
     expect(store.getState().summaryCardSections).toEqual({ outputs: true });
   });
@@ -747,18 +747,18 @@ describe("the card's remembered state", () => {
     // Nothing at all: rendering the card - every section, every row - must not write. If a section
     // wrote its "expanded" on mount, a fresh install would carry an entry per section before the
     // reader had touched anything.
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
 
     // A press writes; pressing again withdraws the entry rather than storing `false`, so a reader
     // who folds and unfolds leaves the document exactly as they found it.
     fireEvent.click(sectionToggle("subagents"));
     await flushConfigWritesForTests();
-    const folded = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const folded = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(folded.summaryCardSections).toEqual({ subagents: true });
 
     fireEvent.click(sectionToggle("subagents"));
     await flushConfigWritesForTests();
-    const unfolded = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    const unfolded = JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
     expect(unfolded.summaryCardSections).toEqual({});
   });
 });

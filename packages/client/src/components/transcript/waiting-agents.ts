@@ -26,8 +26,8 @@
  * the turn that spawned it and the vendor keeps reporting it either way.
  */
 
-import type { SessionEventMsg, SubagentData } from "@cadre/protocol";
-import { SubagentData as SubagentDataSchema } from "@cadre/protocol";
+import type { SessionEventMsg, SubagentData } from "@kax/protocol";
+import { SubagentData as SubagentDataSchema } from "@kax/protocol";
 import type { SubagentStatus } from "./board.js";
 
 /** One background agent, as the row's expansion lists it. Untrusted model output throughout. */

@@ -23,7 +23,7 @@ test.describe("daemon stopped notice", () => {
 
     await notice.getByRole("button", { name: "Start engine" }).click();
     // The seam recorded the verb the button promised…
-    await expect.poll(() => page.evaluate(() => window.__cadreDaemonCalls ?? [])).toContain("start");
+    await expect.poll(() => page.evaluate(() => window.__kaxDaemonCalls ?? [])).toContain("start");
     // …and the fixture's start answers `running`, so the next status clears the banner on its own.
     await expect(notice).toHaveCount(0);
   });

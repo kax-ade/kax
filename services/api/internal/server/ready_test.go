@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // TestReadyIs503WhileADependencyIsDown is the route an uptime monitor pages on (#749): where
@@ -74,13 +74,13 @@ func TestReadyIsNotRateLimited(t *testing.T) {
 	}
 }
 
-// TestObservedHandlerEndToEnd drives the real cadre-api handler behind the observe middleware, the
-// way cmd/cadre-api serves it: a 429 carries the request id in its header and body and is counted
+// TestObservedHandlerEndToEnd drives the real kax-api handler behind the observe middleware, the
+// way cmd/kax-api serves it: a 429 carries the request id in its header and body and is counted
 // by bucket, and a routed request is logged under its pattern.
 func TestObservedHandlerEndToEnd(t *testing.T) {
 	var logs bytes.Buffer
 	_, signer := testHandler(t)
-	logger := observe.NewLogger(&logs, "cadre-api", slog.LevelInfo)
+	logger := observe.NewLogger(&logs, "kax-api", slog.LevelInfo)
 	handler := observe.NewMiddleware(logger).Wrap(mustNew(t, Config{
 		Signer:    signer,
 		RateLimit: RateLimit{Credential: ratelimit.Policy{Max: 1, Window: time.Hour}},

@@ -23,8 +23,8 @@
  */
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { PluginAnchors } from "@cadre/protocol";
-import { truncatePluginAnchors } from "@cadre/protocol";
+import type { PluginAnchors } from "@kax/protocol";
+import { truncatePluginAnchors } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { PluginFrameController } from "../../workbench/pluginPane.js";
@@ -33,7 +33,7 @@ import { onMachinePluginsChanged, machinePlugin, machineReportingPlugin } from "
 import { contributionScope } from "../../workbench/pluginScope.js";
 import { PluginTabPlaceholder, type PluginTabPlaceholderProps } from "../PluginTabPlaceholder.js";
 import { PluginSectionIcon } from "./summarySectionIcon.js";
-import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import type { PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 import { PluginPanelContent } from "./PluginPanelContent.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { SectionHeading, SUMMARY_SECTION_DIVIDER } from "./SectionKit.js";
@@ -181,7 +181,7 @@ export function PluginSectionFrame({
   return (
     <div
       data-summary-section={`plugin:${pluginId}:${contributionId}`}
-      data-cadre-plugin-section={`${pluginId}:${contributionId}`}
+      data-kax-plugin-section={`${pluginId}:${contributionId}`}
       role="group"
       aria-label={title}
       className={panelDocument?.blocks.length === 0 && !collapsible ? "hidden" : panelDocument === undefined || collapsible ? SUMMARY_SECTION_DIVIDER : "contents"}
@@ -196,7 +196,7 @@ export function PluginSectionFrame({
           ariaLabel: collapsed ? t("summary.section.expand") : t("summary.section.collapse") } : {})} /> : null}
       <DisclosureBody open={!collapsed} id={bodyId} className={collapsible ? "flow-root min-w-0" : "contents"}>
         {panelState === undefined ? null : <PluginPanelContent document={panelState.document} namespace={`${pluginId}:${contributionId}`} onAction={panelState.onAction} />}
-        <div className="relative" data-cadre-plugin-section-body="">
+        <div className="relative" data-kax-plugin-section-body="">
           {placeholder === undefined ? null : (
             <PluginTabPlaceholder
               state={placeholder.state}

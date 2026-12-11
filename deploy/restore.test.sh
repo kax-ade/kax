@@ -7,7 +7,7 @@
 # ## What it is defending
 #
 # restore.sh used to stop a service called `relay`. There is no such service - the Go port
-# named it `cadre-relay`, next to `cadre-api` - so `compose stop relay` failed with "no
+# named it `kax-relay`, next to `kax-api` - so `compose stop relay` failed with "no
 # such service", the failure was swallowed by `>/dev/null 2>&1 || true`, `compose ps -q
 # relay` printed nothing, and the guard passed on an empty string. The script then dropped
 # and restored the database with the relay (and the api, which it never tried to stop)
@@ -213,8 +213,8 @@ chmod +x "$work/bin/docker"
 
 cat > "$work/.env" <<'ENV'
 POSTGRES_PASSWORD=test-password
-CADRE_API_SIGNING_KEY=base64-32-bytes-from-openssl-rand
-CADRE_RELAY_DOMAIN=relay.example.com
+KAX_API_SIGNING_KEY=base64-32-bytes-from-openssl-rand
+KAX_RELAY_DOMAIN=relay.example.com
 WEB_BASE_URL=https://relay.example.com
 ENV
 
@@ -277,7 +277,7 @@ run_restore() {
     STUB_UNSTOPPABLE_STATE="${STUB_UNSTOPPABLE_STATE:-running}" \
     STUB_CONFIG_STATUS="${STUB_CONFIG_STATUS:-0}" \
     STUB_PS_STATUS="${STUB_PS_STATUS:-0}" \
-    CADRE_ENV_FILE="$work/.env" \
+    KAX_ENV_FILE="$work/.env" \
     "$@" \
     bash "$script" ${RESTORE_FLAGS---yes} "$work/backup" > "$work/out" 2>&1 < /dev/null
   local status=$?
@@ -299,11 +299,11 @@ log_has() { grep -q "$1" "$work/log"; }
 # All three writers are running. caddy is in the service list here, so the "absent caddy"
 # tolerance below is exercised separately.
 STUB_REFUSE_STOP="" STUB_UNSTOPPABLE=""
-run_restore happy "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore happy "caddy kax-api kax-relay postgres redis garage garage-init"
 check "happy path exits 0" test "$(cat "$work/status")" -eq 0
-check "stops cadre-relay, the name the compose file actually has" grep_log "stop cadre-relay"
-check "stops cadre-api too, which the old script never stopped" grep_log "stop cadre-api"
-check "stops cadre-registry when its profile is present" grep_log "stop cadre-registry"
+check "stops kax-relay, the name the compose file actually has" grep_log "stop kax-relay"
+check "stops kax-api too, which the old script never stopped" grep_log "stop kax-api"
+check "stops kax-registry when its profile is present" grep_log "stop kax-registry"
 check "still stops caddy" grep_log "stop caddy"
 check "does not stop a service called 'relay'" bash -c "! grep -Eq 'stop relay(\$| )' '$work/log'"
 check "asks docker for the compose service list rather than assuming names" grep_log "config --services"
@@ -312,34 +312,34 @@ check "reaches the drop" out_has "recreating the database"
 stops_before_drop() {
   local drop last_stop guard
   drop="$(grep -n 'DROP DATABASE' "$work/log" | head -1 | cut -d: -f1)"
-  last_stop="$(grep -nE ' stop cadre-(relay|api|registry)$' "$work/log" | tail -1 | cut -d: -f1)"
-  guard="$(grep -n ' ps --status running --status restarting -q cadre-relay cadre-api cadre-registry$' "$work/log" | head -1 | cut -d: -f1)"
+  last_stop="$(grep -nE ' stop kax-(relay|api|registry)$' "$work/log" | tail -1 | cut -d: -f1)"
+  guard="$(grep -n ' ps --status running --status restarting -q kax-relay kax-api kax-registry$' "$work/log" | head -1 | cut -d: -f1)"
   [ -n "$drop" ] && [ -n "$last_stop" ] && [ -n "$guard" ] && [ "$last_stop" -lt "$guard" ] && [ "$guard" -lt "$drop" ]
 }
 check "stops both writers, then checks them, then drops - in that order" stops_before_drop
-check "logs that it stopped the writers by the derived names" out_has "stopping cadre-relay cadre-api cadre-registry and caddy"
+check "logs that it stopped the writers by the derived names" out_has "stopping kax-relay kax-api kax-registry and caddy"
 
 # --- 2. The guard is an assertion ------------------------------------------
-# cadre-api answers `stop` successfully and stays up: the exact shape of the original
+# kax-api answers `stop` successfully and stays up: the exact shape of the original
 # defect, where the guard could not tell a running container from a stopped one.
-STUB_UNSTOPPABLE="cadre-api"
-run_restore unstoppable "caddy cadre-api cadre-relay postgres redis garage garage-init"
+STUB_UNSTOPPABLE="kax-api"
+run_restore unstoppable "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses when a writer survives 'compose stop' (non-zero exit)" test "$(cat "$work/status")" -ne 0
-check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop cadre-relay cadre-api cadre-registry': cadre-api"
+check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop kax-relay kax-api kax-registry': kax-api"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 
 # Same, but the survivor is crash-looping: `restarting`, not `running`, between attempts.
 STUB_UNSTOPPABLE_STATE="restarting"
-run_restore restarting "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore restarting "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses when a writer is left restarting rather than running" test "$(cat "$work/status")" -ne 0
 check "never reaches the database drop with a restarting writer" bash -c "! grep -q 'recreating the database' '$work/out'"
 STUB_UNSTOPPABLE="" STUB_UNSTOPPABLE_STATE=""
 
 # --- 3. A stop that fails while the service exists is not swallowed --------
-STUB_REFUSE_STOP="cadre-relay"
-run_restore refuse "caddy cadre-api cadre-relay postgres redis garage garage-init"
-check "refuses when 'compose stop cadre-relay' itself fails" test "$(cat "$work/status")" -ne 0
-check "reports the stop failure instead of swallowing it" out_has "compose stop cadre-relay failed"
+STUB_REFUSE_STOP="kax-relay"
+run_restore refuse "caddy kax-api kax-relay postgres redis garage garage-init"
+check "refuses when 'compose stop kax-relay' itself fails" test "$(cat "$work/status")" -ne 0
+check "reports the stop failure instead of swallowing it" out_has "compose stop kax-relay failed"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 STUB_REFUSE_STOP=""
 
@@ -348,35 +348,35 @@ STUB_REFUSE_STOP=""
 # benign case the original `|| true` was there for. It must not abort the restore.
 no_caddy="$(printf '%s\n' $services_list | grep -vx caddy | tr '\n' ' ')"
 saved="$services_list"; services_list="$no_caddy"
-run_restore no-caddy "cadre-api cadre-relay postgres redis garage garage-init"
+run_restore no-caddy "kax-api kax-relay postgres redis garage garage-init"
 check "restores with no caddy service in the project" test "$(cat "$work/status")" -eq 0
 check "says caddy was skipped rather than silently ignoring the failure" out_has "not services in this project, skipped: caddy"
 services_list="$saved"
 
 # --- 5. A rename fails loudly, before anything is stopped ------------------
-renamed="$(printf '%s\n' $services_list | sed 's/^cadre-relay$/cadre-relayd/' | tr '\n' ' ')"
+renamed="$(printf '%s\n' $services_list | sed 's/^kax-relay$/kax-relayd/' | tr '\n' ' ')"
 services_list="$renamed"
-run_restore rename "caddy cadre-api cadre-relayd postgres redis garage garage-init"
+run_restore rename "caddy kax-api kax-relayd postgres redis garage garage-init"
 check "refuses when a writer is not a service in this project" test "$(cat "$work/status")" -ne 0
-check "names the missing service and points at the list to update" out_has "'cadre-relay' is not a service in this compose project"
+check "names the missing service and points at the list to update" out_has "'kax-relay' is not a service in this compose project"
 check "stops nothing at all when the name is wrong" bash -c "! grep -Eq 'stop ' '$work/log'"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 # Without --yes: the rename is refused before the operator is asked to confirm, so nobody
 # types 'restore' into a script that was never going to be able to do it safely.
-RESTORE_FLAGS="" run_restore rename-prompt "caddy cadre-api cadre-relayd postgres redis garage garage-init"
-check "refuses a renamed writer before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out' && grep -q \"'cadre-relay' is not a service\" '$work/out'"
+RESTORE_FLAGS="" run_restore rename-prompt "caddy kax-api kax-relayd postgres redis garage garage-init"
+check "refuses a renamed writer before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out' && grep -q \"'kax-relay' is not a service\" '$work/out'"
 services_list="$saved"
 
 # --- 5b. Docker itself failing is a refusal, never a pass --------------------
 STUB_CONFIG_STATUS=1
-run_restore config-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore config-fails "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses when 'compose config --services' fails" test "$(cat "$work/status")" -ne 0
 check "says it could not read the service list" out_has "could not read the service list"
 check "stops nothing when the service list is unreadable" bash -c "! grep -Eq ' stop ' '$work/log'"
 STUB_CONFIG_STATUS=0
 
 STUB_PS_STATUS=1
-run_restore ps-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore ps-fails "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses when the running-writers query itself fails" test "$(cat "$work/status")" -ne 0
 check "says it could not query the writers" out_has "could not query whether the writers are running"
 check "never reaches the database drop when ps fails" bash -c "! grep -q 'recreating the database' '$work/out'"
@@ -402,39 +402,39 @@ no_garage="$(printf '%s\n' $services_list | grep -vx garage | grep -vx garage-in
 # the database under objects that are not there.
 printf 'not really a tarball' > "$work/backup/other-store-data.tar.gz"
 add_to_manifest other-store-data.tar.gz
-RESTORE_FLAGS="" run_restore unknown-store "caddy cadre-api cadre-relay postgres redis garage garage-init"
+RESTORE_FLAGS="" run_restore unknown-store "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a backup carrying a data file it does not restore" test "$(cat "$work/status")" -ne 0
 check "names the file and says nothing was touched" out_has "carries 'other-store-data.tar.gz', which this restore.sh does not restore"
 check "refuses before the confirmation prompt" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
 check "stops nothing when it refuses an unknown data file" bash -c "! grep -Eq ' stop ' '$work/log'"
 # The manifest entry alone is enough: a tarball lost in transit is still a store this cannot restore.
 rm -f "$work/backup/other-store-data.tar.gz"
-run_restore unknown-store-manifest-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore unknown-store-manifest-only "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses on the manifest entry even with the tarball missing" out_has "carries 'other-store-data.tar.gz'"
 # However the manifest is indented: a tab-indented entry must not hide the file.
 sed -i.bak 's/^    "other-store-data.tar.gz":/\t"other-store-data.tar.gz":/' "$work/backup/manifest.json" && rm -f "$work/backup/manifest.json.bak"
-run_restore unknown-store-tab-indented "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore unknown-store-tab-indented "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a tab-indented manifest entry too" out_has "carries 'other-store-data.tar.gz'"
 cp "$work/manifest.saved" "$work/backup/manifest.json"
 # And the file alone: a tarball on disk that the manifest does not list.
 printf 'not really a tarball' > "$work/backup/other-store-data.tar.gz"
-run_restore unknown-store-file-only "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore unknown-store-file-only "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses on the file even without a manifest entry" out_has "carries 'other-store-data.tar.gz'"
 rm -f "$work/backup/other-store-data.tar.gz"
 # A symlinked tarball counts as a file.
 printf 'not really a tarball' > "$work/elsewhere.tar.gz"
 ln -s "$work/elsewhere.tar.gz" "$work/backup/other-store-data.tar.gz"
-run_restore unknown-store-symlink "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore unknown-store-symlink "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a symlinked tarball too" out_has "carries 'other-store-data.tar.gz'"
 rm -f "$work/backup/other-store-data.tar.gz" "$work/elsewhere.tar.gz"
 # A name with a space cannot pass as two known names.
 printf 'x' > "$work/backup/postgres.dump caddy-data.tar.gz"
-run_restore unknown-store-spaced "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore unknown-store-spaced "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a file whose name only contains known names" out_has "carries 'postgres.dump caddy-data.tar.gz'"
 rm -f "$work/backup/postgres.dump caddy-data.tar.gz"
 # A stray file that is not data (a note beside the backup) is not something to refuse.
 printf 'restored from offsite on a Tuesday\n' > "$work/backup/NOTES.txt"
-run_restore stray-note "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore stray-note "caddy kax-api kax-relay postgres redis garage garage-init"
 check "does not refuse a non-data file" bash -c "! grep -q 'does not restore' '$work/out'"
 rm -f "$work/backup/NOTES.txt"
 
@@ -444,43 +444,43 @@ printf 'not really a tarball' > "$work/backup/garage-meta.tar.gz"
 printf 'not really a tarball' > "$work/backup/garage-data.tar.gz"
 add_to_manifest garage-meta.tar.gz garage-data.tar.gz
 services_list="$no_garage"
-RESTORE_FLAGS="" run_restore objects-no-garage "caddy cadre-api cadre-relay postgres redis"
+RESTORE_FLAGS="" run_restore objects-no-garage "caddy kax-api kax-relay postgres redis"
 check "refuses a backup with objects when the project has no garage service" test "$(cat "$work/status")" -ne 0
-check "says why, and names the profile that fixes it" out_has "has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and CADRE_S3=true"
+check "says why, and names the profile that fixes it" out_has "has no garage service. The object store is opt-in: set COMPOSE_PROFILES=s3 and KAX_S3=true"
 check "refuses before the confirmation prompt, here too" bash -c "! grep -q \"Type 'restore'\" '$work/out'"
 check "stops nothing when it refuses for want of garage" bash -c "! grep -Eq ' stop ' '$work/log'"
 services_list="$saved"
 
 # The same backup with garage in the project gets past that check to the garage step. (It goes
 # no further here: the stub has no `docker inspect`, so the volumes never resolve.)
-run_restore objects-with-garage "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore objects-with-garage "caddy kax-api kax-relay postgres redis garage garage-init"
 check "a backup with objects gets past the check when the project has garage" out_has "resolving the garage volumes"
 check "and is not refused for want of a garage service" bash -c "! grep -q 'has no garage service' '$work/out'"
 check "and restores both garage volumes" bash -c "grep -q 'replacing stub-garage-meta' '$work/out' && grep -q 'replacing stub-garage-data' '$work/out'"
 check "stopping garage before the database is dropped" bash -c "awk '/compose .* stop garage/{s=NR} /DROP DATABASE/{d=NR} END{exit !(s && d && s<d)}' '$work/log'"
 
 # A Garage that reports stopped but is still up must be refused before the database is touched.
-STUB_UNSTOPPABLE="garage" run_restore garage-unstoppable "caddy cadre-api cadre-relay postgres redis garage garage-init"
+STUB_UNSTOPPABLE="garage" run_restore garage-unstoppable "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a restore while garage is still up after stop" out_has "garage is still up after 'compose stop garage'"
 check "before the database is dropped" bash -c "! grep -q 'DROP DATABASE' '$work/log'"
 check "and before either volume is replaced" bash -c "! grep -q 'replacing stub-garage' '$work/out'"
-STUB_REFUSE_STOP="garage" run_restore garage-stop-fails "caddy cadre-api cadre-relay postgres redis garage garage-init"
+STUB_REFUSE_STOP="garage" run_restore garage-stop-fails "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses when compose stop garage fails" out_has "compose stop garage failed; refusing to restore under a running Garage"
 check "also before the database is dropped" bash -c "! grep -q 'DROP DATABASE' '$work/log'"
 
 # Half a store is refused: the index without its blocks, or the reverse.
 add_to_manifest garage-meta.tar.gz
 rm -f "$work/backup/garage-data.tar.gz"
-run_restore half-garage "caddy cadre-api cadre-relay postgres redis garage garage-init"
+run_restore half-garage "caddy kax-api kax-relay postgres redis garage garage-init"
 check "refuses a backup with only one of the two garage tarballs" out_has "they are one object store and are restored together or not at all"
 cp "$work/manifest.saved" "$work/backup/manifest.json"
 rm -f "$work/backup/garage-meta.tar.gz" "$work/backup/garage-data.tar.gz"
 
 # --- 6. The real compose file still has the writers ------------------------
 # The list above is derived from deploy/docker-compose.yml, so this is the assertion that
-# `cadre-relay` and `cadre-api` are still what this deployment calls them.
-check "docker-compose.yml still declares cadre-relay" bash -c "printf '%s\n' $services_list | grep -qx cadre-relay"
-check "docker-compose.yml still declares cadre-api" bash -c "printf '%s\n' $services_list | grep -qx cadre-api"
+# `kax-relay` and `kax-api` are still what this deployment calls them.
+check "docker-compose.yml still declares kax-relay" bash -c "printf '%s\n' $services_list | grep -qx kax-relay"
+check "docker-compose.yml still declares kax-api" bash -c "printf '%s\n' $services_list | grep -qx kax-api"
 check "docker-compose.yml no longer declares a bare 'relay'" bash -c "! printf '%s\n' $services_list | grep -qx relay"
 
 echo

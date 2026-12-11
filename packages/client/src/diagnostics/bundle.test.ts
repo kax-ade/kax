@@ -13,7 +13,7 @@ import {
   type DiagnosticsInput,
 } from "./bundle.js";
 
-const FIXTURE_TOKEN = "cadre_fixture_TOKEN_0123456789abcdefABCDEF0123456789";
+const FIXTURE_TOKEN = "kax_fixture_TOKEN_0123456789abcdefABCDEF0123456789";
 const FIXTURE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlLWZpeHR1cmU";
 const SESSION_ID = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
 
@@ -21,22 +21,22 @@ function input(overrides: Partial<DiagnosticsInput> = {}): DiagnosticsInput {
   return {
     appVersion: "0.2.0",
     appBuild: { commit: "abc1234", committedAt: "2026-09-24T10:00:00Z" },
-    engine: { cadreVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "def5678", committedAt: "2026-09-24T09:00:00Z" } },
+    engine: { kaxVersion: "0.2.0", protocolVersion: "0.1.0", build: { commit: "def5678", committedAt: "2026-09-24T09:00:00Z" } },
     platform: "MacIntel — Mozilla/5.0",
     relayUrls: [`https://relay.example.com/api?token=${FIXTURE_TOKEN}`, "wss://relay.example.com/ws"],
     transportMode: "p2p",
     transportLog: [
-      "[cadre:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=host",
-      `[cadre:relay] refused a session key grant for machine=m-1 session=${SESSION_ID}`,
+      "[kax:webrtc] data path open path=relay-turn pairLocal=relay pairRemote=host",
+      `[kax:relay] refused a session key grant for machine=m-1 session=${SESSION_ID}`,
     ],
     daemonLog: [
-      `2026-09-24T10:00:00Z INFO cadred authorization: Bearer ${FIXTURE_TOKEN}`,
+      `2026-09-24T10:00:00Z INFO kaxd authorization: Bearer ${FIXTURE_TOKEN}`,
       `2026-09-24T10:00:01Z WARN relay sent ${FIXTURE_JWT}`,
       `2026-09-24T10:00:02Z INFO wrote {"refreshToken":"${FIXTURE_TOKEN}","displayName":"Dee"}`,
       `2026-09-24T10:00:03Z INFO loopback token=${FIXTURE_TOKEN} accepted`,
       `2026-09-24T10:00:04Z INFO key material ${FIXTURE_TOKEN}`,
-      `2026-09-24T10:00:05Z INFO opened /Users/alice/.cadre/logs/daemon.log for session ${SESSION_ID}`,
-      "2026-09-24T10:00:06Z INFO C:\\Users\\alice\\AppData\\Local\\Gear Cadre\\cadre.exe started",
+      `2026-09-24T10:00:05Z INFO opened /Users/alice/.kax/logs/daemon.log for session ${SESSION_ID}`,
+      "2026-09-24T10:00:06Z INFO C:\\Users\\alice\\AppData\\Local\\Kax\\kax.exe started",
     ],
     lastServerRequestId: "0123456789abcdef0123456789abcdef (HTTP 403 at 2026-09-24T11:59:00Z)",
     homeDir: "/Users/alice",
@@ -51,14 +51,14 @@ describe("the diagnostics bundle", () => {
     expect(text).not.toContain(FIXTURE_TOKEN);
     expect(text).not.toContain(FIXTURE_JWT);
     expect(text).not.toContain("alice");
-    expect(text).toContain("~/.cadre/logs/daemon.log");
+    expect(text).toContain("~/.kax/logs/daemon.log");
   });
 
   it("names the versions, commits, platform, relay host, path and request id", () => {
     const text = buildDiagnostics(input());
     expect(text).toContain("app: 0.2.0");
     expect(text).toContain("app build: abc1234 (2026-09-24T10:00:00Z)");
-    expect(text).toContain("engine: cadred 0.2.0 (protocol 0.1.0)");
+    expect(text).toContain("engine: kaxd 0.2.0 (protocol 0.1.0)");
     expect(text).toContain("engine build: def5678");
     expect(text).toContain("platform: MacIntel");
     expect(text).toContain("relay: relay.example.com\n");
@@ -74,11 +74,11 @@ describe("the diagnostics bundle", () => {
 
   it("says what it could not include instead of leaving it out", () => {
     const text = buildDiagnostics(input({
-      engine: null, engineNote: "not running", daemonLog: null, daemonLogNote: "run cadre daemon logs",
+      engine: null, engineNote: "not running", daemonLog: null, daemonLogNote: "run kax daemon logs",
       lastServerRequestId: undefined, relayUrls: [], transportMode: undefined, transportLog: [],
     }));
     expect(text).toContain("engine: not running");
-    expect(text).toContain("run cadre daemon logs");
+    expect(text).toContain("run kax daemon logs");
     expect(text).toContain("last server request id: none recorded");
     expect(text).toContain("relay: none");
   });
@@ -120,18 +120,18 @@ describe("the pieces", () => {
   });
 
   it("reads the newest data path", () => {
-    expect(activeDataPath(["[cadre:webrtc] data path open path=direct"])).toContain("direct");
+    expect(activeDataPath(["[kax:webrtc] data path open path=direct"])).toContain("direct");
     expect(activeDataPath([
-      "[cadre:webrtc] data path open path=direct",
-      "[cadre:webrtc] data path closed, on relay-socket floor (retry in 1000ms)",
+      "[kax:webrtc] data path open path=direct",
+      "[kax:webrtc] data path closed, on relay-socket floor (retry in 1000ms)",
     ])).toContain("relay floor");
     expect(activeDataPath([])).toBeUndefined();
   });
 
   it("finds home from the default state directory only", () => {
-    expect(homeFromStateDir("/Users/alice/.cadre")).toBe("/Users/alice");
-    expect(homeFromStateDir("C:\\Users\\alice\\.cadre")).toBe("C:\\Users\\alice");
-    expect(homeFromStateDir("/srv/cadre-state")).toBeUndefined();
+    expect(homeFromStateDir("/Users/alice/.kax")).toBe("/Users/alice");
+    expect(homeFromStateDir("C:\\Users\\alice\\.kax")).toBe("C:\\Users\\alice");
+    expect(homeFromStateDir("/srv/kax-state")).toBeUndefined();
   });
 
   it("masks a home directory the generic patterns would not catch", () => {
@@ -151,16 +151,16 @@ describe("redaction, shape by shape", () => {
     ["a home directory with a space", "opened /Users/Alice Smith/project/x.ts", undefined, ["Alice", "Smith"]],
     ["a Windows home with a space", "opened C:\\Users\\Alice Smith\\x.ts", undefined, ["Alice", "Smith"]],
     ["a recovery code", "recovery flow threw for ABCD-EFGH-JK23-4567", undefined, ["ABCD-EFGH"]],
-    ["an invite link's code", "opened cadre://join?code=ABCDEFGHJK&relay=x", undefined, ["ABCDEFGHJK"]],
+    ["an invite link's code", "opened kax://join?code=ABCDEFGHJK&relay=x", undefined, ["ABCDEFGHJK"]],
     ["a short query token", "GET /verify?t=abc123 failed", undefined, ["abc123"]],
-    ["a CLI key flag", "ran cadre login https://r --key ck_live_S3cr3tKeyValue", undefined, ["S3cr3tKeyValue"]],
+    ["a CLI key flag", "ran kax login https://r --key ck_live_S3cr3tKeyValue", undefined, ["S3cr3tKeyValue"]],
     ["a URL-encoded pair", "redirect with password%3Dhunter2S3cr3t", undefined, ["hunter2"]],
     ["a secret name ending in a digit", "token2=S3cr3tShortValue", undefined, ["S3cr3tShortValue"]],
     ["a quoted value with spaces", 'secret: "two S3cr3t words"', undefined, ["two", "words"]],
     ["a quoted value with a comma", '{"token":"a,S3cr3t"}', undefined, ["S3cr3t"]],
     ["a UNC path", "read \\\\fileserver\\share\\alice\\notes.txt", undefined, ["alice"]],
     ["lower-case /users", "at /users/alice/app.js", undefined, ["alice"]],
-    ["/root", "config at /root/.cadre/config.json", undefined, ["/root"]],
+    ["/root", "config at /root/.kax/config.json", undefined, ["/root"]],
   ];
   for (const [name, line, home, forbidden] of cases) {
     it(`masks ${name}`, () => {
@@ -189,11 +189,11 @@ describe("redaction, shape by shape", () => {
 
   it("keeps what a report needs", () => {
     const line =
-      "2026-09-25T04:00:00Z WARN crates/cadred/src/gear_zero_sync/project.rs:341 "
+      "2026-09-25T04:00:00Z WARN crates/kaxd/src/gear_zero_sync/project.rs:341 "
       + "GET /api/v1/workspaces/abcdefgh/machines/ijklmnop 404 keyboard=us author=bob keyId=k-1 "
       + "exitCode=2 Basic setup done session 3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
     const out = redactDiagnostics(line);
-    expect(out).toContain("crates/cadred/src/gear_zero_sync/project.rs:341");
+    expect(out).toContain("crates/kaxd/src/gear_zero_sync/project.rs:341");
     expect(out).toContain("/api/v1/workspaces/abcdefgh/machines/ijklmnop 404");
     expect(out).toContain("keyboard=us");
     expect(out).toContain("author=bob");

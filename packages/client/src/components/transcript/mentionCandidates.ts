@@ -70,7 +70,7 @@ export function useMentionCandidates(sessionId: string): MentionCandidate[] {
  * The list itself, with no store behind it.
  *
  * Pure so the ordering and the `(You)` rule are reachable from a test that mounts nothing — the
- * split `crates/cadre-daemon/src/mentions.rs` documents ("the pure half … so every rule below is
+ * split `crates/kax-daemon/src/mentions.rs` documents ("the pure half … so every rule below is
  * reachable from a unit test that needs no daemon"). The hook above is then only the wiring.
  */
 export function buildMentionCandidates(

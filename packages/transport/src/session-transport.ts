@@ -1,4 +1,4 @@
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 
 export interface TransportInfo {

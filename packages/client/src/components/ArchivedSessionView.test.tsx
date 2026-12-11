@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import type { ArchiveContentsResponse } from "@cadre/protocol";
+import type { NormalizedEvent } from "@kax/adapter/normalize";
+import type { ArchiveContentsResponse } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";

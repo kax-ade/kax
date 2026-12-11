@@ -1,1 +1,1 @@
-import "@cadre/gear-zero-assets-plugin/browser";
+import "@kax/gear-zero-assets-plugin/browser";

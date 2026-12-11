@@ -4,7 +4,7 @@
  * # Why it confirms a *source* and not a plugin
  *
  * There is no manifest to show. A package's `manifest.json` is inside an archive nobody in this
- * window opens — the daemon unpacks and validates it (`crates/cadred/src/plugins/install.rs`), for
+ * window opens — the daemon unpacks and validates it (`crates/kaxd/src/plugins/install.rs`), for
  * the reasons `src/tauri/pluginArchive.ts` sets out — so before an install there is no name, no
  * version, and no declared permission list to put in front of the reader. A dialog that showed a
  * plugin's name here could only have got it by trusting a file name, which is exactly the string an
@@ -29,7 +29,7 @@ import {
   DialogTitle,
 } from "../ui/dialog.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
-import type { PluginInstallRequestMsg, PluginPermission } from "@cadre/protocol";
+import type { PluginInstallRequestMsg, PluginPermission } from "@kax/protocol";
 import { describeSource } from "./pluginInstallSources.js";
 
 /**

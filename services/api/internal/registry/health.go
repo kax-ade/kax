@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // `GET /health`, with internal/relay/health.go's posture rather than a fresh opinion. That file
@@ -255,7 +255,7 @@ var ExemptPaths = []string{HealthPath}
 
 // GooseTableName is the version table `migrations/registry` is recorded in.
 //
-// Distinct from db.GooseTableName, which is `cadre-api`'s, and the distinctness is not optional:
+// Distinct from db.GooseTableName, which is `kax-api`'s, and the distinctness is not optional:
 // db.MigrateFS's doc explains that two sets sharing one table would each read the other's applied
 // versions as their own, so the second to run would skip its own migrations and report success.
 // The two tables also live in different schemas here, which is a second reason they cannot collide
@@ -270,7 +270,7 @@ const GooseTableName = "goose_db_version_registry"
 // therefore an empty page whatever the registry holds, so the probe costs one round trip rather
 // than a page of a thousand keys -- which matters because `/health` is unauthenticated and this
 // prefix is what keeps an anonymous caller from turning a request into a bucket listing.
-const healthProbePrefix = ".cadre-registry-health-probe/"
+const healthProbePrefix = ".kax-registry-health-probe/"
 
 // ObjectStoreProbe builds `/health`'s object store check: one signed LIST against the bucket.
 //

@@ -5,8 +5,8 @@ package registry
 //
 // # Why this exists
 //
-// The official plugins are built and published by CI in DASHUIBOJI/gear-cadre-plugins. The only
-// other way to publish is a person's CADRE account, and `cadre plugin publish` signs in with that
+// The official plugins are built and published by CI in kax-ade/kax-plugins. The only
+// other way to publish is a person's KAX account, and `kax plugin publish` signs in with that
 // account's whole key pair -- the same secret key that decrypts the person's end-to-end-encrypted
 // data. Storing it as a repository secret would hand every workflow in the repository that key.
 // Trusted publishing is the scheme PyPI and npm use for the same problem: the registry is told
@@ -16,7 +16,7 @@ package registry
 // # What such a token may do
 //
 // Publish, and nothing else. It is admitted on `PUT /plugins/{id}/versions/{version}` only; every
-// other write route stands behind `auth.RequireUserFrom`, whose verifier pins EdDSA and cadre-api's
+// other write route stands behind `auth.RequireUserFrom`, whose verifier pins EdDSA and kax-api's
 // issuer, so a GitHub token there is an ordinary 401. Yanking and unpublishing stay with the
 // publisher's owner and administrators, who are people.
 //
@@ -29,7 +29,7 @@ package registry
 //   - `iss`, exactly GitHubOIDCIssuer; `aud`, containing this registry's configured audience; `exp`
 //     required and in the future; `nbf`, when present, not in the future. A minute of skew either
 //     way, because GitHub's clock and this host's are not the same clock.
-//   - `repository` and `ref`, against CADRE_REGISTRY_TRUSTED_PUBLISHERS. The ref is compared
+//   - `repository` and `ref`, against KAX_REGISTRY_TRUSTED_PUBLISHERS. The ref is compared
 //     exactly, so `refs/heads/main-evil` is not `refs/heads/main`, and a pull request's run -- whose
 //     ref is `refs/pull/N/merge` -- never matches a branch mapping. The repository is compared
 //     without regard to case, because GitHub does: two repositories whose names differ only in case
@@ -74,14 +74,14 @@ import (
 const (
 	// EnvTrustedPublishers maps publisher namespaces to the GitHub workflows allowed to publish
 	// under them. Unset means trusted publishing is off and the publish route admits only people.
-	EnvTrustedPublishers = "CADRE_REGISTRY_TRUSTED_PUBLISHERS"
+	EnvTrustedPublishers = "KAX_REGISTRY_TRUSTED_PUBLISHERS"
 	// EnvOIDCAudience is the `aud` a trusted-publishing token must carry.
-	EnvOIDCAudience = "CADRE_REGISTRY_OIDC_AUDIENCE"
+	EnvOIDCAudience = "KAX_REGISTRY_OIDC_AUDIENCE"
 
-	// DefaultOIDCAudience is what `cadre plugin publish --github-oidc` requests by default. A
+	// DefaultOIDCAudience is what `kax plugin publish --github-oidc` requests by default. A
 	// deployment that wants tokens minted for it alone sets a value of its own (its URL, say) on
 	// both sides.
-	DefaultOIDCAudience = "cadre-registry"
+	DefaultOIDCAudience = "kax-registry"
 
 	// GitHubOIDCIssuer is the `iss` of every GitHub Actions OIDC token, and the origin its key set
 	// is published under.
@@ -98,7 +98,7 @@ const (
 	maxOIDCTokenBytes       = 16 << 10
 )
 
-// TrustedPublisher is one CADRE_REGISTRY_TRUSTED_PUBLISHERS entry.
+// TrustedPublisher is one KAX_REGISTRY_TRUSTED_PUBLISHERS entry.
 type TrustedPublisher struct {
 	// Publisher is the registry namespace -- the half of a plugin id before the dot.
 	Publisher string
@@ -127,7 +127,7 @@ var (
 	workflowPath = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_./-]+\.ya?ml$`)
 )
 
-// ParseTrustedPublishers reads CADRE_REGISTRY_TRUSTED_PUBLISHERS: entries separated by commas or
+// ParseTrustedPublishers reads KAX_REGISTRY_TRUSTED_PUBLISHERS: entries separated by commas or
 // whitespace, each one of
 //
 //	<publisher>=<owner>/<repo>@<ref>
@@ -174,7 +174,7 @@ type TrustedIdentity struct {
 	JobWorkflowRef string
 }
 
-// Actor is what a trusted publish records as `published_by`. Never a cadre-api user id, and the
+// Actor is what a trusted publish records as `published_by`. Never a kax-api user id, and the
 // prefix makes that impossible to mistake for one.
 func (id TrustedIdentity) Actor() string { return workflowActorPrefix + id.Repository + "@" + id.Ref }
 
@@ -256,9 +256,9 @@ func (t *TrustedPublishing) Publishers() []TrustedPublisher {
 	return append([]TrustedPublisher(nil), t.publishers...)
 }
 
-// Claims reports whether a bearer token is one this type should verify rather than cadre-api's
+// Claims reports whether a bearer token is one this type should verify rather than kax-api's
 // verifier: its header names RS256. Read without verifying, which is safe because both paths then
-// verify in full -- this chooses the verifier, it never admits anything. cadre-api signs EdDSA, so
+// verify in full -- this chooses the verifier, it never admits anything. kax-api signs EdDSA, so
 // no token of its own is diverted here.
 func (t *TrustedPublishing) Claims(token string) bool {
 	// Bounded before anything is decoded: this runs on every publish request, before any

@@ -1,17 +1,17 @@
-# CADRE self-host stack
+# KAX self-host stack
 
 Nine services and one one-shot: `caddy` (TLS termination and the path split),
-`cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
-`cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
-`cadre-registry` (the `/registry/v1` plugin registry: the catalog, publishing, and plugin
+`kax-api` (identity, accounts, tokens, devices, recovery, and the org model),
+`kax-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
+`kax-registry` (the `/registry/v1` plugin registry: the catalog, publishing, and plugin
 archive downloads), `web` (the browser sign-in pages), `postgres`, `redis`, `coturn`
 (active in Phase 4), and `garage` (the object store, Garage: archives, and optionally the
 registry's bucket), with its one-shot `garage-init` (layout, key, buckets). **`garage` is
 opt-in and off by default**, behind the `s3` profile (#782, #997). See
 [Archive storage](#archive-storage).
-**`cadre-registry` is opt-in too**, behind the `registry` profile, because it does not
+**`kax-registry` is opt-in too**, behind the `registry` profile, because it does not
 start without an object store: either that Garage or an external S3-compatible store named
-by `CADRE_REGISTRY_S3_*` (`.env.example`, "Plugin registry").
+by `KAX_REGISTRY_S3_*` (`.env.example`, "Plugin registry").
 
 `garage-init` is the one one-shot, and it exists because Garage cannot provision itself: its
 image has no shell, and a layout, a key and buckets are admin-API calls made after it starts.
@@ -19,16 +19,16 @@ The two one-shots this stack used to have, `jwks-init` and a bucket-init, were d
 glue standing in for something a service should do itself, and are gone (see "The JWKS
 hand-off" below).
 
-The three CADRE services are Go binaries in `services/api`. Old TypeScript relay
+The three KAX services are Go binaries in `services/api`. Old TypeScript relay
 measurements are labeled where they appear in this guide.
 
-`cadre-registry` is the one service with a hard dependency on the object store: every
+`kax-registry` is the one service with a hard dependency on the object store: every
 catalog row points at an object, so it probes its bucket at boot and refuses to start
-without one, where `cadre-relay` treats archive storage as optional. A deployment that
+without one, where `kax-relay` treats archive storage as optional. A deployment that
 does not want a plugin registry should leave the container out rather than half-configure
 it.
 
-**Set `CADRE_REGISTRY_S3_PUBLIC_ENDPOINT` to the public origin** (e.g.
+**Set `KAX_REGISTRY_S3_PUBLIC_ENDPOINT` to the public origin** (e.g.
 `https://relay.example.com`) whenever the registry runs against the bundled Garage. A download
 or icon request is answered with a redirect to a presigned URL, and without this that URL names
 `http://garage:3900`, which only the compose network resolves -- the catalog works and every
@@ -52,13 +52,13 @@ no longer matches what reaches Garage, and every download answers `SignatureDoes
 `proxy_set_header Host $http_host;` there. On 443 the two are the same.
 
 A registry can also let a GitHub Actions workflow publish with the run's OIDC token instead
-of anyone's account: `CADRE_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
-ref and optionally workflow file, and `cadre plugin publish --github-oidc` is the client
-half. It is how the official plugins' CI (DASHUIBOJI/gear-cadre-plugins) publishes under
-`cadre`. `.env.example`'s "Plugin registry" section has the grammar and the value to set.
+of anyone's account: `KAX_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
+ref and optionally workflow file, and `kax plugin publish --github-oidc` is the client
+half. It is how the official plugins' CI (kax-ade/kax-plugins) publishes under
+`kax`. `.env.example`'s "Plugin registry" section has the grammar and the value to set.
 
-`cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,
-and degrades to single-node in-memory presence when unset. `cadre-api` reads the same
+`kax-relay` consumes `KAX_RELAY_REDIS_URL` for cross-node presence and room fan-out,
+and degrades to single-node in-memory presence when unset. `kax-api` reads the same
 variable for the org projection bus -- the channel that tells a live socket its user was
 removed from a workspace -- and reports `orgbus: "disabled"` when it has none.
 
@@ -74,25 +74,25 @@ Caddy routes by path prefix (`caddy/Caddyfile`). The table is the migration spec
 
 ```
 /auth/*  /users  /org  /workspaces  /workspaces/*  /projects/*  /checkouts/*
-/invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
+/invites  /invites/*  /enroll/*  /.well-known/*                    -> kax-api
 /machines  /machines/*  /ice-servers  /relay/v1  /archives
-/archives/*                                                       -> cadre-relay
-/registry/v1  /registry/v1/*                                      -> cadre-registry
-/cadre-plugins/*  (GET, HEAD; the registry's bucket)              -> garage
+/archives/*                                                       -> kax-relay
+/registry/v1  /registry/v1/*                                      -> kax-registry
+/kax-plugins/*  (GET, HEAD; the registry's bucket)              -> garage
 /  /login  /register  /verify  /device                            -> web
 ```
 
 `/health` is in **no** matcher, because all three binaries serve it with different bodies
 and no single answer through the proxy would be true about the deployment. Reach each
-service's own view from the compose network (`cadre-api:8788/health`,
-`cadre-relay:8790/health`, `cadre-registry:8792/health`) or read the container
+service's own view from the compose network (`kax-api:8788/health`,
+`kax-relay:8790/health`, `kax-registry:8792/health`) or read the container
 healthchecks.
 
 ## Prerequisites
 
 Beyond Docker, TLS termination needs two things that are not in this repo:
 
-- **A DNS name that resolves to this host**, set as `CADRE_RELAY_DOMAIN`. Caddy asks a
+- **A DNS name that resolves to this host**, set as `KAX_RELAY_DOMAIN`. Caddy asks a
   public CA for a certificate for that exact name, and the CA checks the claim by
   connecting to it.
 - **Inbound `:80` and `:443` reachable from the internet.** `:443` is where the relay is
@@ -113,23 +113,23 @@ Self-hosted relays default to local email/password login. Clerk is optional:
 | --- | --- |
 | No Clerk settings | Local passwords only |
 | Clerk settings, auth mode unset or `mixed` | Clerk and local passwords |
-| Clerk settings, `CADRE_API_AUTH_MODE=clerk` | Clerk only |
-| `CADRE_API_DEPLOYMENT=official` | Requires Clerk only; startup refuses local/mixed modes |
+| Clerk settings, `KAX_API_AUTH_MODE=clerk` | Clerk only |
+| `KAX_API_DEPLOYMENT=official` | Requires Clerk only; startup refuses local/mixed modes |
 
-Create a **confidential web OAuth application for CADRE** in Clerk. Enable the authorization
+Create a **confidential web OAuth application for KAX** in Clerk. Enable the authorization
 code grant, PKCE, and scopes `openid profile email`. Register the exact redirect URI
-`<WEB_BASE_URL>/auth/clerk/callback`. Use CADRE's own client credentials, not a desktop/public
+`<WEB_BASE_URL>/auth/clerk/callback`. Use KAX's own client credentials, not a desktop/public
 OAuth client or another product's credentials. Set these on every API replica:
 
 ```dotenv
-CADRE_CLERK_ISSUER=https://clerk.alayalab.ai
-CADRE_CLERK_CLIENT_ID=<cadre-web-client-id>
-CADRE_CLERK_CLIENT_SECRET=<cadre-web-client-secret>
-CADRE_API_AUTH_MODE=mixed
+KAX_CLERK_ISSUER=https://clerk.alayalab.ai
+KAX_CLERK_CLIENT_ID=<kax-web-client-id>
+KAX_CLERK_CLIENT_SECRET=<kax-web-client-secret>
+KAX_API_AUTH_MODE=mixed
 ```
 
 The API exchanges codes and reads identity from the configured issuer's userinfo over HTTPS.
-It keeps its own CADRE tokens, device keys, authorization epochs and suspension rules. Provider
+It keeps its own KAX tokens, device keys, authorization epochs and suspension rules. Provider
 tokens are not persisted. API replicas use the shared signing seed to encrypt short-lived OAuth
 cookies; rotating that seed invalidates in-flight browser attempts, which can be retried.
 
@@ -139,31 +139,31 @@ For the official relay, set the three Clerk credentials in `.env`, then apply th
 docker compose -f docker-compose.yml -f docker-compose.official.yml up -d --build
 ```
 
-This override enforces `CADRE_API_DEPLOYMENT=official` and `CADRE_API_AUTH_MODE=clerk`.
+This override enforces `KAX_API_DEPLOYMENT=official` and `KAX_API_AUTH_MODE=clerk`.
 Login, registration, email verification/reclaim and ALTCHA acquisition routes are refused in
 Clerk-only mode. Existing refresh tokens, device-key authentication and machine enrollment remain
-valid. New desktop/CLI sign-ins use browser device approval. CADRE mail and ALTCHA are unnecessary
+valid. New desktop/CLI sign-ins use browser device approval. KAX mail and ALTCHA are unnecessary
 in this mode; remove unused SMTP/verification settings from the example. A mixed public relay
 still needs the local registration guards described below.
 
 **Migrate existing accounts before switching to Clerk-only.** The service never links an
 existing account by email. On historical non-verifying relays, an email address did not prove
-ownership. After independently verifying both the CADRE account owner and their immutable Clerk
+ownership. After independently verifying both the KAX account owner and their immutable Clerk
 subject, run on the migrated API:
 
 ```sh
-docker compose exec cadre-api /cadre-api admin link-clerk -issuer https://clerk.alayalab.ai -subject <verified-clerk-user-id> <cadre-account-id-or-email>
+docker compose exec kax-api /kax-api admin link-clerk -issuer https://clerk.alayalab.ai -subject <verified-clerk-user-id> <kax-account-id-or-email>
 ```
 
 The link preserves the account, workspaces and encryption keys, is idempotent for the same
 binding, and refuses reassignment. Use the exact issuer configured on the API. An unlinked
-Clerk identity with an existing CADRE email is refused with an operator-linking message.
-Users without a verified email can create a passwordless CADRE account too.
+Clerk identity with an existing KAX email is refused with an operator-linking message.
+Users without a verified email can create a passwordless KAX account too.
 
-Clerk does not hold CADRE recovery keys. Users must retain their first-device recovery code or
+Clerk does not hold KAX recovery keys. Users must retain their first-device recovery code or
 exported key, or approve from another device. Passwordless account deletion is available at
-`<WEB_BASE_URL>/account` after a separate Clerk confirmation bound to the signed-in CADRE account.
-Switching Clerk accounts during confirmation is refused. Deletion removes the CADRE binding,
+`<WEB_BASE_URL>/account` after a separate Clerk confirmation bound to the signed-in KAX account.
+Switching Clerk accounts during confirmation is refused. Deletion removes the KAX binding,
 not the external Clerk account.
 
 ## Run
@@ -171,8 +171,8 @@ not the external Clerk account.
 1. `cp .env.example .env` and fill in real values. **Every secret the example ships is
    refused at boot** (see [Secrets are checked, not trusted](#secrets-are-checked-not-trusted)),
    so replace them all. Five matter before anything will
-   start: `CADRE_RELAY_DOMAIN` and `WEB_BASE_URL` (the same host), `POSTGRES_PASSWORD`,
-   `REDIS_PASSWORD` (compose refuses to start without it), and **`CADRE_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
+   start: `KAX_RELAY_DOMAIN` and `WEB_BASE_URL` (the same host), `POSTGRES_PASSWORD`,
+   `REDIS_PASSWORD` (compose refuses to start without it), and **`KAX_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
    base64 bytes from `openssl rand -base64 32`. There is deliberately no fallback for it:
    replicas signing with different keys would each publish only their own JWKS, so a
    token would verify or not depending on which one answered.
@@ -184,9 +184,9 @@ not the external Clerk account.
    for the alpha, and turning it on takes more than those three lines
    ([Archive storage](#archive-storage)).
 2. `docker compose up -d --build`
-3. Everything is on `https://<CADRE_RELAY_DOMAIN>`, and caddy's :80/:443 are the only
+3. Everything is on `https://<KAX_RELAY_DOMAIN>`, and caddy's :80/:443 are the only
    published ports besides coturn's (below). Postgres and Garage publish nothing in this file:
-   reach Postgres with `docker compose exec postgres psql -U cadre -d cadre`. The dev
+   reach Postgres with `docker compose exec postgres psql -U kax -d kax`. The dev
    override (`docker-compose.dev.yml`) is what publishes them on `127.0.0.1:15433` and
    `127.0.0.1:9000/9001` for local tooling. coturn serves STUN/TURN for Phase 4 signaling on
    the host's network (`network_mode: host`): open 3478/udp+tcp and the relay port range
@@ -194,58 +194,58 @@ not the external Clerk account.
    `TURN_EXTERNAL_IP` on a host behind 1:1 NAT.
 4. Schedule the off-host backup: [Scheduled off-host backups](#scheduled-off-host-backups).
 
-Migrations run automatically, inside `cadre-api`, before it listens: the goose migrations
+Migrations run automatically, inside `kax-api`, before it listens: the goose migrations
 are embedded in the binary (`services/api/migrations`), so a container can never hold code
-whose DDL it does not carry. `cadre-relay` does **not** migrate -- two containers racing
+whose DDL it does not carry. `kax-relay` does **not** migrate -- two containers racing
 `goose up` on one database is lock contention with no upside.
 
-**The JWKS hand-off.** `cadre-api` publishes its key set at `/.well-known/jwks.json` and
-`cadre-relay` verifies against it, fetching it itself from `CADRE_API_JWKS_URL`. The fetch
+**The JWKS hand-off.** `kax-api` publishes its key set at `/.well-known/jwks.json` and
+`kax-relay` verifies against it, fetching it itself from `KAX_API_JWKS_URL`. The fetch
 is bounded (3s timeout, 64 KiB ceiling), cached for 300s to match the `cache-control`
-`cadre-api` serves, and refreshed when a token names a `kid` the relay does not hold --
+`kax-api` serves, and refreshed when a token names a `kid` the relay does not hold --
 which is what a rotation looks like from the relay's side -- with a 30s cooldown so forged
 `kid`s cannot become one outbound request per token. `internal/auth/remote_keys.go` carries
 the reasoning for each bound.
 
-**So rotating `CADRE_API_SIGNING_KEY` needs only `cadre-api` recreated**, and the relay picks
+**So rotating `KAX_API_SIGNING_KEY` needs only `kax-api` recreated**, and the relay picks
 the new key up within the cooldown with nothing of its own restarted. Verified on 2026-08-16
 by rotating the dev stack's key: a token signed by the new key went `401` -> `200` at the
 relay while its container id and `StartedAt` were unchanged, and a token signed by the retired
 key went `200` -> `401`.
 
 That last half is the reason a **planned** rotation keeps the old key published for a while.
-`CADRE_API_RETIRING_SIGNING_KEYS` (or `CADRE_API_RETIRING_SIGNING_KEYS_FILE`, a file of the
-same values one per line) lists keys that `cadre-api` publishes in its JWKS but never signs
+`KAX_API_RETIRING_SIGNING_KEYS` (or `KAX_API_RETIRING_SIGNING_KEYS_FILE`, a file of the
+same values one per line) lists keys that `kax-api` publishes in its JWKS but never signs
 with: the active key alone signs, and every token carries its `kid`. Values are base64 32-byte
-seeds like `CADRE_API_SIGNING_KEY`, separated by commas or whitespace; a malformed entry is
+seeds like `KAX_API_SIGNING_KEY`, separated by commas or whitespace; a malformed entry is
 refused at boot by position without printing it, and a retiring key equal to the active key
 or listed twice stops startup. The startup line prints both, as `kid=` and `retiring-kids=`.
 
 1. Move the current key into the retiring list and put a new one in its place, in `.env`:
 
    ```sh
-   CADRE_API_RETIRING_SIGNING_KEYS=<the current CADRE_API_SIGNING_KEY value>
-   CADRE_API_SIGNING_KEY=<output of: openssl rand -base64 32>
+   KAX_API_RETIRING_SIGNING_KEYS=<the current KAX_API_SIGNING_KEY value>
+   KAX_API_SIGNING_KEY=<output of: openssl rand -base64 32>
    ```
 
-   then `docker compose up -d cadre-api`. New tokens carry the new `kid`; tokens the old key
+   then `docker compose up -d kax-api`. New tokens carry the new `kid`; tokens the old key
    signed keep verifying, because the document the relay refetches still contains it. What
    the overlap does not cover is the relay's own 30s cooldown: if it fetched the document in
    the half-minute before the switch, a token under the new `kid` is refused until the
    cooldown lets it refetch, and that client retries.
-2. Wait at least one access-token lifetime (`CADRE_API_ACCESS_TOKEN_TTL`, 300s by default,
+2. Wait at least one access-token lifetime (`KAX_API_ACCESS_TOKEN_TTL`, 300s by default,
    which bounds user and machine tokens alike) **plus** the clock skew between the hosts, since
    the verifier allows none of its own (§4.1 of the go-services-migration spec). By then every
    token the old key signed has expired.
-3. Remove `CADRE_API_RETIRING_SIGNING_KEYS` and `docker compose up -d cadre-api` again.
+3. Remove `KAX_API_RETIRING_SIGNING_KEYS` and `docker compose up -d kax-api` again.
    `retiring-kids=[]` on the startup line confirms it is gone.
 
-After a **suspected compromise**, skip the overlap: replace `CADRE_API_SIGNING_KEY` and do not
+After a **suspected compromise**, skip the overlap: replace `KAX_API_SIGNING_KEY` and do not
 list the leaked key as retiring. Every outstanding token then stops verifying, which is the
 point. Not quite at once at the relay: it keeps the set it holds until it refetches, which
 the first token under the new `kid` triggers (within the 30s cooldown) and the 300s cache
 expiry forces, and a failed refetch keeps the old set — so check that the relay can reach
-`CADRE_API_JWKS_URL`. See [the incident runbook](../docs/runbooks/incident.md#8-rotating-secrets-after-a-suspected-compromise).
+`KAX_API_JWKS_URL`. See [the incident runbook](../docs/runbooks/incident.md#8-rotating-secrets-after-a-suspected-compromise).
 
 This replaced a `jwks-init` one-shot that copied the document into a volume both containers
 mounted, which made a key change a `--force-recreate` of two services. The one-shot was
@@ -253,22 +253,22 @@ standing in for a capability the binary was missing: a service that verifies tok
 another service's keys should be able to notice that those keys changed, and deployment glue
 never could.
 
-`CADRE_API_JWKS_FILE` still exists and still names a document on disk. Set exactly one of
+`KAX_API_JWKS_FILE` still exists and still names a document on disk. Set exactly one of
 the two -- the relay refuses both at startup, because two sources are two answers to "which
 keys does this relay trust", and preferring one silently is how a stale file keeps a retired
 key verifying. The file mode is what the Rust integration tests under `crates/` use, since
 they have a document and no endpoint.
 
-**`CADRE_API_JWKS_URL` must be `https://`**, with two exceptions: a loopback host, or
-anywhere at all when `CADRE_API_JWKS_ALLOW_PLAINTEXT=true`. The compose stack sets that flag,
+**`KAX_API_JWKS_URL` must be `https://`**, with two exceptions: a loopback host, or
+anywhere at all when `KAX_API_JWKS_ALLOW_PLAINTEXT=true`. The compose stack sets that flag,
 and the reason it is a flag rather than something the relay works out for itself is worth
 knowing before you copy the line. The first version inferred it -- plaintext allowed for any
-single-label hostname, on the theory that public DNS cannot resolve `cadre-api` -- and an
+single-label hostname, on the theory that public DNS cannot resolve `kax-api` -- and an
 independent review took it apart: a DNS search suffix expands a single-label name onto a real
 network, and `http://[fe80::1%25eth0]/` parses as a dotless non-IP host, so a link-local
 address passed the very check meant to exclude it. Whether a link is private is a fact about
 the deployment, not about the string, so the deployment states it. Do not set it where
-`cadre-api` is reached over a network anyone else is on: over plaintext, substituting that
+`kax-api` is reached over a network anyone else is on: over plaintext, substituting that
 document substitutes the signing key for every token the relay accepts. The relay's startup
 line prints `PLAINTEXT` when it is on.
 
@@ -279,8 +279,8 @@ approved.
 
 ## TLS
 
-`cadre login` posts a password to `/auth/login` and gets a JWT back, and
-`cadre login --key` posts a workspace auth key to `/enroll/machine`. Those are
+`kax login` posts a password to `/auth/login` and gets a JWT back, and
+`kax login --key` posts a workspace auth key to `/enroll/machine`. Those are
 credentials on the wire, so the stack terminates TLS in front of the relay and the relay
 itself publishes no host port (issue #5).
 
@@ -302,8 +302,8 @@ possible without a second tool.
 ### What goes through the proxy
 
 Three upstreams, split by path (see [Which service serves what](#which-service-serves-what)):
-REST on `cadre-api` and `cadre-relay`, the browser bundle on `web`, and the
-**`/relay/v1` WebSocket** on `cadre-relay`.
+REST on `kax-api` and `kax-relay`, the browser bundle on `web`, and the
+**`/relay/v1` WebSocket** on `kax-relay`.
 
 The WebSocket is the part worth being careful about - registry, presence and frame
 forwarding all ride it, and unlike the socket.io ingress it replaced it has **no polling
@@ -318,13 +318,13 @@ verified](#what-was-and-was-not-verified).
 
 ### Testing TLS without a domain
 
-Set `CADRE_RELAY_DOMAIN=localhost` and Caddy signs with its own CA - localhost,
+Set `KAX_RELAY_DOMAIN=localhost` and Caddy signs with its own CA - localhost,
 `*.localhost` and bare IPs are routed to the internal issuer automatically, with no
 ACME round trip and no public DNS. The dev override wires this up:
 
 ```
 cd deploy
-CADRE_RELAY_DOMAIN=localhost \
+KAX_RELAY_DOMAIN=localhost \
   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile proxy up -d
 curl -k https://localhost/health
 ```
@@ -337,11 +337,11 @@ docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.
 curl --cacert ./caddy-root.crt https://localhost/health
 ```
 
-For a name that is *not* localhost - a LAN hostname such as `cadre.lan` - Caddy would
+For a name that is *not* localhost - a LAN hostname such as `kax.lan` - Caddy would
 try public ACME and fail, so name the issuer explicitly in `.env`:
 
 ```
-CADRE_RELAY_DOMAIN=cadre.lan
+KAX_RELAY_DOMAIN=kax.lan
 CADDY_TLS_DIRECTIVE=tls internal
 ```
 
@@ -383,7 +383,7 @@ one hop -- is the narrowest statement of it.
 **`expose` is documentation, not an ACL.** It is worth saying plainly, because the
 tempting version of this paragraph is "nothing but Caddy can reach the relay" and that is
 not true: neither service has a *host* binding, but every container on the compose network
-can open `cadre-api:8788` or `cadre-relay:8790` directly, and one that did could set any
+can open `kax-api:8788` or `kax-relay:8790` directly, and one that did could set any
 `X-Forwarded-For` it liked.
 That is a much weaker threat than the open internet - it needs a container on this
 network already - but the trust boundary is the network, not the proxy.
@@ -417,7 +417,7 @@ socket.io transport bullet describes a protocol that is gone, and the `TRUST_PRO
 bullet names a test file that went with it. What has been measured against the Go stack is
 listed after it.
 
-Measured against a live stack (`CADRE_RELAY_DOMAIN=localhost`, Caddy's internal CA, the
+Measured against a live stack (`KAX_RELAY_DOMAIN=localhost`, Caddy's internal CA, the
 production `relay.Dockerfile` image):
 
 - `docker compose config` parses, and `caddy validate` adapts the Caddyfile in both the
@@ -453,8 +453,8 @@ redirect, if the proxy has opinions). `NO_PROXY` covering `localhost,127.0.0.1` 
 help, because the upstream is neither. Add `relay` to `NO_PROXY` on the caddy service, or
 clear the proxy variables there.
 
-**Measured on 2026-08-16, against the Go images** (`cadre-api.Dockerfile`,
-`cadre-relay.Dockerfile`, `web.Dockerfile`), and against both binaries run directly on the
+**Measured on 2026-08-16, against the Go images** (`kax-api.Dockerfile`,
+`kax-relay.Dockerfile`, `web.Dockerfile`), and against both binaries run directly on the
 host over a fresh database built from the goose baseline:
 
 - **All three images build and boot.** `caddy validate` adapts both Caddyfiles;
@@ -474,7 +474,7 @@ host over a fresh database built from the goose baseline:
   have now been caught honouring it. busybox `wget` ignores its `NO_PROXY`, so every
   healthcheck came back `502` against a healthy service until they passed `--proxy=off`;
   Caddy's Go transport dialled its own compose-network upstreams through the host's proxy
-  until it was given `NO_PROXY`; and `cadre-relay`'s JWKS fetch did the same, restart-looping
+  until it was given `NO_PROXY`; and `kax-relay`'s JWKS fetch did the same, restart-looping
   on `the key set endpoint answered 502` until it got the same two lines. A fresh named
   volume being root-owned also broke the `jwks-init` one-shot, which no longer exists.
 
@@ -502,9 +502,9 @@ never decrypts the relay's traffic:
 
 ```
 :443/tcp -> host nginx stream (ssl_preread: routes on the TLS server name)
-              SNI = CADRE_RELAY_DOMAIN -> caddy:443 on the hostedge network, PROXY protocol
+              SNI = KAX_RELAY_DOMAIN -> caddy:443 on the hostedge network, PROXY protocol
               anything else           -> the host's own https vhosts, 127.0.0.1:10443
-:80/tcp  -> host nginx http: CADRE_RELAY_DOMAIN -> caddy:80 (ACME HTTP-01, redirect)
+:80/tcp  -> host nginx http: KAX_RELAY_DOMAIN -> caddy:80 (ACME HTTP-01, redirect)
 :443/udp -> caddy directly (HTTP/3)
 ```
 
@@ -519,20 +519,20 @@ Steps:
 
 1. `nginx -V 2>&1 | tr ' ' '\n' | grep -E 'stream|realip'` should list `--with-stream`,
    `--with-stream_ssl_preread_module` and `--with-http_realip_module`.
-2. Back up `/etc/nginx` first (`tar czf /root/nginx-before-cadre.tgz /etc/nginx`). The next
+2. Back up `/etc/nginx` first (`tar czf /root/nginx-before-kax.tgz /etc/nginx`). The next
    step changes every https site on the host at once.
 3. Move each of the host's own :443 vhosts to `listen 127.0.0.1:10443 ssl proxy_protocol;`,
    as `nginx/host-edge.http.conf` describes, keeping `default_server` on the one vhost that
    had it. Delete any vhost for the relay's own name.
 4. Install `nginx/host-edge.stream.conf` inside `stream { }`, and `nginx/host-edge.http.conf`
-   inside `http { }`, with `relay.example.com` replaced by `CADRE_RELAY_DOMAIN` in both.
+   inside `http { }`, with `relay.example.com` replaced by `KAX_RELAY_DOMAIN` in both.
 5. `docker compose -f docker-compose.yml -f docker-compose.host-edge.yml up -d`. Use the same
-   `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+   `-f` pair (`KAX_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
 6. `nginx -t && systemctl reload nginx`, then `docker compose restart caddy` so it retries
    ACME right away rather than after its backoff.
 
-`hostedge` is `198.18.254.0/29` unless `CADRE_HOST_EDGE_SUBNET`, `CADRE_HOST_EDGE_GATEWAY`,
-`CADRE_HOST_EDGE_IP_RANGE` and `CADRE_HOST_EDGE_CADDY_IP` say otherwise. If you change them,
+`hostedge` is `198.18.254.0/29` unless `KAX_HOST_EDGE_SUBNET`, `KAX_HOST_EDGE_GATEWAY`,
+`KAX_HOST_EDGE_IP_RANGE` and `KAX_HOST_EDGE_CADDY_IP` say otherwise. If you change them,
 change the addresses in both nginx files too.
 
 Two things to know:
@@ -557,7 +557,7 @@ deployment cannot otherwise do: caddy holds :443.
 
 ```
 :443/tcp -> edge (nginx stream: reads the TLS server name, decrypts nothing)
-              SNI = CADRE_TURN_DOMAIN -> coturn's TLS listener (5349, on the host)
+              SNI = KAX_TURN_DOMAIN -> coturn's TLS listener (5349, on the host)
               anything else           -> caddy:443, with a PROXY protocol header
 :443/udp -> caddy (HTTP/3)          :80 -> caddy (ACME, redirects)
 ```
@@ -565,11 +565,11 @@ deployment cannot otherwise do: caddy holds :443.
 To turn it on:
 
 1. A second DNS name for this host, e.g. `turn.example.com`, with the same address as
-   `CADRE_RELAY_DOMAIN`.
-2. In `.env`: `CADRE_TURN_DOMAIN=turn.example.com` and
+   `KAX_RELAY_DOMAIN`.
+2. In `.env`: `KAX_TURN_DOMAIN=turn.example.com` and
    `TURN_TLS_URL=turns:turn.example.com:443?transport=tcp` (the relay then hands it to
    clients beside `TURN_URL`).
-3. In the host firewall, allow TCP to port 5349 **from the edge network** (`CADRE_EDGE_SUBNET`,
+3. In the host firewall, allow TCP to port 5349 **from the edge network** (`KAX_EDGE_SUBNET`,
    default `198.18.253.0/28`) **to the Docker host gateway** (`docker0`, usually
    `172.17.0.1`): the edge reaches coturn through `host.docker.internal`, since coturn runs on
    the host's network. With ufw that is
@@ -577,14 +577,14 @@ To turn it on:
    fine too - it is the registered TURNS port. coturn starts no DTLS listener unless asked
    (`--dtls`), so nothing is opened on 5349/udp, and it accepts TLS 1.2 and up only.
 4. `docker compose -f docker-compose.yml -f docker-compose.turn-tls.yml up -d`, and use the
-   same `-f` pair (`CADRE_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
+   same `-f` pair (`KAX_COMPOSE_FILES`) for `backup.sh` and `restore.sh`.
 
 The two reasons this used to stay off, and how the override answers them:
 
 - **Who gets :443.** The edge splits it by SNI, so both have it. Browsers' libwebrtc sends
   SNI for a `turns:` URL, from its host. caddy still sees each client's real address - the
   edge prefixes a PROXY protocol header, and `caddy/turn-tls/global.caddy` believes one only
-  from the edge's own fixed address (`CADRE_EDGE_IP`), not from the rest of its network, which
+  from the edge's own fixed address (`KAX_EDGE_IP`), not from the rest of its network, which
   includes the host's bridge gateway - so `TRUST_PROXY=1` and the rate limiters are
   unaffected. ACME's TLS-ALPN-01 challenge (ALPN `acme-tls/1`) is sent to caddy whatever its
   server name, so caddy can validate the TURN name on :443 as well as on :80. coturn does not speak PROXY protocol and sees the edge as its TLS clients'
@@ -611,7 +611,7 @@ What is verified, and what is not:
       `drill.localhost` reached caddy through the PROXY protocol wrapper and got an
       answer. SNI `turn.drill.localhost` completed a TLS handshake with coturn that
       verified against caddy's root for that name. Green in run
-      [36069302844](https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36069302844),
+      [36069302844](https://github.com/kax-ade/kax/actions/runs/36069302844),
       2026-09-24.
 - [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
       one; the drill proves the path, not a corporate firewall.
@@ -625,26 +625,26 @@ which mode makes it required — and `docker-compose.yml` passes all of them thr
 Compose expands an unset `${VAR}` to an empty string, and both services treat empty as
 unset, so leaving an optional line out of `.env` is safe.
 
-**Misconfiguration stops the service.** `services/api/internal/config` (for `cadre-api`)
-and `services/api/internal/relay/config.go` (for `cadre-relay`) validate the environment
+**Misconfiguration stops the service.** `services/api/internal/config` (for `kax-api`)
+and `services/api/internal/relay/config.go` (for `kax-relay`) validate the environment
 before anything listens, collect *every* problem, and exit with all of them at once — one
 restart per typo is not a debugging loop anyone should have to run.
 
 ```
-cadre-api configuration is invalid (2 problems):
-  - CADRE_API_SIGNING_KEY is required: it holds the Ed25519 private key cadre-api signs
+kax-api configuration is invalid (2 problems):
+  - KAX_API_SIGNING_KEY is required: it holds the Ed25519 private key kax-api signs
     every token with, and there is deliberately no ephemeral fallback
   - SMTP_URL is required when EMAIL_TRANSPORT="smtp" (smtp://user:password@host:587)
 ```
 
-Always required by `cadre-api`: `CADRE_API_SIGNING_KEY`, `DATABASE_URL`,
-`CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER`. Always required by `cadre-relay`:
-`DATABASE_URL`, `CADRE_API_ISSUER`, `CADRE_API_JWKS_FILE`. Compose additionally needs
-`CADRE_RELAY_DOMAIN`, which is caddy's rather than either service's, so a missing one is a
+Always required by `kax-api`: `KAX_API_SIGNING_KEY`, `DATABASE_URL`,
+`KAX_API_DB_SCHEMA`, `KAX_API_ISSUER`. Always required by `kax-relay`:
+`DATABASE_URL`, `KAX_API_ISSUER`, `KAX_API_JWKS_FILE`. Compose additionally needs
+`KAX_RELAY_DOMAIN`, which is caddy's rather than either service's, so a missing one is a
 caddy startup error and not one of the messages above.
 
-Several names are shared on purpose — `CADRE_API_ISSUER`, the two audiences,
-`CADRE_API_DB_SCHEMA`, `TRUST_PROXY`, the S3 trio. "Which issuer does this deployment use"
+Several names are shared on purpose — `KAX_API_ISSUER`, the two audiences,
+`KAX_API_DB_SCHEMA`, `TRUST_PROXY`, the S3 trio. "Which issuer does this deployment use"
 has one answer, and two variables holding it is two values to disagree.
 
 `WEB_BASE_URL` has no default on purpose. It used to fall back to
@@ -656,20 +656,20 @@ The rest are required only in the mode that uses them:
 
 | Variable | Required when |
 | --- | --- |
-| `ALTCHA_HMAC_KEY`, an `https://` `WEB_BASE_URL` | `CADRE_API_DEPLOYMENT=public` — see "A public deployment" below |
-| `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | `CADRE_API_DEPLOYMENT=public` with `EMAIL_TRANSPORT=smtp` (with no mail configured, verification is off instead) |
-| `EMAIL_TRANSPORT` | `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
-| `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
+| `ALTCHA_HMAC_KEY`, an `https://` `WEB_BASE_URL` | `KAX_API_DEPLOYMENT=public` — see "A public deployment" below |
+| `KAX_API_REQUIRE_EMAIL_VERIFICATION=true` | `KAX_API_DEPLOYMENT=public` with `EMAIL_TRANSPORT=smtp` (with no mail configured, verification is off instead) |
+| `EMAIL_TRANSPORT` | `KAX_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
+| `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `kax-relay@localhost` is undeliverable) |
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
 | `TURN_URL` | `TURN_TLS_URL` is set |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET` | any one of the three is set — a partial set used to disable archiving silently |
-| `CADRE_S3=true`, `COMPOSE_PROFILES=s3`, `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | any `S3_*` is set — compose refuses to start otherwise ([Archive storage](#archive-storage)) |
+| `KAX_S3=true`, `COMPOSE_PROFILES=s3`, `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | any `S3_*` is set — compose refuses to start otherwise ([Archive storage](#archive-storage)) |
 
 Values are checked as well as presence: URLs must carry the scheme they need
 (`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
 be absolute `http(s)` with no query or fragment (a trailing slash is dropped), booleans
-must be `true`/`false`, `CADRE_BOOTSTRAP_ADMIN_PUBKEY` and `CADRE_API_SIGNING_KEY` must
-each be 32 base64 bytes (as must every entry of `CADRE_API_RETIRING_SIGNING_KEYS`), and every duration must be a positive integer — the TypeScript
+must be `true`/`false`, `KAX_BOOTSTRAP_ADMIN_PUBKEY` and `KAX_API_SIGNING_KEY` must
+each be 32 base64 bytes (as must every entry of `KAX_API_RETIRING_SIGNING_KEYS`), and every duration must be a positive integer — the TypeScript
 relay's `ACCESS_TOKEN_TTL=1h` used to reach the token signer as `NaN`, and the Go loader
 refuses it by name. A value that is set is checked even when the feature it belongs to is
 off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
@@ -679,8 +679,8 @@ the relay signs with has to be byte-identical to the one compose hands coturn.
 
 Registration is open: anyone who can reach `POST /auth/register` can create an account.
 That is fine on a team's own relay and not on one strangers can reach, so
-`CADRE_API_DEPLOYMENT` says which this is. `.env.example` ships **`public`**, and in that
-mode `cadre-api` refuses to start unless open registration is guarded:
+`KAX_API_DEPLOYMENT` says which this is. `.env.example` ships **`public`**, and in that
+mode `kax-api` refuses to start unless open registration is guarded:
 
 - **ALTCHA** (`ALTCHA_HMAC_KEY`): every registration carries a proof of work.
 - An **`https://`** `WEB_BASE_URL` naming the real host: it is the origin of every link the
@@ -692,8 +692,8 @@ mode `cadre-api` refuses to start unless open registration is guarded:
 
 | Mail settings | Result in public mode |
 | --- | --- |
-| `EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`, `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` | verification **on**: a new account cannot log in until it follows the mailed link |
-| none of `EMAIL_TRANSPORT`, `SMTP_URL`, `EMAIL_FROM` set, and `CADRE_API_REQUIRE_EMAIL_VERIFICATION` unset or `false` | verification **off**: boots, logs `WARN public mode without email verification: no SMTP configured` on every start, and `register="served, no email verification"` on the startup line |
+| `EMAIL_TRANSPORT=smtp`, `SMTP_URL`, `EMAIL_FROM`, `KAX_API_REQUIRE_EMAIL_VERIFICATION=true` | verification **on**: a new account cannot log in until it follows the mailed link |
+| none of `EMAIL_TRANSPORT`, `SMTP_URL`, `EMAIL_FROM` set, and `KAX_API_REQUIRE_EMAIL_VERIFICATION` unset or `false` | verification **off**: boots, logs `WARN public mode without email verification: no SMTP configured` on every start, and `register="served, no email verification"` on the startup line |
 | `EMAIL_TRANSPORT=smtp` missing `SMTP_URL` or `EMAIL_FROM`; `SMTP_URL`/`EMAIL_FROM` without `EMAIL_TRANSPORT=smtp`; `EMAIL_TRANSPORT=smtp` with verification unset or `false`; verification `true` with no transport | **refused** — a half-configured mail server is a typo, not a request to drop the guard |
 | `EMAIL_TRANSPORT=console` | **refused**: it prints live links to the service log, where nobody signing up can read them and anybody reading the log can |
 
@@ -708,23 +708,23 @@ confirmed at creation).
 
 So a fresh copy of `.env.example`, which ships the first row, will not boot until you have
 generated the key and named a mail server; the refusal lists what is missing. To run public
-with no mail server, comment out its `CADRE_API_REQUIRE_EMAIL_VERIFICATION` and
+with no mail server, comment out its `KAX_API_REQUIRE_EMAIL_VERIFICATION` and
 `EMAIL_TRANSPORT` lines instead. The switch changes no behaviour on its own. Unset, it is
 `private`, and `docker-compose.yml` does not default it, so an existing `.env` keeps the
 behaviour it had. The startup line prints the mode (`deployment=public`).
 
-For a private deployment with no mail server, set `CADRE_API_DEPLOYMENT=private` *and* put
-the two mail lines back to `CADRE_API_REQUIRE_EMAIL_VERIFICATION=false` and
+For a private deployment with no mail server, set `KAX_API_DEPLOYMENT=private` *and* put
+the two mail lines back to `KAX_API_REQUIRE_EMAIL_VERIFICATION=false` and
 `EMAIL_TRANSPORT=console`: the template turns verification on for the public case.
 
 Independent of the switch and always on: the request limiter
 (`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
 and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
 
-### Relay-held keys (`CADRE_RELAY_GRANT_KEY`)
+### Relay-held keys (`KAX_RELAY_GRANT_KEY`)
 
-Off by default. With an ed25519 key set (`CADRE_RELAY_GRANT_KEY`, or a file named by
-`CADRE_RELAY_GRANT_KEY_FILE`), `cadre-relay` becomes one more holder of every machine and session
+Off by default. With an ed25519 key set (`KAX_RELAY_GRANT_KEY`, or a file named by
+`KAX_RELAY_GRANT_KEY_FILE`), `kax-relay` becomes one more holder of every machine and session
 key in a **trusted** workspace (#980): daemons seal their keys to it, and `GET /machines/{id}/keys`
 re-seals them to any reader the relay's authorization admits. A reader then never sits connected
 with nothing to decrypt because a daemon missed one of their devices.
@@ -743,14 +743,14 @@ about archives. Every node must share one key. Changing it makes every daemon ro
 change the relay can no longer serve archive epochs sealed to the old key; readers keep whatever
 other key material they had for them.
 
-The hosted relay at `cadre.tc-imba.com` does **not** set this key (owner decision, 2026-10-26): it
+The hosted relay at `kax.tc-imba.com` does **not** set this key (owner decision, 2026-10-26): it
 stays off there until the hosted privacy notice is updated and signed off. Self-hosters can opt in.
 
 Generate the server key with `openssl rand -base64 32`. A malformed value, or both variables set,
 stops the service, and the message never quotes the key. The design is
 [`2026-10-26-relay-held-keys-design.md`](../docs/superpowers/specs/2026-10-26-relay-held-keys-design.md).
 
-Rust CLI readers opt in through `trusted_relays.json` in `~/.cadre` or `CADRE_CONFIG_DIR`.
+Rust CLI readers opt in through `trusted_relays.json` in `~/.kax` or `KAX_CONFIG_DIR`.
 Key each entry by the relay URL used by the CLI, omitting the final slash. Obtain the workspace
 ID and the Base64 Ed25519 **public** key independently from the relay administrator. Use that
 public key in the following file shape.
@@ -768,23 +768,23 @@ The CLI requires both the workspace and the public key to match. Each relay URL 
 workspace pin. When the relay key rotates, verify the replacement public key independently and
 update the entry. Remove the entry to disable relay-held grants for that URL.
 
-### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
+### Device-key proof (`KAX_API_REQUIRE_KEY_PROOF`)
 
 When a client binds a device key to an account (`POST /auth/devices`, `/auth/device/start`), it
-can send a signed challenge proving it holds that key (#871). `cadre-api` always checks a proof
-that is sent. `CADRE_API_REQUIRE_KEY_PROOF=true` also refuses a binding that carries none, and
+can send a signed challenge proving it holds that key (#871). `kax-api` always checks a proof
+that is sent. `KAX_API_REQUIRE_KEY_PROOF=true` also refuses a binding that carries none, and
 the default is `false`, because desktop and CLI builds released before the proof existed
 (0.2.17 and older) send none.
 
 Turn it on **together with** a `minClientVersion` of 0.2.18 or later, the first release that sends
 the proof. The floor stops older desktop builds at sign-in with an "update" message. Without it
-they would get a failed sign-in instead. The CLI does not read the floor, so an older `cadre`
-fails at `cadre login <relay-url>` with `key proof required`, and the fix is to update it. See
+they would get a failed sign-in instead. The CLI does not read the floor, so an older `kax`
+fails at `kax login <relay-url>` with `key proof required`, and the fix is to update it. See
 [Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
 `docs/releasing.md` for the order.
 
 **What the proof signs (#995 §2).** From 0.3.0 a client signs
-`cadre-key-binding:v1:<route>:<publicKey>:<nonce>` rather than the bare nonce, so a binding proof
+`kax-key-binding:v1:<route>:<publicKey>:<nonce>` rather than the bare nonce, so a binding proof
 can never be replayed as a sign-in signature, or the reverse. The relay still accepts the
 bare-nonce form older clients send, and logs `legacy key proof accepted route=…` each time it does.
 It stops accepting that form once `minClientVersion` reaches `KeyBindingProofSince` (0.3.0), so the
@@ -792,13 +792,13 @@ floor raise in `docs/releasing.md` ends the window and needs no setting of its o
 talking to a relay older than this retries once with the bare form when the relay answers
 `key proof invalid`.
 
-### Machine enrolment proof (`CADRE_API_REQUIRE_ENROLL_PROOF`)
+### Machine enrolment proof (`KAX_API_REQUIRE_ENROLL_PROOF`)
 
 `POST /enroll/machine` accepts an optional `proof` that the caller holds the machine key being
-enrolled, signed over the `enroll-machine` transcript above. `cadre-api` always checks a proof
-that is sent, before it spends the auth key. `CADRE_API_REQUIRE_ENROLL_PROOF=true` also refuses an
+enrolled, signed over the `enroll-machine` transcript above. `kax-api` always checks a proof
+that is sent, before it spends the auth key. `KAX_API_REQUIRE_ENROLL_PROOF=true` also refuses an
 enrolment that carries none. The default is `false`, because CLI and desktop builds before 0.3.0
-send no proof. This is a separate switch from `CADRE_API_REQUIRE_KEY_PROOF` on purpose: that one is
+send no proof. This is a separate switch from `KAX_API_REQUIRE_KEY_PROOF` on purpose: that one is
 safe for every client at 0.2.18 or later, and those clients do not send an enrolment proof. Turn it
 on only once `minClientVersion` is 0.3.0 or later.
 
@@ -812,13 +812,13 @@ variable both binaries read is checked identically by both:
 | Secret | Read by | Minimum |
 | --- | --- | --- |
 | the password inside `DATABASE_URL` (compose builds it from `POSTGRES_PASSWORD`) | both | 16 characters |
-| the password inside `CADRE_RELAY_EPOCH_URL`, when it differs from `DATABASE_URL` | `cadre-relay` | 16 characters |
-| the password inside `CADRE_RELAY_REDIS_URL` | both | 16 characters |
+| the password inside `KAX_RELAY_EPOCH_URL`, when it differs from `DATABASE_URL` | `kax-relay` | 16 characters |
+| the password inside `KAX_RELAY_REDIS_URL` | both | 16 characters |
 | `S3_SECRET_ACCESS_KEY` | both | 16 characters |
-| `TURN_SECRET` | `cadre-relay` | 32 characters |
-| `ALTCHA_HMAC_KEY` | `cadre-api` | 32 characters |
-| the password inside `SMTP_URL` | `cadre-api` | placeholders only: the provider chooses its length |
-| `CADRE_API_SIGNING_KEY` | `cadre-api` | exactly 32 base64 bytes, as before |
+| `TURN_SECRET` | `kax-relay` | 32 characters |
+| `ALTCHA_HMAC_KEY` | `kax-api` | 32 characters |
+| the password inside `SMTP_URL` | `kax-api` | placeholders only: the provider chooses its length |
+| `KAX_API_SIGNING_KEY` | `kax-api` | exactly 32 base64 bytes, as before |
 
 Refused on top of the length: every placeholder the example file has shipped, anything
 containing a marker such as `change-me`, `changeme`, `replace-me`, `placeholder`, `example`
@@ -827,14 +827,14 @@ command beside it in `.env.example` (`openssl rand -hex 32` for all but the sign
 refusal names the variable and its length, and never prints the value or any part of it:
 
 ```
-cadre-relay configuration is invalid (1 problems):
+kax-relay configuration is invalid (1 problems):
   - TURN_SECRET is a placeholder (it contains a word that marks a stand-in value); generate
     a real one (see deploy/.env.example for the command) (value not shown)
 ```
 
 **A loopback database or Redis URL is exempt.** A password on `127.0.0.1`, `::1`,
 `localhost` or a unix socket never crosses a network, and that is the shape of the CI jobs and
-test harnesses that boot these binaries directly (`postgresql://cadre:cadre@127.0.0.1/...`).
+test harnesses that boot these binaries directly (`postgresql://kax:kax@127.0.0.1/...`).
 For Postgres the exemption needs *every* host the DSN can reach to be local: the string is
 read by pgx's own parser, so a keyword/value DSN, a `?host=` override or a failover host list
 cannot slip a remote server past it. Compose's `postgres:5432` and `redis:6379`, and any
@@ -855,7 +855,7 @@ then fail to authenticate. Change the role first, then `.env`, then recreate:
 
 ```sh
 new="$(openssl rand -hex 32)"
-docker compose exec -T postgres psql -U cadre -d cadre -c "ALTER ROLE cadre PASSWORD '$new'"
+docker compose exec -T postgres psql -U kax -d kax -c "ALTER ROLE kax PASSWORD '$new'"
 sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$new/" .env
 docker compose up -d
 ```
@@ -874,7 +874,7 @@ verifying.
 **Off by default, and off for the alpha** (#752). With the three `S3_*` unset, both Go
 services run a supported "no object store" deployment. The relay answers 409
 `archive storage not configured` to the two routes that mint upload and download URLs, and
-`cadre-api` answers 409 to a request that *enables* archiving on a workspace. Nothing else
+`kax-api` answers 409 to a request that *enables* archiving on a workspace. Nothing else
 changes, and both `/ready` endpoints pass.
 
 The object store is the bundled **Garage** (`garage`, `dxflrs/garage:v2.4.1`), and it sits
@@ -884,21 +884,21 @@ Garage's image is multi-arch.
 **Turning it on** takes all of these in `.env`:
 
 ```
-S3_ACCESS_KEY_ID=cadre-archive-key          # 8+ of A-Z a-z 0-9 . _ -
+S3_ACCESS_KEY_ID=kax-archive-key          # 8+ of A-Z a-z 0-9 . _ -
 S3_SECRET_ACCESS_KEY=<openssl rand -hex 32> # 16+ printable ASCII, no spaces
-S3_BUCKET=cadre-archives
+S3_BUCKET=kax-archives
 GARAGE_RPC_SECRET=<openssl rand -hex 32>    # exactly 64 hex characters
 GARAGE_ADMIN_TOKEN=<openssl rand -base64 32>
 COMPOSE_PROFILES=s3
-CADRE_S3=true
-CADRE_RELAY_ARCHIVE_GC=true
+KAX_S3=true
+KAX_RELAY_ARCHIVE_GC=true
 ```
 
 Nothing else is set up by hand. `garage-init`, a one-shot that runs on every `up` after
 `garage` is healthy, applies the single-node layout, imports the `S3_*` key pair into Garage,
 creates `S3_BUCKET` and `S3_REGISTRY_BUCKET` and grants the key read, write and owner on both
 (`deploy/garage/garage-init.sh`). It is idempotent: on the second and later runs it finds all
-of that in place and changes nothing. `cadre-relay` and `cadre-registry` wait for it to exit 0.
+of that in place and changes nothing. `kax-relay` and `kax-registry` wait for it to exit 0.
 Garage's config is `deploy/garage/garage.toml` and holds no secret; the two `GARAGE_*` come from
 `.env`. Neither Garage port is published (the dev override publishes S3 on loopback); the admin
 API, which the admin token fully controls, is reachable only on the compose network.
@@ -920,7 +920,7 @@ Additional relay archive storage knobs (#169):
 - **`S3_SSE` / `S3_SSE_KMS_KEY_ID`** — optional server-side encryption at rest (`AES256` or
   `aws:kms` plus KMS key ID). Signed into presigned `PUT` URLs and returned in `putHeaders` so
   daemons must send matching `x-amz-server-side-encryption*` headers.
-- **`CADRE_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS`** — presigned `GET` TTL ceiling for plaintext
+- **`KAX_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS`** — presigned `GET` TTL ceiling for plaintext
   (`raw`) archives (default `60` seconds, capped at `300` seconds). `GET /archives/{id}/contents`
   always sets `Cache-Control: no-store`, requests `response-cache-control=private, no-store` on
   raw object URLs, and records a per-mint `ArchiveAuditEvent` row (failing closed if audit
@@ -939,7 +939,7 @@ Additional relay archive storage knobs (#169):
 A profile given on the command line to `up` only is missing from the next `ps` or backup.
 **Join profiles with a comma** (`COMPOSE_PROFILES=proxy,s3,registry`). A second
 `COMPOSE_PROFILES=` line replaces the first. So does any `--profile` on the command line,
-which *replaces* `COMPOSE_PROFILES`. With `CADRE_S3=true`, that replacement fails as the
+which *replaces* `COMPOSE_PROFILES`. With `KAX_S3=true`, that replacement fails as the
 missing-dependency error below; it does not silently drop the store.
 
 **A half-enabled object store refuses to start.** A stack that looks healthy but fails
@@ -947,10 +947,10 @@ every archive upload is the failure this is built to prevent:
 
 | `.env` | result |
 | --- | --- |
-| any `S3_*` set, `CADRE_S3` unset | **every** `docker compose` command fails: `... S3_BUCKET is set, so archive storage is on, but CADRE_S3 is not. ...` |
-| `CADRE_S3=true`, a `GARAGE_*` secret missing | every command fails, naming the secret and how to generate it |
-| `CADRE_S3=true`, `COMPOSE_PROFILES` without `s3` | `service "cadre-relay" depends on undefined service "garage-init"` |
-| `CADRE_S3=false` with `S3_*` set | not caught by compose, since that is also what an external store looks like; `backup.sh` refuses it (below) |
+| any `S3_*` set, `KAX_S3` unset | **every** `docker compose` command fails: `... S3_BUCKET is set, so archive storage is on, but KAX_S3 is not. ...` |
+| `KAX_S3=true`, a `GARAGE_*` secret missing | every command fails, naming the secret and how to generate it |
+| `KAX_S3=true`, `COMPOSE_PROFILES` without `s3` | `service "kax-relay" depends on undefined service "garage-init"` |
+| `KAX_S3=false` with `S3_*` set | not caught by compose, since that is also what an external store looks like; `backup.sh` refuses it (below) |
 
 Run `bash deploy/archive-guard.test.sh` from the repository root to check the Compose
 configuration. It needs the Compose CLI and can run without a Docker daemon.
@@ -968,7 +968,7 @@ Each workspace has an **`archiveRetentionDays`** setting, set by a workspace own
 - **`0` means keep forever.** It is the default, and a workspace that never set it loses nothing.
   Negative values are refused with 400; any positive value is accepted. A value above 106,751
   days (about 292 years) is stored but also keeps forever.
-- **It takes effect only when `CADRE_RELAY_ARCHIVE_GC=true`.** The relay's sweep enforces it, on
+- **It takes effect only when `KAX_RELAY_ARCHIVE_GC=true`.** The relay's sweep enforces it, on
   start and then every `ARCHIVE_GC_INTERVAL_MS` (default one hour). With the flag off, the value is
   still accepted and stored, but nothing deletes anything: the startup line says so, and `/health`
   reports `"archivegc": "disabled"` (see [Health](#health)).
@@ -977,8 +977,8 @@ Each workspace has an **`archiveRetentionDays`** setting, set by a workspace own
 
 ### The browser UI
 
-`/`, `/login`, `/register`, `/verify` and the `cadre login` device page at `/device` are
-the `web` container: `web.Dockerfile` builds `@cadre/web` with vite and serves the result
+`/`, `/login`, `/register`, `/verify` and the `kax login` device page at `/device` are
+the `web` container: `web.Dockerfile` builds `@kax/web` with vite and serves the result
 from a `caddy:2-alpine` with a `try_files` fallthrough, because the bundle is a
 client-side router and none of those paths is a file.
 
@@ -988,7 +988,7 @@ files, deliberately, and the alternative to a container is teaching one of them 
 is a route surface and a path-traversal question added to a service whose job is neither.
 
 **Do not drop it from the stack.** `packages/web/src/api.ts` is the only caller of
-`POST /auth/device/approve` anywhere in the repository, so without it `cadre login` can
+`POST /auth/device/approve` anywhere in the repository, so without it `kax login` can
 start a device flow that nobody can approve. It is also the only sign-in and
 email-verification UI. An API-only deployment is still legitimate -- omit the service and
 those five paths 404, everything else works -- but it is a deployment where humans cannot
@@ -1001,10 +1001,10 @@ answers with status only. **Both services serve it, with different bodies**, whi
 caddy routes it to neither:
 
 ```json
-// cadre-api
+// kax-api
 {"status":"ok","checks":{"postgres":"up","orgbus":"up"}}
 
-// cadre-relay
+// kax-relay
 {"status":"ok","checks":{"postgres":"up","redis":"up","outbox":"ok","visibility":"ok",
                          "orgbus":"up","archivegc":"enabled","archivestorage":"up","shares":"ok"}}
 ```
@@ -1082,12 +1082,12 @@ already captures the stream, so a second copy on the container filesystem would 
 disk-fill risk:
 
 ```
-docker compose logs -f cadre-api cadre-relay
+docker compose logs -f kax-api kax-relay
 ```
 
 **Rotation.** The base stack and monitoring overlay use Docker's `json-file` driver,
-rotated at `CADRE_LOG_MAX_SIZE`
-(default `10m`) and keeping `CADRE_LOG_MAX_FILE` (default `5`) files, so each container is
+rotated at `KAX_LOG_MAX_SIZE`
+(default `10m`) and keeping `KAX_LOG_MAX_FILE` (default `5`) files, so each container is
 capped at 50 MiB of logs and eight of them at 400 MiB. Without it the driver's default is
 unbounded, and a full disk takes Postgres down with it. `docker compose logs` reads the
 rotated files; anything older is gone, so ship logs off-host (a `fluentd`/`loki` driver,
@@ -1104,23 +1104,23 @@ overridable from `.env`:
 
 | Service | Memory | CPUs | Also | Sized for |
 | --- | --- | --- | --- | --- |
-| `cadre-relay` | `CADRE_RELAY_MEMORY=1g` | `CADRE_RELAY_CPUS=1` | 65536 fds, 512 pids | `CADRE_RELAY_MAX_SOCKETS` (20000) open sockets; raise both together |
-| `cadre-api` | `CADRE_API_MEMORY=512m` | `CADRE_API_CPUS=1` | 512 pids | argon2: ~19 MiB x 8 concurrent hashes is ~150 MiB of it |
-| `postgres` | `CADRE_POSTGRES_MEMORY=1g` | `CADRE_POSTGRES_CPUS=1` | `shm_size: 256m` | the default 64 MiB `/dev/shm` fails parallel queries first |
-| `redis` | `CADRE_REDIS_MEMORY=256m` | `CADRE_REDIS_CPUS=1` | `CADRE_REDIS_MAXMEMORY=192mb` | maxmemory below the limit, so Redis refuses writes instead of being killed |
-| `caddy` | `CADRE_CADDY_MEMORY=256m` | `CADRE_CADDY_CPUS=1` | 65536 fds | two descriptors per proxied WebSocket |
-| `coturn` | `CADRE_COTURN_MEMORY=512m` | `CADRE_COTURN_CPUS=1` | 65536 fds | the relay port range; see `total-quota` |
-| `garage` | `CADRE_GARAGE_MEMORY=512m` | `CADRE_GARAGE_CPUS=1` | | the `s3` profile only |
-| `web` | `CADRE_WEB_MEMORY=64m` | `CADRE_WEB_CPUS=0.5` | | static files |
-| `prometheus` | `CADRE_PROMETHEUS_MEMORY=512m` | `CADRE_PROMETHEUS_CPUS=1` | 256 pids | monitoring overlay |
-| `alertmanager` | `CADRE_ALERTMANAGER_MEMORY=128m` | `CADRE_ALERTMANAGER_CPUS=0.5` | 128 pids | monitoring overlay |
-| `grafana` | `CADRE_GRAFANA_MEMORY=512m` | `CADRE_GRAFANA_CPUS=1` | 256 pids | monitoring overlay |
+| `kax-relay` | `KAX_RELAY_MEMORY=1g` | `KAX_RELAY_CPUS=1` | 65536 fds, 512 pids | `KAX_RELAY_MAX_SOCKETS` (20000) open sockets; raise both together |
+| `kax-api` | `KAX_API_MEMORY=512m` | `KAX_API_CPUS=1` | 512 pids | argon2: ~19 MiB x 8 concurrent hashes is ~150 MiB of it |
+| `postgres` | `KAX_POSTGRES_MEMORY=1g` | `KAX_POSTGRES_CPUS=1` | `shm_size: 256m` | the default 64 MiB `/dev/shm` fails parallel queries first |
+| `redis` | `KAX_REDIS_MEMORY=256m` | `KAX_REDIS_CPUS=1` | `KAX_REDIS_MAXMEMORY=192mb` | maxmemory below the limit, so Redis refuses writes instead of being killed |
+| `caddy` | `KAX_CADDY_MEMORY=256m` | `KAX_CADDY_CPUS=1` | 65536 fds | two descriptors per proxied WebSocket |
+| `coturn` | `KAX_COTURN_MEMORY=512m` | `KAX_COTURN_CPUS=1` | 65536 fds | the relay port range; see `total-quota` |
+| `garage` | `KAX_GARAGE_MEMORY=512m` | `KAX_GARAGE_CPUS=1` | | the `s3` profile only |
+| `web` | `KAX_WEB_MEMORY=64m` | `KAX_WEB_CPUS=0.5` | | static files |
+| `prometheus` | `KAX_PROMETHEUS_MEMORY=512m` | `KAX_PROMETHEUS_CPUS=1` | 256 pids | monitoring overlay |
+| `alertmanager` | `KAX_ALERTMANAGER_MEMORY=128m` | `KAX_ALERTMANAGER_CPUS=0.5` | 128 pids | monitoring overlay |
+| `grafana` | `KAX_GRAFANA_MEMORY=512m` | `KAX_GRAFANA_CPUS=1` | 256 pids | monitoring overlay |
 
 The memory defaults add up to about 4 GiB, and a 2-4 GiB host is fine because limits are
 ceilings rather than reservations and the services idle far below them. **No CPU default is
 above 1**: Docker refuses to start a container whose CPU limit exceeds the host's CPU count,
 so a default of 2 would make the stack unstartable on a 1-vCPU VM. On a bigger host, raise
-`CADRE_API_CPUS` (argon2 is CPU-bound) and `CADRE_RELAY_CPUS` first. `docker stats`
+`KAX_API_CPUS` (argon2 is CPU-bound) and `KAX_RELAY_CPUS` first. `docker stats`
 shows what each actually uses; tighten from there. A limit that is hit shows up as
 `OOMKilled: true` in `docker inspect` and a restart in `docker compose ps`.
 
@@ -1130,20 +1130,20 @@ most useful line in the file and is worth reading on every deploy (it is the `ms
 record, shown here unwrapped):
 
 ```
-cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-uplink"
+kax-api listening on :8788 (iss="kax-api" aud="kax-relay"/"kax-relay-uplink"
   kid="XXg1..." retiring-kids=[] ttl=5m0s refresh-ttl=720h0m0s schema="api" migration=4 register=served
   bootstrap-admin=seeded (user cmsv...) rate-limit=100/1m0s auth-rate-limit=10/1m0s
-  trust-proxy=1-hop org-bus=redis prefix="cadre" archive=configured)
+  trust-proxy=1-hop org-bus=redis prefix="kax" archive=configured)
 ```
 
 **Every line is JSON** (#749), one object per line, with `time`, `level`, `msg` and `service`
-on each. `CADRE_LOG_LEVEL` sets the threshold (default `info`). Every request produces one
+on each. `KAX_LOG_LEVEL` sets the threshold (default `info`). Every request produces one
 access line, and every line logged while serving that request carries its `request_id`:
 
 ```json
-{"time":"2026-09-25T14:02:11.4Z","level":"WARN","msg":"request","service":"cadre-api",
+{"time":"2026-09-25T14:02:11.4Z","level":"WARN","msg":"request","service":"kax-api",
  "request_id":"3f2a9c...","method":"POST","route":"/auth/login","status":401,
- "duration_ms":212.4,"bytes":44,"user_agent":"cadre-desktop/0.1.0"}
+ "duration_ms":212.4,"bytes":44,"user_agent":"kax-desktop/0.1.0"}
 ```
 
 **The request id is the thread from a user's screenshot to the server.** Both services echo
@@ -1152,7 +1152,7 @@ and add `"requestId"` to every JSON error body; the desktop client shows it at t
 relay error messages and keeps the last one for the diagnostics bundle. So:
 
 ```sh
-docker compose logs --since 24h cadre-api cadre-relay | grep '"request_id":"3f2a9c..."'
+docker compose logs --since 24h kax-api kax-relay | grep '"request_id":"3f2a9c..."'
 ```
 
 The relay adds a lifecycle line per WebSocket -- `relay: connection opened`, `authenticated`,
@@ -1166,7 +1166,7 @@ raw path (the access line carries the ServeMux *pattern*, `/workspaces/{id}`), n
 token, and no IP address or plain principal id on any per-request or per-socket line (some older
 operational warnings still carry raw, opaque cuids) (the relay's sampled
 connection-cap refusal warning is the one line that names a client address, on purpose). A principal is its kind plus a truncated SHA-256 of its id
-(`printf 'cadre-principal:%s' "$ID" | sha256sum | cut -c1-12` recomputes it). The remaining
+(`printf 'kax-principal:%s' "$ID" | sha256sum | cut -c1-12` recomputes it). The remaining
 hazard is free text an error has already built -- an error message must never interpolate a
 credential, a DSN or a ciphertext; `internal/db.redactError` is the pattern. One known
 exception: `EMAIL_TRANSPORT=console` logs verification links, token included, and is for
@@ -1174,18 +1174,18 @@ development only.
 
 ## Responding to abuse
 
-`cadre-api admin` is the operator's tool for an abusive account. It runs inside the `cadre-api`
+`kax-api admin` is the operator's tool for an abusive account. It runs inside the `kax-api`
 container and needs only the database access the service already has -- no admin account, no
 route, nothing reachable from outside:
 
 ```sh
-docker compose exec cadre-api /cadre-api admin signups                  # newest first, last 7 days
-docker compose exec cadre-api /cadre-api admin signups -since 24h -json
-docker compose exec cadre-api /cadre-api admin suspend -reason "spam" someone@example.com
-docker compose exec cadre-api /cadre-api admin unsuspend someone@example.com
-docker compose exec cadre-api /cadre-api admin delete -yes someone@example.com
-docker compose exec cadre-api /cadre-api admin machines someone@example.com
-docker compose exec cadre-api /cadre-api admin remove-machine -yes <machine id>
+docker compose exec kax-api /kax-api admin signups                  # newest first, last 7 days
+docker compose exec kax-api /kax-api admin signups -since 24h -json
+docker compose exec kax-api /kax-api admin suspend -reason "spam" someone@example.com
+docker compose exec kax-api /kax-api admin unsuspend someone@example.com
+docker compose exec kax-api /kax-api admin delete -yes someone@example.com
+docker compose exec kax-api /kax-api admin machines someone@example.com
+docker compose exec kax-api /kax-api admin remove-machine -yes <machine id>
 ```
 
 An account is named by its id or its **exact** email address (login matches addresses exactly, so
@@ -1213,13 +1213,13 @@ account's share -- harmless while the account has no token to use it with.
 - **`delete -yes`** is irreversible. It removes everything the account owns -- the same deletion
   the account can ask for itself (`DELETE /auth/account`) -- and sends the relay the same notices,
   so the daemons of machines it could reach drop it from their share lists. Without
-  `CADRE_RELAY_REDIS_URL` it says it could not send them (exit 2). It refuses, naming the workspaces, when
+  `KAX_RELAY_REDIS_URL` it says it could not send them (exit 2). It refuses, naming the workspaces, when
   the account is the only owner of a workspace other people use, or the last member of one that
   still holds another person's machine or archive. Objects in the archive bucket are not removed;
-  `cadre-relay archive-audit` reports them.
+  `kax-relay archive-audit` reports them.
 
 **`machines` and `remove-machine`** are the remedy for an account at its machine quota
-(`CADRE_API_MAX_MACHINES_PER_ACCOUNT`, default 25), which every enrolment counts -- including a
+(`KAX_API_MAX_MACHINES_PER_ACCOUNT`, default 25), which every enrolment counts -- including a
 machine that was reinstalled -- and which nothing in the app lets a person reduce yet. `machines`
 lists what an account owns, oldest first, with each machine's session count; `remove-machine -yes`
 deletes one with its sessions, shares and key grants and revokes its token (its archives stay
@@ -1253,10 +1253,10 @@ stopped for the few seconds its two volumes take to tar, then started again (bel
 
 ```
 deploy/backup.sh
-CADRE_BACKUP_DIR=/srv/cadre-backups CADRE_BACKUP_KEEP=30 deploy/backup.sh
+KAX_BACKUP_DIR=/srv/kax-backups KAX_BACKUP_KEEP=30 deploy/backup.sh
 ```
 
-It writes `<CADRE_BACKUP_DIR>/<UTC timestamp>/` containing `postgres.dump` (a `pg_dump
+It writes `<KAX_BACKUP_DIR>/<UTC timestamp>/` containing `postgres.dump` (a `pg_dump
 -Fc` custom-format dump), `garage-meta.tar.gz` and `garage-data.tar.gz` when the project has a
 garage service,
 `caddy-data.tar.gz` when that volume exists, and `manifest.json` with a sha256 of each. Everything lands in a `.partial`
@@ -1295,21 +1295,21 @@ unset (the default, [Archive storage](#archive-storage)), `backup.sh` logs
 `no garage service in this project and no S3_* set - skipping object store (archives are off)`.
 It refuses in two cases, because both would produce a backup with every key wrap and no
 ciphertext: garage is a service but its volumes cannot be resolved, or any `S3_*` is set while
-the project has no garage service. An external S3 store (`CADRE_S3=false` with `S3_*` set) is
+the project has no garage service. An external S3 store (`KAX_S3=false` with `S3_*` set) is
 refused too: its backups are that provider's, and this script cannot take them. `S3_*` is read the way compose reads it, from the shell
 environment first and then `.env`. `deploy/backup.test.sh` pins both refusals.
 
-**Retention.** `CADRE_BACKUP_KEEP` (default 14) complete backups are kept; older ones are
+**Retention.** `KAX_BACKUP_KEEP` (default 14) complete backups are kept; older ones are
 pruned after a new one lands, so a failed run never evicts a good copy. Environment
-variables: `CADRE_BACKUP_DIR` (default `deploy/backups/`, gitignored), `CADRE_ENV_FILE`,
-`CADRE_COMPOSE_FILES`, `CADRE_BACKUP_HELPER_IMAGE`.
+variables: `KAX_BACKUP_DIR` (default `deploy/backups/`, gitignored), `KAX_ENV_FILE`,
+`KAX_COMPOSE_FILES`, `KAX_BACKUP_HELPER_IMAGE`.
 
 **Where backups live.** `backup.sh` alone writes to `deploy/backups/` on the same host,
 which protects against `docker compose down -v`, a bad migration and a fat-fingered
 `DELETE`, and against nothing else: a copy on the machine that is on fire is not a backup.
 The scheduled job below is what ships it off-host.
 
-**`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `CADRE_API_SIGNING_KEY` and
+**`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `KAX_API_SIGNING_KEY` and
 the S3 credentials, and copying it into every backup would replicate all of them into whatever
 off-host store you sync to. Its sha256 goes into the manifest instead and `restore.sh`
 warns on a mismatch. Keep `.env` in a password manager or a secrets store.
@@ -1319,29 +1319,29 @@ warns on a mismatch. Keep `.env` in a password manager or a secrets store.
 `deploy/backup-offsite.sh` runs `backup.sh`, then ships the new backup off this host as a
 single file, `<stamp>.tar` - or `<stamp>.tar.enc`, encrypted before it leaves, when a
 passphrase is configured. `deploy/backup-fetch.sh` brings one back and prints a directory
-`restore.sh` accepts. Configure both in `.env` (they read only the `CADRE_OFFSITE_*` lines,
+`restore.sh` accepts. Configure both in `.env` (they read only the `KAX_OFFSITE_*` lines,
 parsed rather than sourced; `.env.example` lists them):
 
 ```sh
 # .env - the target is s3://bucket/prefix or rsync:user@host:/path; the endpoint line is
 # only for S3 that is not AWS; the key pair is the backup store's, not the stack's S3_* pair;
-# and the passphrase file is made with `openssl rand -hex 32 > /root/cadre-backup.pass`.
-CADRE_OFFSITE_TARGET=s3://cadre-backups/relay
-CADRE_OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
-CADRE_OFFSITE_S3_ACCESS_KEY_ID=...
-CADRE_OFFSITE_S3_SECRET_ACCESS_KEY=...
-CADRE_OFFSITE_PASSPHRASE_FILE=/root/cadre-backup.pass
+# and the passphrase file is made with `openssl rand -hex 32 > /root/kax-backup.pass`.
+KAX_OFFSITE_TARGET=s3://kax-backups/relay
+KAX_OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+KAX_OFFSITE_S3_ACCESS_KEY_ID=...
+KAX_OFFSITE_S3_SECRET_ACCESS_KEY=...
+KAX_OFFSITE_PASSPHRASE_FILE=/root/kax-backup.pass
 ```
 
 - **S3** is any S3-compatible store, driven through a pinned `amazon/aws-cli` container
   (nothing to install on the host). An interrupted upload never becomes an object; a
   completed one has its size checked against what was sent, and is deleted if it is short.
-  `CADRE_OFFSITE_KEEP` (default 30) remote backups are kept. Add a lifecycle rule that aborts
+  `KAX_OFFSITE_KEEP` (default 30) remote backups are kept. Add a lifecycle rule that aborts
   incomplete multipart uploads after a day, or an interrupted run's parts are billed forever.
 - **rsync** is `rsync:user@host:/path` over ssh, or `rsync:/path` for a mounted disk. It
   needs `rsync` on the host, and retention on the remote side is that host's job.
 - **Encrypt.** The dump holds every account's email and password hash, and the object
-  store's ciphertext is only as private as the bucket. With `CADRE_OFFSITE_PASSPHRASE_FILE`
+  store's ciphertext is only as private as the bucket. With `KAX_OFFSITE_PASSPHRASE_FILE`
   set (its first line, 16+ characters, is the passphrase), the file is AES-256-CBC with a
   PBKDF2-derived key (`openssl enc -pbkdf2 -iter 200000`) before it leaves the host. That is
   confidentiality; integrity comes from the manifest, whose per-artifact sha256 `restore.sh`
@@ -1353,23 +1353,23 @@ CADRE_OFFSITE_PASSPHRASE_FILE=/root/cadre-backup.pass
   `s3:GetObject` wherever you fetch. A key that can prune can delete, so a compromised host
   can delete its own backups: **deletion resistance is the bucket's job**, not the key's -
   object lock, or versioning with a lifecycle rule that expires non-current versions after
-  your retention window. With versioning on, `CADRE_OFFSITE_KEEP`'s pruning only adds delete
+  your retention window. With versioning on, `KAX_OFFSITE_KEEP`'s pruning only adds delete
   markers, and the lifecycle rule is what frees the space.
 
 Schedule it with the systemd units in `deploy/systemd/` (nightly at 03:15 with jitter,
 catching up a missed night on boot):
 
 ```sh
-sudo cp deploy/systemd/cadre-backup.service deploy/systemd/cadre-backup.timer /etc/systemd/system/
-sudo systemctl edit cadre-backup.service   # WorkingDirectory/ExecStart if not /opt/cadre
-sudo systemctl daemon-reload && sudo systemctl enable --now cadre-backup.timer
-sudo systemctl start cadre-backup.service && journalctl -u cadre-backup.service -n 50
+sudo cp deploy/systemd/kax-backup.service deploy/systemd/kax-backup.timer /etc/systemd/system/
+sudo systemctl edit kax-backup.service   # WorkingDirectory/ExecStart if not /opt/kax
+sudo systemctl daemon-reload && sudo systemctl enable --now kax-backup.timer
+sudo systemctl start kax-backup.service && journalctl -u kax-backup.service -n 50
 ```
 
 or, without systemd, from root's crontab:
 
 ```cron
-15 3 * * * cd /opt/cadre/deploy && ./backup-offsite.sh >> /var/log/cadre-backup.log 2>&1
+15 3 * * * cd /opt/kax/deploy && ./backup-offsite.sh >> /var/log/kax-backup.log 2>&1
 ```
 
 Either way, **alert on failure**: a backup job that stopped three weeks ago looks exactly
@@ -1389,7 +1389,7 @@ dir="$(./backup-fetch.sh)"                      # newest, into backups/fetched/;
 `--list` exits successfully with no rows when the destination contains no completed backup.
 A listing failure exits nonzero and reports the error on standard error.
 
-`backup-fetch.sh` unpacks into `$CADRE_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
+`backup-fetch.sh` unpacks into `$KAX_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
 the local backups, where the newest stamp usually already exists as the local copy.
 
 The retired `deploy-drill.yml` verified the S3 round trip by uploading with
@@ -1419,7 +1419,7 @@ the `ArchiveChunk` row, so an object whose key was overwritten on its row, or wh
 never written, is unreachable by every *deleting* path in the repository. You keep paying
 for it until you remove it yourself.
 
-What did change is that you can now **find** them: `cadre-relay archive-audit` (below)
+What did change is that you can now **find** them: `kax-relay archive-audit` (below)
 diffs the bucket against the rows and prints what is unreferenced. It is a report and
 nothing more - the audit cannot delete an object, and the seam it holds
 (`relay.ArchiveObjectLister`) has one method, which enumerates. Deleting stays a manual
@@ -1451,8 +1451,8 @@ moves and none of them is a fix:
 1. **Measure it, with the tool that does the diff properly.**
 
    ```
-   docker compose exec cadre-relay /cadre-relay archive-audit
-   docker compose exec cadre-relay /cadre-relay archive-audit -keys
+   docker compose exec kax-relay /kax-relay archive-audit
+   docker compose exec kax-relay /kax-relay archive-audit -keys
    ```
 
    `archive-audit` lists the bucket, then reads every `objectKey` that an `ArchiveChunk`
@@ -1465,7 +1465,7 @@ moves and none of them is a fix:
    `-min-age` (default 24h, the unconfirmed-chunk TTL) is counted and skipped. A key this
    build could not have written - anything that is not
    `ws/<workspace>/sess/<session>/<keyId>[-e<epoch>]-<index>.bin` - is counted as
-   unrecognised and skipped, so a bucket CADRE shares with something else is safe to point
+   unrecognised and skipped, so a bucket KAX shares with something else is safe to point
    it at. And the rows are read **after** the listing finishes and in a single statement, so
    a chunk slot claimed while the bucket was being enumerated is still seen: a chunk row is
    always committed before the presigned PUT that fills it exists, which is what makes the
@@ -1484,7 +1484,7 @@ moves and none of them is a fix:
    the list; deleting from it is yours to do, with `mc rm`, `aws s3 rm` or whatever the
    store offers. Read the list before you pipe it anywhere. The report is one instant: a
    slot claimed since it ran could name a key on it, which is why the age floor exists and
-   why raising `-min-age` is the conservative direction. CADRE will not do this step for
+   why raising `-min-age` is the conservative direction. KAX will not do this step for
    you - a `ListObjects` sweep that deletes what it cannot find a row for is one bug away
    from destroying ciphertext no read path can reconstruct, to reclaim one object per
    rotation.
@@ -1509,7 +1509,7 @@ rotation. So the diff is automated and the deletion is not. Tracked in issue #15
 
 ```
 deploy/restore.sh deploy/backups/20260814T024715Z          # prompts
-deploy/restore.sh --yes /srv/cadre-backups/20260814T024715Z
+deploy/restore.sh --yes /srv/kax-backups/20260814T024715Z
 ```
 
 This **destroys** the project's current database and object store. Before anything is
@@ -1524,7 +1524,7 @@ restoring the rest would replace the database under objects that are not there. 
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
 
-Then it stops **`cadre-relay`, `cadre-api`, `caddy` and `cadre-registry` when configured**.
+Then it stops **`kax-relay`, `kax-api`, `caddy` and `kax-registry` when configured**.
 Stopping every PostgreSQL writer prevents it from mixing post-backup rows into a point-in-time
 recovery. The service names are read back from `docker compose config
 --services`, so a rename in `docker-compose.yml` aborts the restore loudly rather than
@@ -1534,7 +1534,7 @@ named `relay`, which had not existed since the Go port, swallowed the failure, a
 
 Two things it cannot check for you:
 
-- **Version skew.** The `cadre-api` image must be no older than the dump - it applies its
+- **Version skew.** The `kax-api` image must be no older than the dump - it applies its
   embedded goose migrations on boot, so an older database under a newer image migrates
   itself forward, while the reverse leaves rows the code has never heard of. Postgres has
   the same asymmetry, and `restore.sh` warns when the manifest's server version differs
@@ -1554,15 +1554,15 @@ Two things it cannot check for you:
 > The runs covered writer shutdown, the dump, the restore, the point-in-time assertion
 > and checksum refusal. Archive storage was off because the
 > object-store image the compose file then pinned could no longer be pulled - see
-> [issue #782](https://github.com/DASHUIBOJI/gear-cadre/issues/782). Before the December drill
+> [issue #782](https://github.com/kax-ade/kax/issues/782). Before the December drill
 > below, the last object-store drill was on **2026-08-14**. It ran the TypeScript relay image this stack no longer
 > builds and the store #997 replaced. `backup.test.sh` and `restore.test.sh` cover
 > Garage's backup and restore paths with stubbed Docker. The retired
 > `services-image.yml` booted and provisioned Garage. The volume restore was later
 > exercised in the disposable run below.
 
-[36047613222]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36047613222
-[36053610948]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36053610948
+[36047613222]: https://github.com/kax-ade/kax/actions/runs/36047613222
+[36053610948]: https://github.com/kax-ade/kax/actions/runs/36053610948
 
 **Garage backup and restore with the Go stack, 2026-12-04.** A [disposable GitHub-hosted
 run][47348294232] started the current Go API and relay with PostgreSQL, Redis and Garage.
@@ -1573,7 +1573,7 @@ Two successive `restore.sh` runs recovered the manifest and the deleted chunk, r
 both post-backup additions, and let the production client archive reader decrypt the
 exact original JSONL. The drill used signed S3 requests directly against Garage.
 
-[47348294232]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/47348294232/job/145093689088
+[47348294232]: https://github.com/kax-ade/kax/actions/runs/47348294232/job/145093689088
 
 **The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
 `desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
@@ -1583,19 +1583,19 @@ credential. `backup-offsite.sh` shipped an encrypted `<stamp>.tar.enc` (81,952 b
 drill's S3 endpoint, `backup-fetch.sh` brought it back, and both restores - of the fetched copy -
 ended at `1:before-the-backup`.
 
-[36057319621]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36057319621
-[36060213302]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36060213302
+[36057319621]: https://github.com/kax-ade/kax/actions/runs/36057319621
+[36060213302]: https://github.com/kax-ade/kax/actions/runs/36060213302
 
 What the two 2026-09-24 runs proved, from their logs:
 
 - **The writer guard, against real containers.** With the stack up, a `docker` shim made
-  `restore.sh`'s own `compose stop cadre-api` a no-op. The script attempted to stop
-  `cadre-relay`, `cadre-api` and `caddy` - only `cadre-relay` actually stopped: `cadre-api` was
+  `restore.sh`'s own `compose stop kax-api` a no-op. The script attempted to stop
+  `kax-relay`, `kax-api` and `caddy` - only `kax-relay` actually stopped: `kax-api` was
   shimmed, and caddy is not a service in the drill project - then asked `compose ps --status
   running --status restarting`, and refused:
   ```
-  restore: stopping cadre-relay cadre-api and caddy
-  restore: postgres writers are still up after 'compose stop cadre-relay cadre-api':cadre-api.
+  restore: stopping kax-relay kax-api and caddy
+  restore: postgres writers are still up after 'compose stop kax-relay kax-api':kax-api.
   ```
   It exits non-zero, names the service that is still up, and never reaches the drop - the
   database still had both rows afterwards. This is the defect from #744 failing closed. That
@@ -1604,7 +1604,7 @@ What the two 2026-09-24 runs proved, from their logs:
 - **The point-in-time assertion.** A table seeded before the backup, a row written after it -
   `1|before-the-backup` and `2|after-the-backup` - and after `restore.sh`:
   ```
-  cadre_drill after the restore: 1:before-the-backup
+  kax_drill after the restore: 1:before-the-backup
   ```
   The post-backup row is gone, so the restore replaced the database with the dump rather than
   merely appearing to.
@@ -1613,7 +1613,7 @@ What the two 2026-09-24 runs proved, from their logs:
   non-zero exit. The workflow asserted both. That nothing was stopped first follows from
   `restore.sh` verifying artifacts before step 1, and is not separately asserted.
 - **Idempotence.** A second `restore.sh` against the same directory converged on the same
-  database: `cadre_drill after the second restore: 1:before-the-backup` (asserted from run
+  database: `kax_drill after the second restore: 1:before-the-backup` (asserted from run
   36053610948 on; the first run checked only the exit status and health).
 - **No host ports.** "Build and start the stack" asserted the rendered project publishes none,
   which is what makes the drill safe on the shared fleet.
@@ -1643,33 +1643,33 @@ throwaway Compose project. The commands use a local backup with archive storage 
 an off-site round trip, follow [Scheduled off-host backups](#scheduled-off-host-backups).
 For deployment, see [Run](#run) and the [release guide for the hosted relay](../docs/releasing.md#relay-compatibility-minclientversion).
 
-In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
-`$CADRE_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
+In **bash** - the scripts split `KAX_COMPOSE_FILES` on whitespace, and so does the
+`$KAX_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
 
 ```bash
 cd deploy
-export CADRE_ENV_FILE=/path/to/drill.env      # see .env.example, and leave all three S3_* UNSET:
+export KAX_ENV_FILE=/path/to/drill.env      # see .env.example, and leave all three S3_* UNSET:
                                               # the object store is off by default, and compose
-                                              # refuses S3_* set without CADRE_S3=true
-export CADRE_BACKUP_DIR=/srv/cadre-drill/backups
-export CADRE_COMPOSE_FILES="-p cadre-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
-docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES up -d --build --wait
+                                              # refuses S3_* set without KAX_S3=true
+export KAX_BACKUP_DIR=/srv/kax-drill/backups
+export KAX_COMPOSE_FILES="-p kax-drill -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml"
+docker compose --env-file "$KAX_ENV_FILE" $KAX_COMPOSE_FILES up -d --build --wait
 ./backup.sh
-docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES exec -T postgres \
-  psql -U cadre -d cadre -c "INSERT INTO public.some_table VALUES (...);"   # a post-backup row
-./restore.sh --yes "$(find "$CADRE_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1 | xargs dirname)"
-docker compose --env-file "$CADRE_ENV_FILE" $CADRE_COMPOSE_FILES down -v
+docker compose --env-file "$KAX_ENV_FILE" $KAX_COMPOSE_FILES exec -T postgres \
+  psql -U kax -d kax -c "INSERT INTO public.some_table VALUES (...);"   # a post-backup row
+./restore.sh --yes "$(find "$KAX_BACKUP_DIR" -mindepth 2 -maxdepth 2 -name manifest.json | sort | tail -1 | xargs dirname)"
+docker compose --env-file "$KAX_ENV_FILE" $KAX_COMPOSE_FILES down -v
 ```
 
 `docker-compose.drill.yml` is what makes this safe to run anywhere: it removes every published
 host port and takes coturn off the host network, so the drill holds none of the machine's
-ports while running every service. `-p cadre-drill` is not optional - `docker compose down -v` with
+ports while running every service. `-p kax-drill` is not optional - `docker compose down -v` with
 the dev project name would delete a developer's actual dev database.
 
 **How to break it on purpose, which is the criterion that matters.** Leave a writer
 *running* while `restore.sh` runs - stopping it beforehand is the correct setup, and any
 script restores then. The script stops the writers itself, so the only way to leave one up is
-to make its own `compose stop cadre-api` do nothing. The retired drill job put a `docker` shim on
+to make its own `compose stop kax-api` do nothing. The retired drill job put a `docker` shim on
 `PATH` that turned exactly that call into a no-op and forwarded everything else, including the
 `compose ps` the guard reads, to the real daemon. The fixed script refuses at the writer guard
 and leaves the post-backup row in place. The pre-#744 script restored anyway.
@@ -1688,7 +1688,7 @@ and leaves the post-backup row in place. The pre-#744 script restored anyway.
 ### Archive key material: what a backup of these volumes cannot give you
 
 For **encrypted archives** (`archiveMode = "encrypted"`), **the relay never holds a key that opens
-anything unless `CADRE_RELAY_GRANT_KEY` is configured for trusted workspaces** (see *Relay-held
+anything unless `KAX_RELAY_GRANT_KEY` is configured for trusted workspaces** (see *Relay-held
 keys* above). In **`raw` mode** (`archiveMode = "raw"`), chunks are stored unencrypted (with
 optional SSE at rest), so restoring `pgdata` and Garage's volumes restores readable transcripts
 directly without external secrets. For encrypted archives without a relay grant key, restoring
@@ -1708,19 +1708,19 @@ consequences, in descending order of how badly they bite:
    unreadable for good. **For archives, back up both or neither is worth taking** - a
    Postgres-only backup still restores every non-archive thing (users, devices,
    workspaces, machines, shares), it just restores archives you cannot open.
-2. **The secrets that open the wraps are not yours to back up (outside `CADRE_RELAY_GRANT_KEY`).** A wrap is sealed to one of
+2. **The secrets that open the wraps are not yours to back up (outside `KAX_RELAY_GRANT_KEY`).** A wrap is sealed to one of
    four recipients (`services/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
    `packages/client/src/crypto/archive-reader.ts`):
    - `owner` → the user's USK. The relay keeps it only re-wrapped, to a device
      (`UserRecoveryWrap`) and to the printed recovery code (`User.recoveryCodeWrap`), so it
      is recoverable from a surviving device or that code and from nothing else.
-   - `grant` → a device secret key, on the user's own machine (`~/.cadre/relay.json` for
+   - `grant` → a device secret key, on the user's own machine (`~/.kax/relay.json` for
      the CLI, the OS keystore for the desktop app).
    - `org` → the org recovery secret, Shamir-split with each share sealed to an admin
      device; reconstructing it needs `threshold` admins present (`RecoveryCeremonyDialog`).
-   - `relay` → (trusted workspaces only, when `CADRE_RELAY_GRANT_KEY` is configured on the
+   - `relay` → (trusted workspaces only, when `KAX_RELAY_GRANT_KEY` is configured on the
      relay) the relay's grant keypair, used to re-seal keys per request to authorized readers.
-     Rotating or removing `CADRE_RELAY_GRANT_KEY` prevents the relay from serving epochs sealed
+     Rotating or removing `KAX_RELAY_GRANT_KEY` prevents the relay from serving epochs sealed
      to the old relay key.
 
    So the operator's job is not to hold these but to make sure enough of them exist:
@@ -1754,13 +1754,13 @@ scripts could.
 - **Objects whose chunk row was claimed after the dump** but whose upload landed before the
   object-store tar. Those are restored with no row referring to them, and **nothing collects them** -
   every sweep deletes by the key on a row, so an object without one can never be deleted by
-  the relay. `cadre-relay archive-audit` will *name* them, which is the point of running it
+  the relay. `kax-relay archive-audit` will *name* them, which is the point of running it
   after a restore; removing them is still by hand. See
   [Orphaned archive objects](#orphaned-archive-objects). This bullet used to say a lifecycle
   rule would clean them up, two hundred lines after the backup section told the operator not
   to add one.
 - **`.env`.** See above. Without it the stack cannot be started at all.
-- **Machine-side state.** `~/.cadre/` on each paired machine holds that machine's identity
+- **Machine-side state.** `~/.kax/` on each paired machine holds that machine's identity
   keypair. Restoring the relay brings the `Machine` row back, but a machine that lost its
   own state dir has to re-enroll, and its `KeyGrant`-based access to archives goes with the
   device key it lost.
@@ -1775,11 +1775,11 @@ scripts could.
 ```
 cd deploy
 docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml up -d
-docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f cadre-api cadre-relay
+docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f kax-api kax-relay
 ```
 
 The dev stack has no object store either, since it follows the base file's default
-([Archive storage](#archive-storage)). To run one, add `CADRE_S3=true`, the `S3_*`,
+([Archive storage](#archive-storage)). To run one, add `KAX_S3=true`, the `S3_*`,
 `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` and `COMPOSE_PROFILES=s3` to `.env`. The override then
 publishes Garage's S3 API on `127.0.0.1:3900` (its admin API stays unpublished). For the `proxy`
 variant below, use `COMPOSE_PROFILES=proxy,s3` rather than `--profile proxy`, which would replace
@@ -1788,18 +1788,18 @@ it.
 **There is no source-mounted watching container any more, and its absence is the point
 rather than a gap.** The old override bind-mounted `packages/relay/src` into a nodemon
 container so an edit restarted the relay. A Go service is a compiled binary, so the
-equivalent is `docker compose up -d --build cadre-api cadre-relay` -- about the same wall
+equivalent is `docker compose up -d --build kax-api kax-relay` -- about the same wall
 clock as the tsc rebuild was, with none of the `CHOKIDAR_USEPOLLING` machinery a Windows
 bind mount needed.
 
 - **Faster still for a tight loop: skip Docker.** Run the binaries on the host against
   this stack's Postgres (`127.0.0.1:15433`, published by this override and not by the base
-  file) and Redis. `go run ./cmd/cadre-api` needs
-  `DATABASE_URL`, `CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER` and `CADRE_API_SIGNING_KEY`;
-  `go run ./cmd/cadre-relay` needs the same DSN plus
-  `CADRE_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json` — no file to produce,
+  file) and Redis. `go run ./cmd/kax-api` needs
+  `DATABASE_URL`, `KAX_API_DB_SCHEMA`, `KAX_API_ISSUER` and `KAX_API_SIGNING_KEY`;
+  `go run ./cmd/kax-relay` needs the same DSN plus
+  `KAX_API_JWKS_URL=http://localhost:8788/.well-known/jwks.json` — no file to produce,
   and nothing to re-run when the signing key changes.
-- The project is pinned to `name: cadre-dev`. Without it the project name defaults
+- The project is pinned to `name: kax-dev`. Without it the project name defaults
   to the directory name (`deploy`) and collides with any other stack living in a
   `deploy/` directory — compose will recreate that stack's containers as its own.
 - **The dev override puts the plaintext ports back**, on `127.0.0.1:8788` and
@@ -1811,8 +1811,8 @@ bind mount needed.
 - **Every client needs the `proxy` profile — not just the browser pages.** This bullet used
   to end "use the desktop app against the loopback ports instead", and that does not work.
   Clients hold a **single** `relayUrl` and build both services' paths from it: `/auth/*`,
-  `/enroll/machine`, `/users` and `/workspaces` are `cadre-api`'s, while `/machines/*`,
-  `/ice-servers` and `/relay/v1` are `cadre-relay`'s (see
+  `/enroll/machine`, `/users` and `/workspaces` are `kax-api`'s, while `/machines/*`,
+  `/ice-servers` and `/relay/v1` are `kax-relay`'s (see
   `packages/transport/src/relay-client.ts`, which fetches `${relayUrl}/auth/challenge` and
   `${relayUrl}/ice-servers`). There is no second URL to configure — in the desktop app the
   relay URL *is* the account context id, and in the CLI a machine binding is keyed by
@@ -1824,7 +1824,7 @@ bind mount needed.
   halves is caddy's path split, which is why anything client-shaped needs:
 
   ```sh
-  CADRE_RELAY_DOMAIN=localhost docker compose --env-file .env \
+  KAX_RELAY_DOMAIN=localhost docker compose --env-file .env \
     -f docker-compose.yml -f docker-compose.dev.yml --profile proxy up -d
   ```
 
@@ -1833,9 +1833,9 @@ bind mount needed.
 
 ### Migrations
 
-Goose, embedded in `cadre-api`. Add a file to `services/api/migrations/`, named
+Goose, embedded in `kax-api`. Add a file to `services/api/migrations/`, named
 `NNNNN_description.sql` with `-- +goose Up` and `-- +goose Down` sections, and commit it;
-`cadre-api` applies everything outstanding before it listens.
+`kax-api` applies everything outstanding before it listens.
 
 Goose is the settled choice, ratified 2026-08-18 (#155). The reasoning - including why no
 comparison against `atlas` was run, and why the Go floor it imposes (1.25.7 then, 1.26.0
@@ -1843,16 +1843,16 @@ since goose v3.28) is an accepted cost - is in
 `docs/superpowers/specs/2026-08-14-go-services-migration-architecture.md` §10.1.3. Nothing below needs re-deciding when adding a migration.
 
 ```sh
-# Never author or test against `cadre` -- that is the live dev database, and it holds
+# Never author or test against `kax` -- that is the live dev database, and it holds
 # your account, workspace and machine auth keys. Make a throwaway one:
 # The dev override is what publishes Postgres on 127.0.0.1:15433; the base file publishes nothing.
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres
 docker compose -f docker-compose.yml -f docker-compose.dev.yml exec postgres \
-  psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
-DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_scratch \
-  CADRE_API_DB_SCHEMA=api CADRE_API_ISSUER=dev \
-  CADRE_API_SIGNING_KEY="$(openssl rand -base64 32)" \
-  go run ./cmd/cadre-api      # from services/api; applies and then serves
+  psql -U kax -d postgres -c 'CREATE DATABASE kax_scratch'
+DATABASE_URL=postgresql://kax:<pw>@localhost:15433/kax_scratch \
+  KAX_API_DB_SCHEMA=api KAX_API_ISSUER=dev \
+  KAX_API_SIGNING_KEY="$(openssl rand -base64 32)" \
+  go run ./cmd/kax-api      # from services/api; applies and then serves
 ```
 
 Two rules the migration set enforces on itself, both with a test behind them:
@@ -1860,7 +1860,7 @@ Two rules the migration set enforces on itself, both with a test behind them:
 - **Do not edit a migration that has been applied.** Add a new one. Rewriting history here
   makes `goose status` report a version whose contents it no longer describes.
 - **Qualify identifiers as `public."Name"` when you mean `public`.** The migrating
-  connection's `search_path` is the single schema `cadre-api` owns, so an unqualified
+  connection's `search_path` is the single schema `kax-api` owns, so an unqualified
   `CREATE` lands there. `internal/db.TestUnqualifiedMigrationsCreateNothingInPublic` fences
   the first two migrations against leaking, and `internal/dbtest/baseline_test.go` diffs
   the whole `public` schema against a committed reference dump.
@@ -1890,7 +1890,7 @@ without it anyway). A deployment whose peers only reach each other over a LAN or
 may need to comment out the matching `denied-peer-ip` range, or add an `allowed-peer-ip`.
 
 The file is bind-mounted into every deployment, so these limits apply on the next
-`docker compose up` regardless of `CADRE_API_DEPLOYMENT`.
+`docker compose up` regardless of `KAX_API_DEPLOYMENT`.
 
 `TURN_TLS_URL` is served only with `docker-compose.turn-tls.yml`: the relay will hand it to
 clients whenever it is set, so set it together with that override. See
@@ -1902,31 +1902,31 @@ Machine invites were replaced by workspace auth keys — `POST /invites` now ret
 410. Sign in as a human, make a workspace once, then mint a key per machine:
 
 ```
-cadre login https://<CADRE_RELAY_DOMAIN>    # device flow; writes ~/.cadre/user.json
-cadre workspaces create Dev                 # once per workspace
-cadre invite --name dev-machine             # once per machine
+kax login https://<KAX_RELAY_DOMAIN>    # device flow; writes ~/.kax/user.json
+kax workspaces create Dev                 # once per workspace
+kax invite --name dev-machine             # once per machine
 ```
 
 Name the key (`--name`) if you want to be able to find it again: revocation is by key id, and
-`cadre invite list` is where you look one up.
+`kax invite list` is where you look one up.
 
-`cadre invite` prints the two lines the machine's owner runs, in this order:
+`kax invite` prints the two lines the machine's owner runs, in this order:
 
 ```
-cadre login https://<CADRE_RELAY_DOMAIN>                                        # sign in as a human
-cadre login https://<CADRE_RELAY_DOMAIN> --key <authKey> --name <machine-name>  # redeem the key
+kax login https://<KAX_RELAY_DOMAIN>                                        # sign in as a human
+kax login https://<KAX_RELAY_DOMAIN> --key <authKey> --name <machine-name>  # redeem the key
 ```
 
 The order matters and the CLI enforces it. Redeeming the key is what makes the *person* a
 member of the workspace: the relay reads the bearer token on `POST /enroll/machine`, attributes
 the machine to whoever redeemed it and adds them to the key's workspace at the key's role. Run
 the second line before the first and the machine would join a workspace its owner cannot see —
-so `cadre login --key` refuses rather than spending a single-use key on that outcome. A headless
+so `kax login --key` refuses rather than spending a single-use key on that outcome. A headless
 machine that nobody signs in on is the legitimate version of that, and says so: `--machine-only`.
 
 This used to be four hand-run `curl`s (register, login, create workspace, mint key) and a
 `jq` most machines do not have. The route those curls used, `POST /workspaces/<id>/auth-keys`,
-is unchanged and still there for scripts — `cadre invite --json` prints that route's
+is unchanged and still there for scripts — `kax invite --json` prints that route's
 `{ authKey, info }` plus an `enrollCommand` string.
 
 ### What the credential is
@@ -1944,8 +1944,8 @@ at that role. The defaults and the bounds follow from that, and the ones marked
 - **Scoped** to one workspace and one role. *Relay-enforced:* minting needs `owner` or
   `admin` in that workspace; anyone else gets a uniform 401 that does not even confirm the
   workspace exists.
-- **Revocable** with `cadre invite revoke <keyId>`, which stops any further enrolment at once,
-  including with a key already handed out. `cadre invite list` shows each key's state
+- **Revocable** with `kax invite revoke <keyId>`, which stops any further enrolment at once,
+  including with a key already handed out. `kax invite list` shows each key's state
   (live / spent / expired / revoked), who minted it, when, and when it expires.
 - **Stored hashed.** The service keeps only SHA-256 of the key and the minting CLI writes it
   to no file. The redaction fence that covered the `authKey` field in the request log went
@@ -1962,7 +1962,7 @@ Redeeming a key with a signed-in identity does two things beyond enrolling the m
 three bounds keep them from being a way to change anyone's role. All are *relay-enforced*.
 
 - **The machine belongs to the redeemer,** not to the minter. That is what makes a teammate's
-  `cadre ps` show the laptop they just enrolled; the minting admin keeps their view of it
+  `kax ps` show the laptop they just enrolled; the minting admin keeps their view of it
   through workspace membership rather than through owning someone else's machine.
 - **The redeemer joins the workspace at the key's role** — which is `member` by default,
   and can never be `owner`: `POST /workspaces/<id>/auth-keys` refuses that role, and a key
@@ -1987,7 +1987,7 @@ Four limits worth knowing before you paste one into a chat window.
 - **A redeemed machine is attributed to whoever *redeems* it** — and to the minter only when the
   redemption was anonymous (`--machine-only`, or a raw `POST /enroll/machine` with no bearer
   token). So a leaked key does not merely add a machine you own: it adds a workspace member.
-- **The key is exposed by the command that redeems it.** `cadre login --key <key>` puts it in the
+- **The key is exposed by the command that redeems it.** `kax login --key <key>` puts it in the
   recipient's argv and shell history, and it is in the minting terminal's scrollback. Nothing in
   this flow can retract those; a short `--ttl` and a `revoke` are what bound the damage.
 - **It travels in a request body, so it needs TLS.** `POST /enroll/machine` is unauthenticated by

@@ -1,5 +1,5 @@
 /**
- * The legacy Pixel Studio draft store: `cadre.aseprite` in the host's IndexedDB. Pixel Studio is
+ * The legacy Pixel Studio draft store: `kax.aseprite` in the host's IndexedDB. Pixel Studio is
  * gone; this remains so 2D Asset Studio can recover a draft it left behind (`host.bytes.open` with
  * `kind: "legacy"` in `studioWorkspaceBridge.ts`), once, into the connection the person confirms.
  */
@@ -15,7 +15,7 @@ let database: Promise<IDBDatabase> | undefined;
 function open(): Promise<IDBDatabase> {
   if (!database) {
     database = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("cadre.aseprite", 1);
+      const request = indexedDB.open("kax.aseprite", 1);
       let blocked = false;
       request.onupgradeneeded = () => request.result.createObjectStore("drafts");
       request.onerror = () => reject(request.error);

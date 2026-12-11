@@ -195,7 +195,7 @@ type DeviceKey struct {
 //
 // `Devices` is `devices where revokedAt is null, oldest first` -- the *whole* set. It used to be
 // `take 1`, which is what `toUser` (`store-prisma.ts:739`) joined, and issue #180 is what that
-// costs: every `cadre login` mints a fresh device keypair, so a human signed in on a laptop and a
+// costs: every `kax login` mints a fresh device keypair, so a human signed in on a laptop and a
 // desktop had every grant sealed to whichever machine they signed into first, and the other one
 // held a private key that opened nothing. The set is empty for a user who has never enrolled a
 // device.
@@ -340,7 +340,7 @@ type Store interface {
 // §10.1's split -- the half that stays with the relay -- and nothing else in this service writes
 // anything.
 //
-// The three `Machine` columns are the exception to "the identity tables are cadre-api's", and they
+// The three `Machine` columns are the exception to "the identity tables are kax-api's", and they
 // are narrow on purpose: each is a *setting* rather than a fact about the machine's own state.
 // A machine's name is the one identity fact whose authoritative source is the *machine* -- it arrives
 // on the uplink, which only this service holds -- while the workspace's override and the sharing
@@ -353,7 +353,7 @@ type Store interface {
 // tables in the `identity` writer generation and lists the eight it covers. `Share` is not among
 // them, and that is not an oversight in either place: `upsertShare` (`store-prisma.ts:694`) is one of
 // the store methods that does **not** go through `identityWrite`, so the column has never been part
-// of the fenced group, and `cadre-api` serves no route that writes it. Its only writers are
+// of the fenced group, and `kax-api` serves no route that writes it. Its only writers are
 // `POST`/`DELETE /machines/{id}/shares`, which live behind `/machines/*` and therefore on this
 // binary -- the prefix partition of spec §3 is what decides that, and splitting `/machines/*` across
 // two services to put one write elsewhere would cost the gateway the ability to route by prefix.
@@ -365,7 +365,7 @@ type Store interface {
 // archive_routes.go reached about the archive tables and the GC sweep.
 //
 // `KeyGrant` is the newest of the three and the one worth justifying, because it was previously
-// refused here. It is relay-owned by every test §10.1 applies: `cadre-api` has no route that reads
+// refused here. It is relay-owned by every test §10.1 applies: `kax-api` has no route that reads
 // or writes it, the identity transfer does not name it, and its only writers are this relay's
 // uplink handler and the TypeScript relay's `POST /machines/:id/key-grants`. What refusing it cost
 // was concrete and silent -- a grantee left unable to decrypt an archive, with a log line on the
@@ -375,7 +375,7 @@ type Store interface {
 //
 // `touchMachine`. The TypeScript relay stamps `Machine.lastSeenAt` on every uplink connect and
 // disconnect, and that column lives on the *identity* table. Writing it would put this service's
-// only write path into a row `cadre-api` owns the rest of, for a value nothing in this slice reads
+// only write path into a row `kax-api` owns the rest of, for a value nothing in this slice reads
 // back. So `registry.machine.online` reports the `lastSeenAt` already on the row, and a machine's
 // last-seen stamp is advanced by the TypeScript relay alone until §10.1.2's contract migration
 // moves the liveness columns out of `Machine`. A client sees a stale `lastSeenAt` on a machine
@@ -408,7 +408,7 @@ type MentionRow struct {
 //
 // AvatarVersion is `""` for somebody who has not set a picture, which is the common case and not an
 // error -- the client renders their initials. It is the hex SHA-256 of the stored bytes, minted by
-// `PUT /auth/avatar` on `cadre-api`; this service only ever reads it, like every other column of
+// `PUT /auth/avatar` on `kax-api`; this service only ever reads it, like every other column of
 // `public."User"`.
 type UserIdentity struct {
 	DisplayName   string

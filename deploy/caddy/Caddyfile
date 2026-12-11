@@ -1,7 +1,7 @@
 # TLS terminator and path-splitting gateway (issue #5).
 #
 # The services speak plaintext HTTP and publish no host port, so this is the only way in.
-# `cadre login` posts a password to /auth/login and `cadre login --key` posts a workspace auth
+# `kax login` posts a password to /auth/login and `kax login --key` posts a workspace auth
 # key to /enroll/machine, so every one of those requests used to cross the network in the clear.
 #
 # Caddy rather than Traefik: automatic HTTPS is the default here rather than a set of labels,
@@ -21,13 +21,13 @@
 
 import /etc/caddy/sites.d/*.caddy
 
-{$CADRE_RELAY_DOMAIN} {
+{$KAX_RELAY_DOMAIN} {
 	# Empty by default, and that default is the production path: with no `tls` directive
 	# Caddy provisions a publicly-trusted certificate over ACME for the name above.
 	#
 	# Set CADDY_TLS_DIRECTIVE=tls internal to sign with Caddy's own CA instead - the
 	# local-test path, for when there is no public DNS name and no reachable :80/:443
-	# (deploy/README.md, "Testing TLS without a domain"). CADRE_RELAY_DOMAIN=localhost
+	# (deploy/README.md, "Testing TLS without a domain"). KAX_RELAY_DOMAIN=localhost
 	# needs no override: Caddy already routes localhost, *.localhost and bare IPs to the
 	# internal issuer on its own.
 	#
@@ -53,7 +53,7 @@ import /etc/caddy/sites.d/*.caddy
 	# when both values match, and only on real requests - the preflight still passes - so it
 	# reads as a relay bug.
 	#
-	# https://localhost is not unique to CADRE: any page a developer serves on that origin
+	# https://localhost is not unique to KAX: any page a developer serves on that origin
 	# matches it too. That is acceptable for the reason the next paragraph gives, and it is one
 	# more reason there is no Allow-Credentials here.
 	#
@@ -95,14 +95,14 @@ import /etc/caddy/sites.d/*.caddy
 	# One Fastify origin became two Go binaries, so this file now routes rather than
 	# forwarding everything to one name. The table is the migration spec's (§3), and the
 	# ownership boundary behind it is the architecture's: identity, accounts and the org
-	# model on cadre-api; connection state, machines and archives on cadre-relay; plugin
-	# packages on cadre-registry (plugin-packages design §4.1).
+	# model on kax-api; connection state, machines and archives on kax-relay; plugin
+	# packages on kax-registry (plugin-packages design §4.1).
 	#
 	#   /auth/*  /users  /org  /workspaces  /workspaces/*  /projects/*  /checkouts/*
-	#   /invites  /invites/*  /invitations  /invitations/*  /enroll/*  /.well-known/* -> cadre-api
+	#   /invites  /invites/*  /invitations  /invitations/*  /enroll/*  /.well-known/* -> kax-api
 	#   /machines  /machines/*  /ice-servers  /relay/v1  /archives
-	#   /archives/*                                                       -> cadre-relay
-	#   /registry/v1  /registry/v1/*                                       -> cadre-registry
+	#   /archives/*                                                       -> kax-relay
+	#   /registry/v1  /registry/v1/*                                       -> kax-registry
 	#   everything else (the browser sign-in pages)                        -> web
 	#
 	# Named matchers rather than bare `handle` blocks with paths, because a `handle`
@@ -117,7 +117,7 @@ import /etc/caddy/sites.d/*.caddy
 	# still calls - to fall through to the SPA and answer 404 instead.
 	@api path /version /auth/* /users /users/* /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /invitations /invitations/* /enroll/* /.well-known/*
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
-	# Both forms, for the reason the paragraph above gives: cadre-registry mounts every route
+	# Both forms, for the reason the paragraph above gives: kax-registry mounts every route
 	# under `/registry/v1/`, so the starred form is the one that carries traffic - but the bare
 	# path is listed beside it so a client that asks for the prefix itself gets that service's
 	# own 404 rather than the SPA's page. Nothing else in the tree begins `/registry`, so this
@@ -134,14 +134,14 @@ import /etc/caddy/sites.d/*.caddy
 	# private, so an unsigned request, a bucket listing included, is Garage's 403 (verified
 	# against Garage v2.4.1: listing, object GET, ListBuckets and PUT all answer 403 unsigned).
 	#
-	# `{$S3_REGISTRY_BUCKET:cadre-plugins}` is Caddyfile environment substitution, resolved when the
+	# `{$S3_REGISTRY_BUCKET:kax-plugins}` is Caddyfile environment substitution, resolved when the
 	# file is parsed, and compose passes caddy the same variable the registry and garage-init read.
 	#
 	# With the s3 profile off there is no `garage` host to dial. That is a 502 on this path at
 	# request time, not a config error: reverse_proxy resolves its upstream per request.
 	@registry_objects {
 		method GET HEAD
-		path /{$S3_REGISTRY_BUCKET:cadre-plugins}/*
+		path /{$S3_REGISTRY_BUCKET:kax-plugins}/*
 	}
 
 	# `/version` is in @api and `/health` is in neither, which looks inconsistent and is
@@ -150,14 +150,14 @@ import /etc/caddy/sites.d/*.caddy
 	# directly. `/version` describes the *deployment* a client is about to sign in to, has
 	# one answer, and is useless anywhere but the public origin: it is the first request the
 	# desktop app makes when a user types an address, and it is what tells them "that is not
-	# a CADRE relay" instead of "something went wrong". See services/api/internal/server/version.go.
+	# a KAX relay" instead of "something went wrong". See services/api/internal/server/version.go.
 	#
 	# `/health` is deliberately in neither matcher. Both binaries serve it, with different
 	# bodies, so there is no single answer this proxy could give that would be the truth
 	# about the deployment. What an operator actually wants - each service's own view of
 	# its dependencies - is on the container healthchecks in docker-compose.yml, and
-	# reachable from the compose network at cadre-api:8788/health and
-	# cadre-relay:8790/health.
+	# reachable from the compose network at kax-api:8788/health and
+	# kax-relay:8790/health.
 	#
 	# No `header_up` lines and no websocket matcher. Both are load-bearing omissions:
 	#
@@ -191,18 +191,18 @@ import /etc/caddy/sites.d/*.caddy
 	}
 	handle /ready/api {
 		rewrite * /ready
-		reverse_proxy cadre-api:8788
+		reverse_proxy kax-api:8788
 	}
 	handle /ready/relay {
 		rewrite * /ready
-		reverse_proxy cadre-relay:8790
+		reverse_proxy kax-relay:8790
 	}
 	handle @api {
-		reverse_proxy cadre-api:8788
+		reverse_proxy kax-api:8788
 	}
 
 	handle @relay {
-		reverse_proxy cadre-relay:8790
+		reverse_proxy kax-relay:8790
 	}
 
 	# No `request_body max_size` here either, and this is the route where that omission is
@@ -211,7 +211,7 @@ import /etc/caddy/sites.d/*.caddy
 	# counted), so a number here would be a second limit to drift from that one - and the
 	# smaller of two limits is the one that takes effect, silently.
 	handle @registry {
-		reverse_proxy cadre-registry:8792
+		reverse_proxy kax-registry:8792
 	}
 
 	# The sandbox is what keeps a publisher's content from running *as this origin*: an icon is

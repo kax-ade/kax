@@ -164,7 +164,7 @@ async function watchCrashes(
     // Detached rather than dropped: `setDiscoverTargets` can fail *after* the session exists, and a
     // session nobody holds is one the worker cannot close.
     await session?.detach().catch(() => {});
-    process.stderr.write(`[cadre] browser crash reporting unavailable: ${(error as Error).message}\n`);
+    process.stderr.write(`[kax] browser crash reporting unavailable: ${(error as Error).message}\n`);
     return undefined;
   }
 }
@@ -178,11 +178,11 @@ const APP_VERSION: string = (
 ).version;
 
 /**
- * Runs in the page before any script: a `cadre.settings` document **read** without a
+ * Runs in the page before any script: a `kax.settings` document **read** without a
  * `lastSeenVersion` key comes back with this build's version, so the launch counts its release notes
  * as seen.
  *
- * Specs seed `cadre.settings` to set up their scenario, and a settings document with no
+ * Specs seed `kax.settings` to set up their scenario, and a settings document with no
  * `lastSeenVersion` is how the app recognises a user from before release notes existed - who is
  * shown the current version's notes (`decideWhatsNew`). Since a release gave this version an entry,
  * that "What's new" dialog opened over every seeded boot and hid the view each spec waits for.
@@ -197,7 +197,7 @@ function markReleaseNotesSeen(version: string): void {
   const getItem = Storage.prototype.getItem;
   Storage.prototype.getItem = function (key: string): string | null {
     const value = getItem.call(this, key);
-    if (key !== "cadre.settings" || value === null) return value;
+    if (key !== "kax.settings" || value === null) return value;
     try {
       const doc: unknown = JSON.parse(value);
       if (doc !== null && typeof doc === "object" && !Array.isArray(doc) && !("lastSeenVersion" in doc)) {
@@ -280,8 +280,8 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       // a red build sees first. Only on a failure - a test that provoked its own crash and passed
       // has nothing to warn about.
       if (!failed) return;
-      const crashed = mine.map((crash) => `\n[cadre] browser crash: ${describe(crash)}`).join("");
-      process.stderr.write(`[cadre] ${testInfo.title}: ${memoryTimeline.summary()}${crashed}\n`);
+      const crashed = mine.map((crash) => `\n[kax] browser crash: ${describe(crash)}`).join("");
+      process.stderr.write(`[kax] ${testInfo.title}: ${memoryTimeline.summary()}${crashed}\n`);
     },
     { auto: true },
   ],

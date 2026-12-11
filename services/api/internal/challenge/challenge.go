@@ -9,7 +9,7 @@
 // are heavier":
 //
 //   - **A table would put `POST /auth/challenge` behind the writer generation.** Challenges are
-//     rows, rows in `public` belong to the fenced identity group or to a new table `cadre-api`
+//     rows, rows in `public` belong to the fenced identity group or to a new table `kax-api`
 //     would own; either way the route becomes a write. Before the bump, a gated
 //     `/auth/challenge` answers 501 -- so device and machine authentication would be *broken by
 //     the deploy that was supposed to make the flip survivable*, which is the exact failure this
@@ -27,7 +27,7 @@
 //   - **The two services do not share challenges.** `/auth/challenge` and `/auth/verify` must
 //     move together, and until they do, whichever service Caddy routes them to must be the same
 //     one for both. §3.2's single origin makes that a routing rule rather than a client change.
-//   - **Two `cadre-api` replicas do not share them either**, exactly as two relay replicas do
+//   - **Two `kax-api` replicas do not share them either**, exactly as two relay replicas do
 //     not today. A client that hits replica A for the challenge and replica B for the verify is
 //     told 401; with a round-robin balancer that is a 50% failure rate. Note that **a retry does
 //     not converge**: each attempt is an independent draw over the replicas, so a client
@@ -128,7 +128,7 @@ const MaxPublicKeyLength = 1024
 // ErrPublicKeyTooLong reports a key above MaxPublicKeyLength: the caller's fault, and a 400.
 var ErrPublicKeyTooLong = errors.New("challenge: that public key is too long to be one")
 
-// b64 is the encoding the relay's `@cadre/crypto` uses: standard alphabet, **padded** (`btoa`).
+// b64 is the encoding the relay's `@kax/crypto` uses: standard alphabet, **padded** (`btoa`).
 // A nonce this service emits is decoded by `b64decode` on the client, so the padding is part of
 // the contract rather than a formatting preference.
 var b64 = base64.StdEncoding
@@ -267,8 +267,8 @@ func (s *Store) Consume(challengeID, signature string) (string, bool) {
 
 // KeyBindingPrefix is the domain prefix of a key-binding proof (#995 §2). One literal per language,
 // each pinned by a test against the same transcript: `packages/transport/src/relay-client.ts`
-// (`KEY_BINDING_PREFIX`) and `crates/cadre-cli/src/verbs/pair.rs` (`KEY_BINDING_PREFIX`).
-const KeyBindingPrefix = "cadre-key-binding:v1:"
+// (`KEY_BINDING_PREFIX`) and `crates/kax-cli/src/verbs/pair.rs` (`KEY_BINDING_PREFIX`).
+const KeyBindingPrefix = "kax-key-binding:v1:"
 
 // The purposes a key is bound for, one per binding route.
 const (
@@ -277,7 +277,7 @@ const (
 	PurposeEnrollMachine  = "enroll-machine"  // POST /enroll/machine
 )
 
-// KeyBindingTranscript is `cadre-key-binding:v1:<purpose>:<publicKey>:<nonce>`, signed as UTF-8.
+// KeyBindingTranscript is `kax-key-binding:v1:<purpose>:<publicKey>:<nonce>`, signed as UTF-8.
 // `nonce` is the base64 string `POST /auth/challenge` returned, exactly as returned.
 func KeyBindingTranscript(purpose, publicKey, nonce string) string {
 	return KeyBindingPrefix + purpose + ":" + publicKey + ":" + nonce

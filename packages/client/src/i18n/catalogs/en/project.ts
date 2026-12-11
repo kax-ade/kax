@@ -279,7 +279,7 @@ export const project = {
     neverUsed: "No chat has run here yet",
     newCta: "New worktree…",
     newAria: "new worktree",
-    notRepo: "This folder is not a repository CADRE can isolate, so it has no worktrees.",
+    notRepo: "This folder is not a repository KAX can isolate, so it has no worktrees.",
     // The dialog.
     createTitle: "New worktree",
     createLead: "A second checkout of {{project}}, on a branch of its own.",

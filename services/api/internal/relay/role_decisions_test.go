@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/org"
 )
 
 /*
@@ -156,7 +156,7 @@ func TestDenyWinsOverEveryWorkspaceRole(t *testing.T) {
 				t.Fatalf("org EffectiveRole: %v", err)
 			}
 			if orgRole != org.RoleNone {
-				t.Fatalf("cadre-api resolves a denied workspace %s to %q on the machine, want none",
+				t.Fatalf("kax-api resolves a denied workspace %s to %q on the machine, want none",
 					member.role, orgRole)
 			}
 
@@ -203,7 +203,7 @@ func TestAGridNoneWinsOverEveryWorkspaceRole(t *testing.T) {
 				t.Fatalf("org EffectiveRole: %v", err)
 			}
 			if relayRole != RoleNone || orgRole != org.RoleNone {
-				t.Fatalf("a grid `none` for %s resolves to relay %q / cadre-api %q, want none on both",
+				t.Fatalf("a grid `none` for %s resolves to relay %q / kax-api %q, want none on both",
 					member.role, relayRole, orgRole)
 			}
 			if got := harness.call(t, http.MethodGet, "/machines/m1/sessions", member.userID, nil); got.Status != http.StatusUnauthorized {

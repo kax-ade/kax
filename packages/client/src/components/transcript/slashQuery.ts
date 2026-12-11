@@ -21,7 +21,7 @@
  * is no second coordinate system to keep apart from this one.
  */
 
-import type { SlashCommand } from "@cadre/protocol";
+import type { SlashCommand } from "@kax/protocol";
 import type { TypeaheadEdit, TypeaheadRun } from "./composerTypeahead.js";
 import { ARGUMENT_WORDS, COMMANDS_WITH_ARGUMENTS, type CommandWithArguments } from "./slashCommands.js";
 
@@ -114,7 +114,7 @@ function rank<T>(query: string, items: readonly T[], text: (item: T) => readonly
  * The commands worth offering for `query`, best first.
  *
  * Prefix matches before substring ones, so typing `/mo` reaches `model` rather than being outranked
- * by `compact`; each group keeps the caller's order, which is what puts CADRE's own commands above
+ * by `compact`; each group keeps the caller's order, which is what puts KAX's own commands above
  * the vendor's.
  *
  * **An empty result closes the menu**, which is the same signal `matchPeople` gives — so a reader
@@ -133,7 +133,7 @@ export function matchCommands(
  *
  * `/model`'s words are the roster, matched on id **or** label so `opus` reaches `claude-opus-5`.
  * A vendor command has no argument stage here — its `argumentHint` is the vendor's grammar, shown
- * beside the name, and inventing rows for it would be a second reading of a string CADRE does not
+ * beside the name, and inventing rows for it would be a second reading of a string KAX does not
  * own.
  */
 export function matchSlashRows(

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import { type SessionHost, type ReplyContext, type CallerIdentity, TransportServer, TransportClient } from "./index.js";
 
 async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {

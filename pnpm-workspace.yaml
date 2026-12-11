@@ -33,7 +33,7 @@ overrides:
   # - cross-spawn < 7.1.0 (GHSA-ghv9-86vm-4v8m), reached through the MCP SDK.
   # - node-forge < 1.4.4 (GHSA-w73w-hhm4-q25p), reached through the Claude sandbox runtime.
   # - zod 4 < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), the Agent SDK's and dsh-game-asset-studio's.
-  #   Our own @cadre/protocol and @cadre/client ask for ^4.6.7 directly since #1459.
+  #   Our own @kax/protocol and @kax/client ask for ^4.6.7 directly since #1459.
   # - @anthropic-ai/sandbox-runtime>zod: sandbox-runtime@0.0.83 pulls zod 3.25.76 (flagged by
   #   GHSA-mrhx-c7xc-m3w5) but imports only `zod/v3`, which zod 4.6.7 exports natively. Scoped to
   #   that package so any future Zod 3 root-API consumer is not silently forced onto Zod 4.
@@ -72,7 +72,7 @@ minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.287'
   - '@anthropic-ai/claude-agent-sdk@0.3.287'
 # The Agent SDK lists one `@anthropic-ai/claude-agent-sdk-<platform>` package per target as an
-# optional dependency, each carrying the SDK's own native `claude` (~217 MB). CADRE never runs it:
+# optional dependency, each carrying the SDK's own native `claude` (~217 MB). KAX never runs it:
 # the Claude host always passes `pathToClaudeCodeExecutable` for the machine's own `claude`
 # (`packages/claude-host/src/session.mjs`), and the SDK only looks for these packages when that
 # option is absent. So they are not installed at all. pnpm records them in no lockfile entry, and a

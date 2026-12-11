@@ -47,7 +47,7 @@ function valid(row: ToolboxExecution): void {
 }
 export class IndexedToolboxExecutions implements ToolboxExecutionRepository {
     private database?: Promise<IDBDatabase>;
-    private db() { return this.database ??= new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open('cadre.toolbox-executions', 1); request.onupgradeneeded = () => request.result.createObjectStore('receipts', { keyPath: 'id' }); request.onsuccess = () => { const db = request.result; db.onversionchange = () => { db.close(); this.database = undefined; }; resolve(db); }; request.onerror = request.onblocked = () => { this.database = undefined; reject(new Error('Toolbox execution storage is unavailable. Nothing new was submitted.')); }; }); }
+    private db() { return this.database ??= new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open('kax.toolbox-executions', 1); request.onupgradeneeded = () => request.result.createObjectStore('receipts', { keyPath: 'id' }); request.onsuccess = () => { const db = request.result; db.onversionchange = () => { db.close(); this.database = undefined; }; resolve(db); }; request.onerror = request.onblocked = () => { this.database = undefined; reject(new Error('Toolbox execution storage is unavailable. Nothing new was submitted.')); }; }); }
     async list(key: string) { const db = await this.db(); return new Promise<ToolboxExecution[]>((resolve, reject) => { const tx = db.transaction('receipts', 'readonly'), r = tx.objectStore('receipts').getAll(); tx.oncomplete = () => { try {
         const rows = r.result as ToolboxExecution[];
         if (rows.length > 256)

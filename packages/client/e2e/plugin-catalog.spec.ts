@@ -24,7 +24,7 @@ import { BUNDLED_PLUGIN_ROSTER } from "../src/scenarios/pluginRoster.js";
 
 /** Every source the page put on the wire, as the scenario's stub recorded it. */
 async function sent(page: import("@playwright/test").Page): Promise<string[]> {
-  return page.evaluate(() => window.__cadrePluginInstalls ?? []);
+  return page.evaluate(() => window.__kaxPluginInstalls ?? []);
 }
 
 test.describe("the plugin registry's catalog", () => {
@@ -49,7 +49,7 @@ test.describe("the plugin registry's catalog", () => {
     // A release this daemon could not load says so instead of offering a button whose only outcome
     // would be the daemon's refusal.
     const shader = catalog.getByRole("listitem").filter({ hasText: "Shader Lab" });
-    await expect(shader.getByRole("note", { name: "Shader Lab 3.0.0 needs a newer version of CADRE" })).toBeVisible();
+    await expect(shader.getByRole("note", { name: "Shader Lab 3.0.0 needs a newer version of KAX" })).toBeVisible();
     await expect(shader.getByRole("button", { name: /^Get Shader Lab/ })).toBeDisabled();
   });
 
@@ -111,7 +111,7 @@ test.describe("the plugin registry's catalog", () => {
     await expect(machineCatalog.getByText("2D Asset Studio", { exact: true })).toBeVisible();
     /*
       One row per bundled package, **read from the roster rather than written down**. The literal it
-      replaced was 9, and it stayed 9 when `plugins/` gained `cadre.core` and `cadre.git-panel`
+      replaced was 9, and it stayed 9 when `plugins/` gained `kax.core` and `kax.git-panel`
       (#1169): the store drew eleven and this went red on every commit, for a page that was right.
       The scenario seeds exactly `BUNDLED_PLUGIN_ROSTER` (see `plugin-store-catalog-offline`), so the
       roster *is* the expected count — and a hard-coded copy can only ever say what the roster said

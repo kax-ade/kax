@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { relayAuthenticate, type MachineKeyPinStore } from "@cadre/transport/client";
-import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import { providerCan, type ArchiveContentsResponse, type SessionEventMsg } from "@cadre/protocol";
+import { relayAuthenticate, type MachineKeyPinStore } from "@kax/transport/client";
+import type { NormalizedEvent } from "@kax/adapter/normalize";
+import { providerCan, type ArchiveContentsResponse, type SessionEventMsg } from "@kax/protocol";
 import { GitFork, Lock, ShieldAlert, Trash2 } from "lucide-react";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./transcript/scroll-anchor.js";

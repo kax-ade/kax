@@ -26,9 +26,9 @@ import { registerServiceWorker } from "./pwa.js";
 import { onForeground } from "./foreground.js";
 import { closeTopmostTransient, startNativeShell } from "./nativeShell.js";
 
-declare const CADRE_TARGET: string | undefined;
+declare const KAX_TARGET: string | undefined;
 /** The installed iOS / Android app, as opposed to the same shell in a browser tab. */
-const NATIVE_APP = typeof CADRE_TARGET !== "undefined" && CADRE_TARGET === "capacitor";
+const NATIVE_APP = typeof KAX_TARGET !== "undefined" && KAX_TARGET === "capacitor";
 import "../fonts.js";
 import "../styles.css";
 // The phone shell's own styles, here rather than in `MobileShell`: CSS is imported by entry files
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   const memoryOnly = NATIVE_APP && !resolvedCredentials.external;
   const store = createSessionStore({
     // Adopted as external even when memory-only: that flag is what stops `saveSettings` writing the
-    // accounts into `cadre.settings`, and without it the first sign-in would put the signing key in
+    // accounts into `kax.settings`, and without it the first sign-in would put the signing key in
     // the page after all.
     servers: adoptCredentials(memoryOnly ? { servers: [], external: true } : resolvedCredentials),
     settings: adoptConfig(resolvedSettings, platform.config),
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   const controller = createController(store, engine, {
     onProblem: (what, detail) => { reportWorkbenchProblem(what, detail); },
     onProblemResolved: (what) => { clearWorkbenchProblem(what); },
-    onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
+    onKeyAccessLog: (line) => { console.warn(`[kax] ${line}`); },
     onRelayLog: (line) => { noteTransportLine(line); },
     snapshots: createRelaySnapshotStore(platform.config),
   });

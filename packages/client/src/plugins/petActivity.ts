@@ -1,4 +1,4 @@
-import type { PetActivity } from "@cadre/desktop-pet-plugin/contract";
+import type { PetActivity } from "@kax/desktop-pet-plugin/contract";
 
 /** How long a recent interaction keeps the pet awake and looking at the user. */
 export const PET_ACTIVITY_IDLE_MS = 30_000;
@@ -22,7 +22,7 @@ export function petActivityFor(snapshot: PetActivitySnapshot): PetActivity {
 
 function isTypingElement(element: Element | null): boolean {
   if (element === null) return false;
-  if (element.matches("textarea[data-cadre-composer], [contenteditable='true']")) return true;
+  if (element.matches("textarea[data-kax-composer], [contenteditable='true']")) return true;
   return element.matches("input[type='text'], input[type='search'], input[type='email'], input[type='url']");
 }
 

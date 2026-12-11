@@ -123,8 +123,8 @@ describe("createRegistryClient — the base URL", () => {
 
   it("keeps a path prefix the deployment put in front of the routes", async () => {
     const { fetchImpl, calls } = answering(() => json(golden["catalogPage"]));
-    await createRegistryClient(`${BASE}/cadre/`, { fetch: fetchImpl }).searchCatalog();
-    expect(calls[0]!.url).toBe(`${BASE}/cadre/registry/v1/plugins`);
+    await createRegistryClient(`${BASE}/kax/`, { fetch: fetchImpl }).searchCatalog();
+    expect(calls[0]!.url).toBe(`${BASE}/kax/registry/v1/plugins`);
   });
 
   it("builds an icon URL on the same base", () => {

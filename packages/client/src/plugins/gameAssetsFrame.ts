@@ -1,1 +1,1 @@
-import '@cadre/game-design-plugin/catalogue';
+import '@kax/game-design-plugin/catalogue';

@@ -362,20 +362,20 @@
 }
 
 /* ChatList renders the Projects title and actions in its body. VS Code still owns layout. */
-.monaco-workbench .part.sidebar > .composite.title.cadre-chat-list-title {
+.monaco-workbench .part.sidebar > .composite.title.kax-chat-list-title {
   display: none;
 }
 
 /* Part slots. `layoutPart` measures `offsetWidth`/`offsetHeight` of the slot's
    parent, so both the wrapper and the slot need a definite box; a flex child
    with no resolved size lays the part out at zero and it never recovers. */
-.cadre-part-host {
+.kax-part-host {
   position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
-.cadre-part {
+.kax-part {
   position: relative;
   width: 100%;
   height: 100%;
@@ -383,8 +383,8 @@
 
 /* Our React panes live inside VS Code's editor part; the part positions them.
 
-   `.cadre-subagent-pane` is the same box but deliberately **not** the same class: the buddy-mode
-   rules below key on `.cadre-session-pane` to find *the chat's* group and hide its tabs, and a
+   `.kax-subagent-pane` is the same box but deliberately **not** the same class: the buddy-mode
+   rules below key on `.kax-session-pane` to find *the chat's* group and hide its tabs, and a
    subagent is a reference in the other group (`workbench/subagentPane.tsx`), whose tab is its close
    button. Sharing the class hid that tab.
 
@@ -393,8 +393,8 @@
    is the left column" - see the two rules further down - so a subagent takes it as well; what it
    must not take is the *group* tinting, because that group is the file column's. Both rules are
    written out separately down there rather than sharing a selector list. */
-.cadre-session-pane,
-.cadre-subagent-pane {
+.kax-session-pane,
+.kax-subagent-pane {
   display: flex;
   flex-direction: column;
 }
@@ -408,7 +408,7 @@
    `.monaco-action-bar` buttons. `editorgroupview.css` also outlines empty active editor groups
    on `:focus`.
 
-   CADRE communicates hover, focus, and press through colour, background tint, typography, and
+   KAX communicates hover, focus, and press through colour, background tint, typography, and
    the composer card's focus edge/bevel (`composer-chrome.ts`) rather than interactive outlines.
    Prefixing with `html` adds (0,0,1) specificity so these overrides win across every workbench
    part and scenario mount.
@@ -508,11 +508,11 @@ html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .acti
   box-sizing: content-box;
 }
 
-/* Panels. `overflow: hidden` on `.cadre-part-host` (above) is what actually clips
+/* Panels. `overflow: hidden` on `.kax-part-host` (above) is what actually clips
    the children to the radius; without it a scrollbar or a selection paints back
    over the rounded corner. The part *slots* keep their own definite box - this
    only rounds the wrapper, so `layoutPart`'s measurements are untouched. */
-.cadre-part-host {
+.kax-part-host {
   border-radius: var(--radius-lg);
 }
 
@@ -523,7 +523,7 @@ html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .acti
    same reason - `.editor-group-container`, `.monaco-split-view2` and
    `.split-view-view` are VS Code's own class names.
 
-   `.cadre-part-host`'s radius rounds the *outside* of the editor part, so the
+   `.kax-part-host`'s radius rounds the *outside* of the editor part, so the
    two groups buddy mode makes met at a square, hairline seam. Three rules fix
    that: round each group, paint a gap over the seam, and put the app background
    behind both so the clipped corners and the gap read as the same empty space.
@@ -580,7 +580,7 @@ html .monaco-workbench-part .monaco-action-bar:not(.vertical) .action-item .acti
      part with `gap-1.5`/`p-1.5` (6px). A radius-derived seam would be wider than
      every other gap in the window under a rounder theme, which is the opposite of
      reading like the rest of the chrome. */
-  --cadre-editor-seam: 6px;
+  --kax-editor-seam: 6px;
   /* What the rounded corners and the gap reveal. The group containers paint the
      editor background over all of it but the corners. */
   background: var(--background);
@@ -680,7 +680,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   position: absolute;
   top: 0;
   height: 100%;
-  width: calc(var(--cadre-editor-seam) / 2);
+  width: calc(var(--kax-editor-seam) / 2);
   z-index: 5;
   pointer-events: none;
   background: var(--background);
@@ -729,7 +729,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   position: absolute;
   left: 0;
   width: 100%;
-  height: calc(var(--cadre-editor-seam) / 2);
+  height: calc(var(--kax-editor-seam) / 2);
   z-index: 5;
   pointer-events: none;
   background: var(--background);
@@ -795,7 +795,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
+  .editor-group-container:has(.kax-session-pane)
   > .title,
 /* Every tab state, not just the active one. VS Code paints an active tab in
    `editor.background` so it joins the editor beneath it; here the thing beneath
@@ -808,7 +808,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
+  .editor-group-container:has(.kax-session-pane)
   > .title
   .tabs-container
   > .tab,
@@ -816,8 +816,8 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
-  .cadre-session-pane,
+  .editor-group-container:has(.kax-session-pane)
+  .kax-session-pane,
 /* The pane host *and* the panel React portals into it. `SessionPanel` paints its own
    `bg-background` on the root of all four of its branches (loading, error, empty, live), which is
    correct when it is an ordinary editor in workbench mode and is what covered the host's colour
@@ -831,8 +831,8 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
-  .cadre-session-pane
+  .editor-group-container:has(.kax-session-pane)
+  .kax-session-pane
   > * {
   background: var(--card);
 }
@@ -864,12 +864,12 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .cadre-subagent-pane,
+  .kax-subagent-pane,
 .monaco-workbench
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .cadre-subagent-pane
+  .kax-subagent-pane
   > * {
   background: var(--card);
 }
@@ -915,7 +915,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   [data-layout-mode="buddy"]
   .part.editor
   > .content
-  .editor-group-container:has(.cadre-session-pane)
+  .editor-group-container:has(.kax-session-pane)
   > .title
   .tabs-and-actions-container
   > .monaco-scrollable-element:has(.tabs-container) {
@@ -983,7 +983,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   order: 2;
 }
 
-.cadre-session-titlebar {
+.kax-session-titlebar {
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
@@ -995,7 +995,7 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
    started, so the name does not move sideways for having been hoisted -- and gives
    up its vertical padding, which the 40px strip is already supplying by centring
    what it is handed. */
-.cadre-session-titlebar > * {
+.kax-session-titlebar > * {
   min-width: 0;
   flex: 1 1 auto;
   align-self: stretch;
@@ -1003,21 +1003,21 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   padding-bottom: 0;
 }
 
-/* REUI picker rows keep VS Code's density with CADRE's runtime palette. */
-.cadre-tree-item:hover,
-.cadre-tree-item[data-focus="true"] {
+/* REUI picker rows keep VS Code's density with KAX's runtime palette. */
+.kax-tree-item:hover,
+.kax-tree-item[data-focus="true"] {
   background: var(--accent);
 }
-.cadre-tree-item[data-selected="true"] {
+.kax-tree-item[data-selected="true"] {
   background: color-mix(in srgb, var(--primary) 12%, var(--background));
   color: var(--foreground);
 }
-.cadre-tree-item:focus-visible {
+.kax-tree-item:focus-visible {
   outline: none;
   background: var(--row-hover);
   color: var(--foreground);
 }
-.cadre-tree-item:active {
+.kax-tree-item:active {
   background: var(--row-selected);
 }
 
@@ -1107,33 +1107,33 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
    a strip below the top row - keeps VS Code's layout exactly.
    --------------------------------------------------------------------------- */
 .monaco-workbench .part.editor > .content .editor-group-container > .title
-  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .tabs-and-actions-container:has(> .kax-strip-spacer)
   > .monaco-scrollable-element {
   flex: 0 1 auto;
   min-width: 0;
 }
 .monaco-workbench .part.editor > .content .editor-group-container > .title
-  > .tabs-and-actions-container:has(> .cadre-strip-spacer)
+  > .tabs-and-actions-container:has(> .kax-strip-spacer)
   > .editor-actions {
   min-width: 0;
   overflow: hidden;
   flex-shrink: 1;
 }
-.cadre-strip-spacer {
+.kax-strip-spacer {
   flex: 1 0 56px;
   min-width: 56px;
   align-self: stretch;
 }
 /* The room kept under the editor column's two layers (`EditorChromeLayers`). */
-.cadre-strip-lead {
+.kax-strip-lead {
   flex: none;
   order: -1;
-  width: var(--cadre-chrome-left, 0px);
+  width: var(--kax-chrome-left, 0px);
 }
-.cadre-strip-controls {
+.kax-strip-controls {
   flex: none;
   order: 10;
-  width: var(--cadre-chrome-right, 0px);
+  width: var(--kax-chrome-right, 0px);
 }
 
 /* The drawn close button's hover (frameless design, 2026-10-27): Windows' own close red. A platform
@@ -1154,16 +1154,16 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
   font-size: 100%;
 }
 
-/* The Gear Cadre lockup (`components/chrome/GearCadreLogo.tsx`), in Gear Zero's brand colours for the
-   ground (`gear-zero-desktop`, `appearance/themes.ts`): the mark and GEAR in ink, CADRE where ZERO is
+/* The Kax lockup (`components/chrome/KaxLogo.tsx`), in Gear Zero's brand colours for the
+   ground (`gear-zero-desktop`, `appearance/themes.ts`): the mark and GEAR in ink, KAX where ZERO is
    cyan. Brand constants rather than theme tokens, as they are in Gear Zero - the lockup reads the
    same under every theme on a light ground, and the same under every theme on a dark one. */
-.gear-cadre-logo-mark,
-.gear-cadre-logo-gear { fill: #131d20; color: #131d20; }
-.gear-cadre-logo-cadre { fill: #0a7390; }
-.dark .gear-cadre-logo-mark { fill: #ffffff; color: #ffffff; }
-.dark .gear-cadre-logo-gear { fill: #eef5f5; }
-.dark .gear-cadre-logo-cadre { fill: #80eaff; }
+.kax-logo-mark,
+.kax-logo-gear { fill: #131d20; color: #131d20; }
+.kax-logo-kax { fill: #0a7390; }
+.dark .kax-logo-mark { fill: #ffffff; color: #ffffff; }
+.dark .kax-logo-gear { fill: #eef5f5; }
+.dark .kax-logo-kax { fill: #80eaff; }
 /* Reveal the rendered reply without reflowing Markdown or duplicating the text for selection. */
 @media (prefers-reduced-motion: no-preference) {
   [data-response-reveal] {

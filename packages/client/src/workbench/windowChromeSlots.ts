@@ -15,7 +15,7 @@
  * - `controls` (the top-right group, only when the right layer has buttons): an empty box as wide
  *   as the right layer, after everything else.
  *
- * The two reserving boxes read their width from `--cadre-chrome-left` / `--cadre-chrome-right`,
+ * The two reserving boxes read their width from `--kax-chrome-left` / `--kax-chrome-right`,
  * which the layers measure and set on the editor column, so nothing here knows a pixel size.
  *
  * Inserted, never replacing: VS Code owns every node in that bar and repaints its own children, so
@@ -26,9 +26,9 @@
 import { getWindowChrome } from "../platform/windowChrome.js";
 import { onSpacerMouseDown } from "../components/chrome/DragSpacer.js";
 
-export const LEAD_CLASS = "cadre-strip-lead";
-export const SPACER_CLASS = "cadre-strip-spacer";
-export const CONTROLS_CLASS = "cadre-strip-controls";
+export const LEAD_CLASS = "kax-strip-lead";
+export const SPACER_CLASS = "kax-strip-spacer";
+export const CONTROLS_CLASS = "kax-strip-controls";
 const OURS = `.${LEAD_CLASS}, .${SPACER_CLASS}, .${CONTROLS_CLASS}`;
 
 export interface GroupBox {
@@ -110,7 +110,7 @@ export function ensureSlots(group: HTMLElement, wants: SlotWants): void {
     sits between the title and the header's buttons), so a group showing one takes none here: two
     spacers would split the free width and push the title off its left edge.
   */
-  const hasHeader = strip.querySelector(":scope > .cadre-session-titlebar") !== null;
+  const hasHeader = strip.querySelector(":scope > .kax-session-titlebar") !== null;
   place(SPACER_CLASS, wants.spacer && !hasHeader, spacerNode, (node) => {
     const anchor = strip.querySelector<HTMLElement>(":scope > .editor-actions");
     if (node.parentElement !== strip || node.nextElementSibling !== anchor) strip.insertBefore(node, anchor);

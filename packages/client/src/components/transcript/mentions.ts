@@ -7,7 +7,7 @@
  * store, a socket or a workbench.
  */
 
-import type { MentionRef } from "@cadre/protocol";
+import type { MentionRef } from "@kax/protocol";
 
 /**
  * What a mention resolved to, and therefore how it renders.

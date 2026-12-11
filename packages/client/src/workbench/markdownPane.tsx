@@ -71,7 +71,7 @@ import { fromUriPath } from "./fsProvider.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 
 /** Stable across releases: it is persisted inside the editor-part layout. */
-export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
+export const MARKDOWN_EDITOR_TYPE_ID = "kax.markdownPreview";
 
 /** `DEFAULT_EDITOR_ASSOCIATION.id` - the resolver's name for "the plain text editor". */
 const TEXT_EDITOR_ID = "default";
@@ -88,11 +88,11 @@ const TEXT_EDITOR_ID = "default";
  * Palette. A command registered with `CommandsRegistry.registerCommand` alone is invisible in the
  * palette - it has to be contributed to `MenuId.CommandPalette` as well.
  */
-export const MARKDOWN_SHOW_SOURCE_COMMAND = "cadre.markdown.showSource";
-export const MARKDOWN_SHOW_PREVIEW_COMMAND = "cadre.markdown.showPreview";
-export const MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND = "cadre.markdown.showPreviewToSide";
+export const MARKDOWN_SHOW_SOURCE_COMMAND = "kax.markdown.showSource";
+export const MARKDOWN_SHOW_PREVIEW_COMMAND = "kax.markdown.showPreview";
+export const MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND = "kax.markdown.showPreviewToSide";
 /** Takes a {@link MarkdownViewMode}. The parameterised form the three above are written on. */
-export const MARKDOWN_SET_MODE_COMMAND = "cadre.markdown.setViewMode";
+export const MARKDOWN_SET_MODE_COMMAND = "kax.markdown.setViewMode";
 
 /**
  * Context key mirroring {@link canOpenMarkdownToTheSide} so the title-bar action can be gated on it.
@@ -101,7 +101,7 @@ export const MARKDOWN_SET_MODE_COMMAND = "cadre.markdown.setViewMode";
  * so the flag has to be published into the context service. Named for what it *permits*, not for
  * the mode that withholds it - the pane has no business knowing buddy mode by name.
  */
-export const MARKDOWN_SIDE_AVAILABLE_KEY = "cadreMarkdownSideBySideAvailable";
+export const MARKDOWN_SIDE_AVAILABLE_KEY = "kaxMarkdownSideBySideAvailable";
 
 /** `SIDE_GROUP` from `vs/workbench/services/editor/common/editorService`: open beside the active group. */
 const SIDE_GROUP = -2;
@@ -113,7 +113,7 @@ const SIDE_GROUP = -2;
 const MARKDOWN_GLOB = "*.md";
 
 /** Schemes a preview may be opened for. `untitled` is excluded: a new buffer is for typing into. */
-const PREVIEWABLE_SCHEMES = new Set(["cadre", "file", "vscode-remote"]);
+const PREVIEWABLE_SCHEMES = new Set(["kax", "file", "vscode-remote"]);
 
 /** Pure, and exported, so the routing rule is testable without a workbench. */
 export function canPreviewMarkdown(resource: { scheme: string; path: string }): boolean {
@@ -434,7 +434,7 @@ interface TextModelReference {
 
 /**
  * Bytes for a local image the document points at, read through VS Code's own file service - which
- * routes to the `cadre://` provider, which routes to the daemon, which is where containment lives.
+ * routes to the `kax://` provider, which routes to the daemon, which is where containment lives.
  *
  * A module constant rather than a per-render closure: `MarkdownContent` memoises its document
  * context on `(baseUri, loadImage)`, so a fresh function identity per render would remount every
@@ -997,7 +997,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-markdown-pane", "");
+        host.setAttribute("data-kax-markdown-pane", "");
         parent.appendChild(host);
         this.host = host;
       }

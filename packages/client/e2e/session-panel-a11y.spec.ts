@@ -18,7 +18,7 @@ import { gotoScenario } from "./_ready";
 /** Commands of one type the page put on the wire - the only place a duplicate send is visible. */
 async function countSent(page: Page, type: string): Promise<number> {
   return page.evaluate(
-    (wanted) => ((window.__cadreScenario?.sent ?? []) as { type?: string }[]).filter((c) => c.type === wanted).length,
+    (wanted) => ((window.__kaxScenario?.sent ?? []) as { type?: string }[]).filter((c) => c.type === wanted).length,
     type,
   );
 }
@@ -89,7 +89,7 @@ test.describe("the take-over confirmation", () => {
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     expect((await focused(page)).tag).not.toBe("body");
     const forced = await page.evaluate(
-      () => ((window.__cadreScenario?.sent ?? []) as { type?: string; force?: boolean }[])
+      () => ((window.__kaxScenario?.sent ?? []) as { type?: string; force?: boolean }[])
         .filter((c) => c.type === "session.takeover"),
     );
     expect(forced).toEqual([expect.objectContaining({ force: true })]);
@@ -121,7 +121,7 @@ test.describe("the take-over confirmation", () => {
 
 test.describe("an expensive action clicked twice", () => {
   /**
-   * The take-over that stops a process outside CADRE. Measured sending **two** `session.takeover`,
+   * The take-over that stops a process outside KAX. Measured sending **two** `session.takeover`,
    * and the second is worse than noise: `manager.ts` guards re-entrant `awaken`, but `liveness.stop()`
    * runs before that guard, so the duplicate can come back as a refusal for work that succeeded.
    */
@@ -136,7 +136,7 @@ test.describe("an expensive action clicked twice", () => {
       `collaborator` default applied and the observer case was never on screen here.
 
       An observer is offered no control, because the daemon refuses their `session.takeover`
-      (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` at the top of `takeover`). That is
+      (`crates/kax-daemon/src/ops.rs`, `refuse_observer` at the top of `takeover`). That is
       exactly the shape this test cannot notice on its own: "one command was sent" is satisfied by
       a pane that sends none, and the `dblclick()` would fail with a timeout naming a missing button
       rather than a role. So the premise is asserted instead of assumed.
@@ -202,7 +202,7 @@ test.describe("primary button contrast", () => {
     /*
       The composer by its own attribute, not by role.
 
-      `data-cadre-composer` is what every other part of the app already uses to mean "the composer",
+      `data-kax-composer` is what every other part of the app already uses to mean "the composer",
       from the workbench's tab-focus handler to the mention menu itself
       (`transcript/Transcript.tsx`). It is the same element in a draft pane, and it does not go
       through a translated label - which matters here because this case is measuring the *Send
@@ -214,7 +214,7 @@ test.describe("primary button contrast", () => {
       again, which the case below asserts on purpose. This locator stays regardless, on its own
       merits.
     */
-    await page.locator("textarea[data-cadre-composer]").fill("a message, so Send is enabled");
+    await page.locator("textarea[data-kax-composer]").fill("a message, so Send is enabled");
     await send.hover();
 
     const ratio = await send.evaluate((el) => {
@@ -300,13 +300,13 @@ test.describe("the composer's role", () => {
 
   const borrowed = async (page: Page): Promise<string[]> =>
     page.evaluate((names) => {
-      const el = document.querySelector("textarea[data-cadre-composer]");
+      const el = document.querySelector("textarea[data-kax-composer]");
       return names.filter((name) => el?.hasAttribute(name) === true);
     }, BORROWED);
 
   test("stays a multiline textbox, and hands itself back when the @-menu closes", async ({ page }) => {
     await gotoScenario(page, "multi-human-presence");
-    const composer = page.locator("textarea[data-cadre-composer]");
+    const composer = page.locator("textarea[data-kax-composer]");
 
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Accessibility.enable");
@@ -341,7 +341,7 @@ test.describe("the composer's role", () => {
       would be a regression that every other assertion here still passes. Scoped to the composer's
       own subtree, because the presence strip and the turn-lock notice are `role="status"` as well.
     */
-    const regions = page.locator("[data-cadre-composer-root] [role=status]");
+    const regions = page.locator("[data-kax-composer-root] [role=status]");
     /*
       **Two now, one per typeahead**: the `@`-menu's and the `/`-menu's. The count is still pinned
       rather than loosened to "at least one", because it is what stops a third region arriving

@@ -2,7 +2,7 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 /**
- * `cadre.perforce`'s section, end to end through the real host.
+ * `kax.perforce`'s section, end to end through the real host.
  *
  * The plugin's own suite checks the document it publishes and the service it calls. This spec runs
  * the half between them: the real sandboxed frame calling its service through the real bridge's
@@ -13,7 +13,7 @@ import { gotoScenario } from "./_ready.js";
  * and the panel follows.
  */
 
-const SECTION = "[data-cadre-plugin-section='cadre.perforce:cadre.perforce.summary']";
+const SECTION = "[data-kax-plugin-section='kax.perforce:kax.perforce.summary']";
 
 test.describe.serial("the Perforce section", () => {
   test("draws this chat's changelist and the client's others, in the host's strings", async ({ page }) => {

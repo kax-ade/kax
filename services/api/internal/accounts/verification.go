@@ -14,7 +14,7 @@ spending one produces.
 
 Both are transcriptions of `store-prisma.ts`, and the lifecycle is reproduced rather than
 redesigned because the two services share the table: a link mailed by the relay before a cutover
-is clicked afterwards, and a link mailed by `cadre-api` may be clicked after a rollback. So the
+is clicked afterwards, and a link mailed by `kax-api` may be clicked after a rollback. So the
 hash, the TTL and the consumption rule all have to be the same on both sides or a cutover
 invalidates every link in flight.
 

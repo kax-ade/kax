@@ -1,4 +1,4 @@
-import type { MachineInfo } from "@cadre/protocol";
+import type { MachineInfo } from "@kax/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createSessionStore } from "./store.js";
 

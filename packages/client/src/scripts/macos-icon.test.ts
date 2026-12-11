@@ -296,7 +296,7 @@ const hashHex = (hash: boolean[]) =>
 const differing = (a: boolean[], b: boolean[]) => a.filter((bit, i) => bit !== b[i]).length;
 
 /**
- * The average hash of the Cadre coordination gear master. A different master, however it got
+ * The average hash of the Kax coordination gear master. A different master, however it got
  * there, changes it; if the artwork is being changed on purpose, update this with the new value
  * that the failing test prints.
  */
@@ -312,7 +312,7 @@ describe("native mobile app icons", () => {
       ),
     ),
   ];
-  it.each(pairs)("%s uses the current Cadre icon", (native, generated) => {
+  it.each(pairs)("%s uses the current Kax icon", (native, generated) => {
     expect(readFileSync(join(client, native)).equals(readFileSync(join(TAURI, "icons", generated)))).toBe(true);
   });
 });
@@ -322,7 +322,7 @@ describe("app icon artwork (#1030)", () => {
 
   // The master rasterised the way the scripts rasterise it, so the checks below compare what is
   // committed with what `pnpm icons` would write now.
-  const work = mkdtempSync(join(tmpdir(), "cadre-icon-test-"));
+  const work = mkdtempSync(join(tmpdir(), "kax-icon-test-"));
   let master: Rgba;
   try {
     tauriIcon(["--png", "256", "-o", work]);
@@ -341,12 +341,12 @@ describe("app icon artwork (#1030)", () => {
     expect(shares.white).toBeGreaterThan(0.2);
     expect(shares.ink).toBeGreaterThan(0.15);
     expect(shares.blend).toBeGreaterThan(0.98);
-    expect(hashHex(averageHash(master, WHOLE, 16)), "app-icon.svg differs from the Cadre coordination gear design").toBe(APPROVED_MASTER_HASH);
+    expect(hashHex(averageHash(master, WHOLE, 16)), "app-icon.svg differs from the Kax coordination gear design").toBe(APPROVED_MASTER_HASH);
   });
 
   it("preserves Gear Zero's original gear outline", () => {
     const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    const gear = svg.match(/<clipPath id="cadre-gear-boundary">\s*<path d="([^"]+)"/);
+    const gear = svg.match(/<clipPath id="kax-gear-boundary">\s*<path d="([^"]+)"/);
     expect(gear).not.toBeNull();
     expect(createHash("sha256").update(gear![1]).digest("hex")).toBe("a03daabde5d7cd19566e2e51eeaa80c9b72d070a5506a18cf87724c68bb9cc1a");
   });
@@ -354,7 +354,7 @@ describe("app icon artwork (#1030)", () => {
   it("engraves a coordination hub into the gear surface without any orbits", () => {
     const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
     expect(svg).not.toMatch(/<ellipse|rotate\(/);
-    expect(svg).toContain('mask="url(#cadre-surface)"');
+    expect(svg).toContain('mask="url(#kax-surface)"');
     for (const [x, y] of [[-41, -46], [0, -67], [41, -46]]) {
       const px = Math.floor((x + 106) / 212 * master.width);
       const py = Math.floor((y + 106) / 212 * master.height);

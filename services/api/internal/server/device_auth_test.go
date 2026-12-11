@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -272,7 +272,7 @@ func TestDeviceInspectReturnsRequestContextForPendingCode(t *testing.T) {
 	h := deviceAuthHarness(t, "device_inspect")
 	dbtest.SeedUser(t, h.dsn, "u_approver", "Approver", "approver@example.test")
 
-	rawUA := "CadreDesktop/0.3\r\n" + strings.Repeat("x", 300)
+	rawUA := "KaxDesktop/0.3\r\n" + strings.Repeat("x", 300)
 	req := httptest.NewRequest(http.MethodPost, "/auth/device/start",
 		strings.NewReader(`{"deviceKind":"desktop","devicePublicKey":"desktop-device-key"}`))
 	req.RemoteAddr = "203.0.113.42:54321"
@@ -388,9 +388,9 @@ func TestSanitizeUserAgent(t *testing.T) {
 	if got := sanitizeUserAgent("  \r\n\t "); got != "" {
 		t.Fatalf("blank user-agent = %q, want empty", got)
 	}
-	got := sanitizeUserAgent("Cadre/0.3\r\n\x00\x7f (Windows)")
-	if got != "Cadre/0.3 (Windows)" {
-		t.Fatalf("sanitized user-agent = %q, want %q", got, "Cadre/0.3 (Windows)")
+	got := sanitizeUserAgent("Kax/0.3\r\n\x00\x7f (Windows)")
+	if got != "Kax/0.3 (Windows)" {
+		t.Fatalf("sanitized user-agent = %q, want %q", got, "Kax/0.3 (Windows)")
 	}
 	long := strings.Repeat("a", deviceAuthMaxUserAgent+50)
 	if len([]rune(sanitizeUserAgent(long))) != deviceAuthMaxUserAgent {

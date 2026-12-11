@@ -1,7 +1,7 @@
-import { BinaryFrameHeader, type BinaryEnvelopeMsg, type BinaryFrameHeaderMsg } from "@cadre/protocol";
+import { BinaryFrameHeader, type BinaryEnvelopeMsg, type BinaryFrameHeaderMsg } from "@kax/protocol";
 
 /**
- * # CADRE binary frame, layout v1
+ * # KAX binary frame, layout v1
  *
  * A WebSocket *binary* message (or a WebRTC data-channel binary message). Text frames are
  * unchanged and unaffected: this is a second, additive frame type that a peer distinguishes by the
@@ -97,7 +97,7 @@ export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
   return { header: header.data, payload: bytes.subarray(headerEnd) };
 }
 
-/** True when a buffer starts with the CADRE binary-frame magic. Cheap pre-filter for a decoder. */
+/** True when a buffer starts with the KAX binary-frame magic. Cheap pre-filter for a decoder. */
 export function isBinaryFrame(bytes: Uint8Array): boolean {
   if (bytes.byteLength < BINARY_FRAME_MAGIC.length) return false;
   for (let i = 0; i < BINARY_FRAME_MAGIC.length; i += 1) {
@@ -153,7 +153,7 @@ export async function toBytesAsync(data: unknown): Promise<Uint8Array | null> {
  * Text-transport fallback
  *
  * The relay socket and the WebRTC data channel carry a sealed `RelayFrame` whose `ciphertext` is a
- * `z.string()`, and the seal itself (`@cadre/crypto`'s `secretboxSeal`) takes a UTF-8 string. So on
+ * `z.string()`, and the seal itself (`@kax/crypto`'s `secretboxSeal`) takes a UTF-8 string. So on
  * those paths a binary frame travels as a `BinaryEnvelope` text frame with a base64 payload:
  * correct and byte-exact, but paying the base64 cost the direct path avoids.
  * ------------------------------------------------------------------ */

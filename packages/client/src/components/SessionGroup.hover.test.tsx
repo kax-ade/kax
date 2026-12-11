@@ -7,7 +7,7 @@ import { SessionGroup } from "./SessionGroup.js";
 import { CARD_CLICK_PAUSE_MS } from "./hoverCard.js";
 import type { HostGroup } from "./session-list.js";
 import type { SidebarGroup } from "./sidebar-tree.js";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { projectPinKey } from "../store/pins.js";
 
 /**
@@ -25,15 +25,15 @@ import { projectPinKey } from "../store/pins.js";
  */
 
 const group: SidebarGroup = {
-  key: "cadre",
+  key: "kax",
   entryKey: "p-1",
   kind: "project",
-  name: "cadre",
-  folders: [{ path: "/work/cadre", name: "cadre" }],
+  name: "kax",
+  folders: [{ path: "/work/kax", name: "kax" }],
   sessions: [],
   sessionCount: 5,
   pinned: false,
-  entry: { key: "p-1", name: "cadre", path: "/work/cadre", kind: "registered", sessionCount: 5, checkouts: [], health: "ok" },
+  entry: { key: "p-1", name: "kax", path: "/work/kax", kind: "registered", sessionCount: 5, checkouts: [], health: "ok" },
 };
 
 function mount(other?: SidebarGroup) {
@@ -51,11 +51,11 @@ function mount(other?: SidebarGroup) {
 }
 
 /*
-  By name *prefix*: while the project is folded its count is part of the accessible name ("cadre 3"),
+  By name *prefix*: while the project is folded its count is part of the accessible name ("kax 3"),
   which is deliberate - a folded heading should say how much it is holding.
 */
-const heading = () => screen.getByRole("button", { name: /^cadre/ });
-const card = () => screen.queryByRole("dialog", { name: "cadre project details" });
+const heading = () => screen.getByRole("button", { name: /^kax/ });
+const card = () => screen.queryByRole("dialog", { name: "kax project details" });
 const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
 /** Open the card the way a reader does now: put the pointer on the heading. */
@@ -111,7 +111,7 @@ describe("the project card", () => {
 
     const openCards = () => screen.getAllByRole("dialog").map((dialog) => dialog.getAttribute("aria-label"));
     if (defer) {
-      expect(openCards()).toEqual(["cadre project details"]);
+      expect(openCards()).toEqual(["kax project details"]);
       advance(300);
     }
     expect(openCards()).toEqual(["web project details"]);
@@ -125,10 +125,10 @@ describe("the project card", () => {
   */
   it("opens while the pointer rests on the heading's + or ... buttons", () => {
     mount();
-    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
+    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in kax" }));
     advance(1000);
     expect(card()).not.toBeNull();
-    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
+    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for kax" }));
     advance(1000);
     expect(card()).not.toBeNull();
   });
@@ -137,11 +137,11 @@ describe("the project card", () => {
     mount();
     fireEvent.pointerOver(heading());
     expect(card()).not.toBeNull();
-    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
+    fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in kax" }));
     expect(card()).not.toBeNull();
-    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
+    fireEvent.pointerOver(screen.getByRole("button", { name: "actions for kax" }));
     expect(card()).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "actions for cadre" }));
+    fireEvent.click(screen.getByRole("button", { name: "actions for kax" }));
     expect(card()).toBeNull();
   });
 
@@ -270,7 +270,7 @@ describe("the project card", () => {
   // the heading's handlers; moving between its items must not schedule the card behind it.
   it("navigating the heading's menu does not open the card", () => {
     mount();
-    const trigger = screen.getByRole("button", { name: "actions for cadre" });
+    const trigger = screen.getByRole("button", { name: "actions for kax" });
     act(() => trigger.focus());
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(trigger);

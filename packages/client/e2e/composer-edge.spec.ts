@@ -56,7 +56,7 @@ async function restThenFocused(page: Page, card: Locator, field: Locator) {
 
 test("the live composer's edge firms up while the field has focus", async ({ page }) => {
   await gotoScenario(page, "session-transcript");
-  const card = page.locator(".cadre-composer-card").first();
+  const card = page.locator(".kax-composer-card").first();
   const field = page.getByPlaceholder(/Type a message/);
   await expect(field).toBeVisible();
 
@@ -68,7 +68,7 @@ test("the live composer's edge firms up while the field has focus", async ({ pag
 
 test("the new-chat card's edge firms up too, from the same constant", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-empty");
-  const card = page.locator(".cadre-composer-card").first();
+  const card = page.locator(".kax-composer-card").first();
   const field = card.locator("textarea");
   await expect(field).toBeVisible();
   await field.blur(); // the new-chat field autofocuses, and "at rest" has to mean unfocused.
@@ -101,7 +101,7 @@ test("the new-chat card's edge firms up too, from the same constant", async ({ p
  */
 test("the card draws no ring of its own, focused or not", async ({ page }) => {
   await gotoScenario(page, "session-transcript");
-  const card = page.locator(".cadre-composer-card").first();
+  const card = page.locator(".kax-composer-card").first();
   const field = page.getByPlaceholder(/Type a message/);
   await expect(field).toBeVisible();
 
@@ -133,7 +133,7 @@ test("the card draws no ring of its own, focused or not", async ({ page }) => {
  */
 test("focus presses the card in with a bevel, and rest has none", async ({ page }) => {
   await gotoScenario(page, "session-transcript");
-  const card = page.locator(".cadre-composer-card").first();
+  const card = page.locator(".kax-composer-card").first();
   const field = page.getByPlaceholder(/Type a message/);
   await expect(field).toBeVisible();
 
@@ -174,7 +174,7 @@ test("focus presses the card in with a bevel, and rest has none", async ({ page 
  */
 test("Send is the final stop in the card's tab order", async ({ page }) => {
   await gotoScenario(page, "session-transcript");
-  const card = page.locator(".cadre-composer-card").first();
+  const card = page.locator(".kax-composer-card").first();
   await expect(card).toBeVisible();
 
   /*

@@ -1,10 +1,10 @@
 // Standalone regression test for the native event handlers. Uses the same fixed
 // event sequence as the opt-in packaged fixture and never posts OS-wide events.
 #include "godot_embed_probe.m"
-extern void *cadre_godot_view_create(void *,void (*)(void *,int,const uint8_t *,size_t,double,double),void *);
-extern void cadre_godot_view_rect(void *,double,double,double,double,bool);
-extern void cadre_godot_view_destroy(void *);
-extern void cadre_godot_view_cursor(void *,int);
+extern void *kax_godot_view_create(void *,void (*)(void *,int,const uint8_t *,size_t,double,double),void *);
+extern void kax_godot_view_rect(void *,double,double,double,double,bool);
+extern void kax_godot_view_destroy(void *);
+extern void kax_godot_view_cursor(void *,int);
 @interface ProbeInsetWebView : WKWebView
 @end
 @implementation ProbeInsetWebView
@@ -16,16 +16,16 @@ extern void cadre_godot_view_cursor(void *,int);
 @implementation ProbeWindow
 - (NSPoint)mouseLocationOutsideOfEventStream { return self.probeMouseLocation; }
 @end
-@interface NSView (CadreGodotProbeState)
+@interface NSView (KaxGodotProbeState)
 @property BOOL gameFocused;
 @property(readonly) BOOL cursorHidden;
 @property(readonly) int appliedMouseMode;
 - (void)setGameMouseMode:(int)mode;
 @end
-@interface CadreGodotView : NSView
+@interface KaxGodotView : NSView
 - (void)warpMouse:(NSPoint)point;
 @end
-@interface ProbeGodotView : CadreGodotView
+@interface ProbeGodotView : KaxGodotView
 @property int warps;
 @property NSPoint warpPoint;
 @end
@@ -55,19 +55,19 @@ int main(void) {
         ProbeWindow *window=[[ProbeWindow alloc] initWithContentRect:NSMakeRect(0,0,200,150) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         WKWebView *webview=[[ProbeInsetWebView alloc] initWithFrame:NSMakeRect(0,0,200,120)];
         [window.contentView addSubview:webview];
-        void *view=cadre_godot_view_create((__bridge void *)window,observe,NULL);
+        void *view=kax_godot_view_create((__bridge void *)window,observe,NULL);
         if (!view) return 2;
-        cadre_godot_view_rect(view,10,20,80,50,true);
+        kax_godot_view_rect(view,10,20,80,50,true);
         NSRect frame=[(__bridge NSView *)view frame];
         BOOL rectOK=NSEqualRects(frame,NSMakeRect(10,38,80,50));
         if (!rectOK) failed++;
         fprintf(stderr,"NATIVE_VIEW_RECT %s y=%.1f expected_y=38.0\n",rectOK?"PASS":"FAIL",frame.origin.y);
         NSView *surface=(__bridge NSView *)view;
-        cadre_godot_view_rect(view,0,0,500,500,true);
+        kax_godot_view_rect(view,0,0,500,500,true);
         BOOL boundsOK=NSContainsRect(window.contentView.bounds,surface.frame);
         if (!boundsOK) failed++;
         fprintf(stderr,"NATIVE_VIEW_BOUNDS %s\n",boundsOK?"PASS":"FAIL");
-        cadre_godot_view_rect(view,10,20,80,50,true);
+        kax_godot_view_rect(view,10,20,80,50,true);
         events(surface,1);
         surface.gameFocused=YES;
         window.probeMouseLocation=[surface convertPoint:NSMakePoint(20,20) toView:nil];
@@ -87,10 +87,10 @@ int main(void) {
         fprintf(stderr,"NATIVE_CURSOR_BOUNDARY %s\n",cursorOK?"PASS":"FAIL");
         window.probeMouseLocation=NSMakePoint(-10,-10);
         [NSCursor.arrowCursor set];
-        cadre_godot_view_cursor(view,1);
+        kax_godot_view_cursor(view,1);
         BOOL shapeOK=NSCursor.currentCursor==NSCursor.arrowCursor;
         window.probeMouseLocation=[surface convertPoint:NSMakePoint(20,20) toView:nil];
-        cadre_godot_view_cursor(view,1);
+        kax_godot_view_cursor(view,1);
         shapeOK=shapeOK && NSCursor.currentCursor==NSCursor.IBeamCursor;
         if (!shapeOK) failed++;
         fprintf(stderr,"NATIVE_CURSOR_SHAPE_BOUNDARY %s\n",shapeOK?"PASS":"FAIL");
@@ -118,7 +118,7 @@ int main(void) {
         if (!confineOK) failed++;
         fprintf(stderr,"NATIVE_CONFINE_BOUNDARY %s\n",confineOK?"PASS":"FAIL");
         [confined removeFromSuperview];
-        cadre_godot_view_destroy(view);
+        kax_godot_view_destroy(view);
         [window orderOut:nil];
         BOOL passed=!failed && shifts==4 && buttons==4;
         fprintf(stderr,"NATIVE_INPUT_EDGES %s shifts=%d buttons=%d failed=%d\n",passed?"PASS":"FAIL",shifts,buttons,failed);

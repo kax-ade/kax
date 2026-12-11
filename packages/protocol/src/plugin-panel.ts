@@ -1,8 +1,8 @@
 import { z } from "./zod.js";
 
-export const PLUGIN_PANEL_RENDER = "cadre-plugin-bridge.panel.render";
-export const PLUGIN_PANEL_RESIZE = "cadre-plugin-bridge.panel.resize";
-export const PLUGIN_PANEL_ACTION = "cadre-plugin-bridge.panel.action";
+export const PLUGIN_PANEL_RENDER = "kax-plugin-bridge.panel.render";
+export const PLUGIN_PANEL_RESIZE = "kax-plugin-bridge.panel.resize";
+export const PLUGIN_PANEL_ACTION = "kax-plugin-bridge.panel.action";
 
 /** Bounded height report from an HTML `panelSection` frame to its host container (#1103). */
 export const PluginPanelResize = z.object({

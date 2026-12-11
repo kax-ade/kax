@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { TransportInfo } from "@cadre/transport/client";
+import type { TransportInfo } from "@kax/transport/client";
 import { useController, useSessionState } from "../react/context.js";
 import { t, useT } from "../i18n/index.js";
 import { selectActiveServer, type ConnectionState } from "../store/context.js";

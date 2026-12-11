@@ -1,6 +1,6 @@
 import { registerModelEvidenceBridge } from "./modelEvidenceBridge.js";
 import type { StaticEvidenceHostDeps } from "./imageEvidenceHost.js";
-import { SCENE_METHODS } from "@cadre/3d-previewer-plugin/scene-contract";
+import { SCENE_METHODS } from "@kax/3d-previewer-plugin/scene-contract";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 
 /** A retained asset can change after its receipt was inspected. Verify the bytes actually sent. */
@@ -11,7 +11,7 @@ export async function verifyImportedModelBytes(relative: string, bytes: Uint8Arr
   if (actual !== match[1]!.toLowerCase()) throw new Error("The retained model bytes changed after import. Inspect the receipt and asset before opening.");
 }
 /**
- * The host side of cadre.3d-previewer: the `pbr.*` bridge methods, answered in this page from the
+ * The host side of kax.3d-previewer: the `pbr.*` bridge methods, answered in this page from the
  * daemon's filesystem seam. Nothing here is a `plugin.call` -- the daemon knows this plugin only as
  * a manifest -- and nothing here writes.
  *
@@ -28,7 +28,7 @@ export async function verifyImportedModelBytes(relative: string, bytes: Uint8Arr
  * are pulled off the machine.
  *
  * The fence and the allowlists are this page's courtesy, not the boundary. The daemon re-checks
- * every read against the roots it granted (`crates/cadred/src/fs.rs`: projects, worktrees and
+ * every read against the roots it granted (`crates/kaxd/src/fs.rs`: projects, worktrees and
  * session cwds, real-path resolved), exactly as it does for the Explorer's own reads. A symlink
  * inside the workspace is therefore the workspace's own business, as it is for the Explorer.
  */
@@ -63,7 +63,7 @@ import {
   type ViewerRefusal,
   type ViewerRendered,
   type ViewerStrings,
-} from "@cadre/3d-previewer-plugin/contract";
+} from "@kax/3d-previewer-plugin/contract";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
 import type { FileSystem } from "../fs/types.js";
 import { t } from "../i18n/index.js";
@@ -229,7 +229,7 @@ type Refusal = "noWorkspace" | "tooLarge" | "unreadable";
 export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): () => void {
   const isDark = deps.isDark ?? documentIsDark;
   const disposers: (() => void)[] = [];
-  const scenePreferenceKey = (identity: PluginMachineBridgeIdentity) => JSON.stringify(["cadre.scene-assets.preferred", identity.machineId,
+  const scenePreferenceKey = (identity: PluginMachineBridgeIdentity) => JSON.stringify(["kax.scene-assets.preferred", identity.machineId,
     deps.workspaceFor(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)]);
   for (const method of SCENE_METHODS) disposers.push(registerMachinePluginBridgeMethod(THREE_D_PREVIEWER_PLUGIN_ID, THREE_D_PREVIEWER_EDITOR_CONTRIBUTION, method, {
     requiresWrite: true,
@@ -261,8 +261,8 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       const root = deps.workspaceFor(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
       if (!root) throw new Error("Workspace is unavailable");
       const path = fenceViewerPath(root, `${p.projectId}/${p.scene.replace(/^res:\/\//, "")}`);
-      const [{getService,IEditorService},{toCadreUri}] = await Promise.all([import("@codingame/monaco-vscode-api"),import("../workbench/fsProvider.js")]);
-      await (await getService(IEditorService)).openEditor({resource:toCadreUri(identity.machineId,path), options:{pinned:true}});
+      const [{getService,IEditorService},{toKaxUri}] = await Promise.all([import("@codingame/monaco-vscode-api"),import("../workbench/fsProvider.js")]);
+      await (await getService(IEditorService)).openEditor({resource:toKaxUri(identity.machineId,path), options:{pinned:true}});
       return {opened:true};
     },
   }));
@@ -376,7 +376,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
   };
 
   const readAsset = deps.readAsset ?? (async (name: PbrEnvironment): Promise<Uint8Array> => {
-    const { PBR_ENV_ASSET_URLS } = await import("@cadre/3d-previewer-plugin/assets");
+    const { PBR_ENV_ASSET_URLS } = await import("@kax/3d-previewer-plugin/assets");
     const response = await fetch(PBR_ENV_ASSET_URLS[name]);
     if (!response.ok) throw new Error(`could not load bundled PBR environment ${name}`);
     return new Uint8Array(await response.arrayBuffer());

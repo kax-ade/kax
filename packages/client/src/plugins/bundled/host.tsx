@@ -144,7 +144,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
         && (identity.contextId === undefined || identity.contextId === state.active.contextId)
-        && (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
+        && (identity.pluginId === "kax.gear-zero-help" && identity.contributionId === "kax.gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
     },
   });
   const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
@@ -204,7 +204,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       const current = () => store.getState().active.contextId === "local" && (identity.contextId ?? "local") === "local"
         && selectLocalMachineId(store.getState()) === identity.machineId;
       if (!current()) throw new Error("Exact builds require the local desktop.");
-      const opened = await openPlugin({ store }, { pluginId: "cadre.game-preview", contributionId: "cadre.game-preview.editor", title: "Exact captured build" },
+      const opened = await openPlugin({ store }, { pluginId: "kax.game-preview", contributionId: "kax.game-preview.editor", title: "Exact captured build" },
         { machineId: identity.machineId, workspacePath: target.workspacePath, ...(target.sessionId ? { sessionId: target.sessionId } : {}) },
         { contextId: identity.contextId, input: `native-build-proof:${target.nonce}`, exact: true, stillWanted: current });
       if (opened !== "opened") throw new Error("The exact captured build player could not be opened.");
@@ -227,7 +227,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
     focusSyncEnvironment(target, environment);
     const request = focusSyncProject(target, project, flow);
     let opened;
-    try { opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.editor", title: "Gear Zero Sync" },
+    try { opened = await openPlugin({ store }, { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.editor", title: "Gear Zero Sync" },
       { machineId: identity.machineId, workspacePath: folder }, { contextId: identity.contextId, stillWanted: current }); }
     finally { if (opened !== "opened") clearSyncFocus(target, request); }
     if (opened !== "opened" && current()) throw new Error("请从项目列表打开 Gear Zero Sync。");
@@ -241,13 +241,13 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
     if (outcome.kind === "cancelled") throw new Error("此目录已属于其他项目。");
     if (outcome.kind === "added" && outcome.path !== path) throw new Error("导入目录没有注册为独立项目。");
     if (store.getState().active.contextId !== "local") throw new Error("项目已导入，请切回本机工作区打开。");
-    focusSyncEnvironment({ ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
-    const opened = await openPlugin({ store }, { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.delivery", title: "接单交付" },
+    focusSyncEnvironment({ ...identity, pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.delivery", workspacePath: path, sessionId: undefined }, environment);
+    const opened = await openPlugin({ store }, { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.delivery", title: "接单交付" },
       { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId });
     if (opened !== "opened") throw new Error("项目已导入，请从项目列表打开接单交付。");
   },
   async openHelpLobby(identity, environment) {
-    const target = { ...identity, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
+    const target = { ...identity, pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", workspacePath: undefined, sessionId: undefined };
     focusSyncEnvironment(target, environment);
     const opened = await openPlugin({ store }, { pluginId: target.pluginId, contributionId: target.contributionId, title: "接单助手" },
       { machineId: identity.machineId }, { contextId: identity.contextId });
@@ -396,7 +396,7 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
    },
  };
  runtime.build = {
-   observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "cadre.game-build", "cadre.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
+   observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "kax.game-build", "kax.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
    observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),
    scope: ideas.scope, current: ideas.current, watch: ideas.watch, draftAvailable: ideas.draftAvailable, openDraft: ideas.openDraft,
    async chooseProject(identity, signal) {

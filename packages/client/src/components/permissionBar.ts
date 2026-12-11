@@ -12,7 +12,7 @@
  * withdrawal is allowed to read as somebody's decision - are testable without a pane.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 /** The decision a person made, as the bar names them. */
 export interface PermissionResolution {

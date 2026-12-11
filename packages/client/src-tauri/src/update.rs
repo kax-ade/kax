@@ -1,17 +1,17 @@
 //! Auto-update for the **app**, and deliberately not for the daemon.
 //!
 //! See `docs/superpowers/specs/2026-08-29-client-auto-update-design.md`. The one thing to hold on to
-//! while reading this file: **nothing here stops, restarts or otherwise touches `cadred`.**
+//! while reading this file: **nothing here stops, restarts or otherwise touches `kaxd`.**
 //!
-//! That is not an omission. `cadre daemon start` spawns detached (`crates/cadre-cli/src/control.rs`)
+//! That is not an omission. `kax daemon start` spawns detached (`crates/kax-cli/src/control.rs`)
 //! so the daemon is not this process's child and survives the app being replaced — which is what
 //! makes an app update free. Stopping it, by contrast, kills every running agent session and nothing
-//! adopts them back (`crates/cadre-daemon/src/durability.rs`), so that half is the user's decision,
+//! adopts them back (`crates/kax-daemon/src/durability.rs`), so that half is the user's decision,
 //! made at the skew banner with a session count in front of them. An updater that quietly restarted
 //! the daemon "to finish the job" would silently destroy work, and would do it at the exact moment
 //! the user had been told the update was free.
 //!
-//! On Windows the new `cadre.exe` still lands on disk during the install: the NSIS hook in
+//! On Windows the new `kax.exe` still lands on disk during the install: the NSIS hook in
 //! `installer.nsh` renames the running one out of the way first. The old daemon keeps running from
 //! the renamed file until the user restarts it.
 
@@ -28,11 +28,11 @@ use tokio::sync::oneshot;
 /// Where update manifests are fetched from, baked in at compile time.
 ///
 /// `option_env!`, and unset means **the updater is off** — no check, no network call, no UI. This is
-/// the same boundary `CADRE_OFFICIAL_RELAY_URL` draws in `.github/workflows/installer.yml`: the
+/// the same boundary `KAX_OFFICIAL_RELAY_URL` draws in `.github/workflows/installer.yml`: the
 /// release workflow is what turns "a build" into "our distribution", and a fork building its own
 /// installer gets a client that does not phone home to our servers. A default baked into the source
 /// would make every fork's users our update traffic.
-const UPDATE_FEED_URL: Option<&str> = option_env!("CADRE_UPDATE_FEED_URL");
+const UPDATE_FEED_URL: Option<&str> = option_env!("KAX_UPDATE_FEED_URL");
 
 /// The minisign public key update artifacts are verified against, baked in beside the feed.
 ///
@@ -41,7 +41,7 @@ const UPDATE_FEED_URL: Option<&str> = option_env!("CADRE_UPDATE_FEED_URL");
 /// fall back to some ambient default and start trusting whatever the feed serves. [`feed`] requires
 /// the pair, so the failure mode of a missing secret is "the updater stays off", not "the updater
 /// runs without signature checking".
-const UPDATE_PUBKEY: Option<&str> = option_env!("CADRE_UPDATE_PUBKEY");
+const UPDATE_PUBKEY: Option<&str> = option_env!("KAX_UPDATE_PUBKEY");
 
 /// What the page renders. A flat tagged union rather than an `Option<Update>`, because "the updater
 /// is switched off in this build" and "you are on the latest version" produce very different UI and
@@ -93,7 +93,7 @@ fn release_page(download_url: &tauri::Url) -> Option<String> {
 }
 
 /// What the page listens for while an update downloads (#1477). See [`UpdateProgress`].
-pub const PROGRESS_EVENT: &str = "cadre://update-progress";
+pub const PROGRESS_EVENT: &str = "kax://update-progress";
 
 /// How often a download reports progress. A 40 MB installer arrives in thousands of chunks, and an
 /// event per chunk would be an IPC message per few kilobytes for a bar that redraws at most a few
@@ -113,7 +113,7 @@ enum Phase {
 /// One progress report. `total` is `None` when the server sent no `Content-Length`, which the page
 /// shows as an unknown size rather than as a bar that never moves.
 ///
-/// `attempt` is the id the page passed to [`cadre_update_install`], echoed so that a report
+/// `attempt` is the id the page passed to [`kax_update_install`], echoed so that a report
 /// still in flight from a cancelled download cannot move the bar of the retry that replaced it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -349,7 +349,7 @@ async fn resolve(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::
         // Both set here rather than in `tauri.conf.json`, which ships them empty. The config file is
         // committed and a fork builds from it; these two values are what make a build *ours*, and
         // they arrive from the release workflow's environment for the same reason
-        // `CADRE_OFFICIAL_RELAY_URL` does.
+        // `KAX_OFFICIAL_RELAY_URL` does.
         .pubkey(pubkey)
         .endpoints(vec![endpoint])
         .map_err(|err| format!("cannot configure the updater: {err}"))?
@@ -369,7 +369,7 @@ async fn resolve(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::
 /// but no longer silence either, because a broken feed that read as "no update" left people on an
 /// old build with nothing to say why.
 #[tauri::command]
-pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
+pub async fn kax_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, String> {
     if feed().is_none() {
         return Ok(UpdateStatus::Disabled);
     }
@@ -391,7 +391,7 @@ pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, S
 /// ([`InstallOutcome::Cancelled`]) or an error, so the page must treat invoking this as a commit
 /// point and not, say, expect to render a completion toast.
 ///
-/// It re-checks rather than reusing the `Update` from [`cadre_update_check`]. Holding one in managed
+/// It re-checks rather than reusing the `Update` from [`kax_update_check`]. Holding one in managed
 /// state would save a few hundred milliseconds of JSON fetch and buy a whole class of staleness bug:
 /// the app can sit open for days between the check and the click, and an `Update` captured then
 /// names an artifact the feed may since have replaced. Re-resolving means the bytes installed are
@@ -402,13 +402,13 @@ pub async fn cadre_update_check(app: tauri::AppHandle) -> Result<UpdateStatus, S
 /// `download_and_install` is split into its two halves — `Update::download`, then `Update::install`
 /// — which is exactly what it does internally, signature check included (`download` verifies before
 /// it returns the bytes). The split is what makes the download cancellable: it runs under
-/// [`unless_cancelled`] against the switch [`cadre_update_cancel`] fires, while the install, which
+/// [`unless_cancelled`] against the switch [`kax_update_cancel`] fires, while the install, which
 /// cannot be stopped halfway safely, runs only once [`Switchboard::start_installing`] has taken that
 /// switch away. Chunks are reported as [`PROGRESS_EVENT`]s, throttled by [`Throttle`].
 ///
 /// The daemon is left alone. See the module note.
 #[tauri::command]
-pub async fn cadre_update_install(
+pub async fn kax_update_install(
     app: tauri::AppHandle,
     attempt: String,
 ) -> Result<InstallOutcome, String> {
@@ -489,7 +489,7 @@ pub async fn cadre_update_install(
 /// download finished and is being installed. A cancel that arrives before its install command is
 /// honoured when that command does. See [`Switchboard`].
 #[tauri::command]
-pub fn cadre_update_cancel(attempt: String) -> Result<bool, String> {
+pub fn kax_update_cancel(attempt: String) -> Result<bool, String> {
     check_attempt(&attempt)?;
     Ok(switchboard().cancel(&attempt))
 }
@@ -506,7 +506,7 @@ mod tests {
 
     /// The default build must be inert. A fork that compiles this tree without the release
     /// workflow's environment gets a client that never contacts our servers — the property
-    /// `CADRE_OFFICIAL_RELAY_URL` already establishes for sign-in, applied to update traffic.
+    /// `KAX_OFFICIAL_RELAY_URL` already establishes for sign-in, applied to update traffic.
     #[test]
     fn no_configuration_means_no_updater() {
         assert_eq!(pair(None, None), None);
@@ -597,10 +597,10 @@ mod tests {
     fn a_github_release_asset_maps_to_its_release_page() {
         assert_eq!(
             release_page(&url(
-                "https://github.com/AlayaGear/gear-cadre-releases/releases/download/v0.2.23/Gear.Cadre_0.2.23_x64-setup.exe"
+                "https://github.com/kax-ade/kax-releases/releases/download/v0.2.23/Kax_0.2.23_x64-setup.exe"
             ))
             .as_deref(),
-            Some("https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.23"),
+            Some("https://github.com/kax-ade/kax-releases/releases/tag/v0.2.23"),
         );
     }
 
@@ -609,12 +609,12 @@ mod tests {
     #[test]
     fn anything_else_gets_no_release_page() {
         for other in [
-            "https://cdn.example.com/AlayaGear/x/releases/download/v1/file.exe",
-            "http://github.com/AlayaGear/x/releases/download/v1/file.exe",
-            "https://github.com/AlayaGear/x/releases/latest",
-            "https://github.com/AlayaGear/x/releases/download/v1/",
-            "https://github.com.evil.example/AlayaGear/x/releases/download/v1/f.exe",
-            "https://github.com/AlayaGear/x/archive/download/v1/f.exe",
+            "https://cdn.example.com/kax-ade/x/releases/download/v1/file.exe",
+            "http://github.com/kax-ade/x/releases/download/v1/file.exe",
+            "https://github.com/kax-ade/x/releases/latest",
+            "https://github.com/kax-ade/x/releases/download/v1/",
+            "https://github.com.evil.example/kax-ade/x/releases/download/v1/f.exe",
+            "https://github.com/kax-ade/x/archive/download/v1/f.exe",
         ] {
             assert_eq!(release_page(&url(other)), None, "{other}");
         }

@@ -5,7 +5,7 @@ import { Reclaim, reclaimPath } from "./Reclaim.js";
 
 /**
  * `/reclaim` (#880): asking for a link, and following one. What the relay does with either is
- * services/api/internal/server/reclaim_test.go; the whole flow against a real `cadre-api` is
+ * services/api/internal/server/reclaim_test.go; the whole flow against a real `kax-api` is
  * e2e/signin.spec.ts.
  */
 

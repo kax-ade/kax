@@ -10,10 +10,10 @@
 @property uint32_t contextId;
 @end
 
-typedef void (*CadreGodotCallback)(void *, int, const uint8_t *, size_t, double, double);
+typedef void (*KaxGodotCallback)(void *, int, const uint8_t *, size_t, double, double);
 static const uint32_t Special = 1 << 22;
-#ifdef CADRE_GODOT_EMBED_PROBE
-extern void cadre_godot_probe_begin(void *viewPtr);
+#ifdef KAX_GODOT_EMBED_PROBE
+extern void kax_godot_probe_begin(void *viewPtr);
 #endif
 
 static uint8_t modifiers(NSEvent *event) {
@@ -67,8 +67,8 @@ static uint32_t physicalKey(unsigned short code) {
     }
 }
 
-@interface CadreGodotView : NSView
-@property CadreGodotCallback callback;
+@interface KaxGodotView : NSView
+@property KaxGodotCallback callback;
 @property void *user;
 @property CALayerHost *host;
 @property NSTrackingArea *tracking;
@@ -79,7 +79,7 @@ static uint32_t physicalKey(unsigned short code) {
 @property NSCursor *gameCursor;
 @property(weak) NSResponder *previousResponder;
 @property(weak) NSView *webview;
-#ifdef CADRE_GODOT_EMBED_PROBE
+#ifdef KAX_GODOT_EMBED_PROBE
 @property BOOL probeStarted;
 #endif
 - (void)sendKind:(int)kind bytes:(const uint8_t *)bytes length:(size_t)length a:(double)a b:(double)b;
@@ -91,7 +91,7 @@ static uint32_t physicalKey(unsigned short code) {
 - (void)warpMouse:(NSPoint)point;
 @end
 
-@implementation CadreGodotView
+@implementation KaxGodotView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)isFlipped { return NO; }
@@ -304,12 +304,12 @@ static NSView *findWebView(NSView *view) {
     for (NSView *child in view.subviews) {NSView *found=findWebView(child);if(found)return found;}
     return nil;
 }
-void *cadre_godot_view_create(void *windowPtr, CadreGodotCallback callback, void *user) {
+void *kax_godot_view_create(void *windowPtr, KaxGodotCallback callback, void *user) {
     if (![NSThread isMainThread] || !NSClassFromString(@"CALayerHost")) return NULL;
     NSWindow *window = (__bridge NSWindow *)windowPtr;
     NSView *webview=findWebView(window.contentView);
     if (!webview) return NULL;
-    CadreGodotView *view = [[CadreGodotView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
+    KaxGodotView *view = [[KaxGodotView alloc] initWithFrame:NSMakeRect(0,0,1,1)];
     view.hidden=YES;
     view.webview=webview;
     view.gameCursor=NSCursor.arrowCursor;
@@ -326,19 +326,19 @@ void *cadre_godot_view_create(void *windowPtr, CadreGodotCallback callback, void
     window.acceptsMouseMovedEvents=YES;
     return (__bridge_retained void *)view;
 }
-void cadre_godot_view_context(void *ptr,uint32_t context) {
-    CadreGodotView *view=(__bridge CadreGodotView *)ptr;
+void kax_godot_view_context(void *ptr,uint32_t context) {
+    KaxGodotView *view=(__bridge KaxGodotView *)ptr;
     view.host.contextId=context;
     [view displayState];
-#ifdef CADRE_GODOT_EMBED_PROBE
-    if (!view.probeStarted && [NSProcessInfo.processInfo.environment[@"CADRE_GODOT_PROBE_INPUT"] isEqualToString:@"1"]) {
+#ifdef KAX_GODOT_EMBED_PROBE
+    if (!view.probeStarted && [NSProcessInfo.processInfo.environment[@"KAX_GODOT_PROBE_INPUT"] isEqualToString:@"1"]) {
         view.probeStarted=YES;
-        cadre_godot_probe_begin((__bridge void *)view);
+        kax_godot_probe_begin((__bridge void *)view);
     }
 #endif
 }
-void cadre_godot_view_rect(void *ptr,double x,double y,double width,double height,bool visible) {
-    CadreGodotView *view=(__bridge CadreGodotView *)ptr;
+void kax_godot_view_rect(void *ptr,double x,double y,double width,double height,bool visible) {
+    KaxGodotView *view=(__bridge KaxGodotView *)ptr;
     if (!visible || !view.webview || width<=0 || height<=0) {
         if (!view.hidden) [view releaseFocus];
         view.hidden=YES;
@@ -357,18 +357,18 @@ void cadre_godot_view_rect(void *ptr,double x,double y,double width,double heigh
     view.frame=clipped;
     [view displayState];
 }
-void cadre_godot_view_focus(void *ptr) {
-    CadreGodotView *view=(__bridge CadreGodotView *)ptr;
+void kax_godot_view_focus(void *ptr) {
+    KaxGodotView *view=(__bridge KaxGodotView *)ptr;
     if (!view.hidden && view.window.firstResponder!=view) {
         view.previousResponder=view.window.firstResponder;
         [view.window makeFirstResponder:view];
     }
 }
-void cadre_godot_view_mouse(void *ptr,int mode) {
-    [(__bridge CadreGodotView *)ptr setGameMouseMode:mode];
+void kax_godot_view_mouse(void *ptr,int mode) {
+    [(__bridge KaxGodotView *)ptr setGameMouseMode:mode];
 }
-void cadre_godot_view_cursor(void *ptr,int shape) {
-    CadreGodotView *view=(__bridge CadreGodotView *)ptr;
+void kax_godot_view_cursor(void *ptr,int shape) {
+    KaxGodotView *view=(__bridge KaxGodotView *)ptr;
     NSCursor *cursor;
     switch (shape) {
         case 1:cursor=NSCursor.IBeamCursor;break;
@@ -386,11 +386,11 @@ void cadre_godot_view_cursor(void *ptr,int shape) {
     if (view.gameFocused && !view.hidden && (view.appliedMouseMode==2 ||
         NSPointInRect([view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil],view.bounds))) [cursor set];
 }
-void cadre_godot_view_warp(void *ptr,double x,double y) {
-    [(__bridge CadreGodotView *)ptr warpMouse:NSMakePoint(x,y)];
+void kax_godot_view_warp(void *ptr,double x,double y) {
+    [(__bridge KaxGodotView *)ptr warpMouse:NSMakePoint(x,y)];
 }
-void cadre_godot_view_destroy(void *ptr) {
-    CadreGodotView *view=(__bridge_transfer CadreGodotView *)ptr;
+void kax_godot_view_destroy(void *ptr) {
+    KaxGodotView *view=(__bridge_transfer KaxGodotView *)ptr;
     [view releaseFocus];
     [NSNotificationCenter.defaultCenter removeObserver:view];
     view.callback=NULL;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { holdThreadViewportScroll } from "@cadre/assistant-ui-base";
+import { holdThreadViewportScroll } from "@kax/assistant-ui-base";
 
 /**
  * Marks the transcript's scroll box, so anything inside it can find the box without knowing the

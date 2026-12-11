@@ -1,4 +1,4 @@
-import type { MachineProvider, MachineProviderCliPlanMsg, ProviderExecutable } from "@cadre/protocol";
+import type { MachineProvider, MachineProviderCliPlanMsg, ProviderExecutable } from "@kax/protocol";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import { ProvidersSection } from "./ProvidersSection.js";
 /**
  * **Update Claude / Update Codex** runs the vendor's own update command on the machine, after a
  * confirmation that lists every process it will close. What this pins: pressing the button changes
- * nothing by itself; the dialog names the command and each process, CADRE's own and the rest; only
+ * nothing by itself; the dialog names the command and each process, KAX's own and the rest; only
  * Confirm runs the update; and a vendor with no update command still gets its install page.
  */
 
@@ -19,7 +19,7 @@ const FOUND: ProviderExecutable = {
   version: "2.1.251",
   raw: "2.1.251 (Claude Code)",
   method: "auto",
-  envVar: "CADRE_CLAUDE_PATH",
+  envVar: "KAX_CLAUDE_PATH",
   state: "ok",
   configVersion: "exec-1",
 };
@@ -110,10 +110,10 @@ describe("updating a provider's CLI", () => {
     expect(controller.planProviderCliUpdate).toHaveBeenCalledWith("m-1", "claude");
     expect(controller.updateProviderCli).not.toHaveBeenCalled();
     expect(within(dialog).getByText("/usr/local/bin/claude update")).toBeTruthy();
-    expect(within(dialog).getByText(/2 CADRE chats using Claude will be stopped/)).toBeTruthy();
+    expect(within(dialog).getByText(/2 KAX chats using Claude will be stopped/)).toBeTruthy();
     // Which chats, by name, and that the next message carries each one on (#1371).
     expect(within(dialog).getByText(/your next message in each resumes it on the new version/)).toBeTruthy();
-    const chats = within(within(dialog).getByRole("list", { name: "CADRE chats using Claude that will be stopped" }))
+    const chats = within(within(dialog).getByRole("list", { name: "KAX chats using Claude that will be stopped" }))
       .getAllByRole("listitem")
       .map((li) => li.textContent);
     expect(chats).toEqual(["Fix the login bug", "s-2"]);

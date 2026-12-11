@@ -13,7 +13,7 @@ import { chooseGroupMenuItem, groupMenuItem, openGroupMenu } from "./_groupMenu.
  * scenario, so the file stays parallel.
  */
 
-const strip = (page: Page) => page.locator(".cadre-session-titlebar [data-session-mode-anchor]");
+const strip = (page: Page) => page.locator(".kax-session-titlebar [data-session-mode-anchor]");
 
 test("a wide strip keeps the worktree actions inline", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
@@ -39,7 +39,7 @@ test("a narrow strip folds them into the menu, and they still act", async ({ pag
   await chooseGroupMenuItem(page, "Open Review");
   // The item runs the same command the inline button does.
   await expect.poll(() => page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).some(
+    (window.__kaxScenario?.sent ?? []).some(
       (command) => command.type === "worktree.openReview" && (command as { worktreeId?: string }).worktreeId === "wt-sidebar",
     ),
   )).toBe(true);

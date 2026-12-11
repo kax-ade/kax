@@ -240,7 +240,7 @@ export function pluginEffectLabelKey(method: string): PluginEffectLabelKey {
   switch (method) {
     case "arcade.commit":
       return "plugin.confirm.effectArcade";
-    case "cadre-plugin-bridge.openExternal":
+    case "kax-plugin-bridge.openExternal":
       return "plugin.confirm.effectOpenUrl";
     case "host.sendAgent":
     case "host.sendImage":

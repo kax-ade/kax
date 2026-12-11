@@ -15,9 +15,9 @@ export function installSpotEvidenceFixture(store: { getState(): PluginWriteState
       makeDir: async () => {}, writeFile: async (_machine, path, bytes) => { staged.push({ path, bytes: bytes.length }); } }, identity, draft),
   };
   registerImageEvidenceHost(deps);
-  window.__cadreSpotEvidenceFixture = { staged, async openImage() {
+  window.__kaxSpotEvidenceFixture = { staged, async openImage() {
     const { registerImagePane } = await import("../workbench/imagePane.js");
-    const path = "C:/work/cadre/assets/models/robot/robot.png";
+    const path = "C:/work/kax/assets/models/robot/robot.png";
     await (await registerImagePane()).open({ key: path, name: "robot.png", source: { kind: "file", machineId: "machine-studio", path, mime: "image/png" } });
   } };
   return deps;
@@ -30,4 +30,4 @@ export function spotFixtureCapture() {
   ctx.fillStyle = "white"; ctx.font = "24px sans-serif"; ctx.fillText("Scenario pixels · daemon and native doubles", 30, 48);
   return { mime: "image/png", width: 800, height: 450, base64: canvas.toDataURL("image/png").split(",")[1] };
 }
-declare global { interface Window { __cadreSpotEvidenceFixture?: { staged: { path: string; bytes: number }[]; openImage(): Promise<void> } } }
+declare global { interface Window { __kaxSpotEvidenceFixture?: { staged: { path: string; bytes: number }[]; openImage(): Promise<void> } } }

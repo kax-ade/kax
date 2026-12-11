@@ -1,5 +1,5 @@
 /** Synthetic report for rendering/validation tests only; not a live vendor receipt. */
-import type { NativeReport } from "@cadre/game-build-plugin/native-board";
+import type { NativeReport } from "@kax/game-build-plugin/native-board";
 export const NATIVE_RUN = "11111111-1111-4111-8111-111111111111";
 export function sampleNativeReport(): NativeReport {
   const hash = "3a6ebaf24cbccb11b35e819df1e8b90eda4225dae7d1db15be94d85a47eed53f", passing = "a".repeat(40), candidate = "c".repeat(40);

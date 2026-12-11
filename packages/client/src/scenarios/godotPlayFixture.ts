@@ -1,4 +1,4 @@
-import type { GodotPlayRun, GodotPlayViewport } from "@cadre/godot-play-plugin/contract";
+import type { GodotPlayRun, GodotPlayViewport } from "@kax/godot-play-plugin/contract";
 import { registerGodotPlayBridge } from "../plugins/godotPlayBridge.js";
 import type { GodotNativeApi, GodotNativeIdentity } from "../plugins/godotPlayNative.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
@@ -29,7 +29,7 @@ export function installGodotPlayFixture(unsupported = false, directoryDeps?: Par
     chooseGodotDirectory: directoryDeps ? (identity, signal) => chooseGodotPlayDirectory(directoryDeps, identity, signal) : undefined,
     canWrite: (machineId, sessionId, workspacePath, contextId) => previous?.canWrite(machineId, sessionId, workspacePath, contextId) ?? true,
     async call(identity, method, params) {
-      if (identity.pluginId !== "cadre.godot-play") {
+      if (identity.pluginId !== "kax.godot-play") {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No runtime answers this scenario plugin");
       }
@@ -66,17 +66,17 @@ export function installGodotPlayFixture(unsupported = false, directoryDeps?: Par
   };
   const uninstall = setPluginHostRuntime(runtime);
   const unregister = registerGodotPlayBridge({ isLocal: () => !unsupported, workspaceFor: identity => directoryDeps && pluginWorkspace(directoryDeps.store.getState(), identity), native });
-  window.__cadreGodotPlayFixture = {
+  window.__kaxGodotPlayFixture = {
     get calls() { return [...calls]; }, get nativeCalls() { return [...nativeCalls]; },
     failNative(runId, message) { for (const listener of listeners) listener({ runId, message }); },
   };
-  installed = { dispose() { uninstall(); unregister(); if (previous) setPluginHostRuntime(previous); delete window.__cadreGodotPlayFixture; installed = undefined; } };
+  installed = { dispose() { uninstall(); unregister(); if (previous) setPluginHostRuntime(previous); delete window.__kaxGodotPlayFixture; installed = undefined; } };
   return () => installed?.dispose();
 }
 
 declare global {
   interface Window {
-    __cadreGodotPlayFixture?: {
+    __kaxGodotPlayFixture?: {
       readonly calls: readonly { method: string; params: unknown; instanceId?: string; sessionId?: string; workspacePath?: string; contextId?: string }[];
       readonly nativeCalls: readonly NativeCall[];
       failNative(runId: string, message: string): void;

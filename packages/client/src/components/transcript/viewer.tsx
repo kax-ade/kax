@@ -3,7 +3,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 /**
  * Who "I" am, as far as the transcript is concerned.
  *
- * CADRE sessions are multi-human (§3R), so a `user_message` is not automatically the reader's own:
+ * KAX sessions are multi-human (§3R), so a `user_message` is not automatically the reader's own:
  * the bubble side is decided by comparing `metadata.custom.author.userId` against this id. It is a
  * context rather than a store read so that the transcript keeps working with no `AppProvider`
  * above it - the archive reader and the transcript's own unit tests both mount it bare - and so
@@ -22,7 +22,7 @@ export interface ViewerIdentity {
    *
    * A mirrored transcript records no identity for the person who typed - the vendor files simply
    * do not carry one - so those turns arrive with no author at all. That absence is not a reason
-   * to draw them as a stranger's: a session CADRE is not executing **on the machine this GUI runs on**
+   * to draw them as a stranger's: a session KAX is not executing **on the machine this GUI runs on**
    * was typed at that machine, by the person now reading it. The same session mirrored from
    * another machine was not, and stays on the left.
    *
@@ -37,7 +37,7 @@ export interface ViewerIdentity {
    * Who typed an **unattributed** turn, when that can be established from outside the transcript.
    *
    * The machine's owner, in practice, and the inference is the machine's rather than the message's:
-   * a mirrored session's turns were typed at that host's keyboard, and CADRE sharing is relay-level
+   * a mirrored session's turns were typed at that host's keyboard, and KAX sharing is relay-level
    * -- a grantee is given `fs.*` and session access, never a shell -- so the only person who can
    * have typed them is the person who owns the host. `MachineInfo.ownerUserId`/`ownerName` is where
    * that comes from; `SessionPanel` is the only caller that can answer it.
@@ -60,7 +60,7 @@ export interface ViewerIdentity {
    */
   unattributedAuthor?: { userId?: string | undefined; name?: string | undefined } | undefined;
   /**
-   * Does a turn a **local CADRE install** wrote belong to the reader?
+   * Does a turn a **local KAX install** wrote belong to the reader?
    *
    * A local install's id (`gui-…`, `local-…`) is minted per install and is re-minted whenever its
    * settings are lost, so the reader's own earlier turns can carry an id that is no longer
@@ -73,15 +73,15 @@ export interface ViewerIdentity {
    * **Every human turn is the reader's**, attributed or not.
    *
    * True in a local context: with no relay there is nobody else - no server to share through, no
-   * other account - so every turn a person typed, in a chat CADRE runs or one it mirrors, was typed
-   * by whoever is sitting at this machine. Without it a chat CADRE had taken over labelled its own
+   * other account - so every turn a person typed, in a chat KAX runs or one it mirrors, was typed
+   * by whoever is sitting at this machine. Without it a chat KAX had taken over labelled its own
    * earlier, unattributed turns with the role noun, because `ownsUnattributed` deliberately excludes
    * tracked sessions for the relay's sake.
    */
   onlyHumanIsReader?: boolean;
 }
 
-/** An id a local CADRE install mints for itself: `gui-` + 6 (older installs) or `local-` + 8. */
+/** An id a local KAX install mints for itself: `gui-` + 6 (older installs) or `local-` + 8. */
 export function isLocalInstallId(id: string): boolean {
   return /^(gui-[a-z0-9]{6}|local-[a-z0-9]{8})$/.test(id);
 }

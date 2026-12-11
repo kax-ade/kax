@@ -15,7 +15,7 @@ function session(id: string): BuddyEditor {
 }
 
 function file(path: string): BuddyEditor {
-  return { key: `file:${path}`, resource: `cadre://machine${path}` };
+  return { key: `file:${path}`, resource: `kax://machine${path}` };
 }
 
 /** As `describe()` builds it: a reference, marked, and deliberately without a resource. */
@@ -89,7 +89,7 @@ describe("the placeholder's identity", () => {
   // Named here so that changing either one is a decision rather than a rename: the type id is what
   // `describe()` matches on, and the resource is a scheme no provider serves.
   it("is a type id and a resource no file system answers", () => {
-    expect(PREVIEW_PLACEHOLDER_TYPE_ID).toBe("cadre.previewPlaceholder");
-    expect(PREVIEW_PLACEHOLDER_RESOURCE).toBe("cadre-preview:/empty");
+    expect(PREVIEW_PLACEHOLDER_TYPE_ID).toBe("kax.previewPlaceholder");
+    expect(PREVIEW_PLACEHOLDER_RESOURCE).toBe("kax-preview:/empty");
   });
 });

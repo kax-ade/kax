@@ -1,8 +1,8 @@
 {
-  "name": "@cadre/transport",
+  "name": "@kax/transport",
   "version": "0.0.0",
   "private": true,
-  "description": "Local WebSocket transport for @cadre/protocol messages between clients and the cadred session core. See DESIGN.md §5, §11.",
+  "description": "Local WebSocket transport for @kax/protocol messages between clients and the kaxd session core. See DESIGN.md §5, §11.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -20,8 +20,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cadre/crypto": "workspace:*",
-    "@cadre/protocol": "workspace:*",
+    "@kax/crypto": "workspace:*",
+    "@kax/protocol": "workspace:*",
     "node-datachannel": "^0.33.6",
     "ws": "^8.23.0"
   },

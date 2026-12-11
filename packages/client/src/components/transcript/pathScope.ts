@@ -11,7 +11,7 @@
  * saying so", so it is decided by a function with tests rather than by a component's judgement.
  */
 
-import { normalizePath, usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+import { normalizePath, usesWindowsPaths, type PathStyle } from "@kax/protocol";
 import { isUnderRoot, normalize } from "../../fs/sandbox.js";
 import type { FileRef } from "./filePaths.js";
 
@@ -47,7 +47,7 @@ export interface ScopeContext {
    * was a share grant rather than a home**. The last is not pedantry: `fs.roots` answers with the
    * daemon user's home for an owner and with the caller's *first grant* for a scoped caller
    * (`manager.rs`), and those are different things. A grant is a directory a person was given access
-   * to; it is not where `~` points. Expanding `~/.cadre/config.json` to `/srv/project/config.json`
+   * to; it is not where `~` points. Expanding `~/.kax/config.json` to `/srv/project/config.json`
    * would let an unrelated file that happens to sit there be confirmed and opened as if the writer
    * had meant it — a wrong answer presented with the same confidence as a right one.
    *
@@ -83,7 +83,7 @@ export function resolveFilePath(ref: FileRef, context: ScopeContext): string | u
 /** Join one spelling to one base and refuse climbs above the filesystem root. */
 function join(raw: string, base: string): string | undefined {
   const absolute = isAbsolute(raw);
-  // The workbench's cadre:// provider cannot open UNC paths.
+  // The workbench's kax:// provider cannot open UNC paths.
   if (raw.length === 0 || UNC.test(raw) || (!absolute && (base.length === 0 || UNC.test(base)))) {
     return undefined;
   }
@@ -111,12 +111,12 @@ function join(raw: string, base: string): string | undefined {
  * 1. **absolute** — nothing to join, and the only honest answer for it;
  * 2. **`~/…`** — against the machine's home, which is why this is a list and not a join. It used to
  *    be refused outright ("nothing in this client knows the machine's home directory"); that is no
- *    longer true, `fs.roots` carries one, and `~/.cadre/config.json` alone appears 32 times in one
+ *    longer true, `fs.roots` carries one, and `~/.kax/config.json` alone appears 32 times in one
  *    corpus of transcripts;
  * 3. **relative** — against the session cwd, then against each project/worktree root.
  *
  * Each relative candidate needs a known base. `../../shared/x.ts` resolves to `/shared/x.ts`
- * from `/work/cadre`, while the same reference from `/work` climbs above `/` and is skipped.
+ * from `/work/kax`, while the same reference from `/work` climbs above `/` and is skipped.
  *
  * Deduplicated, because the cwd is usually also a root and `fs.stat` should not be asked twice.
  */

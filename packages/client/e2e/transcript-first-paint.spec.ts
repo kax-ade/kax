@@ -15,7 +15,7 @@ test(`the cached answer stays in place during the history handoff at ${width}px`
     const positions: number[] = [];
     const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const before = paragraph()!.getBoundingClientRect().top;
-    window.__cadreLoadRoundIndex!();
+    window.__kaxLoadRoundIndex!();
     for (let i = 0; i < 30; i++) {
       await frame();
       const p = paragraph();
@@ -39,7 +39,7 @@ test("history handoff preserves the reader's position above the bottom", async (
   await page.mouse.wheel(0, -180);
   await expect.poll(() => viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(100);
   const before = await viewport.evaluate((el) => el.scrollTop);
-  await page.evaluate(() => window.__cadreLoadRoundIndex!());
+  await page.evaluate(() => window.__kaxLoadRoundIndex!());
   await expect(page.locator('[data-round="indexed-round"]')).toBeVisible();
   await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeCloseTo(before, 0);
 });

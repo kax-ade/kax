@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DAEMON_INFO_REDACTED, type DaemonEventMsg } from "@cadre/protocol";
+import { DAEMON_INFO_REDACTED, type DaemonEventMsg } from "@kax/protocol";
 import { TransportClient, type ClientSocket } from "./client.js";
 import {
   IDENTITY_TRANSCRIPT_PREFIX, identityProof, identityProofMatches, identityTranscript, loopbackPort, newChallengeNonce,
@@ -11,12 +11,12 @@ const URL = "ws://127.0.0.1:7878";
 const BOOT_NONCE = "boot-nonce-of-the-locked-daemon";
 
 describe("the daemon identity transcript and proof (#995 §1)", () => {
-  /** The vector `crates/cadre-transport/src/identity.rs` pins too, computed with Python's `hmac`. */
+  /** The vector `crates/kax-transport/src/identity.rs` pins too, computed with Python's `hmac`. */
   it("matches the vector the Rust side pins", async () => {
     const nonce = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-    expect(IDENTITY_TRANSCRIPT_PREFIX).toBe("cadre-daemon-identity:v1:");
-    expect(identityTranscript(7878, nonce)).toBe(`cadre-daemon-identity:v1:7878:${nonce}`);
-    expect(await identityProof(TOKEN, 7878, nonce)).toBe("ZsTE6DW1oXcjXaBkSE1mVgoVCH2Qu3yAveM44bRwPuE=");
+    expect(IDENTITY_TRANSCRIPT_PREFIX).toBe("kax-daemon-identity:v1:");
+    expect(identityTranscript(7878, nonce)).toBe(`kax-daemon-identity:v1:7878:${nonce}`);
+    expect(await identityProof(TOKEN, 7878, nonce)).toBe("7FNMWAA3JY0o1Iid8tZR7bf9Nx+cvXJeTN9gQcR0lmA=");
   });
 
   it("binds the token, the port and the nonce", async () => {
@@ -79,7 +79,7 @@ const info = (nonce: string): DaemonEventMsg => {
   const path = (real: string) => (nonce === DAEMON_INFO_REDACTED ? DAEMON_INFO_REDACTED : real);
   return {
     type: "daemon.info.result", pid: 1, port: 7878, url: URL, stateDir: path("/state"), logFile: path("/state/log"), nonce,
-    cadreVersion: "0.0.0", protocolVersion: "0.1.1", nodeVersion: "none", startedBy: "cli",
+    kaxVersion: "0.0.0", protocolVersion: "0.1.1", nodeVersion: "none", startedBy: "cli",
     startedAt: "2026-10-26T00:00:00Z", capabilities: [], bindings: [],
   };
 };
@@ -136,7 +136,7 @@ describe("TransportClient sends the loopback token only to a daemon that proved 
   it("refuses a listener whose proof is wrong, and never writes the token", async () => {
     const listener = fakeListener(currentDaemon("some-other-token"));
     const { connected } = dial(listener, { bootNonce: BOOT_NONCE });
-    await expect(connected).rejects.toThrow(/could not prove it is the CADRE daemon/);
+    await expect(connected).rejects.toThrow(/could not prove it is the KAX daemon/);
     expect(tokenSent(listener.sent)).toBe(false);
     expect(listener.isClosed()).toBe(true);
   });

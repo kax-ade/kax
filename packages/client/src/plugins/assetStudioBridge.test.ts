@@ -49,7 +49,7 @@ const IDENTITY = {
 };
 
 /**
- * `crates/cadred/src/asset_studio/router.rs`'s `access_of` write arm, transcribed by hand.
+ * `crates/kaxd/src/asset_studio/router.rs`'s `access_of` write arm, transcribed by hand.
  *
  * Written out rather than imported from the module under test, which would only assert that a list
  * equals itself. This is the copy that has to be checked against the daemon when either moves.
@@ -131,7 +131,7 @@ let nonce = 0;
 
 function request(method: string, params?: unknown, over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call",
+    type: "kax-plugin-bridge.call",
     nonce: `n-${++nonce}`,
     ts: Date.now(),
     ...IDENTITY,
@@ -148,7 +148,7 @@ function studioSession(canWrite: () => boolean = () => true): PluginBridgeSessio
 }
 
 function isError(response: unknown): response is PluginBridgeCallError {
-  return (response as { type?: string } | undefined)?.type === "cadre-plugin-bridge.error";
+  return (response as { type?: string } | undefined)?.type === "kax-plugin-bridge.error";
 }
 
 function resultOf(response: PluginBridgeCallResult | PluginBridgeCallError | undefined): unknown {
@@ -284,7 +284,7 @@ describe("Asset Studio forwards", () => {
   it("collapses a transport failure to the one generic string, forwarding none of its text", async () => {
     fakeRuntime({
       call: vi.fn(async (..._args: SeamArgs<"call">): SeamReturn<"call"> => {
-        throw new Error("permission denied reading /Users/x/.cadre/relay-token");
+        throw new Error("permission denied reading /Users/x/.kax/relay-token");
       }),
     });
     const session = studioSession();
@@ -305,7 +305,7 @@ describe("Asset Studio upload", () => {
 
   function blobFrame(chunk: ArrayBuffer, over: Partial<PluginBridgeBlobFrame> = {}): PluginBridgeBlobFrame {
     return {
-      type: "cadre-plugin-bridge.blob",
+      type: "kax-plugin-bridge.blob",
       nonce: `bn-${++nonce}`,
       ts: Date.now(),
       ...IDENTITY,
@@ -321,7 +321,7 @@ describe("Asset Studio upload", () => {
     const buffer = new ArrayBuffer(bytes.length);
     new Uint8Array(buffer).set(bytes);
     const ack = session.handleBlob(blobFrame(buffer));
-    expect(ack).toMatchObject({ type: "cadre-plugin-bridge.blob.ack", complete: true });
+    expect(ack).toMatchObject({ type: "kax-plugin-bridge.blob.ack", complete: true });
   }
 
   it("consumes the staged blob and carries it on the binary path, never as a plugin.call", async () => {

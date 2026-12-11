@@ -9,7 +9,7 @@ import { openPluginStore } from "./_plugin-menu.js";
  *
  * Godot itself is deliberately not required. `status` reports whether a Godot binary was found
  * and the view renders either way; what this proves is the whole chain up to the upstream code,
- * which is the part CADRE owns. A machine with Godot installed exercises the same path further by
+ * which is the part KAX owns. A machine with Godot installed exercises the same path further by
  * hand (import a scene, render it).
  */
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -59,8 +59,8 @@ test.afterEach(async () => {
 
 async function boot(page: Page, projectOnly: boolean): Promise<string> {
   test.setTimeout(300_000);
-  const cwd = mkdtempSync(join(tmpdir(), "cadre-ui-studio-workspace-"));
-  const stateDir = mkdtempSync(join(tmpdir(), "cadre-ui-studio-state-"));
+  const cwd = mkdtempSync(join(tmpdir(), "kax-ui-studio-workspace-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "kax-ui-studio-state-"));
   scratch.push(cwd, stateDir);
   // The upstream package's own integration fixture: a Godot 4 project with a text scene, an
   // inherited scene and a script that must never run. Discovery walks three levels down from the
@@ -98,7 +98,7 @@ async function boot(page: Page, projectOnly: boolean): Promise<string> {
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${dist.origin}/index.html`);
 
@@ -118,7 +118,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
   await expect(pluginStore.getByRole("button", { name: "Open UI Studio" })).toBeVisible();
   await pluginStore.getByRole("button", { name: "Open UI Studio" }).click();
 
-  const frame = page.locator("[data-cadre-plugin-pane] iframe");
+  const frame = page.locator("[data-kax-plugin-pane] iframe");
   await expect(frame).toHaveCount(1);
   // No downloads: an export is written into the project by the service, not saved from the frame.
   await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
@@ -133,7 +133,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
   await expect(view.getByText("The Asset Canvas host is out of date")).toHaveCount(0);
 
   await view.getByRole("button", { name: "Create layout", exact: true }).click();
-  const prompt = frame.contentFrame().getByTestId("cadre-frame-dialog");
+  const prompt = frame.contentFrame().getByTestId("kax-frame-dialog");
   await prompt.getByRole("textbox", { name: "Layout name" }).fill("Standalone Pause Menu");
   await prompt.getByRole("button", { name: "OK", exact: true }).click();
   await expect(view.locator(".gac-canvas-topline strong")).toHaveText("Standalone Pause Menu");

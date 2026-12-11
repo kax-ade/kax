@@ -46,7 +46,7 @@ const renameKey = (node: Json, from: string, to: string): void => {
  * One `$def` per export name, from zod 4's own `toJSONSchema`.
  *
  * **Normalised to the artifact `zod-to-json-schema` used to write**, which is what
- * `crates/cadre-protocol/src/codegen.rs`, the Go runner and every fence here were built against.
+ * `crates/kax-protocol/src/codegen.rs`, the Go runner and every fence here were built against.
  * zod 4 describes the same validation in different words at a handful of places, and each rewrite
  * below names the one it undoes. None of them changes what a message has to look like to parse:
  *
@@ -166,7 +166,7 @@ export const emit = (
   }
   // Open enums emit as a plain `{"type": "string", "minLength": 1}` — which is already the
   // right *validation* behaviour, and tells a generator nothing. Splicing the member list back
-  // in is what lets `crates/cadre-protocol/src/codegen.rs` derive an enum plus an
+  // in is what lets `crates/kax-protocol/src/codegen.rs` derive an enum plus an
   // `Unknown(String)` arm instead of emitting a bare `String` and losing the vocabulary.
   for (const [name, schema] of Object.entries(schemas)) {
     const members = openEnumMembers(schema);

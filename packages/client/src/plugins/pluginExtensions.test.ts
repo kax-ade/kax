@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 import { ownsPoint, PLUGIN_EXTENSION_MAX_BYTES, PLUGIN_EXTENSIONS_QUERY, pluginExtensionRegistration, queryExtensions, type PluginExtensionDeps } from "./pluginExtensions.js";
 
-const POINT = "cadre.git-panel.reviewRequests";
-const owner = { pluginId: "cadre.git-panel", contributionId: "cadre.git-panel.summary", instanceId: "i", machineId: "m", sessionId: "s" };
+const POINT = "kax.git-panel.reviewRequests";
+const owner = { pluginId: "kax.git-panel", contributionId: "kax.git-panel.summary", instanceId: "i", machineId: "m", sessionId: "s" };
 
 function plugin(id: string, extra: Partial<MachinePluginStateMsg> = {}, contributions: unknown[] = []): MachinePluginStateMsg {
-  return { enabled: true, ...extra, manifest: { id, name: id, version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions } } as MachinePluginStateMsg;
+  return { enabled: true, ...extra, manifest: { id, name: id, version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions } } as MachinePluginStateMsg;
 }
-const git = plugin("cadre.git-panel", {}, [{ kind: "extensionPoint", id: POINT, version: "1.0.0", mode: "collection" }]);
+const git = plugin("kax.git-panel", {}, [{ kind: "extensionPoint", id: POINT, version: "1.0.0", mode: "collection" }]);
 const forge = (id: string, extra: Partial<MachinePluginStateMsg> = {}, access = "read") => plugin(id, extra, [
   { kind: "service", id: `${id}.s`, name: "S", scope: { min: "session", max: "session" }, runtime: "daemon", methods: [{ name: "reviews", access }] },
   { kind: "extension", id: `${id}.r`, target: POINT, version: "^1.0.0", handler: "reviews" },
@@ -26,21 +26,21 @@ function deps(roster: MachinePluginStateMsg[], answer: (pluginId: string) => unk
 
 describe("the extension broker", () => {
   it("owns a point only under the caller's own id, one segment deep", () => {
-    expect(ownsPoint(POINT, "cadre.git-panel")).toBe(true);
-    expect(ownsPoint(POINT, "cadre.github")).toBe(false);
-    expect(ownsPoint("cadre.git-panel.a.b", "cadre.git-panel")).toBe(false);
+    expect(ownsPoint(POINT, "kax.git-panel")).toBe(true);
+    expect(ownsPoint(POINT, "kax.github")).toBe(false);
+    expect(ownsPoint("kax.git-panel.a.b", "kax.git-panel")).toBe(false);
   });
 
   it("calls each enabled contributor's own handler with the owner frame's context and unwraps the envelope", async () => {
-    const d = deps([git, forge("cadre.github")]);
+    const d = deps([git, forge("kax.github")]);
     const outcomes = await queryExtensions(owner, POINT, { x: 1 }, d);
-    expect(outcomes).toEqual([{ pluginId: "cadre.github", pluginName: "cadre.github", extensionId: "cadre.github.r", status: "ready", value: { requests: [] } }]);
-    expect(d.call).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "cadre.github", contributionId: "cadre.github.r", machineId: "m", sessionId: "s" }), "reviews", { point: POINT, params: { x: 1 } }, expect.any(Number));
+    expect(outcomes).toEqual([{ pluginId: "kax.github", pluginName: "kax.github", extensionId: "kax.github.r", status: "ready", value: { requests: [] } }]);
+    expect(d.call).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "kax.github", contributionId: "kax.github.r", machineId: "m", sessionId: "s" }), "reviews", { point: POINT, params: { x: 1 } }, expect.any(Number));
   });
 
   it("refuses a point the caller does not own or did not declare", async () => {
-    await expect(queryExtensions({ ...owner, pluginId: "cadre.github" }, POINT, null, deps([git]))).rejects.toThrow(/does not own/);
-    await expect(queryExtensions(owner, POINT, null, deps([plugin("cadre.git-panel")]))).rejects.toThrow(/declares no extension point/);
+    await expect(queryExtensions({ ...owner, pluginId: "kax.github" }, POINT, null, deps([git]))).rejects.toThrow(/does not own/);
+    await expect(queryExtensions(owner, POINT, null, deps([plugin("kax.git-panel")]))).rejects.toThrow(/declares no extension point/);
   });
 
   it("settles each contributor alone: blocked, write handlers, failures and oversize answers never hide the others", async () => {
@@ -59,7 +59,7 @@ describe("the extension broker", () => {
 
   it("registers only its own method, read-classified", () => {
     const request = (method: string) => ({ method } as never);
-    expect(pluginExtensionRegistration(request("cadre-plugin-bridge.open"), undefined)).toBeUndefined();
+    expect(pluginExtensionRegistration(request("kax-plugin-bridge.open"), undefined)).toBeUndefined();
     expect(pluginExtensionRegistration(request(PLUGIN_EXTENSIONS_QUERY), undefined)?.effect).toBe("read");
   });
 });

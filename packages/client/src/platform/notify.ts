@@ -2,10 +2,10 @@ import type { NotificationRequest, NotificationSink } from "../notifications/not
 import { hasTauriBridge } from "../store/credentials.js";
 
 /** What the host emits when one of its notifications is clicked. Mirrors `ACTIVATED_EVENT` in `notify.rs`. */
-const ACTIVATED_EVENT = "cadre://notification-activated";
+const ACTIVATED_EVENT = "kax://notification-activated";
 
 /**
- * The desktop's notifications, through the host (`cadre_notify` in `src-tauri/src/notify.rs`).
+ * The desktop's notifications, through the host (`kax_notify` in `src-tauri/src/notify.rs`).
  *
  * The host, not the page, decides whether the window is in front: it reads the native window's
  * focus and visibility, where `document.hasFocus()` would be the webview's own belief. Falls back
@@ -17,7 +17,7 @@ export function createTauriNotificationSink(): NotificationSink {
     async show(request, onlyInBackground) {
       if (!hasTauriBridge()) return fallback.show(request, onlyInBackground);
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke<boolean>("cadre_notify", {
+      await invoke<boolean>("kax_notify", {
         id: request.id,
         title: request.title,
         body: request.body,
@@ -43,7 +43,7 @@ export function createTauriNotificationSink(): NotificationSink {
         if (disposed) off();
         else unlisten = off;
       }).catch((error: unknown) => {
-        console.warn("[cadre] notification clicks will not route", error);
+        console.warn("[kax] notification clicks will not route", error);
       });
       return () => {
         disposed = true;

@@ -1,18 +1,18 @@
-# Welcome to the CADRE alpha
+# Welcome to the KAX alpha
 
-Thank you for testing. This note takes about five minutes to read. It covers what CADRE
+Thank you for testing. This note takes about five minutes to read. It covers what KAX
 is, what we would most like you to try, what not to rely on yet, and how to tell us when
 something breaks.
 
-## What CADRE is
+## What KAX is
 
-CADRE is a control plane for AI coding agents. It runs **Claude Code** and **Codex** on your
+KAX is a control plane for AI coding agents. It runs **Claude Code** and **Codex** on your
 own machines, and lets you and your teammates **watch and steer those sessions live**
 from a desktop app. The same app can drive sessions across several of your machines.
 Teammates you invite can see who is present, send messages, and approve the agent's tool
 calls.
 
-- The agent runs **on your machine**, under your own Claude or Codex account. CADRE does not
+- The agent runs **on your machine**, under your own Claude or Codex account. KAX does not
   provide model access. You are responsible for your own vendor accounts and their terms.
 - Session **content** is **end-to-end encrypted** between your machine and the people you
   share it with. The relay we host cannot read it.
@@ -42,7 +42,7 @@ calls.
    shows the override steps and how to check the SHA-256 checksum. Linux needs glibc 2.35
    or newer.
 2. **Have the agent CLI installed and signed in**: `claude`, `codex`, or both, working in a
-   terminal on that machine. CADRE drives them and does not replace them.
+   terminal on that machine. KAX drives them and does not replace them.
 3. **Create your account** on the hosted relay from the link in your invite. Sign-up asks your
    browser to solve a short proof-of-work puzzle. The hosted relay does not send email yet,
    so there is no verification email: your account works as soon as it is created.
@@ -59,7 +59,7 @@ hard, even if it worked.
    browser.
 5. They should see you in the **presence** list. Have them **send a message**, and **approve a
    tool call** when the agent asks for one.
-6. **Restart the daemon** with `cadre daemon restart`. Then **reattach** to your sessions.
+6. **Restart the daemon** with `kax daemon restart`. Then **reattach** to your sessions.
    Quitting the app is not enough: the daemon runs separately and keeps going when the app
    closes.
 
@@ -69,8 +69,8 @@ If you have time, please also try these:
   answered. Messages from both of you go into one shared queue. Settings also has a
   **turn-lock** experiment, which gives one person control at a time. Try both and tell us
   which felt right.
-- **A session you started yourself** in a terminal with `claude` or `codex`. CADRE shows it
-  as a read-only **mirror**. You can **take it over** into a session CADRE manages. Tell us
+- **A session you started yourself** in a terminal with `claude` or `codex`. KAX shows it
+  as a read-only **mirror**. You can **take it over** into a session KAX manages. Tell us
   whether read-only was enough, or whether you wanted to type into it directly.
 - **More than one machine**, or more than one teammate. Tell us how adding the second one felt.
 - **Relay-only mode**, if you share with people you do not fully trust. It keeps your IP
@@ -79,14 +79,14 @@ If you have time, please also try these:
 ## What not to rely on yet
 
 - **A lost daemon is a lost session.** Session history lives only on the machine that ran it.
-  There are no server-side archives in the alpha. If that machine's CADRE state is wiped,
+  There are no server-side archives in the alpha. If that machine's KAX state is wiped,
   or the machine is lost, the session cannot be recovered from anywhere. Keep anything that
-  matters in your repository, as you would without CADRE.
-- **Approvals only reach CADRE if the agent asks.** CADRE starts Claude with the vendor's settings
+  matters in your repository, as you would without KAX.
+- **Approvals only reach KAX if the agent asks.** KAX starts Claude with the vendor's settings
   file switched off entirely, so a `"defaultMode": "bypassPermissions"` in `~/.claude/settings.json`
-  does **not** silently ungate a CADRE session — the file is read only for the three credential
+  does **not** silently ungate a KAX session — the file is read only for the three credential
   variables the `settings-file` auth mode names. What can still take the gate away is a **managed
-  policy** or a self-approving flag on the CLI, and CADRE reports that in the session when it
+  policy** or a self-approving flag on the CLI, and KAX reports that in the session when it
   detects it. It cannot detect everything: an `--allowedTools` entry self-approves the tools it
   names while the resolved mode still reads `default`, so read that report rather than assuming
   silence means nobody is being asked. DESIGN.md §10 has the detail.
@@ -113,9 +113,9 @@ diagnostics.
   these three commands:
 
   ```sh
-  cadre --version
-  cadre daemon status
-  cadre daemon logs --lines 50
+  kax --version
+  kax daemon status
+  kax daemon logs --lines 50
   ```
 
   Read the log lines before you paste them, and remove anything you would rather we did not
@@ -129,9 +129,9 @@ are sent from your machine unless you paste them.
 
 ## Leaving the alpha
 
-Quit the app, then run `cadre uninstall`. It stops the background engine and removes its login
-auto-start entry. `cadre uninstall --purge` also deletes `~/.cadre`, which holds your machine's
-keys **and your relay sign-in**, for the app and the `cadre` CLI alike; it lists the keys it will
+Quit the app, then run `kax uninstall`. It stops the background engine and removes its login
+auto-start entry. `kax uninstall --purge` also deletes `~/.kax`, which holds your machine's
+keys **and your relay sign-in**, for the app and the `kax` CLI alike; it lists the keys it will
 destroy and asks you to type `delete` first. Then remove the app as you would any other.
 [docs/uninstall.md](../uninstall.md) has the per-platform steps, where the app's own webview
 data lives, and what stays on the relay.

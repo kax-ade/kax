@@ -1,4 +1,4 @@
-import type { ProofReport, ProofFrame, Judgment } from "@cadre/game-build-plugin/proof-model";
+import type { ProofReport, ProofFrame, Judgment } from "@kax/game-build-plugin/proof-model";
 const targetId="71111111-1111-4111-8111-111111111111",buildId="72222222-2222-4222-8222-222222222222";
 const targetFrame="73333333-3333-4333-8333-333333333333",buildFrame="74444444-4444-4444-8444-444444444444";
 export const proofWorkerId="75555555-5555-4555-8555-555555555555";

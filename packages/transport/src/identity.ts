@@ -2,7 +2,7 @@
  * The daemon identity challenge (#995 §1), client side: a local client makes the listener prove it
  * holds the loopback token **before** the client hands the token over.
  *
- * The twin of `crates/cadre-transport/src/identity.rs`; the transcript literal and the pinned
+ * The twin of `crates/kax-transport/src/identity.rs`; the transcript literal and the pinned
  * vector are the same in both. See
  * `docs/superpowers/specs/2026-10-26-daemon-identity-and-key-binding-proofs.md`.
  *
@@ -11,7 +11,7 @@
 import { base64Decode, base64Encode } from "./binary-frame.js";
 
 /** The transcript's domain prefix. Pinned against the Rust (`IDENTITY_TRANSCRIPT_PREFIX`). */
-export const IDENTITY_TRANSCRIPT_PREFIX = "cadre-daemon-identity:v1:";
+export const IDENTITY_TRANSCRIPT_PREFIX = "kax-daemon-identity:v1:";
 
 /** How long a client waits for the listener to answer before refusing to send the token. */
 export const IDENTITY_TIMEOUT_MS = 5_000;
@@ -29,14 +29,14 @@ export interface LoopbackCredentials {
 /** How the listener was accepted as the daemon. */
 export type IdentityVerdict = "proven";
 
-/** `cadre-daemon-identity:v1:<port>:<nonce>`. */
+/** `kax-daemon-identity:v1:<port>:<nonce>`. */
 export function identityTranscript(port: number, nonce: string): string {
   return `${IDENTITY_TRANSCRIPT_PREFIX}${port}:${nonce}`;
 }
 
 /**
  * The port of a `ws://127.0.0.1:<port>` URL; `undefined` for anything else. The same rule as the
- * Rust `loopback_port` and the host's `cadre_loopback_token`: no `localhost`, no `[::1]`, no
+ * Rust `loopback_port` and the host's `kax_loopback_token`: no `localhost`, no `[::1]`, no
  * user-info, no `wss://`.
  */
 export function loopbackPort(url: string): number | undefined {
@@ -102,7 +102,7 @@ export async function judgeIdentity(
 
 /** The refusal a dial reports when the listener did not prove itself. The token was not sent. */
 export function notTheDaemon(url: string): Error {
-  return new Error(`the process on ${url} could not prove it is the CADRE daemon; the loopback token was not sent`);
+  return new Error(`the process on ${url} could not prove it is the KAX daemon; the loopback token was not sent`);
 }
 
 /** The refusal a dial reports when the listener did not answer in time. The token was not sent. */

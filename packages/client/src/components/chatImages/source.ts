@@ -6,7 +6,7 @@
  * A path in a transcript names a file on the **session's machine**, which is often not this one. So
  * a `file` source is read with `fs.readFile` on that machine's daemon (`workbenchFileSystem`), and
  * the daemon's `FsAuthorizer` decides — role first, then protected roots, then granted roots, after
- * `realpath` (see `crates/cadre-fs/src/authorizer.rs`). **No containment check is repeated here**,
+ * `realpath` (see `crates/kax-fs/src/authorizer.rs`). **No containment check is repeated here**,
  * for the reason `markdown/images.ts` gives: a weaker lexical copy in the client would be the one
  * people trusted. A refusal comes back as `EACCES` and is drawn as a "no permission" tile rather than
  * a broken image.

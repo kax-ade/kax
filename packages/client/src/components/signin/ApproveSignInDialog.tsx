@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Camera, CheckCircle2, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
-import type { DeviceAuthInspectResponse, DeviceKind } from "@cadre/protocol";
-import { relayAuthenticate } from "@cadre/transport/client";
+import type { DeviceAuthInspectResponse, DeviceKind } from "@kax/protocol";
+import { relayAuthenticate } from "@kax/transport/client";
 import { deviceKeyFingerprint } from "../../crypto/device-sas.js";
 import { useT } from "../../i18n/index.js";
 import {

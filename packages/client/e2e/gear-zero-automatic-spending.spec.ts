@@ -7,7 +7,7 @@ for(const theme of ["light","dark"])test(`Settings alone enables and disables au
  await settings.getByRole("button",{name:"Review unlimited automatic spending"}).click();
  const review=page.getByRole("dialog").filter({hasText:"NO TOTAL COIN LIMIT"});await expect(review).toContainText("owner-account");await expect(review).toContainText("https://zero.example");await expect(review).toContainText("Toolbox and game ideas");
  expect(await page.evaluate(()=>window.__automaticSpendingFixture!.enabled)).toBe(false);
- await page.screenshot({path:`/tmp/cadre-automatic-spending-review-${theme}.png`});
+ await page.screenshot({path:`/tmp/kax-automatic-spending-review-${theme}.png`});
  await review.getByRole("button",{name:"Enable unlimited automatic spending",exact:true}).click();await expect(settings).toContainText("Enabled — no total coin limit");
  expect(await page.evaluate(()=>window.__automaticSpendingFixture!.confirms)).toBe(1);
  await settings.getByRole("button",{name:"Disable automatic spending for owner-account"}).click();await expect(settings.getByRole("button",{name:"Disable automatic spending for owner-account"})).toHaveCount(0);
@@ -18,12 +18,12 @@ test("narrow Settings cancellation authorizes nothing and fits the panel",async(
  const settings=page.getByRole("region",{name:"Gear Zero automatic spending"});await settings.getByRole("button",{name:"Review unlimited automatic spending"}).click();
  const review=page.getByRole("dialog").filter({hasText:"NO TOTAL COIN LIMIT"});await review.getByRole("button",{name:"Don't allow",exact:true}).click();await expect(review).toHaveCount(0);await expect(page.getByRole("dialog").filter({has:settings})).toBeVisible();await expect(page.getByRole("dialog")).toHaveCount(1);
  expect(await page.evaluate(()=>window.__automaticSpendingFixture!.confirms)).toBe(0);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- await settings.scrollIntoViewIfNeeded();await page.screenshot({path:"/tmp/cadre-automatic-spending-narrow-cancel.png"});
+ await settings.scrollIntoViewIfNeeded();await page.screenshot({path:"/tmp/kax-automatic-spending-narrow-cancel.png"});
 });
 test("generation panel retains automatic jobs and their original refund after Settings is disabled",async({page})=>{
  await page.setViewportSize({width:1440,height:1000});await gotoScenario(page,"buddy-gear-zero-generation-light");
  const view=page.frameLocator('iframe[title="Asset Library"]');await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");
- await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
+ await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
  await page.evaluate(()=>{window.__gearZeroAssetsFixture!.generationAutomatic=true;});
  await view.getByRole("button",{name:"Refresh allowance and jobs"}).click();await expect(view.locator(".generation-panel summary")).toContainText("automatic · no total coin limit");
  await expect(view.getByRole("button",{name:"Review allowance",exact:true})).toHaveCount(0);
@@ -39,7 +39,7 @@ test("generation history pages retain access to older automatic requests",async(
  test.setTimeout(90_000);
  await page.setViewportSize({width:1440,height:1000});await gotoScenario(page,"buddy-gear-zero-generation-light");
  const view=page.frameLocator('iframe[title="Asset Library"]');await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");
- await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
+ await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
  await page.evaluate(()=>{window.__gearZeroAssetsFixture!.generationAutomatic=true;});await view.getByRole("button",{name:"Refresh allowance and jobs"}).click();await expect(view.locator(".generation-panel summary")).toContainText("no total coin limit");
  await view.getByLabel("Image generation prompt").fill("A paged cloud sprite");
  for(let n=0;n<9;n++) {const generate=view.getByRole("button",{name:"Generate image · 10 coins",exact:true});await expect(generate).toBeEnabled();await generate.click();await expect.poll(()=>page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts)).toBe(n+1);}

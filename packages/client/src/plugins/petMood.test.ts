@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { petMood } from "./petMood.js";
 
 function event(kind: string, data: Record<string, unknown> = {}, ts = "2026-01-01T00:00:00.000Z"): SessionEventMsg {

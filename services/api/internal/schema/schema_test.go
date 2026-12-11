@@ -9,7 +9,7 @@ import (
 // vocabulary -- a rejected env var, a rejected Config, a panicking constructor -- because what
 // they are asserting is that they *call* this; what is asserted here is what it decides.
 func TestValidate(t *testing.T) {
-	for _, name := range []string{"api", "cadre_api", "api2", "_api", strings.Repeat("a", MaxLength)} {
+	for _, name := range []string{"api", "kax_api", "api2", "_api", strings.Repeat("a", MaxLength)} {
 		t.Run("accepts "+name, func(t *testing.T) {
 			if err := Validate(name); err != nil {
 				t.Errorf("rejected %q: %v", name, err)

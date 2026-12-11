@@ -27,7 +27,7 @@ import {
   type BuddySwapReport,
   type BuddyWorkbench,
 } from "./buddyLayout.js";
-import { pluginLevelOf, type PluginAnchors } from "@cadre/protocol";
+import { pluginLevelOf, type PluginAnchors } from "@kax/protocol";
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { SESSION_EDITOR_TYPE_ID, sessionRefFromResource } from "./panes.js";
@@ -71,7 +71,7 @@ export interface BuddyLayoutDeps {
   /**
    * Whether the roster still holds a session, for I4's "does this remembered reference still
    * exist" check on a **subagent** tab (`subagentPane.tsx`). Those are references with a resource,
-   * so the memory records them like files - but `cadre-subagent:` has no file system provider, and
+   * so the memory records them like files - but `kax-subagent:` has no file system provider, and
    * asking `IFileService` would throw, read as "gone", and quietly drop the tab on every session
    * switch. See {@link subagentExists}.
    */
@@ -83,7 +83,7 @@ export interface BuddyLayoutDeps {
  * service for everything else. Split out so the one rule this file adds is a unit test rather than
  * a workbench.
  *
- * A shell (`cadre-shell:/<sessionId>/<taskId>`, `shellPane.tsx`) exists while its *session* does:
+ * A shell (`kax-shell:/<sessionId>/<taskId>`, `shellPane.tsx`) exists while its *session* does:
  * the row is read off that session's transcript, and a tab whose row has scrolled out of the held
  * window still opens and explains itself, which beats dropping it on every session switch.
  */
@@ -257,23 +257,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     const dirty = editor.isDirty?.() === true ? { dirty: true as const } : {};
     // A session editor's resource is identity, never storage (see `panes.tsx`), so it
     // is deliberately not carried into the memory: I4 remembers references, and a
-    // `cadre-session:` URI handed to `openReference` would have nothing to read.
+    // `kax-session:` URI handed to `openReference` would have nothing to read.
     if (sessionId !== undefined) return { key, sessionId, ...dirty };
-    // The previewer's placeholder for exactly the same reason - `cadre-preview:/empty` names no
+    // The previewer's placeholder for exactly the same reason - `kax-preview:/empty` names no
     // file and has no provider - with the flag that tells `planBuddyLayout` to close it once a real
     // file has taken its place. See `previewColumn.ts`.
     if (editor.typeId === PREVIEW_PLACEHOLDER_TYPE_ID) return { key, placeholder: true, ...dirty };
     // The MCP column: no resource, and **not** a placeholder. Resource-less so I4 never tries to
-    // reopen `cadre-mcp:/status` as a file and never closes it on a session switch — it follows
+    // reopen `kax-mcp:/status` as a file and never closes it on a session switch — it follows
     // the active session by itself (`mcpPane.tsx`). Not flagged as a placeholder because a real
     // file arriving must not close it: it is content, not an empty state waiting for some.
     if (editor.typeId === MCP_PANE_TYPE_ID) return { key, ...dirty };
-    // An image opened from a chat: resource-less for the same reason. `cadre-image:` names no file
+    // An image opened from a chat: resource-less for the same reason. `kax-image:` names no file
     // (`imageColumn.ts`), and the reader kept it on purpose, so a session switch must not close it.
     if (editor.typeId === IMAGE_PANE_TYPE_ID) return { key, ...dirty };
     // A project-level plugin tab keeps its checkout and survives chat switches, like the MCP column;
     // a session-level one carries its directory too now, but belongs to its chat and goes with it.
-    if (editor.resource?.scheme === "cadre-plugin" && pluginLevelOf(editor as unknown as PluginAnchors) === "project") return { key, ...dirty };
+    if (editor.resource?.scheme === "kax-plugin" && pluginLevelOf(editor as unknown as PluginAnchors) === "project") return { key, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 

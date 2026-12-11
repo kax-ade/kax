@@ -1,4 +1,4 @@
-import { MAX_COVER_BYTES, MAX_GAMES, type Library } from "@cadre/game-library-plugin/model";
+import { MAX_COVER_BYTES, MAX_GAMES, type Library } from "@kax/game-library-plugin/model";
 export type LibraryDocument = { library: Library; covers: Record<string, { mime: string; bytes: Uint8Array; projectCoverId?: string | null }> };
 export interface LibraryRepository {
   read(scope: string): Promise<LibraryDocument>;
@@ -9,7 +9,7 @@ export class IndexedLibraryRepository implements LibraryRepository {
   private database?: Promise<IDBDatabase>;
   private db(): Promise<IDBDatabase> {
     return this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open("cadre.game-library", 1);
+      const request = indexedDB.open("kax.game-library", 1);
       request.onupgradeneeded = () => request.result.createObjectStore("libraries");
       request.onsuccess = () => { const database = request.result; database.onversionchange = () => { database.close(); this.database = undefined; }; resolve(database); };
       request.onerror = request.onblocked = () => { this.database = undefined; reject(new Error("Game library storage is unavailable. Your game files were retained.")); };

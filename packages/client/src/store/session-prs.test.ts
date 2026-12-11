@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { latestPr, prLabel, sessionPrs } from "./session-prs.js";
 
 /** A `pr` event, as it arrives on the session's stream. */
@@ -134,7 +134,7 @@ describe("latestPr", () => {
 
 describe("prLabel", () => {
   it("joins the repository and the number", () => {
-    expect(prLabel({ number: 1053, repository: "AlayaGear/gear-cadre" })).toBe("AlayaGear/gear-cadre#1053");
+    expect(prLabel({ number: 1053, repository: "kax-ade/kax" })).toBe("kax-ade/kax#1053");
   });
 
   it("falls back to whichever half is known", () => {

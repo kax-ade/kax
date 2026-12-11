@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 /*
-`CADRE_BOOTSTRAP_ADMIN_PUBKEY`: the first admin, seeded on the boot path.
+`KAX_BOOTSTRAP_ADMIN_PUBKEY`: the first admin, seeded on the boot path.
 
 # Why this is here at all
 
@@ -19,8 +19,8 @@ system after §10.1's fence landed: a refusal did not fail a request, it failed 
 failed the process. A supported cutover therefore left the relay unable to start.
 
 `app.ts` now tolerates that refusal. But tolerating it is only half an answer, because the
-capability has to exist *somewhere* after the flip — a relay that logs "cadre-api will seed the
-admin" while `cadre-api` cannot is a worse lie than the crash. So this is the other half: the
+capability has to exist *somewhere* after the flip — a relay that logs "kax-api will seed the
+admin" while `kax-api` cannot is a worse lie than the crash. So this is the other half: the
 same seed, from the service that holds the generation, reading the same variable so one .env
 configures both and the behaviour does not depend on which one happens to boot first.
 

@@ -1,5 +1,5 @@
 /**
- * The proof of work `cadre-api` demands on `POST /auth/register`, from the browser sign-in page.
+ * The proof of work `kax-api` demands on `POST /auth/register`, from the browser sign-in page.
  *
  * # Why this file exists at all (#745)
  *
@@ -11,7 +11,7 @@
  *
  * # What it reuses, and what it does not
  *
- * The search itself is `@cadre/crypto/altcha`, the same module the desktop dialog uses, so there is
+ * The search itself is `@kax/crypto/altcha`, the same module the desktop dialog uses, so there is
  * one implementation of the wire format rather than two that agree until one is edited. The
  * *hook* is not shared: the desktop one lives in the client app and speaks its own i18n, its own
  * relay layer and its own dialog states, and importing it would put the desktop client in this
@@ -33,7 +33,7 @@ import {
   solveChallenge,
   type AltchaChallenge,
   type SolveResult,
-} from "@cadre/crypto/altcha";
+} from "@kax/crypto/altcha";
 
 export type AltchaState =
   /** The relay asked for no proof (`ALTCHA_HMAC_KEY` unset, so the challenge route is 501). */

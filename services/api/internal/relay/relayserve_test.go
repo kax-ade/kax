@@ -155,7 +155,7 @@ func TestTheRelayServesNoKeyToSomebodyTheMachineDoesNotAdmit(t *testing.T) {
 
 // A member whose access is revoked loses it from then on: the next request is refused, and nothing
 // stored lets them keep reading new keys. (Keys already handed out stay valid until the daemon's
-// revocation rotation -- `crates/cadre-forwarder/tests/relay_grantee.rs` asserts the relay is sealed
+// revocation rotation -- `crates/kax-forwarder/tests/relay_grantee.rs` asserts the relay is sealed
 // the rotated key, and this asserts the relay serves the rotated key only to current readers.)
 func TestARevokedMemberIsServedNothingFromThenOn(t *testing.T) {
 	world := newRelayWorld(t, false)

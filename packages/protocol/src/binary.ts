@@ -85,7 +85,7 @@ export type BinaryFrameHeaderMsg = z.infer<typeof BinaryFrameHeader>;
  * A binary frame rendered as a text frame, for transports that cannot carry raw bytes.
  *
  * Both relay paths are such transports today: `RelayFrame.ciphertext` is `z.string()` and the relay
- * re-validates every frame it forwards, and `@cadre/crypto`'s `secretboxSeal` seals a UTF-8 string.
+ * re-validates every frame it forwards, and `@kax/crypto`'s `secretboxSeal` seals a UTF-8 string.
  * So over the relay socket and over a WebRTC data channel the payload is base64 inside the existing
  * sealed envelope — correct, but without the 2.6x saving the direct-WebSocket path gets. See §8.
  */

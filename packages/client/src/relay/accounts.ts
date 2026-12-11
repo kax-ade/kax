@@ -12,7 +12,7 @@
  * Every function takes `fetchImpl` last, which is this package's convention and its test seam.
  */
 
-import type { AltchaChallenge } from "@cadre/crypto/altcha";
+import type { AltchaChallenge } from "@kax/crypto/altcha";
 import { t } from "../i18n/index.js";
 import { reachable, relayFailure } from "./errors.js";
 
@@ -260,7 +260,7 @@ export async function exportAccount(
   const named = /filename="([^"/\\:]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
   return {
     kind: "exported",
-    filename: named ?? "cadre-account-export.json",
+    filename: named ?? "kax-account-export.json",
     bytes: new Uint8Array(await res.arrayBuffer()),
   };
 }

@@ -4,14 +4,14 @@
 //!
 //! The app used to keep its relay credentials in webview `localStorage` — the device secret key, the
 //! `usk`, the recovery keys and the refresh token, in one plaintext JSON blob under
-//! `cadre.settings`. That gave one product two credential stores which disagreed: signing out in the
-//! GUI dropped a `localStorage` row, revoked nothing on the relay, and left `~/.cadre` fully
+//! `kax.settings`. That gave one product two credential stores which disagreed: signing out in the
+//! GUI dropped a `localStorage` row, revoked nothing on the relay, and left `~/.kax` fully
 //! authenticated. These commands put the app on the machine store the CLI and the daemon already
 //! use.
 //!
 //! # Why they shell out
 //!
-//! Each one runs the bundled `cadre` sidecar. The alternatives were to link `cadred` — eleven
+//! Each one runs the bundled `kax` sidecar. The alternatives were to link `kaxd` — eleven
 //! sibling crates, the daemon and transport among them, into a shell whose whole dependency list is
 //! five — or to reimplement `accounts/` here, which would put the file format in a second place and
 //! let *sign-out semantics* drift between the GUI and the CLI. That drift is the bug class the move
@@ -19,7 +19,7 @@
 //!
 //! # What this does not widen
 //!
-//! `argv.rs` remains the boundary for `cadre_exec`, and its refusal of `login` is untouched. These
+//! `argv.rs` remains the boundary for `kax_exec`, and its refusal of `login` is untouched. These
 //! commands build their own argv in Rust; the webview supplies values, never flags. That distinction
 //! is what [`checked_value`] enforces — a `userId` of `--machine-only` must not arrive as one.
 
@@ -75,7 +75,7 @@ pub(crate) fn require_success(result: ExecResult, what: &str) -> Result<String, 
     Ok(result.stdout)
 }
 
-/// `cadre accounts list --json --all` — every account, signed out ones included.
+/// `kax accounts list --json --all` — every account, signed out ones included.
 ///
 /// `--all` is load-bearing rather than generous. The webview needs the signed-out records to tell "this
 /// machine has never held this account" from "this machine signed it out": without that distinction the
@@ -107,7 +107,7 @@ fn list_args() -> Vec<String> {
     ]
 }
 
-/// `cadre accounts upsert`, with the account on **stdin**.
+/// `kax accounts upsert`, with the account on **stdin**.
 ///
 /// `account_json` is passed through unparsed. Validating its shape here would mean a second copy of
 /// the account schema in a crate that has no other reason to know it; the CLI validates it and its
@@ -124,7 +124,7 @@ pub fn upsert(native_cli: &Path, account_json: String) -> Result<String, String>
         .to_string())
 }
 
-/// `cadre accounts export-recovery-key --out <path>`, writing the account root to a file the
+/// `kax accounts export-recovery-key --out <path>`, writing the account root to a file the
 /// **user** chose in a native save dialog.
 ///
 /// The path comes from the host process, never from the webview (`recovery.rs` explains why the
@@ -169,7 +169,7 @@ fn export_args(relay_url: &str, user_id: &str, out: &str) -> Result<Vec<String>,
     ])
 }
 
-/// `cadre logout <relay-url> --user <userId>`.
+/// `kax logout <relay-url> --user <userId>`.
 ///
 /// Both values are named, never inferred: the GUI signs out the account the user clicked, and letting
 /// the CLI resolve "the active account" instead would sign out a different one on a machine holding
@@ -197,7 +197,7 @@ mod tests {
         let args = export_args(
             "https://relay.test",
             "u-dee",
-            "/home/you/cadre-recovery-key.txt",
+            "/home/you/kax-recovery-key.txt",
         )
         .unwrap();
         assert_eq!(
@@ -210,7 +210,7 @@ mod tests {
                 "--user",
                 "u-dee",
                 "--out",
-                "/home/you/cadre-recovery-key.txt",
+                "/home/you/kax-recovery-key.txt",
                 "--force",
             ],
         );

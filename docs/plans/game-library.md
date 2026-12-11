@@ -7,7 +7,7 @@ A machine-scoped bundled Game Library plugin stores titles, order, pin state, co
 unlisted entries and the default games directory in host IndexedDB, partitioned by
 connection, machine and viewer. Rename changes only this title. Unlist retains the entry,
 files and history; inspecting the same canonical folder restores it. The on-disk
-`.cadre-game.json` retains G11's stable game ID and extends its origin to starter/adopted.
+`.kax-game.json` retains G11's stable game ID and extends its origin to starter/adopted.
 
 Picking and inspecting a folder writes nothing. A read-only owner-only native
 `project.inspect` resolves the actual project registration root through the very same

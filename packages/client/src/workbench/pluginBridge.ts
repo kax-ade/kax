@@ -3,7 +3,7 @@ import { machinePlugin } from "./pluginRegistry.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_HEIGHT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 import { readPluginFrameTokens, type PluginFrameTokens } from "./pluginTokens.js";
 import { requirePluginHostRuntime } from "../plugins/hostRuntime.js";
-import { PluginPanelDocument, PluginPanelResize, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, PLUGIN_PANEL_ACTION, type PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import { PluginPanelDocument, PluginPanelResize, PLUGIN_PANEL_RENDER, PLUGIN_PANEL_RESIZE, PLUGIN_PANEL_ACTION, type PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 /**
  * The generic host-side half of a plugin editor's message bridge.
  *
@@ -94,7 +94,7 @@ export type PluginMachineBridgeMethodHandler = (
  * `"gesture"` is `"confirm"` with both exemptions taken away: it is asked on **every** call, a
  * standing "allow for this chat" never answers it, and the user-level "let plugins act without
  * asking" setting does not skip it. It exists for an effect whose whole risk is *where* it goes —
- * handing a destination to the user's browser (`cadre-plugin-bridge.openExternal`, #1103) — so a
+ * handing a destination to the user's browser (`kax-plugin-bridge.openExternal`, #1103) — so a
  * person has to see that destination each time. A grant remembered from an earlier call would be a
  * grant about a destination nobody read.
  *
@@ -188,7 +188,7 @@ export class PluginBridgeRefusal extends Error {}
 
 /** One call the iframe side sends down the transferred port. */
 export interface PluginBridgeCallRequest {
-  type: "cadre-plugin-bridge.call";
+  type: "kax-plugin-bridge.call";
   /** Transferred separately from the bounded JSON metadata. Requires explicit method opt-in. */
   bytes?: ArrayBuffer;
   /** Single-use: a repeat is refused rather than re-dispatched. See {@link PluginBridgeSession}. */
@@ -218,7 +218,7 @@ interface PluginBridgeCallOutcomeBase {
 }
 
 export interface PluginBridgeCallResult extends PluginBridgeCallOutcomeBase {
-  type: "cadre-plugin-bridge.result";
+  type: "kax-plugin-bridge.result";
   result: unknown;
   /**
    * Buffers to **move** rather than copy when this outcome is posted, and never part of the message
@@ -232,7 +232,7 @@ export interface PluginBridgeCallResult extends PluginBridgeCallOutcomeBase {
 }
 
 export interface PluginBridgeCallError extends PluginBridgeCallOutcomeBase {
-  type: "cadre-plugin-bridge.error";
+  type: "kax-plugin-bridge.error";
   message: string;
 }
 
@@ -249,14 +249,14 @@ export interface PluginBridgeInit {
   tokens?: PluginFrameTokens;
   /**
    * A `panelView`'s opaque view input, as the plugin last asked for it with
-   * `cadre-plugin-bridge.open` (spec §3.1). Present only when the tab has one.
+   * `kax-plugin-bridge.open` (spec §3.1). Present only when the tab has one.
    *
    * **Beside the identity, not part of it.** Nothing the bridge checks reads this field: calls are
    * matched against `pluginId` … `contextId` below, and a frame cannot use its input to claim a
    * different machine, folder or chat. It is the plugin's own string, round-tripped unread.
    */
   input?: string;
-  type: "cadre-plugin-bridge.init";
+  type: "kax-plugin-bridge.init";
   pluginId: string;
   contributionId: string;
   instanceId: string;
@@ -274,10 +274,10 @@ export interface PluginBridgeInit {
  * decide which of two ports it was being handed. This carries no capability at all -- it is the same
  * read `init` already carried -- so it is posted on the port the frame already holds.
  *
- * The message is `cadre-plugin-bridge.tokens`, symmetric with the document/loaded pair the loader
+ * The message is `kax-plugin-bridge.tokens`, symmetric with the document/loaded pair the loader
  * speaks and with the locale message below. Its payload is {@link PluginBridgeTokens}.
  */
-export const PLUGIN_BRIDGE_TOKENS_MESSAGE = "cadre-plugin-bridge.tokens";
+export const PLUGIN_BRIDGE_TOKENS_MESSAGE = "kax-plugin-bridge.tokens";
 
 export interface PluginBridgeTokens {
   type: typeof PLUGIN_BRIDGE_TOKENS_MESSAGE;
@@ -294,7 +294,7 @@ export interface PluginBridgeTokens {
  * the frame still translates from its own bundled catalogs -- this carries a BCP 47 tag, never
  * strings, for the same reason `PluginSettingField.labels` is data rather than code.
  */
-export const PLUGIN_BRIDGE_LOCALE_MESSAGE = "cadre-plugin-bridge.locale.changed";
+export const PLUGIN_BRIDGE_LOCALE_MESSAGE = "kax-plugin-bridge.locale.changed";
 
 export interface PluginBridgeLocale {
   type: typeof PLUGIN_BRIDGE_LOCALE_MESSAGE;
@@ -307,7 +307,7 @@ export interface PluginBridgeLocale {
  * rather than copied.
  */
 export interface PluginBridgeBlobFrame {
-  type: "cadre-plugin-bridge.blob";
+  type: "kax-plugin-bridge.blob";
   nonce: string;
   ts: number;
   pluginId: string;
@@ -336,7 +336,7 @@ export interface PluginBridgeBlobFrame {
  * that host and frame disagree about what arrived.
  */
 export interface PluginBridgeBlobAck extends PluginBridgeCallOutcomeBase {
-  type: "cadre-plugin-bridge.blob.ack";
+  type: "kax-plugin-bridge.blob.ack";
   blobId: string;
   seq: number;
   received: number;
@@ -360,7 +360,7 @@ export const PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES = 64 * 1024;
  * test and a log can tell "the person said no" from "the host could not complete this" — and those
  * are the two outcomes a plugin author most needs to distinguish while building against the API.
  */
-export const PLUGIN_BRIDGE_CONFIRM_DENIED = "this call needs a confirmation in CADRE's own interface";
+export const PLUGIN_BRIDGE_CONFIRM_DENIED = "this call needs a confirmation in KAX's own interface";
 
 /**
  * The namespace a host-owned data method lives in.
@@ -376,17 +376,17 @@ export const PLUGIN_DATA_PREFIX = "plugin.data.";
  * The namespace the bridge's own **host-owned** methods live in, reserved for the same reason
  * {@link PLUGIN_DATA_PREFIX} is and with a sharper consequence.
  *
- * A name under this prefix belongs to the host: `cadre-plugin-bridge.open` is answered by whichever
+ * A name under this prefix belongs to the host: `kax-plugin-bridge.open` is answered by whichever
  * arm serves it, and by **nothing a plugin registered**. The reservation is what makes that true
  * even when no arm answers — the alternative is `forwardingRegistration`, which routes an
  * unregistered call to the *calling plugin's own* `service`. For a data method that is merely
  * wrong; here it would let a package answer a request to open a host surface on the host's behalf.
  *
- * `cadre-plugin-bridge.end` — the pagehide fence — already lives under this prefix and is checked
+ * `kax-plugin-bridge.end` — the pagehide fence — already lives under this prefix and is checked
  * before either arm, so the namespace is not new. This is the first name in it that is *dispatchable*
  * rather than a fence, which is why the reservation has to be explicit.
  */
-export const PLUGIN_BRIDGE_PREFIX = "cadre-plugin-bridge.";
+export const PLUGIN_BRIDGE_PREFIX = "kax-plugin-bridge.";
 
 /**
  * What a data-family call by a plugin that declared no `data:*` permission becomes (#1113).
@@ -514,7 +514,7 @@ export const PLUGIN_BRIDGE_BLOB_TTL_MS = 60_000;
  * The tag on a handler result that carries bytes. A string nothing else in this file uses, so a
  * plain JSON result whose shape happens to resemble one cannot be mistaken for it.
  */
-export const PLUGIN_BRIDGE_BINARY_RESULT = "cadre-plugin-bridge.binary-result";
+export const PLUGIN_BRIDGE_BINARY_RESULT = "kax-plugin-bridge.binary-result";
 
 /**
  * What a handler returns when its answer is a file rather than a value: the bytes, and the small
@@ -586,7 +586,7 @@ export function postPluginBridgeOutcome(
   port: Pick<MessagePort, "postMessage">,
   outcome: PluginBridgeCallResult | PluginBridgeCallError | PluginBridgeBlobAck,
 ): void {
-  if (outcome.type === "cadre-plugin-bridge.result" && outcome.transfer !== undefined) {
+  if (outcome.type === "kax-plugin-bridge.result" && outcome.transfer !== undefined) {
     const { transfer, ...message } = outcome;
     port.postMessage(message, [...transfer]);
     return;
@@ -667,7 +667,7 @@ function isCallRequest(raw: unknown): raw is PluginBridgeCallRequest {
   if (typeof raw !== "object" || raw === null) return false;
   const r = raw as Record<string, unknown>;
   return (
-    r.type === "cadre-plugin-bridge.call"
+    r.type === "kax-plugin-bridge.call"
     && typeof r.nonce === "string" && r.nonce.length > 0
     && typeof r.ts === "number"
     && typeof r.pluginId === "string" && r.pluginId.length > 0
@@ -690,7 +690,7 @@ function isBlobFrame(raw: unknown): raw is PluginBridgeBlobFrame {
   if (typeof raw !== "object" || raw === null) return false;
   const r = raw as Record<string, unknown>;
   return (
-    r.type === "cadre-plugin-bridge.blob"
+    r.type === "kax-plugin-bridge.blob"
     && typeof r.nonce === "string" && r.nonce.length > 0
     && typeof r.ts === "number"
     && typeof r.pluginId === "string" && r.pluginId.length > 0
@@ -897,7 +897,7 @@ export class PluginBridgeSession {
      * forward.
      *
      * A function for {@link dataRegistration}'s reason, and the position is the load-bearing part:
-     * the method must answer for every plugin, so an unregistered `cadre-plugin-bridge.open` has to
+     * the method must answer for every plugin, so an unregistered `kax-plugin-bridge.open` has to
      * be caught here rather than falling to the forward — which routes a call to the *calling
      * plugin's own* service, and would let a package answer a name the host owns. See
      * `plugins/pluginBridgeOpen.ts`.
@@ -1014,7 +1014,7 @@ export class PluginBridgeSession {
 
   /** A terminal pagehide message shares the SAVE queue, so accepting it proves prior delivery. */
   acceptDocumentEnd(raw: unknown): boolean {
-    if (this.disposed || !isCallRequest(raw) || raw.method !== "cadre-plugin-bridge.end" || raw.bytes !== undefined) return false;
+    if (this.disposed || !isCallRequest(raw) || raw.method !== "kax-plugin-bridge.end" || raw.bytes !== undefined) return false;
     const size = jsonByteLength(raw);
     return size !== undefined && size <= PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES && !this.guard(raw);
   }
@@ -1112,7 +1112,7 @@ export class PluginBridgeSession {
       plugin's own* service, so a name the host owns that reached it would be a plugin answering on
       the host's behalf. Then the service forward, which is the only arm a plugin can reach on its
       own behalf and is therefore last -- and which is **skipped entirely** for a reserved
-      `cadre-plugin-bridge.*` name ({@link PLUGIN_BRIDGE_PREFIX}), so that namespace cannot be
+      `kax-plugin-bridge.*` name ({@link PLUGIN_BRIDGE_PREFIX}), so that namespace cannot be
       reached even by a build that wired no arm.
 
       None of the arms answering and the refusal names the method, which is not a leak: the frame
@@ -1125,14 +1125,14 @@ export class PluginBridgeSession {
       ?? this.openRegistration?.(request)
       /*
         **A reserved name is never forwarded**, which is a property of the lookup rather than a check
-        after it: `forwardingRegistration` is not consulted at all for `cadre-plugin-bridge.*`. That
+        after it: `forwardingRegistration` is not consulted at all for `kax-plugin-bridge.*`. That
         namespace is the host's, so a name in it that no arm answered is a host missing a wiring —
         never a plugin's own method — and the forward would hand it to the *calling plugin's own*
         service, letting a package answer a request to open a host surface. Refusing here is what
         makes the namespace mean something on a build that wired no arm, the way `plugin.data.*` is
         protected by the effect-class check below.
 
-        `cadre-plugin-bridge.end` never reaches this: the router consumes it as a fence first.
+        `kax-plugin-bridge.end` never reaches this: the router consumes it as a fence first.
       */
       ?? (request.method.startsWith(PLUGIN_BRIDGE_PREFIX) ? undefined : forwardingRegistration(request));
     if (!registration) return this.reject(request, `no handler registered for "${request.method}"`);
@@ -1240,7 +1240,7 @@ export class PluginBridgeSession {
       if (custody.signal.aborted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
 
       const outcome: PluginBridgeCallResult = {
-        type: "cadre-plugin-bridge.result",
+        type: "kax-plugin-bridge.result",
         nonce: request.nonce,
         pluginId: request.pluginId,
         contributionId: request.contributionId,
@@ -1332,7 +1332,7 @@ export class PluginBridgeSession {
     blob.expiresAt = this.now() + PLUGIN_BRIDGE_BLOB_TTL_MS;
 
     return {
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
       nonce: frame.nonce,
       pluginId: frame.pluginId,
       contributionId: frame.contributionId,
@@ -1400,7 +1400,7 @@ export class PluginBridgeSession {
   /** A refusal addressed to whatever the envelope claimed. Never carries a reason it was given. */
   private reject(envelope: PluginBridgeEnvelope, message: string): PluginBridgeCallError {
     return {
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       nonce: envelope.nonce,
       pluginId: envelope.pluginId,
       contributionId: envelope.contributionId,
@@ -1580,7 +1580,7 @@ export function attachPluginBridge(
   /**
    * The host's own `open` family. Absent refuses every member of it by name — which is the safe
    * direction, but note the *unsafe* one it guards against: with no arm here an unregistered
-   * `cadre-plugin-bridge.open` would fall through to the service forward and reach the calling
+   * `kax-plugin-bridge.open` would fall through to the service forward and reach the calling
    * plugin's own service. See `plugins/pluginBridgeOpen.ts`.
    */
   openRegistration?: (request: PluginBridgeCallRequest) => PluginBridgeMethodRegistration | undefined,
@@ -1625,11 +1625,11 @@ export function attachPluginBridge(
   };
   const finishReload = () => { closeChannel(); if (!disposed) options.onRevoked?.(); };
 
-  iframe.dataset.cadrePluginDocument = "loading";
+  iframe.dataset.kaxPluginDocument = "loading";
   const onLoad = (): void => {
     if (disposed) return;
     if (admittedDocument) {
-      iframe.dataset.cadrePluginDocument = "revoked";
+      iframe.dataset.kaxPluginDocument = "revoked";
       if (!revoked) {
         revoked = true;
         // A posted MessagePort event can still be queued when DOM reparenting loads the iframe.
@@ -1762,7 +1762,7 @@ export function attachPluginBridge(
         else closeChannel();
         return;
       }
-      if (typeof raw === "object" && raw !== null && (raw as { type?: unknown }).type === "cadre-plugin-bridge.blob") {
+      if (typeof raw === "object" && raw !== null && (raw as { type?: unknown }).type === "kax-plugin-bridge.blob") {
         const ack = boundSession.handleBlob(raw);
         if (ack !== undefined && !revoked && port === boundPort) postPluginBridgeOutcome(boundPort, ack);
         return;
@@ -1779,7 +1779,7 @@ export function attachPluginBridge(
       locale: ownerDocument.documentElement.lang || "en",
       tokens: readPluginFrameTokens(ownerDocument.documentElement),
       ...(options.input === undefined ? {} : { input: options.input }),
-      type: "cadre-plugin-bridge.init",
+      type: "kax-plugin-bridge.init",
       pluginId: identity.pluginId,
       contributionId: identity.contributionId,
       instanceId: identity.instanceId,
@@ -1796,7 +1796,7 @@ export function attachPluginBridge(
     // Host-observable readiness for layout/screenshot settling. This says only that the document
     // loaded (through the loader, that the plugin's document ran) and received its private port; it
     // grants no authority and reads no opaque-frame DOM.
-    iframe.dataset.cadrePluginDocument = "loaded";
+    iframe.dataset.kaxPluginDocument = "loaded";
   };
   iframe.addEventListener("load", onLoad);
 

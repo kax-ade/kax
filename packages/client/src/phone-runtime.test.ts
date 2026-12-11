@@ -9,7 +9,7 @@ const suite = resolve(
   "../../../plugins/game-export/native/src/phone-runtime.test.mjs",
 );
 const hasPlugins = existsSync(suite);
-if (!hasPlugins && process.env.CADRE_REQUIRE_PLUGINS === "1") {
+if (!hasPlugins && process.env.KAX_REQUIRE_PLUGINS === "1") {
   throw new Error(`Missing required plugin test suite: ${suite}`);
 }
 

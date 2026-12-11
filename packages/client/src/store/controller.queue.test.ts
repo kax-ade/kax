@@ -7,8 +7,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, QueueEntry } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import type { ClientCommandMsg, DaemonEventMsg, QueueEntry } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";
 import type { Engine } from "../engine/engine.js";
@@ -40,7 +40,7 @@ function entry(id: string, userId: string, name: string, text: string): QueueEnt
 function pluginEntry(id: string, userId: string, name: string, text: string, pluginId: string): QueueEntry {
   return {
     id, userId, name, text, at: "2026-09-01T00:00:00.000Z",
-    pluginOrigin: { pluginId, contributionId: "cadre.example.view", name: "Example Plugin" },
+    pluginOrigin: { pluginId, contributionId: "kax.example.view", name: "Example Plugin" },
   };
 }
 
@@ -153,7 +153,7 @@ describe("message queueing", () => {
       sessionId: "s-1",
       entries: [
         entry("q1", "tester", "Ann", "mine to resend"),
-        pluginEntry("q2", "tester", "Ann", "the plugin's", "cadre.example"),
+        pluginEntry("q2", "tester", "Ann", "the plugin's", "kax.example"),
       ],
     });
     await controller.disconnect();
@@ -172,7 +172,7 @@ describe("message queueing", () => {
     engine.fire({
       type: "queue.state",
       sessionId: "s-1",
-      entries: [pluginEntry("q1", "tester", "Ann", "the plugin's", "cadre.example")],
+      entries: [pluginEntry("q1", "tester", "Ann", "the plugin's", "kax.example")],
     });
     await controller.disconnect();
 
@@ -200,7 +200,7 @@ describe("message queueing", () => {
     engine.fire({
       type: "queue.state",
       sessionId: "s-1",
-      entries: [pluginEntry("q1", "tester", "Ann", "the plugin's", "cadre.example")],
+      entries: [pluginEntry("q1", "tester", "Ann", "the plugin's", "kax.example")],
     });
     await controller.disconnect();
 
@@ -233,13 +233,13 @@ describe("a queued plugin message", () => {
     engine.fire({
       type: "queue.state",
       sessionId: "s-1",
-      entries: [pluginEntry("q1", "tester", "Ann", "check the win path", "cadre.example")],
+      entries: [pluginEntry("q1", "tester", "Ann", "check the win path", "kax.example")],
     });
 
     const entry = store.getState().queues.get("s-1")?.[0];
     expect(entry?.pluginOrigin).toEqual({
-      pluginId: "cadre.example",
-      contributionId: "cadre.example.view",
+      pluginId: "kax.example",
+      contributionId: "kax.example.view",
       name: "Example Plugin",
     });
   });
@@ -262,8 +262,8 @@ describe("a queued plugin message", () => {
 
     engine.fire({
       type: "queue.state", sessionId: "s-1",
-      entries: [pluginEntry("q1", "tester", "Ann", "same words", "cadre.example")],
+      entries: [pluginEntry("q1", "tester", "Ann", "same words", "kax.example")],
     });
-    expect(store.getState().queues.get("s-1")?.[0]?.pluginOrigin?.pluginId).toBe("cadre.example");
+    expect(store.getState().queues.get("s-1")?.[0]?.pluginOrigin?.pluginId).toBe("kax.example");
   });
 });

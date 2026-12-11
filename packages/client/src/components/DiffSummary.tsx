@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import type { FileEntryStatus } from "@cadre/protocol";
+import type { FileEntryStatus } from "@kax/protocol";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";

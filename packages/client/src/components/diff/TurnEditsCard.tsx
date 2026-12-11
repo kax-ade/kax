@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, WorktreeInfo } from "@kax/protocol";
 import { ChevronDown, ChevronRight, ChevronUp, FileDiff as FileDiffIcon, Folder, GitBranch, GitFork } from "lucide-react";
 import { gitCheckoutBadge } from "#bundled-plugins/chatPreviews";
 import { useT } from "../../i18n/index.js";
@@ -63,7 +63,7 @@ export function turnOfRound(edits: SessionEdits, round: Pick<Round, "promptEvent
 function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const t = useT();
   const session = useOptionalSessionState((s) => s.sessions.get(sessionId), undefined);
-  const git = useMachinePlugin(session?.machineId, "cadre.git-panel") !== undefined;
+  const git = useMachinePlugin(session?.machineId, "kax.git-panel") !== undefined;
   const projects = useOptionalSessionState((s) => s.projects, NO_PROJECTS);
   const worktrees = useOptionalSessionState((s) => s.worktrees, NO_WORKTREES);
   const context = useMemo(() => ({

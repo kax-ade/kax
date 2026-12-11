@@ -12,14 +12,14 @@
  * turns later.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 /** One server, coerced. Every field is untrusted wire data — see {@link mcpStatusOf}. */
 export interface McpServerRow {
   name: string;
   /** One of the protocol's five, or whatever a newer daemon said — rendered verbatim if unknown. */
   status: string;
-  /** `session` is CADRE's own spawn args; `vendor` is the CLI's ambient config. Absent on a mirror. */
+  /** `session` is KAX's own spawn args; `vendor` is the CLI's ambient config. Absent on a mirror. */
   origin?: string;
   tools?: number;
   /** The vendor's own failure text. Render as text, never as markup. */

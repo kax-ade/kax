@@ -1,9 +1,9 @@
 /**
- * **A plugin package, from `cadre plugin pack` to an editor a person can open — and back off again.**
+ * **A plugin package, from `kax plugin pack` to an editor a person can open — and back off again.**
  *
  * Everything under the package plan has unit tests of its own: the daemon's installer, its
  * uninstaller, the Store's buttons, the CLI's verbs. This is the only test that runs them *together*,
- * and the pieces it joins are the real ones: the shipped `cadre` binary packs the fixture, the real
+ * and the pieces it joins are the real ones: the shipped `kax` binary packs the fixture, the real
  * Rust daemon downloads that archive over its own HTTP stack, unpacks it, validates it and publishes
  * a roster, and the shipped client draws the result, loads the package's own frame document through
  * the frame loader and runs its module.
@@ -29,13 +29,13 @@
  * specs run in a plain Chromium — so driving it would mean stubbing the picker, and the archive would
  * then be read by the same daemon either way. *Add from URL…* needs only an HTTP server, and it
  * exercises strictly more real code: the URL guard (`parseInstallUrl`), the confirmation, the wire's
- * `url` source, and the daemon's own downloader (`crates/cadred/src/http.rs`) rather than a local
+ * `url` source, and the daemon's own downloader (`crates/kaxd/src/http.rs`) rather than a local
  * `fs::read`. {@link ArchiveServer} counts the requests it served, so "the daemon really fetched it"
  * is an assertion rather than an inference.
  *
  * **Not covered here**, deliberately, and each has unit coverage where it lives: `pickPluginArchive`
  * and the Tauri file dialog (`src/tauri/pluginArchive.ts`), the `path` install source
- * (`crates/cadred/src/plugins/install.rs`, `crates/cadre-cli/tests/plugin_packages.rs`), a registry
+ * (`crates/kaxd/src/plugins/install.rs`, `crates/kax-cli/tests/plugin_packages.rs`), a registry
  * source (refused in this release), and installing onto a machine across a relay.
  */
 import { execFileSync } from "node:child_process";
@@ -53,7 +53,7 @@ import { startDistServer, type DistServer } from "./_dist-server.js";
 import {
   control,
   interceptingProxy,
-  resolveCadreBinary,
+  resolveKaxBinary,
   startDaemon,
   type DaemonControl,
   type InterceptingProxy,
@@ -67,7 +67,7 @@ import {
 const FIXTURE = join(
   dirname(fileURLToPath(import.meta.url)),
   "..", "..", "..",
-  "crates", "cadred", "tests", "fixtures", "plugin-packages", "hello-frame",
+  "crates", "kaxd", "tests", "fixtures", "plugin-packages", "hello-frame",
 );
 
 /** What the fixture's manifest declares, spelled out so a drifted fixture fails here and not later. */
@@ -80,13 +80,13 @@ const ARCHIVE_NAME = "hello-frame-1.0.0.tgz";
  *
  * Its module registers a `message` listener and rewrites `#root` with the type it heard, and the
  * loader awaits every module import before telling the host the document loaded
- * (`plugins/frameLoader.ts`) — so the listener is always in place before `cadre-plugin-bridge.init`
+ * (`plugins/frameLoader.ts`) — so the listener is always in place before `kax-plugin-bridge.init`
  * is posted, and this string is deterministic rather than a race with the initial text.
  *
  * It is also the strongest thing the frame can say: the initial markup proves only that bytes
  * arrived, whereas this proves the package's own script *ran* and the bridge reached it.
  */
-const FRAME_RAN = "Hello Frame heard cadre-plugin-bridge.init.";
+const FRAME_RAN = "Hello Frame heard kax-plugin-bridge.init.";
 
 /** A `<plugins-root>/<id>/<version>` the daemon will find and refuse. See the second case. */
 const BROKEN_DIR = "sprite-tools/0.4.0";
@@ -131,7 +131,7 @@ async function startArchiveServer(file: string): Promise<ArchiveServer> {
 
 let dist: DistServer;
 let archive: ArchiveServer;
-/** The digest `cadre plugin pack` printed, which an install by URL records. */
+/** The digest `kax plugin pack` printed, which an install by URL records. */
 let packedSha256: string;
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
@@ -147,22 +147,22 @@ test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
   dist = await startDistServer();
-  const out = mkdtempSync(join(tmpdir(), "cadre-plugin-pack-"));
+  const out = mkdtempSync(join(tmpdir(), "kax-plugin-pack-"));
   scratch.push(out);
   const file = join(out, ARCHIVE_NAME);
   /*
     **Packed by the shipped verb, not by a tar library in this file.**
 
-    `cadre plugin pack` validates the directory through the daemon's own `read_manifest` and
+    `kax plugin pack` validates the directory through the daemon's own `read_manifest` and
     `validate_package` and writes the tarball the daemon's `unpack_archive` reads back. Building the
     archive here with `tar-stream` would test this file's idea of a package against the daemon's, and
     the one question worth asking — whether what `pack` writes is what the installer accepts — would
     have no test at all.
 
-    The same binary the daemon runs from (`resolveCadreBinary`, built once by the global setup); a
+    The same binary the daemon runs from (`resolveKaxBinary`, built once by the global setup); a
     second build would be minutes and could disagree with it.
   */
-  const printed = execFileSync(resolveCadreBinary(), ["plugin", "pack", FIXTURE, "--out", file], {
+  const printed = execFileSync(resolveKaxBinary(), ["plugin", "pack", FIXTURE, "--out", file], {
     encoding: "utf8",
     timeout: 60_000,
   });
@@ -203,8 +203,8 @@ let stateDir: string;
  */
 async function startOnce(): Promise<void> {
   if (daemon !== undefined) return;
-  const cwd = mkdtempSync(join(tmpdir(), "cadre-plugin-install-workspace-"));
-  stateDir = mkdtempSync(join(tmpdir(), "cadre-plugin-install-state-"));
+  const cwd = mkdtempSync(join(tmpdir(), "kax-plugin-install-workspace-"));
+  stateDir = mkdtempSync(join(tmpdir(), "kax-plugin-install-state-"));
   scratch.push(cwd, stateDir);
 
   daemon = await startDaemon({
@@ -239,7 +239,7 @@ async function boot(page: Page): Promise<void> {
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${dist.origin}/index.html`);
   await expect(page.getByRole("region", { name: "chats" })).toBeVisible({ timeout: 30_000 });
@@ -315,8 +315,8 @@ test("a packed archive installs from a URL, offers its editor, and deletes again
 
   // Opening it: the package's frame document, streamed off the machine and run by the loader.
   await open.click();
-  const frame = page.locator(`[data-cadre-plugin-pane] iframe[title="${PLUGIN_TITLE}"]`);
-  await expect(frame).toHaveAttribute("data-cadre-plugin-document", "loaded", { timeout: 60_000 });
+  const frame = page.locator(`[data-kax-plugin-pane] iframe[title="${PLUGIN_TITLE}"]`);
+  await expect(frame).toHaveAttribute("data-kax-plugin-document", "loaded", { timeout: 60_000 });
   // The manifest declares no permissions, so the frame gets the bare sandbox.
   await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
   // The frame's own module ran and the bridge reached it. Not "the iframe exists".

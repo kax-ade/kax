@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineInfo } from "@cadre/protocol";
+import type { MachineInfo } from "@kax/protocol";
 import { pathStylesOf } from "./hostPlatform.js";
 
 const machine = (machineId: string, pathStyle?: MachineInfo["pathStyle"]): [string, MachineInfo] => [
@@ -27,7 +27,7 @@ describe("pathStylesOf", () => {
   });
 
   /**
-   * The lookup is asked about ids that have been through a `cadre://` authority, and
+   * The lookup is asked about ids that have been through a `kax://` authority, and
    * `URI.toString()` lower-cases those. Keyed by the advertised spelling, every machine with an
    * upper-case letter in its id would miss - and a miss is indistinguishable from "did not say",
    * which is how a fixed machine would quietly go back to being guessed at.

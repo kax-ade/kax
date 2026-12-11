@@ -2,8 +2,8 @@ import { confirmPluginAction } from "./pluginConfirm.js";
 import type { PluginHostRuntime } from "./hostRuntime.js";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 
-export const GEAR_ZERO_PURCHASE_QUOTE = "cadre-plugin-bridge.gearZero.purchase.quote";
-export const GEAR_ZERO_PURCHASE_CONFIRM = "cadre-plugin-bridge.gearZero.purchase.confirm";
+export const GEAR_ZERO_PURCHASE_QUOTE = "kax-plugin-bridge.gearZero.purchase.quote";
+export const GEAR_ZERO_PURCHASE_CONFIRM = "kax-plugin-bridge.gearZero.purchase.confirm";
 
 type Quote = { token: string; cost: number; coins: number; server: string; accountId: string; accountName?: string; assetId: string };
 type Envelope<T> = { ok: true; value: T } | { ok: false; error: unknown };

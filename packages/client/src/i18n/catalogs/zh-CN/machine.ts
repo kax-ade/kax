@@ -44,7 +44,7 @@ export const machine: Catalog["machine"] = {
     computerUse: "电脑操控",
     readOnly: "你对这台机器只有只读权限，因此无法在这里修改它的设置。",
     noAccess: "你无权访问这台机器，因此这里的任何内容都无法修改。",
-    accessUnknown: "CADRE 还无法确认你在这台机器上可以做什么，因此在确认之前，这里的设置为只读。",
+    accessUnknown: "KAX 还无法确认你在这台机器上可以做什么，因此在确认之前，这里的设置为只读。",
     accessRetry: "重新检查",
     accessChecking: "正在确认你在这台机器上可以做什么……",
   },
@@ -161,7 +161,7 @@ export const machine: Catalog["machine"] = {
     enablePlugin: "启用",
     accounts: {
       title: "编程服务账号",
-      hint: "此编程服务的独立登录，与中继账号无关。选择仅影响今后新建的 CLI 登录会话；现有会话、恢复及分支仍使用原账号。CADRE 不会自动切换账号或重试。引擎进程沙箱启用时无法使用托管账号；沙箱会话请使用默认 CLI 登录。",
+      hint: "此编程服务的独立登录，与中继账号无关。选择仅影响今后新建的 CLI 登录会话；现有会话、恢复及分支仍使用原账号。KAX 不会自动切换账号或重试。引擎进程沙箱启用时无法使用托管账号；沙箱会话请使用默认 CLI 登录。",
       refresh: "刷新账号",
       errorTimeout: "账号请求超时。重试更改前请先刷新账号。",
       errorDisconnected: "此机器已断开连接，账号请求未发送。",
@@ -178,7 +178,7 @@ export const machine: Catalog["machine"] = {
       unknown: "未知",
       used: "已用 {{percent}}%",
       resets: "服务报告重置时间 {{time}}",
-      unmeasured: "尚未测量配额。刷新需要正在使用此账号的 CADRE 会话，不会启动会话。",
+      unmeasured: "尚未测量配额。刷新需要正在使用此账号的 KAX 会话，不会启动会话。",
       select: "用于今后会话",
       quota: "刷新配额",
       retire: "停用",
@@ -190,11 +190,11 @@ export const machine: Catalog["machine"] = {
     cliUpdate: {
       checking: "正在检查运行中的进程…",
       title: "更新 {{vendor}}",
-      lead: "CADRE 将关闭 {{machine}} 上所有 {{vendor}} 进程，然后运行：",
-      sessions_one: "将停止 {{count}} 个使用 {{vendor}} 的 CADRE 对话。正在进行的回复会被取消；之后在对话里发消息，即可用新版本接着进行：",
-      sessions_other: "将停止 {{count}} 个使用 {{vendor}} 的 CADRE 对话。正在进行的回复会被取消；之后在每个对话里发消息，即可用新版本接着进行：",
-      chats: "将停止的使用 {{vendor}} 的 CADRE 对话",
-      processes: "以下 {{vendor}} 进程将被关闭，包括不是 CADRE 启动的进程，例如终端或编辑器中的会话：",
+      lead: "KAX 将关闭 {{machine}} 上所有 {{vendor}} 进程，然后运行：",
+      sessions_one: "将停止 {{count}} 个使用 {{vendor}} 的 KAX 对话。正在进行的回复会被取消；之后在对话里发消息，即可用新版本接着进行：",
+      sessions_other: "将停止 {{count}} 个使用 {{vendor}} 的 KAX 对话。正在进行的回复会被取消；之后在每个对话里发消息，即可用新版本接着进行：",
+      chats: "将停止的使用 {{vendor}} 的 KAX 对话",
+      processes: "以下 {{vendor}} 进程将被关闭，包括不是 KAX 启动的进程，例如终端或编辑器中的会话：",
       none: "没有正在运行的 {{vendor}} 进程。",
       processPid: "PID {{pid}}",
       processVersion: "v{{version}}",
@@ -239,22 +239,22 @@ export const machine: Catalog["machine"] = {
     executable: {
       update: "更新 {{vendor}}",
       recommended: "推荐 CLI：{{version}} 或更新版本",
-      updateRecommended: "{{vendor}} {{current}} 低于推荐版本 {{version}}。建议更新到 {{version}} 或更新版本以兼容 CADRE。",
+      updateRecommended: "{{vendor}} {{current}} 低于推荐版本 {{version}}。建议更新到 {{version}} 或更新版本以兼容 KAX。",
       heading: "可执行文件 / CLI",
-      notFound: "CADRE 在这台机器上找不到 {{vendor}}。",
+      notFound: "KAX 在这台机器上找不到 {{vendor}}。",
       version: "v{{version}}",
-      methodAria: "CADRE 如何找到 {{vendor}} 的可执行文件",
+      methodAria: "KAX 如何找到 {{vendor}} 的可执行文件",
       methodHeading: "查找方式",
       methodAuto: "自动检测",
       methodAutoHint: "在这台机器的 PATH 中查找 {{command}}。",
       methodPath: "路径",
       methodPathHint: "启动你指定的可执行文件。",
       methodEnv: "环境变量",
-      methodEnvHint: "启动 CADRE daemon 环境中 {{name}} 指向的程序。",
+      methodEnvHint: "启动 KAX daemon 环境中 {{name}} 指向的程序。",
       methodEnvValue: "{{name}} 的值为 {{value}}。",
       methodEnvUnset: "daemon 的环境中没有设置 {{name}}。设置后重启 daemon 即可使用。",
       methodEnvUnsetHere: "daemon 的环境中没有设置 {{name}}。",
-      methodEnvRestart: "daemon 在启动时读取它，因此设置或修改后请<restart>重启 daemon</restart>。CADRE 应用本身也需要有它，因为 daemon 由应用启动。",
+      methodEnvRestart: "daemon 在启动时读取它，因此设置或修改后请<restart>重启 daemon</restart>。KAX 应用本身也需要有它，因为 daemon 由应用启动。",
       restartConfirmAria: "确认重启这台机器上的 daemon",
       restartConfirmKnown_one: "重启会结束这台机器上正在运行的会话。",
       restartConfirmKnown_other: "重启会结束这台机器上正在运行的 {{count}} 个会话。",
@@ -263,7 +263,7 @@ export const machine: Catalog["machine"] = {
       restartConfirm: "重启 daemon",
       restartCancel: "取消",
       restarting: "正在重启 daemon…",
-      methodUnknown: "{{method}}（由较新版本的 CADRE 设置）",
+      methodUnknown: "{{method}}（由较新版本的 KAX 设置）",
       pathAria: "{{vendor}} 可执行文件的路径",
       pathPlaceholder: "{{command}} 可执行文件的绝对路径",
       browse: "浏览…",
@@ -274,7 +274,7 @@ export const machine: Catalog["machine"] = {
       checking: "正在检查…",
       unverified: "已找到，但无法确认它的版本。仍会使用它。",
       rejected: "它无法作为 {{vendor}} 启动：{{detail}}",
-      configureFirst: "CADRE 找到 {{vendor}} 后，这里会显示认证方式和模型。请先在上方选择查找方式。",
+      configureFirst: "KAX 找到 {{vendor}} 后，这里会显示认证方式和模型。请先在上方选择查找方式。",
     },
 
 
@@ -284,11 +284,11 @@ export const machine: Catalog["machine"] = {
       // 这一块回答的问题变了：以前它写作“{{vendor}} 现有的配置”，却不管下面选了哪种模式，
       // 一律显示厂商命令行自己的登录身份——只有在“OAuth / CLI 登录”这一种模式下两者才一致。
       // 现在它跟随所选模式：CLI 登录显示 OAuth 账号，设置文件显示该文件里的接入地址和密钥有无，
-      // CADRE 配置显示选中的配置档。若所选模式什么也不提供，就先说明，再显示真正会被回退到的登录。
+      // KAX 配置显示选中的配置档。若所选模式什么也不提供，就先说明，再显示真正会被回退到的登录。
       activeHeading: "{{vendor}} 会话将使用的凭据",
       activeAria: "{{vendor}} 会话将使用的凭据",
       activeSuppliesNothing: "这种模式在这台机器上什么也不提供，因此 {{vendor}} 会话会回退到它自己的命令行登录身份：",
-      activeUnknownMode: "这台机器使用的模式是当前版本的 CADRE 不认识的，因此无法说明 {{vendor}} 会话将使用什么。升级这个应用可能就能解决。",
+      activeUnknownMode: "这台机器使用的模式是当前版本的 KAX 不认识的，因此无法说明 {{vendor}} 会话将使用什么。升级这个应用可能就能解决。",
       activeSettingsFileUnknown: "这台机器的 daemon 不会报告 {{vendor}} 的设置文件会提供什么。",
       keyProfile: "配置档",
       // 只报告密钥是否存在，从来不是它的值——协议里根本没有能承载它的字段。
@@ -297,10 +297,10 @@ export const machine: Catalog["machine"] = {
       credentialNone: "没有，因此不提供任何密钥",
       endpointDefault: "未设置，因此使用 {{vendor}} 自己的默认地址",
 
-      referencePath: "读取自 {{path}}——CADRE 从不写入它。",
+      referencePath: "读取自 {{path}}——KAX 从不写入它。",
       // 中文没有单复数区分，两种形式相同；键必须同时存在，否则 i18next 找不到复数形式。
-      settingsFilePath_one: "读取自 {{paths}}——CADRE 从不写入它。",
-      settingsFilePath_other: "读取自 {{paths}}——CADRE 从不写入它们。",
+      settingsFilePath_one: "读取自 {{paths}}——KAX 从不写入它。",
+      settingsFilePath_other: "读取自 {{paths}}——KAX 从不写入它们。",
       referenceEmpty: "在这台机器上没有找到 {{vendor}} 自己的配置。",
       referenceUnreadable: "读不到 {{vendor}} 自己的配置：{{detail}}",
       test: "测试",
@@ -310,7 +310,7 @@ export const machine: Catalog["machine"] = {
       testFail: "通过 {{route}} 的测试消息失败 — {{reason}}",
       testUnsupported: "这台机器的 daemon 版本过旧，无法测试供应商。",
       testFailed: "无法测试 {{vendor}}：{{detail}}",
-      referenceNone: "CADRE 不读取 Antigravity 自己的任何配置，所以这里没有可显示的内容。",
+      referenceNone: "KAX 不读取 Antigravity 自己的任何配置，所以这里没有可显示的内容。",
       referenceUnknown: "这台机器的 daemon 不会报告 {{vendor}} 的现有配置。",
 
       keyAccountEmail: "登录账号",
@@ -325,18 +325,18 @@ export const machine: Catalog["machine"] = {
       modeAria: "{{vendor}} 会话的认证方式",
       modeSettingsFile: "设置文件",
       // 兜底文案，用于早于“设置文件报告”的 daemon：路径只有机器自己知道，客户端猜一个会说谎。
-      modeSettingsFileHint: "CADRE 从 {{vendor}} 自己的设置文件里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
+      modeSettingsFileHint: "KAX 从 {{vendor}} 自己的设置文件里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；KAX 也从不写入它。",
       // 同一句话，但**点明是哪个文件**——这才是能让人去核对的版本。Claude 的这个文件不是上面那块
       // 显示的 ~/.claude.json，而是 ~/.claude/settings.json；Codex 的凭据则分散在两个文件里。
-      modeSettingsFileHintAt_one: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
-      modeSettingsFileHintAt_other: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，这些文件里的其余内容一律不生效；CADRE 也从不写入它们。",
-      modeSettingsFileNone: "CADRE 不读取 Antigravity 的任何自有配置，所以没有可供取凭据的文件。",
+      modeSettingsFileHintAt_one: "KAX 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；KAX 也从不写入它。",
+      modeSettingsFileHintAt_other: "KAX 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，这些文件里的其余内容一律不生效；KAX 也从不写入它们。",
+      modeSettingsFileNone: "KAX 不读取 Antigravity 的任何自有配置，所以没有可供取凭据的文件。",
       modeCli: "OAuth / setup token 登录",
       modeCliHint: "使用 {{vendor}} 自己的命令行已有的 OAuth 或 setup token 登录。",
       modeProfile: "Base URL + API key",
-      modeProfileHint: "使用保存在 CADRE 配置中的接入地址和 API key。",
+      modeProfileHint: "使用保存在 KAX 配置中的接入地址和 API key。",
       modeProfileNeedsOne: "请先添加包含端点或令牌的配置档。",
-      modeUnknown: "由更新版本的 CADRE 设定（{{mode}}）",
+      modeUnknown: "由更新版本的 KAX 设定（{{mode}}）",
 
       profilesHeading: "供应方连接",
       profilesEmpty: "还没有为 {{vendor}} 建立配置档。",
@@ -388,7 +388,7 @@ export const machine: Catalog["machine"] = {
       refreshing: "正在刷新……",
       refreshWhy:
         "请这台机器重新读取 {{vendor}} 的模型列表。为此会短暂启动 {{vendor}}——在更新它之后很有用，"
-        + "因为更新会让 CADRE 原有的列表作废。",
+        + "因为更新会让 KAX 原有的列表作废。",
       lead: "在 {{machine}} 上可以用来启动 {{vendor}} 的 id。",
       notValidated: "这里的内容都没有对上面的接入地址做过校验。即使是厂商列出的 id，也可能在真正发起一轮对话时被拒绝。",
 
@@ -429,11 +429,11 @@ export const machine: Catalog["machine"] = {
       longContextTitle: "{{vendor}} 也提供这个模型的 100 万 token 上下文版本。",
 
       harvestNever: "还没有采集到。{{vendor}} 会在会话启动时报告自己的模型，第一次启动之后这里就会填上。",
-      harvestTimedOut: "CADRE 向 {{vendor}} 询问过模型列表但没有及时得到回应，所以下面是回退列表，而不是 {{vendor}} 自己的列表。",
+      harvestTimedOut: "KAX 向 {{vendor}} 询问过模型列表但没有及时得到回应，所以下面是回退列表，而不是 {{vendor}} 自己的列表。",
       harvestEmpty: "{{vendor}} 的回应里没有列出任何模型，所以下面是回退列表，而不是它自己的列表。",
       harvestVendorError: "{{vendor}} 返回了错误，所以下面是回退列表，而不是它自己的列表。",
       harvestOther: "上一次读取 {{vendor}} 模型列表失败（{{outcome}}），所以下面是回退列表，而不是它自己的列表。",
-      harvestUnsupported: "CADRE 读不到 Antigravity 的模型列表：agent 确实发了，但协议库在 CADRE 看到之前就把它丢掉了。请在下面自行添加要用的 id。",
+      harvestUnsupported: "KAX 读不到 Antigravity 的模型列表：agent 确实发了，但协议库在 KAX 看到之前就把它丢掉了。请在下面自行添加要用的 id。",
       harvestUnknown: "这台机器的 daemon 不会说明它是否读取过 {{vendor}} 的列表。",
       harvestDetail: "它给出的说明：{{detail}}",
 
@@ -462,7 +462,7 @@ export const machine: Catalog["machine"] = {
   computerUse: {
     hint: "让你在这台机器上运行的智能体通过开源的 cua-driver 查看屏幕、使用鼠标和键盘。查看（截图、窗口和应用列表）从不询问；点击、输入和启动应用会询问，除非对话处于免审批模式。",
     checking: "正在检查这台机器…",
-    unsupportedDaemon: "这台机器没有响应。它的 CADRE 可能太旧，不支持电脑操控，或者机器无法访问。",
+    unsupportedDaemon: "这台机器没有响应。它的 KAX 可能太旧，不支持电脑操控，或者机器无法访问。",
     readFailed: "无法读取这台机器的电脑操控设置：{{message}}",
     retry: "重试",
     denied: "只有机器的所有者可以更改电脑操控。",
@@ -488,7 +488,7 @@ export const machine: Catalog["machine"] = {
     permissionUnknown: "驱动运行后才能知道",
     grant: "授予权限",
     recheck: "重新检查",
-    grantHint: "打开 CuaDriver，它会引导你完成系统设置。权限授予的是 CuaDriver，而不是 CADRE。",
+    grantHint: "打开 CuaDriver，它会引导你完成系统设置。权限授予的是 CuaDriver，而不是 KAX。",
   },
   promptEnhancement: {
     hint: "在发送前把草稿改写成更清晰、更完整的提示词。它在这台机器上运行，使用这台机器自己的供应方登录，并消耗该供应方的额度。",
@@ -509,7 +509,7 @@ export const machine: Catalog["machine"] = {
     saveAria: "保存提示词增强设置",
     saved: "已保存。",
     checking: "正在检查这台机器…",
-    unsupported: "这台机器没有响应。它的 CADRE 版本可能过旧、不支持提示词增强，也可能暂时无法连接。",
+    unsupported: "这台机器没有响应。它的 KAX 版本可能过旧、不支持提示词增强，也可能暂时无法连接。",
     readFailed: "无法读取这台机器的设置：{{message}}",
     retry: "重试",
     denied: "只有这台机器的所有者可以修改这些设置。",

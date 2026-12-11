@@ -11,7 +11,7 @@ export interface Edges {
 }
 
 /** Every chat panel on the page, so a split is checked pane by pane rather than first-match. */
-export const panels = (page: Page) => page.locator("[data-transcript-viewport]").locator("xpath=ancestor::*[.//*[@data-cadre-composer-root]][1]");
+export const panels = (page: Page) => page.locator("[data-transcript-viewport]").locator("xpath=ancestor::*[.//*[@data-kax-composer-root]][1]");
 
 export async function edgesOf(target: Locator, what: string): Promise<Edges> {
   const box = await target.boundingBox();
@@ -34,7 +34,7 @@ export async function column(panel: Locator): Promise<Edges> {
   return edgesOf(round, "the first round");
 }
 /** The input box: the composer's card, which holds the chips, the field and the Send row. */
-export const inputBox = (panel: Locator) => edgesOf(panel.locator("[data-cadre-composer-root] .cadre-composer-card").first(), "the composer card");
+export const inputBox = (panel: Locator) => edgesOf(panel.locator("[data-kax-composer-root] .kax-composer-card").first(), "the composer card");
 
 export function expectAligned(what: string, box: Edges, col: Edges): void {
   expect(Math.abs(box.left - col.left), `${what}: left edge ${box.left} vs column ${col.left}`).toBeLessThanOrEqual(TOLERANCE);

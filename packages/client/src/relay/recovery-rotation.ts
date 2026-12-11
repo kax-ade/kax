@@ -1,5 +1,5 @@
-import { generateRecoveryCode, sealWithRecoveryCode, signingKeyMatchesPublicKey } from "@cadre/crypto";
-import type { RelayIdentity } from "@cadre/transport/client";
+import { generateRecoveryCode, sealWithRecoveryCode, signingKeyMatchesPublicKey } from "@kax/crypto";
+import type { RelayIdentity } from "@kax/transport/client";
 import { getRecoveryCodeWrap, replaceRecoveryCodeWrap } from "./recovery.js";
 
 /**

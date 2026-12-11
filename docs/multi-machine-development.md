@@ -3,16 +3,16 @@
 The machine that runs a session owns its transcript, permissions, and live event sequence.
 The CLI and desktop use the same daemon commands over loopback or via the relay; neither keeps
 a second writable copy of the conversation. The protocol in `packages/protocol` is the shared
-contract. Changes to CLI output belong in `crates/cadre-cli/src/verbs/session_verb.rs`;
+contract. Changes to CLI output belong in `crates/kax-cli/src/verbs/session_verb.rs`;
 desktop command wiring belongs in `packages/client/src/daemon/sessionApi.ts`. React UI and
 state updates do not belong in the protocol or in the CLI.
 
 | Operation | Daemon contract | CLI |
 | --- | --- | --- |
-| List sessions | `session.list` / `session.list.result` on each daemon | `cadre ps --json` (`answered: false` means unknown, not empty) |
-| Send a message | `session.input` / `session.inputAccepted` | `cadre session send <sessionId> --machine <id> --text <message>` |
-| Read stored history | `session.history` / `session.history.result` | `cadre session history <sessionId> --machine <id>` |
-| Replay and follow | `session.attach` / `session.event` plus session state frames | `cadre session watch <sessionId> --machine <id>` |
+| List sessions | `session.list` / `session.list.result` on each daemon | `kax ps --json` (`answered: false` means unknown, not empty) |
+| Send a message | `session.input` / `session.inputAccepted` | `kax session send <sessionId> --machine <id> --text <message>` |
+| Read stored history | `session.history` / `session.history.result` | `kax session history <sessionId> --machine <id>` |
+| Replay and follow | `session.attach` / `session.event` plus session state frames | `kax session watch <sessionId> --machine <id>` |
 
 Use the history response's opaque `cursor` as `--before` until `hasMore` is false. A history
 page reads the vendor's transcript and may be unavailable for a session that has not written
@@ -29,32 +29,32 @@ correlates one send with its receipt; it is not an idempotency key.
 `packages/client/src/cliCollaboration.e2e.test.ts` uses the shipping CLI and desktop controller
 against a disposable daemon. It compares history and checks that the desktop sees a CLI message
 that the Codex test adapter received exactly once. `one_client_drives_two_machines_through_the_real_relay`
-in `crates/cadre-forwarder/tests/live_relay.rs` exercises two machine uplinks, roster aggregation,
+in `crates/kax-forwarder/tests/live_relay.rs` exercises two machine uplinks, roster aggregation,
 and machine-specific routing through a Go relay on loopback.
 
 Run the real-relay case in PowerShell:
 
 ```powershell
 Push-Location services/api
-go build -o "$env:TEMP/cadre-test-relay.exe" ./cmd/cadre-relay
+go build -o "$env:TEMP/kax-test-relay.exe" ./cmd/kax-relay
 Pop-Location
-$env:CADRE_GO_RELAY_BIN = "$env:TEMP/cadre-test-relay.exe"
+$env:KAX_GO_RELAY_BIN = "$env:TEMP/kax-test-relay.exe"
 Push-Location crates
-cargo test --locked -p cadre-forwarder --test live_relay one_client_drives_two_machines_through_the_real_relay
+cargo test --locked -p kax-forwarder --test live_relay one_client_drives_two_machines_through_the_real_relay
 Pop-Location
 ```
 
 ## Smoke test on two machines
 
 Start a daemon on each enrolled machine as its usual user. Use the same test account on both
-or share the machines with a test account that has write access. Check `cadre ps --json --url
+or share the machines with a test account that has write access. Check `kax ps --json --url
 <relay>` until both machines report `online: true` and `answered: true`. Pick one disposable idle
 SDK session on each machine with a transcript already on disk. Run this from a client signed in
 to that relay:
 
 ```sh
 node scripts/smoke-multi-machine.mjs --url https://relay.example \
-  --cadre path/to/cadre --machine machine-a --session session-a \
+  --kax path/to/kax --machine machine-a --session session-a \
   --machine machine-b --session session-b
 ```
 

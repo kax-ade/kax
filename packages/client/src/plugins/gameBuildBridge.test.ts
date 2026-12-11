@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN, emptyLibrary, type Library } from "@cadre/game-build-plugin/model";
+import { BUILTIN, emptyLibrary, type Library } from "@kax/game-build-plugin/model";
 import { GameBuildActions } from "./gameBuildBridge.js";
 import type { BuildRepository } from "./gameBuildStore.js";
 import type { GameBuildSupport } from "./bundled/api.js";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { sampleReport } from "../scenarios/gameBuildReportFixture.js";
-const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.editor", machineId: "m1", contextId: "local", instanceId: "tab" };
+const identity: PluginMachineBridgeIdentity = { pluginId: "kax.game-build", contributionId: "kax.game-build.editor", machineId: "m1", contextId: "local", instanceId: "tab" };
 function fixture() {
   const saved = new Map<string, Library>(); let writable = true, owner = "owner", sequence = 0, beforeUpdate: (() => void) | undefined, cleanup: (() => void) | undefined, updateGate: Promise<void> | undefined;
   const listeners = new Set<() => void>();

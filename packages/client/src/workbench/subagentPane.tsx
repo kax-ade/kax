@@ -20,7 +20,7 @@
  * # Shape
  *
  * `previewPane.tsx`'s four moves plus the resolver `panes.tsx` has: a `SimpleEditorInput` subclass
- * carrying the session id under `cadre-subagent:/<id>`, an `EditorPane` mounting `SessionPanel`
+ * carrying the session id under `kax-subagent:/<id>`, an `EditorPane` mounting `SessionPanel`
  * through `addPortal`, a serializer so an open subagent tab survives a reload, and a `registerEditor`
  * on the scheme so buddy mode's memory can reopen one from its resource (`openReference` goes through
  * `openEditor({ resource })`, which needs somewhere to resolve to).
@@ -42,9 +42,9 @@ interface Disposable {
   dispose(): void;
 }
 
-/** `cadre-subagent:/<sessionId>` - identity, never storage, exactly as `SESSION_SCHEME` is. */
-export const SUBAGENT_SCHEME = "cadre-subagent";
-export const SUBAGENT_EDITOR_TYPE_ID = "cadre.subagentEditor";
+/** `kax-subagent:/<sessionId>` - identity, never storage, exactly as `SESSION_SCHEME` is. */
+export const SUBAGENT_SCHEME = "kax-subagent";
+export const SUBAGENT_EDITOR_TYPE_ID = "kax.subagentEditor";
 /** Scheme-confined for `SESSION_RESOURCE_GLOB`'s reason: a bare `*` would claim every resource. */
 const SUBAGENT_RESOURCE_GLOB = `${SUBAGENT_SCHEME}:/**`;
 
@@ -54,7 +54,7 @@ export function subagentResource(sessionId: string): URI {
 }
 
 /**
- * The session a `cadre-subagent:` resource names, or undefined for anything else.
+ * The session a `kax-subagent:` resource names, or undefined for anything else.
  *
  * As strict about shape as `sessionRefFromResource`: only the canonical form is accepted, so two
  * spellings of one id cannot become two tabs.
@@ -213,13 +213,13 @@ export function registerSubagentPane(): Promise<SubagentPaneApi> {
 
       protected createEditor(parent: HTMLElement): void {
         const host = document.createElement("div");
-        // Not `cadre-session-pane`: buddy mode's stylesheet reads that class as "the chat's group"
+        // Not `kax-session-pane`: buddy mode's stylesheet reads that class as "the chat's group"
         // and hides the group's tabs, which here are the reference's close button. See `styles.css`.
-        host.className = "cadre-subagent-pane";
+        host.className = "kax-subagent-pane";
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-subagent-pane", "");
+        host.setAttribute("data-kax-subagent-pane", "");
         parent.appendChild(host);
         this.host = host;
       }

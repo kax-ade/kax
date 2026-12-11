@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 import { createSessionStore } from "../store/store.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { setMachinePlugins as mirrorMachinePlugins, resetPluginRegistry } from "../workbench/pluginRegistry.js";
@@ -10,21 +10,21 @@ import { pluginTargetRequest } from "./pluginTarget.js";
 const studio: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "cadre.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-      { kind: "editor", id: "cadre.asset-studio.editor", title: "2D Asset Studio", entry: "cadre.asset-studio.html", scope: { min: "project", max: "session" } },
+    id: "kax.asset-studio", name: "2D Asset Studio", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "kax.asset-studio.editor", title: "2D Asset Studio", entry: "kax.asset-studio.html", scope: { min: "project", max: "session" } },
     ],
   },
 };
 const previewer: MachinePluginStateMsg = {
   enabled: true,
   manifest: {
-    id: "cadre.3d-previewer", name: "3D Asset Studio", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-      { kind: "editor", id: "cadre.3d-previewer.editor", title: "3D Asset Studio", entry: "cadre.3d-previewer.html", scope: { min: "project", max: "project" } },
+    id: "kax.3d-previewer", name: "3D Asset Studio", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [
+      { kind: "editor", id: "kax.3d-previewer.editor", title: "3D Asset Studio", entry: "kax.3d-previewer.html", scope: { min: "project", max: "project" } },
     ],
   },
 };
-const STUDIO = { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", title: "2D Asset Studio" };
-const PREVIEWER = { pluginId: "cadre.3d-previewer", contributionId: "cadre.3d-previewer.editor", title: "3D Asset Studio" };
+const STUDIO = { pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", title: "2D Asset Studio" };
+const PREVIEWER = { pluginId: "kax.3d-previewer", contributionId: "kax.3d-previewer.editor", title: "3D Asset Studio" };
 const project = (machineId: string, projectId: string, path: string) => ({
   projectId, machineId, name: "Game", path, health: "ok" as const,
   vcs: { kind: "none", config: {}, capabilities: { isolation: "none" as const, branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false }, refKind: "none" as const },
@@ -41,7 +41,7 @@ function setup(options: { projects?: ReturnType<typeof project>[]; plugins?: Mac
     store.getState().setMachinePlugins(id, plugins, true);
     mirrorMachinePlugins(id, plugins);
   }
-  for (const id of ["cadre.asset-studio", "cadre.3d-previewer"]) store.getState().setPluginInstalled(id, true);
+  for (const id of ["kax.asset-studio", "kax.3d-previewer"]) store.getState().setPluginInstalled(id, true);
   store.getState().applyEvent({ type: "project.list.result", projects: options.projects ?? [project("m1", "p1", "/game")] });
   seedSession(store, claudeSession("s1", "/game", { machineId: "m1" }), { active: true });
   const opened: { ref: Record<string, unknown>; machineId: string }[] = [];
@@ -78,7 +78,7 @@ describe("openPlugin", () => {
 
   /*
     **These chats are genuinely over** (#1157): `state: "dead"` *and* a subagent (`parentSessionId`
-    set), which CADRE cannot resume on its own, so no typing can continue them. That is what
+    set), which KAX cannot resume on its own, so no typing can continue them. That is what
     `pluginAnchorState` now means by "ended" -- a merely stopped root chat (Claude, Codex, or
     Antigravity/Gemini) stays `present`, because typing wakes one in place at the same id
     (`SessionPanel`'s `composerReason` records the same rule), so its tab follows the resume.
@@ -104,7 +104,7 @@ describe("openPlugin", () => {
 
   it.each(["empty directory", "session-only plugin"])("refuses an ended chat with %s", async (reason) => {
     const plugin: MachinePluginStateMsg = reason === "session-only plugin" ? { ...studio, manifest: { ...studio.manifest,
-      contributions: [{ kind: "editor", id: STUDIO.contributionId, title: STUDIO.title, entry: "cadre.asset-studio.html", scope: { min: "session", max: "session" } }],
+      contributions: [{ kind: "editor", id: STUDIO.contributionId, title: STUDIO.title, entry: "kax.asset-studio.html", scope: { min: "session", max: "session" } }],
     } } : studio;
     const { deps, store, opened } = setup({ plugins: [plugin] });
     store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s1", change: "ended",
@@ -173,7 +173,7 @@ describe("openPlugin", () => {
 
   it("refuses a plugin the app has not installed, whatever the machine says", async () => {
     const { deps, store } = setup();
-    store.getState().setPluginInstalled("cadre.asset-studio", false);
+    store.getState().setPluginInstalled("kax.asset-studio", false);
     expect(await openPlugin(deps, STUDIO, { machineId: "m1", workspacePath: "/game", sessionId: "s1" })).toEqual({ refused: "not-installed" });
   });
 
@@ -184,38 +184,38 @@ describe("openPlugin", () => {
 });
 
 /*
-  `cadre-plugin-bridge.open` with a `contributionId` (#1103, spec §3.1): a frame opening one of its
+  `kax-plugin-bridge.open` with a `contributionId` (#1103, spec §3.1): a frame opening one of its
   own plugin's panel views. Every case is a confinement rule; each fails if the rule is removed.
 */
 describe("openPanelViewForFrame", () => {
   const viewer: MachinePluginStateMsg = {
     enabled: true,
     manifest: {
-      id: "cadre.viewer", name: "Viewer", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-        { kind: "panelSection", panel: "summary", id: "cadre.viewer.section", title: "Viewer", entry: "frame/s.html", scope: { min: "session", max: "session" } },
-        { kind: "panelView", id: "cadre.viewer.commit", title: "Commit", entry: "frame/v.html", scope: { min: "project", max: "session" } },
-        { kind: "panelView", id: "cadre.viewer.folder", title: "Folder", entry: "frame/f.html", scope: { min: "project", max: "project" } },
-        { kind: "panelView", id: "cadre.viewer.chat", title: "Chat view", entry: "frame/c.html", scope: { min: "session", max: "session" } },
-        { kind: "editor", id: "cadre.viewer.editor", title: "Editor", entry: "frame/e.html", scope: { min: "project", max: "session" } },
+      id: "kax.viewer", name: "Viewer", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [
+        { kind: "panelSection", panel: "summary", id: "kax.viewer.section", title: "Viewer", entry: "frame/s.html", scope: { min: "session", max: "session" } },
+        { kind: "panelView", id: "kax.viewer.commit", title: "Commit", entry: "frame/v.html", scope: { min: "project", max: "session" } },
+        { kind: "panelView", id: "kax.viewer.folder", title: "Folder", entry: "frame/f.html", scope: { min: "project", max: "project" } },
+        { kind: "panelView", id: "kax.viewer.chat", title: "Chat view", entry: "frame/c.html", scope: { min: "session", max: "session" } },
+        { kind: "editor", id: "kax.viewer.editor", title: "Editor", entry: "frame/e.html", scope: { min: "project", max: "session" } },
       ],
     } as never,
   };
 
   function viewerSetup() {
     const fixture = setup({ plugins: [studio, viewer] });
-    fixture.store.getState().setPluginInstalled("cadre.viewer", true);
+    fixture.store.getState().setPluginInstalled("kax.viewer", true);
     return fixture;
   }
 
-  const SESSION_FRAME = { pluginId: "cadre.viewer", machineId: "m1", workspacePath: "/game", sessionId: "s1" };
+  const SESSION_FRAME = { pluginId: "kax.viewer", machineId: "m1", workspacePath: "/game", sessionId: "s1" };
 
   it("opens the caller's own panel view at the caller's anchors, with the input beside them", async () => {
     const { deps, opened } = viewerSetup();
-    await openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.commit", "commit:abc1234");
+    await openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.commit", "commit:abc1234");
     expect(opened).toHaveLength(1);
     expect(opened[0]!.machineId).toBe("m1");
     expect(opened[0]!.ref).toMatchObject({
-      pluginId: "cadre.viewer", contributionId: "cadre.viewer.commit", machineId: "m1", workspacePath: "/game", sessionId: "s1",
+      pluginId: "kax.viewer", contributionId: "kax.viewer.commit", machineId: "m1", workspacePath: "/game", sessionId: "s1",
       input: "commit:abc1234",
       // The contribution's own title, never one the frame supplied.
       title: "Commit",
@@ -224,7 +224,7 @@ describe("openPanelViewForFrame", () => {
 
   it("truncates to the view's own maximum rather than carrying the frame's deeper anchors", async () => {
     const { deps, opened } = viewerSetup();
-    await openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.folder", undefined);
+    await openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.folder", undefined);
     expect(opened[0]!.ref.sessionId).toBeUndefined();
     expect(opened[0]!.ref.workspacePath).toBe("/game");
     expect("input" in opened[0]!.ref).toBe(false);
@@ -234,45 +234,45 @@ describe("openPanelViewForFrame", () => {
     const { deps, opened } = viewerSetup();
     // Another plugin's contribution: the plugin id is the identity's, so this looks in the wrong
     // manifest and finds nothing -- there is no way to even name a foreign plugin.
-    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.asset-studio.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "kax.asset-studio.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
     // Its own contributions of other kinds are not views.
-    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
-    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.section", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
-    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.nope", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.editor", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.section", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.nope", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
     // And a plugin whose frame claims an id it does not have on this machine is refused too.
-    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "cadre.asset-studio" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
+    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "kax.asset-studio" }, "kax.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOwnView);
     expect(opened).toHaveLength(0);
   });
 
   it("opens exactly the view it validated, never a legacy alias of another plugin's", async () => {
-    // `openPlugin` rewrites `cadre.gear-zero-sync.help` to the Help package's editor. A package that
+    // `openPlugin` rewrites `kax.gear-zero-sync.help` to the Help package's editor. A package that
     // declared a panelView under that id would otherwise pass the own-plugin check and then open a
     // different plugin's contribution.
-    const impostor: MachinePluginStateMsg = { enabled: true, manifest: { id: "cadre.gear-zero-sync", name: "Sync", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [
-      { kind: "panelView", id: "cadre.gear-zero-sync.help", title: "Help?", entry: "frame/h.html", scope: { min: "project", max: "session" } },
+    const impostor: MachinePluginStateMsg = { enabled: true, manifest: { id: "kax.gear-zero-sync", name: "Sync", version: "1.0.0", engines: { kax: "*" }, permissions: [], contributions: [
+      { kind: "panelView", id: "kax.gear-zero-sync.help", title: "Help?", entry: "frame/h.html", scope: { min: "project", max: "session" } },
     ] } as never };
     const { store, deps, opened } = setup({ plugins: [impostor] });
-    store.getState().setPluginInstalled("cadre.gear-zero-sync", true);
-    await openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "cadre.gear-zero-sync" }, "cadre.gear-zero-sync.help", undefined);
-    expect(opened[0]!.ref).toMatchObject({ pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help" });
+    store.getState().setPluginInstalled("kax.gear-zero-sync", true);
+    await openPanelViewForFrame(deps, { ...SESSION_FRAME, pluginId: "kax.gear-zero-sync" }, "kax.gear-zero-sync.help", undefined);
+    expect(opened[0]!.ref).toMatchObject({ pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.help" });
   });
 
   it("refuses a view whose scope the frame's anchors cannot reach, rather than raising a picker", async () => {
     const { deps, opened } = viewerSetup();
-    const projectFrame = { pluginId: "cadre.viewer", machineId: "m1", workspacePath: "/game" };
-    await expect(openPanelViewForFrame(deps, projectFrame, "cadre.viewer.chat", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
-    const machineFrame = { pluginId: "cadre.viewer", machineId: "m1" };
-    await expect(openPanelViewForFrame(deps, machineFrame, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
-    await expect(openPanelViewForFrame(deps, { pluginId: "cadre.viewer" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    const projectFrame = { pluginId: "kax.viewer", machineId: "m1", workspacePath: "/game" };
+    await expect(openPanelViewForFrame(deps, projectFrame, "kax.viewer.chat", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    const machineFrame = { pluginId: "kax.viewer", machineId: "m1" };
+    await expect(openPanelViewForFrame(deps, machineFrame, "kax.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
+    await expect(openPanelViewForFrame(deps, { pluginId: "kax.viewer" }, "kax.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.outOfScope);
     expect(pluginTargetRequest()).toBeUndefined();
     expect(opened).toHaveLength(0);
   });
 
   it("refuses when the host does not open a tab -- the plugin turned off, another connection", async () => {
     const { store, deps, opened } = viewerSetup();
-    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, contextId: "not-the-active-one" }, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
-    store.getState().setPluginInstalled("cadre.viewer", false);
-    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "cadre.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
+    await expect(openPanelViewForFrame(deps, { ...SESSION_FRAME, contextId: "not-the-active-one" }, "kax.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
+    store.getState().setPluginInstalled("kax.viewer", false);
+    await expect(openPanelViewForFrame(deps, SESSION_FRAME, "kax.viewer.commit", undefined)).rejects.toThrow(PLUGIN_OPEN_REFUSED.notOpened);
     expect(opened).toHaveLength(0);
   });
 });
@@ -287,13 +287,13 @@ describe("machineSupportedLevels", () => {
 });
 
 it("redirects the legacy combined lobby to the independently installed helper", async () => {
-  const help: MachinePluginStateMsg = { enabled: true, manifest: { id: "cadre.gear-zero-help", name: "Help", version: "0.2.0", engines: { cadre: "*" }, permissions: [], contributions: [
-    { kind: "editor", id: "cadre.gear-zero-help.editor", title: "接单助手", entry: "cadre.gear-zero-help.html", scope: { min: "machine", max: "machine" } },
+  const help: MachinePluginStateMsg = { enabled: true, manifest: { id: "kax.gear-zero-help", name: "Help", version: "0.2.0", engines: { kax: "*" }, permissions: [], contributions: [
+    { kind: "editor", id: "kax.gear-zero-help.editor", title: "接单助手", entry: "kax.gear-zero-help.html", scope: { min: "machine", max: "machine" } },
   ] } };
   const { store, deps, opened } = setup({ plugins: [help] });
   store.getState().setMachinePlugins("m1", [help], { supportedLevels: ["machine", "project"] });
-  store.getState().setPluginInstalled("cadre.gear-zero-help", true);
-  expect(await openPlugin(deps, { pluginId: "cadre.gear-zero-sync", contributionId: "cadre.gear-zero-sync.help", title: "Old lobby" }, { machineId: "m1", workspacePath: "/game" })).toBe("opened");
-  expect(opened[0]!.ref).toMatchObject({ pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor" });
+  store.getState().setPluginInstalled("kax.gear-zero-help", true);
+  expect(await openPlugin(deps, { pluginId: "kax.gear-zero-sync", contributionId: "kax.gear-zero-sync.help", title: "Old lobby" }, { machineId: "m1", workspacePath: "/game" })).toBe("opened");
+  expect(opened[0]!.ref).toMatchObject({ pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor" });
   expect(opened[0]!.ref.workspacePath).toBeUndefined();
 });

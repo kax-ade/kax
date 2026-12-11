@@ -10,24 +10,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/secrets"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/secrets"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
-// Configuration for `cmd/cadre-relay`, resolved from the environment once at startup.
+// Configuration for `cmd/kax-relay`, resolved from the environment once at startup.
 //
 // The posture is internal/config's, for the reason stated there: a value the service cannot
 // invent is required, a value that is set at all must be valid, and **every** problem is
 // collected before failing, because reporting only the first turns fixing a fresh .env into one
-// restart per typo. The variable names are shared with `cadre-api` and the TypeScript relay
+// restart per typo. The variable names are shared with `kax-api` and the TypeScript relay
 // wherever the value is the same value, so one .env configures all three -- a second spelling
 // for the issuer would be two services that disagree about it while both looking configured.
 
 const (
-	EnvAddr            = "CADRE_RELAY_ADDR"
-	EnvIssuer          = "CADRE_API_ISSUER"
+	EnvAddr            = "KAX_RELAY_ADDR"
+	EnvIssuer          = "KAX_API_ISSUER"
 	EnvUserAudience    = "RELAY_TOKEN_AUDIENCE"
 	EnvMachineAudience = "RELAY_UPLINK_AUDIENCE"
 	// EnvJWKSFile points at a JWKS document on disk, and EnvJWKSURL at the endpoint that serves
@@ -41,34 +41,34 @@ const (
 	// and adds the body ceiling that one could not impose.
 	//
 	// What the file mode cost, and why the URL replaced it: nothing carried the document from
-	// `cadre-api` to the relay, so `deploy/` grew a one-shot container to copy it into a shared
-	// volume, and rotating `CADRE_API_SIGNING_KEY` became a `--force-recreate` of two services
+	// `kax-api` to the relay, so `deploy/` grew a one-shot container to copy it into a shared
+	// volume, and rotating `KAX_API_SIGNING_KEY` became a `--force-recreate` of two services
 	// rather than a key change. A verifier that can fetch its own keys notices a rotation on its
 	// own; deployment glue never could.
 	//
 	// The file stays supported because two callers legitimately have a document and no endpoint:
 	// the Rust integration tests under `crates/`, and CI's image smoke test.
-	EnvJWKSFile = "CADRE_API_JWKS_FILE"
+	EnvJWKSFile = "KAX_API_JWKS_FILE"
 	// EnvGrantKey / EnvGrantKeyFile carry the relay's ed25519 grant key (issue #980): base64 of a
 	// 32-byte seed or a 64-byte secret key. At most one may be set. **Unset turns the feature off**
 	// -- the relay offers no grantee and re-seals nothing -- and a relay never generates one, since
 	// an ephemeral key would leave every stored relay grant unopenable after a restart. Every node
 	// of a multi-node relay must share it.
-	EnvGrantKey     = "CADRE_RELAY_GRANT_KEY"
-	EnvGrantKeyFile = "CADRE_RELAY_GRANT_KEY_FILE"
-	EnvJWKSURL      = "CADRE_API_JWKS_URL"
+	EnvGrantKey     = "KAX_RELAY_GRANT_KEY"
+	EnvGrantKeyFile = "KAX_RELAY_GRANT_KEY_FILE"
+	EnvJWKSURL      = "KAX_API_JWKS_URL"
 	// EnvDatabaseURL is the read-only Postgres the lattice reads. Mutually exclusive with
 	// EnvFixture.
 	EnvDatabaseURL = "DATABASE_URL"
 	// EnvFixture points at a JSON authorization fixture and is for tests only. See
 	// FixtureStore.
-	EnvFixture = "CADRE_RELAY_FIXTURE"
+	EnvFixture = "KAX_RELAY_FIXTURE"
 
-	// EnvEpochURL is the Postgres carrying `cadre-api`'s schema, from which §4.3's revocation
+	// EnvEpochURL is the Postgres carrying `kax-api`'s schema, from which §4.3's revocation
 	// floor and the lifecycle outbox are read. Read-only, like everything else here.
 	//
 	// **Defaults to EnvDatabaseURL**, because today they are the same database -- one Postgres
-	// with Prisma's `public` and `cadre-api`'s `api` beside it. A separate variable rather than
+	// with Prisma's `public` and `kax-api`'s `api` beside it. A separate variable rather than
 	// a hard-coded reuse, for two reasons that are not symmetrical:
 	//
 	//  1. The lattice and the floor are owned by different services, and the whole point of the
@@ -81,7 +81,7 @@ const (
 	// Setting it while the store is a fixture is therefore legitimate. Setting it to a
 	// *different* database than EnvDatabaseURL in production is not a shape this slice supports
 	// beyond opening a second pool against it.
-	EnvEpochURL = "CADRE_RELAY_EPOCH_URL"
+	EnvEpochURL = "KAX_RELAY_EPOCH_URL"
 
 	// EnvVisibilityInterval is how often a live socket's registry visibility is re-derived, as a
 	// Go duration (`45s`, `2m`).
@@ -91,7 +91,7 @@ const (
 	// workspace's registry events, longer costs fewer indexed lookups. relay/visibility.go has the
 	// arithmetic. There is no way to turn it *off*: "never re-derive" is the defect this exists to
 	// fix, and an operator who wants it can set an interval long enough to say so out loud.
-	EnvVisibilityInterval = "CADRE_RELAY_VISIBILITY_INTERVAL"
+	EnvVisibilityInterval = "KAX_RELAY_VISIBILITY_INTERVAL"
 
 	// EnvRedisURL turns this relay into one node of many: a `redis://` or `rediss://` DSN carrying
 	// the pub/sub fan-out and the shared presence of cluster.go. Unset is a single-node relay, and
@@ -113,11 +113,11 @@ const (
 	//     a second writer with a different encoding in the same hash is a corrupt viewer list on
 	//     both. EnvRedisPrefix keeps them apart, and a separate URL variable makes it possible to
 	//     keep them on separate databases (`redis://host:6379/3`) or separate servers entirely.
-	EnvRedisURL = "CADRE_RELAY_REDIS_URL"
+	EnvRedisURL = "KAX_RELAY_REDIS_URL"
 	// EnvRedisPrefix namespaces every key this relay writes. Defaults to DefaultKeyPrefix, which is
 	// already disjoint from the TypeScript relay's keys; the variable exists so two independent
 	// deployments can share one Redis, which is a thing operators do.
-	EnvRedisPrefix = "CADRE_RELAY_REDIS_PREFIX"
+	EnvRedisPrefix = "KAX_RELAY_REDIS_PREFIX"
 	// EnvNodeID names this node in the shared state and in the fan-out. Defaults to a hostname plus
 	// randomness (relay.NewNodeID).
 	//
@@ -125,12 +125,12 @@ const (
 	// a scheduler that already has a stable per-replica identity may as well supply it. Two
 	// processes must never share one -- see NewNodeID for what breaks -- which is why the default
 	// is random rather than the hostname alone.
-	EnvNodeID = "CADRE_RELAY_NODE_ID"
+	EnvNodeID = "KAX_RELAY_NODE_ID"
 
-	// EnvSchema names the schema `cadre-api` owns and this relay reads. The same variable name
-	// `cadre-api` reads, so one .env configures both -- a second spelling would be two services
+	// EnvSchema names the schema `kax-api` owns and this relay reads. The same variable name
+	// `kax-api` reads, so one .env configures both -- a second spelling would be two services
 	// disagreeing about where the floor lives while both look configured.
-	EnvSchema = "CADRE_API_DB_SCHEMA"
+	EnvSchema = "KAX_API_DB_SCHEMA"
 
 	// The archive plane's object store. **The TypeScript relay's variable names, verbatim**, for
 	// the reason at the top of this file: it is the same bucket, reached with the same credentials,
@@ -156,7 +156,7 @@ const (
 	EnvArchiveURLTTL = "ARCHIVE_URL_TTL"
 	// EnvArchiveRawURLTTL is the presigned GET TTL for `raw` (plaintext) archive chunks (#169
 	// decision 2), capped at 300s.
-	EnvArchiveRawURLTTL = "CADRE_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS"
+	EnvArchiveRawURLTTL = "KAX_RELAY_ARCHIVE_RAW_URL_TTL_SECONDS"
 
 	// EnvArchiveGC turns on §6's garbage collector: the unconfirmed-chunk sweep and the
 	// `archiveRetentionDays` sweep. **Defaults to off, and the default is the feature.**
@@ -179,7 +179,7 @@ const (
 	// `archivegc: "disabled"` and degrades -- the same treatment `orgbus` gets, and for the same
 	// reason. A deployment that forgets to enable it after the cutover keeps every transcript
 	// forever, and there is no other symptom.
-	EnvArchiveGC = "CADRE_RELAY_ARCHIVE_GC"
+	EnvArchiveGC = "KAX_RELAY_ARCHIVE_GC"
 	// EnvArchiveGCInterval is how often the sweeps run, in milliseconds. The TypeScript relay's
 	// name and units, so one .env sets the same cadence on whichever binary is sweeping.
 	EnvArchiveGCInterval = "ARCHIVE_GC_INTERVAL_MS"
@@ -188,14 +188,14 @@ const (
 	EnvArchiveUnconfirmedTTL = "ARCHIVE_UNCONFIRMED_TTL_MS"
 
 	// The per-client request limiter (internal/ratelimit), which this relay puts in front of its
-	// REST surface. Prefixed, because the *policy* is per service: `cadre-api` serves the
+	// REST surface. Prefixed, because the *policy* is per service: `kax-api` serves the
 	// credential routes and this binary serves the archive control plane, and one number need not
 	// fit both. There is only a global bucket here -- see RateLimit for why this binary has no
 	// credential bucket.
-	EnvRateLimitMax    = "CADRE_RELAY_RATE_LIMIT_MAX"
-	EnvRateLimitWindow = "CADRE_RELAY_RATE_LIMIT_WINDOW"
+	EnvRateLimitMax    = "KAX_RELAY_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "KAX_RELAY_RATE_LIMIT_WINDOW"
 	// EnvTrustProxy is the TypeScript relay's own `TRUST_PROXY`, **unprefixed on purpose** where
-	// the two knobs above are prefixed, and `cadre-api` reads the same name.
+	// the two knobs above are prefixed, and `kax-api` reads the same name.
 	//
 	// It states one fact about the deployment -- whether a proxy sits in front of this origin --
 	// and §3.2 puts every service behind one Caddy, so there is one answer. Two spellings would
@@ -207,16 +207,16 @@ const (
 	// The connection cap on the WebSocket ingress (sockets.go, #747): unauthenticated sockets per
 	// client address, all sockets per client address, and all sockets on this node. Each defaults
 	// (DefaultMaxPendingSocketsPerClient and friends) and has no "unlimited".
-	EnvMaxPendingSocketsPerIP = "CADRE_RELAY_MAX_PENDING_SOCKETS_PER_IP"
-	EnvMaxSocketsPerIP        = "CADRE_RELAY_MAX_SOCKETS_PER_IP"
-	EnvMaxSockets             = "CADRE_RELAY_MAX_SOCKETS"
+	EnvMaxPendingSocketsPerIP = "KAX_RELAY_MAX_PENDING_SOCKETS_PER_IP"
+	EnvMaxSocketsPerIP        = "KAX_RELAY_MAX_SOCKETS_PER_IP"
+	EnvMaxSockets             = "KAX_RELAY_MAX_SOCKETS"
 
 	// EnvMaxRunningSessionsPerMachine is the soft quota on one machine's running sessions (#747).
-	EnvMaxRunningSessionsPerMachine = "CADRE_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE"
+	EnvMaxRunningSessionsPerMachine = "KAX_RELAY_MAX_RUNNING_SESSIONS_PER_MACHINE"
 
 	DefaultAddr            = "127.0.0.1:8790"
-	DefaultUserAudience    = "cadre-relay"
-	DefaultMachineAudience = "cadre-relay-uplink"
+	DefaultUserAudience    = "kax-relay"
+	DefaultMachineAudience = "kax-relay-uplink"
 	// DefaultS3Region and DefaultArchiveURLTTL are `config.ts`'s DEFAULT_S3_REGION and
 	// DEFAULT_ARCHIVE_URL_TTL. Both relays must mint URLs with the same lifetime, because a daemon
 	// plans its upload against the `ttlSeconds` it is told.
@@ -224,7 +224,7 @@ const (
 	DefaultArchiveURLTTL = 300
 	// DefaultSchema is what EnvSchema falls back to.
 	//
-	// `cadre-api` deliberately gives this variable *no* default -- a wrong schema there is DDL
+	// `kax-api` deliberately gives this variable *no* default -- a wrong schema there is DDL
 	// in the wrong place. Here nothing is created and nothing is written, and the cost of a
 	// missing default is a relay that will not start over a value that has only ever had one
 	// value, so this one defaults and logs what it resolved.
@@ -238,7 +238,7 @@ type ServiceConfig struct {
 	UserAudience    string
 	MachineAudience string
 	// JWKS is the key set to verify against: `tokens.JWKS`, which is the type
-	// `auth.NewKeySet` consumes and the exact document `cadre-api` publishes.
+	// `auth.NewKeySet` consumes and the exact document `kax-api` publishes.
 	//
 	// Reusing the issuer package's type in a binary that must never hold a signing key looked
 	// wrong and is not: `tokens.JWK` has no field for the private scalar at all -- "a struct
@@ -250,7 +250,7 @@ type ServiceConfig struct {
 	// populated: LoadConfig requires one of the two and refuses both. Non-empty means the
 	// binary builds an auth.RemoteKeySet, which refreshes, rather than a static auth.KeySet.
 	JWKSURL string
-	// PlaintextJWKS records that CADRE_API_JWKS_ALLOW_PLAINTEXT permitted an http:// endpoint
+	// PlaintextJWKS records that KAX_API_JWKS_ALLOW_PLAINTEXT permitted an http:// endpoint
 	// off loopback. Carried onto the struct only so the startup line can say it: a relay whose
 	// trust anchor is unauthenticated must not read the same as one whose is not.
 	PlaintextJWKS bool
@@ -262,7 +262,7 @@ type ServiceConfig struct {
 	// defaulted to DatabaseURL. Empty means **no floor is enforced**, which is reachable only
 	// with a fixture store; see LoadConfig.
 	EpochURL string
-	// Schema is the schema `cadre-api` owns, validated as a bare identifier that is not
+	// Schema is the schema `kax-api` owns, validated as a bare identifier that is not
 	// `public` -- it is interpolated into every query against those tables.
 	Schema string
 	// VisibilityInterval is how often a live socket's visibility rooms are re-derived, already
@@ -319,7 +319,7 @@ type ConfigError struct {
 
 func (e *ConfigError) Error() string {
 	lines := make([]string, 0, len(e.Problems)+1)
-	lines = append(lines, fmt.Sprintf("cadre-relay configuration is invalid (%d problems):", len(e.Problems)))
+	lines = append(lines, fmt.Sprintf("kax-relay configuration is invalid (%d problems):", len(e.Problems)))
 	for _, problem := range e.Problems {
 		lines = append(lines, "  - "+problem)
 	}
@@ -344,7 +344,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	issuer := read(EnvIssuer)
 	if issuer == "" {
 		fail(`%s is required: it is the "iss" this relay pins, and `+
-			`cadre-api reads the same variable name`, EnvIssuer)
+			`kax-api reads the same variable name`, EnvIssuer)
 	}
 
 	userAudience := read(EnvUserAudience)
@@ -367,7 +367,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	jwksURL := read(EnvJWKSURL)
 	switch {
 	case jwksPath == "" && jwksURL == "":
-		fail("%s or %s is required: one names the JWKS document cadre-api publishes and the "+
+		fail("%s or %s is required: one names the JWKS document kax-api publishes and the "+
 			"other the endpoint serving it, and without either no token could ever verify",
 			EnvJWKSURL, EnvJWKSFile)
 	case jwksPath != "" && jwksURL != "":
@@ -409,7 +409,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	// The floor's database defaults to the lattice's, so a production deployment gets §4.3's
 	// revocation without configuring anything: setting DATABASE_URL is setting it. The only way
 	// to end up with no floor is a fixture store and no override, which is the test shape --
-	// and cmd/cadre-relay says so on its startup line rather than starting quietly.
+	// and cmd/kax-relay says so on its startup line rather than starting quietly.
 	epochURL := read(EnvEpochURL)
 	if epochURL == "" {
 		epochURL = databaseURL
@@ -464,7 +464,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	// The per-client request bound. Defaulted rather than required, and the defaults are the
 	// TypeScript relay's, so the protection survives that relay's deletion without any deployment
 	// having to learn it existed. The grammar is internal/ratelimit's rather than this file's,
-	// because `cadre-api` reads the same two shapes and one parser is what stops a value being
+	// because `kax-api` reads the same two shapes and one parser is what stops a value being
 	// accepted by one service and refused by the other.
 	rateLimit, rateProblems := ratelimit.ParsePolicy(
 		EnvRateLimitMax, read(EnvRateLimitMax), EnvRateLimitWindow, read(EnvRateLimitWindow),
@@ -799,11 +799,11 @@ var loopbackJWKSHosts = map[string]bool{"localhost": true, "127.0.0.1": true, ":
 
 // EnvAllowPlaintextJWKS permits `http://` to a non-loopback host, and exists because the compose
 // stack legitimately needs it: both services sit on one private bridge network with no published
-// ports, and the relay reaches `http://cadre-api:8788`.
+// ports, and the relay reaches `http://kax-api:8788`.
 //
 // It is a **variable rather than a rule about the hostname**, and that is the second design here
 // rather than the first. The first tried to infer privacy - allow plaintext for any single-label
-// name, on the theory that `cadre-api` cannot be resolved by public DNS while `api.example.com`
+// name, on the theory that `kax-api` cannot be resolved by public DNS while `api.example.com`
 // can. An independent review took it apart and measurement agreed: a DNS search suffix can expand
 // a single-label name onto a real network, and `http://[fe80::1%25eth0]/` reaches a link-local
 // address while parsing as a hostname with no dot and no `net.ParseIP` match - so the inference
@@ -814,7 +814,7 @@ var loopbackJWKSHosts = map[string]bool{"localhost": true, "127.0.0.1": true, ":
 // a value that shows up in `docker compose config` and in a review of the .env. The startup line
 // says it too, because a relay trusting a plaintext trust anchor should not look like one that is
 // not.
-const EnvAllowPlaintextJWKS = "CADRE_API_JWKS_ALLOW_PLAINTEXT"
+const EnvAllowPlaintextJWKS = "KAX_API_JWKS_ALLOW_PLAINTEXT"
 
 func validateJWKSURL(raw string, allowPlaintext bool, fail func(string, ...any)) {
 	parsed, err := url.Parse(raw)

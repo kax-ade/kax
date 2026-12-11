@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // `relay/pgstore.go:155`'s FindProjectWorkspace answers with the workspace id alone, which is

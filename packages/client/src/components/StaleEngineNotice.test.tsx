@@ -12,7 +12,7 @@ const NEWER = { commit: "ccccccc", committedAt: "2026-08-30T12:00:00+00:00" };
 function status(
   build: { commit: string; committedAt: string } | undefined,
   nonce = "boot-1",
-  cadreVersion = "0.1.0",
+  kaxVersion = "0.1.0",
 ): DaemonStatus {
   return {
     state: "running",
@@ -21,11 +21,11 @@ function status(
     info: {
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy: "app",
       nonce,
-      cadreVersion,
+      kaxVersion,
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],

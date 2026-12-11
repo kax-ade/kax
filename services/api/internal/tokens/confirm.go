@@ -39,7 +39,7 @@ type Confirmation struct {
 
 // MachineKeyEncoding is the alphabet `public."Machine"."publicKey"` is written in.
 //
-// Standard base64 **with** padding, because that column is written by `@cadre/crypto`'s
+// Standard base64 **with** padding, because that column is written by `@kax/crypto`'s
 // `b64encode`, which is `btoa`. internal/challenge decodes the same column with the same encoding
 // and says so for the same reason: a key that round-trips through a different alphabet is a
 // different string, and a thumbprint over the decoded bytes must start from the one spelling the

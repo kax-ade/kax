@@ -36,7 +36,7 @@ function host(machineId: string, sessionCount: number): HostGroup {
 }
 
 function persisted(): Record<string, unknown> {
-  return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+  return JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
 }
 
 /** The hook's own answer, plus a button that toggles it, with nothing else in the way. */
@@ -118,7 +118,7 @@ describe("useMachineCollapse", () => {
 
   /** The whole point of persisting it: a machine folded away is still folded after a restart. */
   it("reads a fold written by a previous launch", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ collapsedMachines: { "m-1": true } }));
+    localStorage.setItem("kax.settings", JSON.stringify({ collapsedMachines: { "m-1": true } }));
 
     render(<Probe store={createSessionStore()} machineId="m-1" />);
 

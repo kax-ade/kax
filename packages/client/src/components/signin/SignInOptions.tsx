@@ -3,7 +3,7 @@ import { ExternalLink, Smartphone } from "lucide-react";
 import {
   AuthConfigResponse,
   type AuthConfigResponse as AuthConfig,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { usePlatform } from "../../platform/context.js";
 import { useT } from "../../i18n/index.js";
 import {

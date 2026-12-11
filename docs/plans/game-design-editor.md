@@ -11,7 +11,7 @@ Core stacks on G12 `56328d7d8`; plugin stacks on `fa75f71d`.
 The optional project/session-scoped Game Design plugin opens from the existing plugin
 picker. A session uses its own cwd. A parent repository can select a relative game
 folder; the service independently bounds every path below its authorized workspace.
-The folder must have a valid `.cadre-game.json` from Ideas or Game Library. Opening
+The folder must have a valid `.kax-game.json` from Ideas or Game Library. Opening
 reads only; Save is explicit. A relative-folder selector is kept as view state, never
 as authority. Reopen reads actual files, not a browser draft presented as saved data.
 
@@ -38,7 +38,7 @@ as authority. Reopen reads actual files, not a browser draft presented as saved 
   is not a claim of the G18 runtime contract.
 - PNG/JPEG/WebP cover/reference uploads are bounded (512 KiB each, bounded dimensions,
   at most 24 references). Bytes become real exclusive project files under
-  `references/cadre-design/`, keyed by content hash. The manifest points at the file.
+  `references/kax-design/`, keyed by content hash. The manifest points at the file.
   Existing Ideas references are reused. Caption edits/reordering/removal change only
   manifest entries; image files stay. A failed/interrupted attachment leaves a
   discoverable unlinked upload, shown with an explicit reuse action. Nothing deletes
@@ -59,7 +59,7 @@ as authority. Reopen reads actual files, not a browser draft presented as saved 
 
 ## Service and authority
 
-Use Cadre's existing supervised Node-service contract: manifest methods declare read
+Use Kax's existing supervised Node-service contract: manifest methods declare read
 or write, native admission resolves workspace and current role before dispatch, and
 backend writes check `can_write` again. No new wire/domain/native router is needed.
 Core adds package/frame/service build integration, bundled rosters, library manifest

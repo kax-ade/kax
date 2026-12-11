@@ -13,8 +13,8 @@ export async function runBlenderSaveAction(identity: PluginMachineBridgeIdentity
   const lifetime = new AbortController();
   const current = () => {
     if (signal.aborted || lifetime.signal.aborted || (runtime.currentContextId && runtime.currentContextId() !== identity.contextId)
-      || !machinePlugin(identity.machineId, 'cadre.3d-previewer')?.enabled
-      || (['blender.editor.export', 'blender.putBack'].includes(method) && !machinePlugin(identity.machineId, 'cadre.game-design')?.enabled)
+      || !machinePlugin(identity.machineId, 'kax.3d-previewer')?.enabled
+      || (['blender.editor.export', 'blender.putBack'].includes(method) && !machinePlugin(identity.machineId, 'kax.game-design')?.enabled)
       || !runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)) throw new Error('The original Blender chat or its permission changed.');
   };
   const abort = () => lifetime.abort();
@@ -52,12 +52,12 @@ export function registerBlenderToolsBridge(): () => void {
       async handler(params, identity, context) {
         const runtime = requirePluginHostRuntime();
         if (method === 'blender.editor.open' || method === 'blender.editor.export') {
-          if (!machinePlugin(identity.machineId, 'cadre.game-design')?.enabled) throw new Error('Enable Game Design for retained Blender editing.');
+          if (!machinePlugin(identity.machineId, 'kax.game-design')?.enabled) throw new Error('Enable Game Design for retained Blender editing.');
           const input = structuredClone(params) as Record<string, unknown>;
           let cancelled = false;
           const stop = context.registerCleanup(() => { cancelled = true; void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); });
           try {
-            const model = value<{ gameId: string; path: string; version: string; things: { id: string; file: string | null; final: boolean }[] }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.read', { path: input.path }));
+            const model = value<{ gameId: string; path: string; version: string; things: { id: string; file: string | null; final: boolean }[] }>(await runtime.call({ ...identity, pluginId: 'kax.game-design', contributionId: 'kax.game-design.assets' }, 'model.read', { path: input.path }));
             if (cancelled) throw new Error('The original Blender tab changed.');
             if (model.gameId !== input.expectedGameId || model.path !== input.path || model.version !== input.expectedVersion || !model.things.some(row => row.id === input.thing && row.file === model.path && !row.final)) throw new Error('Choose the exact non-Final game thing currently wearing this model.');
             return await runtime.call(identity, method, input);
@@ -69,12 +69,12 @@ export function registerBlenderToolsBridge(): () => void {
     } satisfies Parameters<typeof registerMachinePluginBridgeMethod>[3];
     savedActions.set(method, registration.handler);
     owned.set(method, registration.handler);
-    return registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, registration);
+    return registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', method, registration);
   });
   const importMethod: Parameters<typeof registerMachinePluginBridgeMethod>[3] = {
     requiresWrite: true, effect: 'confirm',
     async handler(params, identity, context) {
-      if (!machinePlugin(identity.machineId, 'cadre.game-design')?.enabled) throw new Error('Enable Game Design to import the reviewed result.');
+      if (!machinePlugin(identity.machineId, 'kax.game-design')?.enabled) throw new Error('Enable Game Design to import the reviewed result.');
       const input = params as { id?: unknown; expectedGameId?: unknown };
       if (!input || typeof input.id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.id)
         || typeof input.expectedGameId !== 'string' || input.expectedGameId.length > 160) throw new Error('Invalid Blender import.');
@@ -82,7 +82,7 @@ export function registerBlenderToolsBridge(): () => void {
       const off = context.registerCleanup(() => { cancelled = true; });
       const current = () => { if (cancelled) throw new Error('The original Blender tab changed.'); };
       const runtime = requirePluginHostRuntime();
-      const design = { ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' };
+      const design = { ...identity, pluginId: 'kax.game-design', contributionId: 'kax.game-design.assets' };
       let upload: string | undefined;
       let attemptId: string | undefined;
       try {
@@ -131,7 +131,7 @@ export function registerBlenderToolsBridge(): () => void {
       }
     },
   };
-  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'blender.import', importMethod));
+  disposers.push(registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', 'blender.import', importMethod));
   const putBack = {
     requiresWrite: true, effect: 'confirm',
     async handler(params, identity, context) {
@@ -158,7 +158,7 @@ export function registerBlenderToolsBridge(): () => void {
         // Preserve the immutable asset receipt and never retry its binding automatically.
         if (cancelled) return { ok: true, value: { ...imported, bound: false, bindError: 'The original tab changed after import. The imported asset was kept.' } };
         try {
-          const bound = value<{ id: string; path: string; version: string }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.replace', {
+          const bound = value<{ id: string; path: string; version: string }>(await runtime.call({ ...identity, pluginId: 'kax.game-design', contributionId: 'kax.game-design.assets' }, 'model.replace', {
             expectedGameId: editor.gameId, path: editor.sourcePath, expectedVersion: editor.sourceVersion,
             thing: editor.thing, expectedThingsVersion: input.expectedThingsVersion, source: imported.path, expectedSourceVersion: imported.version, blenderResultId: input.id, blenderIntentId: bindingIntent.id,
           }));
@@ -172,6 +172,6 @@ export function registerBlenderToolsBridge(): () => void {
   } satisfies Parameters<typeof registerMachinePluginBridgeMethod>[3];
   savedActions.set('blender.putBack', putBack.handler);
   owned.set('blender.putBack', putBack.handler);
-  disposers.push(registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', 'blender.putBack', putBack));
+  disposers.push(registerMachinePluginBridgeMethod('kax.3d-previewer', 'kax.3d-previewer.editor', 'blender.putBack', putBack));
   return () => { for (const dispose of disposers) dispose(); for (const [method, handler] of owned) { if (savedActions.get(method) === handler) savedActions.delete(method); } };
 }

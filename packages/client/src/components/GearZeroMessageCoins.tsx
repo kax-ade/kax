@@ -3,7 +3,7 @@ import { pluginHostRuntime } from "../plugins/hostRuntime.js";
 import type { PluginIdentity } from "../plugins/pluginClient.js";
 import { MESSAGE_REVOKE, MESSAGE_STATUS, messageResult, reviewMessageCoins } from "../plugins/gearZeroMessageCoins.js";
 type Status = { automaticEnabled?: boolean; mode: string; paused: boolean; pendingDeliveries: number; receipt?: { id: string; text: string; status: string; server: string; accountId: string }; proposal?: { receiptId: string; words: string; limit: number }; allowance?: { limit: number; spent: number; held: number; remaining: number } };
-const DEFAULT_KEY = "cadre.messageCoins.default";
+const DEFAULT_KEY = "kax.messageCoins.default";
 const readDefault = (): string => { try { const n = Number(localStorage.getItem(DEFAULT_KEY)); return Number.isInteger(n) && n >= 0 && n <= 200 ? String(n) : "0"; } catch { return "0"; } };
 // Draft custody outlives an individual pane and stays bound to its original destination.
 type Draft = { id: number; text: string; uncertain: boolean; pending: boolean };
@@ -71,7 +71,7 @@ export function useGearZeroMessageCoins(options: { identity: PluginIdentity | un
     } catch (error) {
       if (signal.aborted) return;
       finishDraft(dispatched);
-      setProblem(dispatched ? "The submission result is uncertain. Check the chat and receipt before sending again. Cadre will not resend it." : error instanceof Error ? error.message : "Message review failed.");
+      setProblem(dispatched ? "The submission result is uncertain. Check the chat and receipt before sending again. Kax will not resend it." : error instanceof Error ? error.message : "Message review failed.");
     } finally { signal.removeEventListener("abort", onAbort); if (!signal.aborted) { active.current = false; setBusy(false); } }
   }, [target, disabled, refresh, key, retain]);
   const send = useCallback((text: string): boolean => {

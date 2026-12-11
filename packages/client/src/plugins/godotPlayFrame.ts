@@ -1,1 +1,1 @@
-import "@cadre/godot-play-plugin/browser";
+import "@kax/godot-play-plugin/browser";

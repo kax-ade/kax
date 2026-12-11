@@ -3,7 +3,7 @@ import { PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeIdentit
 import { setPluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
 import { BLENDER_RELEASE, registerBlenderInstaller } from "./blenderInstaller.js";
 
-const identity: PluginBridgeIdentity = { pluginId: "cadre.3d-previewer", contributionId: "cadre.3d-previewer.editor", instanceId: "install-tab", machineId: "m", workspacePath: "/game", contextId: "local" };
+const identity: PluginBridgeIdentity = { pluginId: "kax.3d-previewer", contributionId: "kax.3d-previewer.editor", instanceId: "install-tab", machineId: "m", workspacePath: "/game", contextId: "local" };
 let nonce = 0;
 let dispose = () => {};
 afterEach(() => { dispose(); resetPluginBridgeMethods(); resetPluginHostRuntime(); });
@@ -16,7 +16,7 @@ function setup() {
   setPluginHostRuntime({ canWrite: () => write, call, upload: async () => null, download: async () => ({ filename: "", mime: "", bytes: new Uint8Array() }), sendInput: () => false });
   dispose = registerBlenderInstaller({ isLocal: () => local, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } });
   const session = new PluginBridgeSession(identity, () => write, Date.now, confirm);
-  const ask = (method = "blender.program.install", params: unknown = { expectedInstall: null }, target = session) => target.handle({ type: "cadre-plugin-bridge.call", ...identity, method, params, nonce: `install-${++nonce}`, ts: Date.now() });
+  const ask = (method = "blender.program.install", params: unknown = { expectedInstall: null }, target = session) => target.handle({ type: "kax-plugin-bridge.call", ...identity, method, params, nonce: `install-${++nonce}`, ts: Date.now() });
   return { call, confirm, session, ask, set local(v: boolean) { local = v; emit(); }, set write(v: boolean) { write = v; emit(); } };
 }
 it("confirms the immutable official release before native admission and always requires a gesture", async () => {
@@ -45,7 +45,7 @@ it("progress and cancellation are bound to a host-owned operation and cannot bor
   const operationId = (f.call.mock.calls[0][2] as { operationId: string }).operationId;
   await f.ask("blender.program.installation", {}); expect(f.call).toHaveBeenLastCalledWith(expect.objectContaining(identity), "blender.program.installation", { operationId });
   const otherIdentity = { ...identity, instanceId: "other-tab" }; const other = new PluginBridgeSession(otherIdentity, () => true);
-  await other.handle({ type: "cadre-plugin-bridge.call", ...otherIdentity, method: "host.cancelBlenderInstall", params: {}, nonce: `other-${++nonce}`, ts: Date.now() });
+  await other.handle({ type: "kax-plugin-bridge.call", ...otherIdentity, method: "host.cancelBlenderInstall", params: {}, nonce: `other-${++nonce}`, ts: Date.now() });
   expect(f.call.mock.calls.filter(row => row[1] === "blender.program.cancelInstall")).toHaveLength(0);
   await f.ask("host.cancelBlenderInstall", {}); expect(f.call).toHaveBeenLastCalledWith(expect.objectContaining(identity), "blender.program.cancelInstall", { operationId });
   resolve({ ok: true, value: {} }); await pending; other.dispose();

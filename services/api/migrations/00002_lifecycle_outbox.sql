@@ -3,7 +3,7 @@
 -- record of authorization-affecting changes, written atomically with the change itself.
 --
 -- Every identifier here is **unqualified**, for the reason migration 00001 states at length:
--- the migrating connection's `search_path` is the single schema `cadre-api` owns, so an
+-- the migrating connection's `search_path` is the single schema `kax-api` owns, so an
 -- unqualified CREATE cannot land in `public`. Nothing in this file references `public` either,
 -- which is the standing rule from the constraint inventory §7/§9.1: a cross-schema foreign key
 -- from `api` into `public` is **silently cascade-dropped** by a Prisma reset -- the table
@@ -22,8 +22,8 @@
 -- Lives here, in `api`, rather than as a column on `User`/`Device`/`Machine`, for two reasons
 -- and only the second is temporary:
 --
---  1. `cadre-api` does not own those tables yet (migration 00001 seeds the identity group as
---     held by `cadre-relay`), so adding a column to them would be DDL on another service's
+--  1. `kax-api` does not own those tables yet (migration 00001 seeds the identity group as
+--     held by `kax-relay`), so adding a column to them would be DDL on another service's
 --     tables *and* Prisma drift in `public` -- the two things this schema exists to avoid.
 --  2. Even after the write flip, a principal's epoch has to survive the principal's row. A
 --     token minted for a user is rejected against a floor; if the floor's storage is deleted
@@ -176,7 +176,7 @@ CREATE INDEX lifecycle_event_subject_idx ON lifecycle_event (subject_kind, subje
 -- object, exactly as §10.1.2 point 1 says it will not object to the five unenforced Class B
 -- references. This registry is therefore the *service's* delete path, not the *database's*.
 -- The database-level guarantee arrives with the write flip, when the relay's DELETE routes are
--- gone and `cadre-api` is the only writer -- at which point the writer generation (00001)
+-- gone and `kax-api` is the only writer -- at which point the writer generation (00001)
 -- makes any other writer's delete fail.
 --
 -- +goose StatementBegin
@@ -227,7 +227,7 @@ CREATE TABLE resource_tombstone (
 -- ---------------------------------------------------------------------------------------
 --
 -- §10.1.2's reaper "must consult `KeyGrant` and `SessionArchive` -- two tables whose FKs give
--- no hint that they care", and `cadre-api` cannot see either. So it cannot decide for itself
+-- no hint that they care", and `kax-api` cannot see either. So it cannot decide for itself
 -- that a hard delete is safe; the service that owns the dependents has to say so, and that
 -- statement has to be durable.
 --
@@ -242,7 +242,7 @@ CREATE TABLE tombstone_confirmation (
   resource_kind TEXT NOT NULL,
   resource_id   TEXT NOT NULL,
 
-  -- Which consumer confirmed: 'cadre-relay' today. A name rather than a boolean because the
+  -- Which consumer confirmed: 'kax-relay' today. A name rather than a boolean because the
   -- deployment decides how many consumers must confirm, and "somebody confirmed" is not the
   -- same statement as "the service that owns KeyGrant confirmed".
   confirmer TEXT NOT NULL,

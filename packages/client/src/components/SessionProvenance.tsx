@@ -1,11 +1,11 @@
-import type { SessionSpawnSource, SessionSummary } from "@cadre/protocol";
+import type { SessionSpawnSource, SessionSummary } from "@kax/protocol";
 import { Bot, Clock, History, SquareTerminal } from "lucide-react";
 import { useLocale, useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
 import { lastActivityAt } from "./session-list.js";
 
-/** The catalog label for each source a daemon can name (#977). `cadre` and `other` are worded apart. */
-const SOURCE_KEYS: Readonly<Record<Exclude<SessionSpawnSource, "cadre" | "other">, MessageKey>> = {
+/** The catalog label for each source a daemon can name (#977). `kax` and `other` are worded apart. */
+const SOURCE_KEYS: Readonly<Record<Exclude<SessionSpawnSource, "kax" | "other">, MessageKey>> = {
   "claude-cli": "session.chatList.spawnSourceClaudeCli",
   "claude-desktop": "session.chatList.spawnSourceClaudeDesktop",
   "claude-sdk": "session.chatList.spawnSourceClaudeSdk",
@@ -20,7 +20,7 @@ const SOURCE_KEYS: Readonly<Record<Exclude<SessionSpawnSource, "cadre" | "other"
 type Translate = ReturnType<typeof useT>;
 
 /**
- * "Started from: Codex CLI (exec)" / "Started in CADRE by Ann", or `undefined` when the daemon said
+ * "Started from: Codex CLI (exec)" / "Started in KAX by Ann", or `undefined` when the daemon said
  * nothing — a row with no answer says nothing rather than a guess.
  *
  * A source this build does not know (the enum is open) is shown as "another program", with the
@@ -30,20 +30,20 @@ export function spawnSourceLine(
   t: Translate,
   session: Pick<SessionSummary, "spawnSource" | "spawnSourceDetail"> & Partial<Pick<SessionSummary, "branchedFrom">>,
 ): string | undefined {
-  // A branch (#1027) was started in CADRE too, and *where from* is the more useful half of that.
+  // A branch (#1027) was started in KAX too, and *where from* is the more useful half of that.
   const origin = session.branchedFrom;
   if (origin !== undefined) {
-    return t("session.chatList.cardBranchedInCadre", {
+    return t("session.chatList.cardBranchedInKax", {
       title: origin.title ?? t("session.branch.branchedFromUnknown"),
     });
   }
   const source = session.spawnSource;
   if (source === undefined) return undefined;
   const detail = session.spawnSourceDetail;
-  if (source === "cadre") {
+  if (source === "kax") {
     return detail === undefined
-      ? t("session.chatList.cardStartedInCadre")
-      : t("session.chatList.cardStartedInCadreBy", { name: detail });
+      ? t("session.chatList.cardStartedInKax")
+      : t("session.chatList.cardStartedInKaxBy", { name: detail });
   }
   const key = (SOURCE_KEYS as Partial<Record<string, MessageKey>>)[source];
   const label = key !== undefined
@@ -94,7 +94,7 @@ export function formatInstant(
  * The session card's provenance: what started the conversation, when, and when it last moved.
  *
  * Its own component, appended to the card, so it adds lines without touching the card's title or
- * path. **Started** is `startedAt` — CADRE's spawn instant for its own sessions, the transcript
+ * path. **Started** is `startedAt` — KAX's spawn instant for its own sessions, the transcript
  * file's creation time for a discovered one. **Last active** is what the row itself is dated by
  * (`lastActivityAt`), so the two can never disagree; it is omitted when nothing but the start is
  * known, because repeating the start time as "last active" would be a claim nobody observed.

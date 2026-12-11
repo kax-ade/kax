@@ -115,7 +115,7 @@ function answer(
     case "GET /version":
       // `minClientVersion` deliberately below every build: a preview must never fail as
       // "this relay needs a newer app", which is the one probe refusal nobody can act on here.
-      return json({ product: "cadre", apiVersion: "1.0.0", minClientVersion: "0.0.0" });
+      return json({ product: "kax", apiVersion: "1.0.0", minClientVersion: "0.0.0" });
 
     // 501 is how a relay with no `ALTCHA_HMAC_KEY` answers, and `fetchAltchaChallenge` reads it as
     // "no proof wanted" rather than as an error - so the Create account button is live at once

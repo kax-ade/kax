@@ -51,7 +51,7 @@ const GROUPS: readonly { value: DetectedGroup; labelKey: MessageKey }[] = [
  * `Select` is the one with the keyboard behaviour already spelled out.
  *
  * Nothing here is persisted. Sort and group reset each time the dialog opens; a stored preference
- * would be a `~/.cadre/gui` field for a control used a few times per machine.
+ * would be a `~/.kax/gui` field for a control used a few times per machine.
  */
 export function DetectedFoldersDialog({
   machineName,

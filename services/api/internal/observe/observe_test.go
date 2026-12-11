@@ -364,14 +364,14 @@ func TestLoadSettings(t *testing.T) {
 	if err != nil || got.Level != slog.LevelInfo || got.MetricsAddr != "" {
 		t.Fatalf("defaults = %+v, %v", got, err)
 	}
-	got, err = LoadSettings(env(map[string]string{"CADRE_LOG_LEVEL": "debug", "CADRE_METRICS_ADDR": ":9464"}))
+	got, err = LoadSettings(env(map[string]string{"KAX_LOG_LEVEL": "debug", "KAX_METRICS_ADDR": ":9464"}))
 	if err != nil || got.Level != slog.LevelDebug || got.MetricsAddr != ":9464" {
 		t.Fatalf("set = %+v, %v", got, err)
 	}
-	if _, err := LoadSettings(env(map[string]string{"CADRE_LOG_LEVEL": "loud"})); err == nil {
+	if _, err := LoadSettings(env(map[string]string{"KAX_LOG_LEVEL": "loud"})); err == nil {
 		t.Fatal("an unknown level was accepted")
 	}
-	if _, err := LoadSettings(env(map[string]string{"CADRE_METRICS_ADDR": "9464"})); err == nil {
+	if _, err := LoadSettings(env(map[string]string{"KAX_METRICS_ADDR": "9464"})); err == nil {
 		t.Fatal("a bare port was accepted as an address")
 	}
 }
@@ -389,7 +389,7 @@ func TestInternalHandlerServesOnlyMetricsAndReady(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if !strings.Contains(rec.Body.String(), "cadre_http_requests_total") ||
+	if !strings.Contains(rec.Body.String(), "kax_http_requests_total") ||
 		!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain; version=0.0.4") {
 		t.Fatalf("scrape = %q %q", rec.Header().Get("Content-Type"), rec.Body.String()[:80])
 	}
@@ -400,8 +400,8 @@ func TestHashID(t *testing.T) {
 		t.Fatal("empty id hashed to something")
 	}
 	// Pinned, because the runbook tells an operator how to recompute it with sha256sum.
-	// printf 'cadre-principal:%s' user-1 | sha256sum | cut -c1-12
-	if got := HashID("user-1"); got != "ab8391159272" {
+	// printf 'kax-principal:%s' user-1 | sha256sum | cut -c1-12
+	if got := HashID("user-1"); got != "275f16193de7" {
 		t.Fatalf("HashID(user-1) = %s; the runbook's recompute recipe would disagree", got)
 	}
 }

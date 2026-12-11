@@ -36,7 +36,7 @@ reference evidence, never proof of runtime integration.
 If any source is unreadable, unsupported or over a limit, unreferenced files are unknown rather
 than definitely unused. Things/needs bindings are shown separately from code evidence.
 
-An explicit Record baseline writes `.cadre/asset-catalogue.json` with game identity and file hashes.
+An explicit Record baseline writes `.kax/asset-catalogue.json` with game identity and file hashes.
 Only comparison with this persisted baseline labels files New or Changed; initial files are
 untracked. Files' mtime and named code references are evidence, no chat/build authorship is invented.
 Read never writes. Paginated immutable short-lived snapshots bound generic-bridge envelopes.
@@ -54,7 +54,7 @@ An explicit computer file import streams bounded chunks to a per-game staging re
 exclusively publishes at most 4 MiB under `assets/imported/`; never overwrites, executes, extracts,
 uploads or marks a requirement integrated. Abandoned staging is retained for explicit discard.
 Only files under that import prefix can be trashed, after confirmation and fingerprint verification,
-into bounded `.cadre/asset-trash/` storage with a receipt. Restore publishes exclusively and refuses
+into bounded `.kax/asset-trash/` storage with a receipt. Restore publishes exclusively and refuses
 an occupied path. No automatic row rewrites follow import/trash. Every mutation checks write access,
 original game identity, regular files, bounds, hardlinks and the shared lock.
 
@@ -76,7 +76,7 @@ cooperating edits only, and snapshots are per-file. Limits are visible, not sile
 ## Concrete limits and failure behavior
 
 The stable identity is the trusted daemon workspace + selected relative game root + current
-`.cadre-game.json` ID. Snapshot tokens are bound to that root/ID, expire after 120 seconds, and
+`.kax-game.json` ID. Snapshot tokens are bound to that root/ID, expire after 120 seconds, and
 retain at most four immutable snapshots, two rows/files per page and 60 KiB per response. Draft
 insertion reauthorizes the exact connection, viewer, session, workspace and enabled contribution
 after rebuilding selected data through the daemon. Quoted JSON is limited to 24,000 characters;

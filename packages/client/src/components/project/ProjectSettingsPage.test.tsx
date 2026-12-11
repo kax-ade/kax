@@ -1,4 +1,4 @@
-import type { OrgTree, ProjectInfo, WorkspaceRole } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo, WorkspaceRole } from "@kax/protocol";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -26,11 +26,11 @@ const RELAY_URL = "wss://relay.test";
 const SERVER_ID = `${RELAY_URL}#u-1`;
 
 /** A relay project entry, as `indexOrg` builds one. */
-function orgEntry(name = "cadre"): ProjectEntry {
+function orgEntry(name = "kax"): ProjectEntry {
   return {
     key: `${ORG_PROJECT_PREFIX}op-1`,
     name,
-    path: "C:/work/cadre",
+    path: "C:/work/kax",
     kind: "registered",
     sessionCount: 0,
     checkouts: [],
@@ -88,7 +88,7 @@ describe("the edit-project panel: the name", () => {
     mount(orgEntry(), stubController(rename));
 
     const field = screen.getByLabelText("project name") as HTMLInputElement;
-    expect(field.value).toBe("cadre");
+    expect(field.value).toBe("kax");
     await userEvent.clear(field);
     await userEvent.type(field, "Ledger");
     await userEvent.click(screen.getByLabelText("rename project"));
@@ -102,7 +102,7 @@ describe("the edit-project panel: the name", () => {
 
     The org tree is refetched on any `org` event, so `entry.name` can change while this page is open.
     An untouched field has to follow it -- otherwise the rail says "Ledger", the box still says
-    "cadre", and `changed` is true *without anybody having typed*: the next click on Rename silently
+    "kax", and `changed` is true *without anybody having typed*: the next click on Rename silently
     puts the old name back over theirs.
   */
   it("follows a rename that lands under an untouched field", async () => {
@@ -158,7 +158,7 @@ describe("the edit-project panel: the name", () => {
   it.each([
     ["an empty name", ""],
     ["a name that is only whitespace", "   "],
-    ["the name it already has", "cadre"],
+    ["the name it already has", "kax"],
   ])("refuses to send %s", async (_label, typed) => {
     const rename = vi.fn(async () => {});
     mount(orgEntry(), stubController(rename));
@@ -241,22 +241,22 @@ function spannedEntry(): ProjectEntry {
   const createdAt = "2026-06-25T00:00:00.000Z";
   return {
     key: `${ORG_PROJECT_PREFIX}op-1`,
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     kind: "registered",
     sessionCount: 0,
     checkouts: [{
-      project: daemonProject("d-1", "m-1", "C:/work/cadre"),
-      checkout: { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: "d-1", createdAt },
+      project: daemonProject("d-1", "m-1", "C:/work/kax"),
+      checkout: { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/kax", daemonProjectId: "d-1", createdAt },
     }],
     orgProject: {
       projectId: "op-1",
       workspaceId: "w-1",
-      name: "cadre",
+      name: "kax",
       createdAt,
       checkouts: [
-        { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: "d-1", createdAt },
-        { checkoutId: "co-2", projectId: "op-1", machineId: "m-2", path: "D:/work/cadre", daemonProjectId: null, createdAt },
+        { checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/kax", daemonProjectId: "d-1", createdAt },
+        { checkoutId: "co-2", projectId: "op-1", machineId: "m-2", path: "D:/work/kax", daemonProjectId: null, createdAt },
       ],
     },
     health: "ok",
@@ -307,13 +307,13 @@ describe("the edit-project panel: folders", () => {
     mountFolders(spannedEntry());
 
     const here = screen.getByRole("list", { name: "folders on this machine" });
-    expect(within(here).getByText("C:/work/cadre")).toBeTruthy();
-    expect(await within(here).findByRole("button", { name: "remove C:/work/cadre from this machine" })).toBeTruthy();
+    expect(within(here).getByText("C:/work/kax")).toBeTruthy();
+    expect(await within(here).findByRole("button", { name: "remove C:/work/kax from this machine" })).toBeTruthy();
 
     // The laptop's checkout is listed although the laptop never registered it: the relay's row is
     // enough to say the project is there.
     const laptop = screen.getByRole("group", { name: "folders on laptop" });
-    expect(within(laptop).getByText("D:/work/cadre")).toBeTruthy();
+    expect(within(laptop).getByText("D:/work/kax")).toBeTruthy();
     expect(within(laptop).getByText("offline")).toBeTruthy();
     expect(within(laptop).queryByRole("button")).toBeNull();
   });
@@ -336,7 +336,7 @@ describe("the edit-project panel: folders", () => {
   it("removes a folder on this machine from both records: the daemon's and the relay's", async () => {
     const { controller } = mountFolders(spannedEntry());
 
-    fireEvent.click(await screen.findByRole("button", { name: "remove C:/work/cadre from this machine" }));
+    fireEvent.click(await screen.findByRole("button", { name: "remove C:/work/kax from this machine" }));
 
     expect(controller.removeProject).toHaveBeenCalledWith("d-1");
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
@@ -345,14 +345,14 @@ describe("the edit-project panel: folders", () => {
   it("adds a typed folder on this machine as a checkout of the workspace project", async () => {
     const { controller } = mountFolders(spannedEntry());
 
-    fireEvent.change(await screen.findByLabelText("project path"), { target: { value: "C:/work/cadre-docs" } });
+    fireEvent.change(await screen.findByLabelText("project path"), { target: { value: "C:/work/kax-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
 
-    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "C:/work/cadre-docs"));
+    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "C:/work/kax-docs"));
     await waitFor(() => expect(controller.createCheckout).toHaveBeenCalledWith("op-1", {
-      machineId: "m-1", path: "C:/work/cadre-docs", daemonProjectId: "d:C:/work/cadre-docs",
+      machineId: "m-1", path: "C:/work/kax-docs", daemonProjectId: "d:C:/work/kax-docs",
     }));
-    expect(await screen.findByText(/Added C:\/work\/cadre-docs to cadre/)).toBeTruthy();
+    expect(await screen.findByText(/Added C:\/work\/kax-docs to kax/)).toBeTruthy();
   });
 });
 
@@ -423,10 +423,10 @@ describe("the edit-project page", () => {
     store.getState().upsertContext(context);
     store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "w-1" });
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
-    store.getState().applyEvent({ type: "project.list.result", projects: [daemonProject("d-1", "m-1", "C:/work/cadre")] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [daemonProject("d-1", "m-1", "C:/work/kax")] });
     const createdAt = "2026-06-25T00:00:00.000Z";
     const checkout = (projectId: string) => ({
-      checkoutId: `co-${projectId}`, projectId, machineId: "m-1", path: "C:/work/cadre", daemonProjectId: "d-1", createdAt,
+      checkoutId: `co-${projectId}`, projectId, machineId: "m-1", path: "C:/work/kax", daemonProjectId: "d-1", createdAt,
     });
     const tree = (projects: { id: string; name: string }[]): OrgTree => ({
       workspaces: [{
@@ -434,18 +434,18 @@ describe("the edit-project page", () => {
         projects: projects.map(({ id, name }) => ({ projectId: id, workspaceId: "w-1", name, createdAt, checkouts: [checkout(id)] })),
       }],
     });
-    store.getState().setOrgTree(tree([{ id: "op-1", name: "cadre" }]), SERVER_ID);
-    openProjectSettings({ entryKey: `${ORG_PROJECT_PREFIX}op-1`, projectName: "cadre" });
+    store.getState().setOrgTree(tree([{ id: "op-1", name: "kax" }]), SERVER_ID);
+    openProjectSettings({ entryKey: `${ORG_PROJECT_PREFIX}op-1`, projectName: "kax" });
     render(
       <AppProvider value={{ store, controller: folderController() }}>
         <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
       </AppProvider>,
     );
-    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
+    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("kax");
 
     act(() => { store.getState().setOrgTree(tree([{ id: "op-2", name: "other" }]), SERVER_ID); });
 
-    expect(screen.getByText(/cadre is no longer a project here/)).toBeTruthy();
+    expect(screen.getByText(/kax is no longer a project here/)).toBeTruthy();
     expect(screen.queryByLabelText("project name")).toBeNull();
   });
 
@@ -510,12 +510,12 @@ describe("the edit-project panel: taking a folder out of its project", () => {
       </AppProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "take C:/work/cadre out of the project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "take C:/work/kax out of the project" }));
 
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
     expect(controller.removeProject).not.toHaveBeenCalled();
     expect(controller.removeDaemonProject).not.toHaveBeenCalled();
-    expect(await screen.findByText("C:/work/cadre is no longer in cadre. It is still registered on this machine.")).toBeTruthy();
+    expect(await screen.findByText("C:/work/kax is no longer in kax. It is still registered on this machine.")).toBeTruthy();
   });
 
   /*
@@ -528,8 +528,8 @@ describe("the edit-project panel: taking a folder out of its project", () => {
       ...spannedEntry(),
       checkouts: [],
       orgProject: {
-        projectId: "op-1", workspaceId: "w-1", name: "cadre", createdAt,
-        checkouts: [{ checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: null, createdAt }],
+        projectId: "op-1", workspaceId: "w-1", name: "kax", createdAt,
+        checkouts: [{ checkoutId: "co-1", projectId: "op-1", machineId: "m-1", path: "C:/work/kax", daemonProjectId: null, createdAt }],
       },
     };
     const controller = folderController();
@@ -543,10 +543,10 @@ describe("the edit-project panel: taking a folder out of its project", () => {
     const here = screen.getByRole("list", { name: "folders on this machine" });
     expect(within(here).queryByRole("button", { name: /from this machine/ })).toBeNull();
 
-    fireEvent.click(await within(here).findByRole("button", { name: "take C:/work/cadre out of the project" }));
+    fireEvent.click(await within(here).findByRole("button", { name: "take C:/work/kax out of the project" }));
 
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
-    expect(await screen.findByText("C:/work/cadre is no longer in cadre.")).toBeTruthy();
+    expect(await screen.findByText("C:/work/kax is no longer in kax.")).toBeTruthy();
   });
 
   /*
@@ -642,7 +642,7 @@ describe("the edit-project panel: deleting the project", () => {
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete project" }));
 
     const alert = await screen.findByRole("alert", { name: "delete project error" });
-    expect(alert.textContent).toMatch(/cadre was not deleted: Only this workspace's owner and admins/);
+    expect(alert.textContent).toMatch(/kax was not deleted: Only this workspace's owner and admins/);
   });
 
   // An inferred folder is a project only until somebody registers it: there is nothing to delete.
@@ -663,8 +663,8 @@ describe("the edit-project panel: deleting the project", () => {
     const root = daemonProject("p-root", "m-1", "/work/root");
     const docs = daemonProject("p-docs", "m-1", "/work/docs", "p-root");
     store.getState().applyEvent({ type: "project.list.result", projects: [root, docs] });
-    store.getState().renameLocalProject("m-1:p-root", "Cadre Platform");
-    openProjectSettings({ entryKey: "p-root", projectName: "Cadre Platform" });
+    store.getState().renameLocalProject("m-1:p-root", "Kax Platform");
+    openProjectSettings({ entryKey: "p-root", projectName: "Kax Platform" });
     const controller = folderController();
     // The daemon's answer: the removal lands in the roster, as `project.lifecycle{removed}` does.
     controller.removeDaemonProject.mockImplementation(async (projectId: string) => {
@@ -678,11 +678,11 @@ describe("the edit-project panel: deleting the project", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "delete project" }));
-    const dialog = await screen.findByRole("dialog", { name: "Delete Cadre Platform?" });
+    const dialog = await screen.findByRole("dialog", { name: "Delete Kax Platform?" });
     expect(within(dialog).getByText(/Its 2 folders are removed from this machine's projects\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete project" }));
 
-    expect(await screen.findByText(/Cadre Platform is no longer a project here/)).toBeTruthy();
+    expect(await screen.findByText(/Kax Platform is no longer a project here/)).toBeTruthy();
     expect(controller.removeDaemonProject.mock.calls.map(([id]) => id)).toEqual(["p-docs", "p-root"]);
     expect(store.getState().localProjectNames).toEqual({});
   });

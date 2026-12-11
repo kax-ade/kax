@@ -8,12 +8,12 @@ import type { PluginWriteState } from "./hostInstall.js";
 import type { PluginMachineBridgeMethodHandler } from "../workbench/pluginBridge.js";
 const data=vi.hoisted(()=>({handlers:new Map<string,PluginMachineBridgeMethodHandler>(),write:true,frame:{runId:"run-a",nativeActive:true,captureBinding:{runId:"run-a",revision:"a".repeat(64),directory:"dist",entry:"index.html",startedAt:1},revoke(){}},runtime:{canWrite:():boolean=>true,call:vi.fn()}}));
 vi.mock("../workbench/pluginBridge.js",()=>({registerMachinePluginBridgeMethod:(_p:string,_c:string,method:string,registration:{handler:PluginMachineBridgeMethodHandler})=>{data.handlers.set(method,registration.handler);return()=>data.handlers.delete(method)}}));
-vi.mock("./gamePreviewNative.js",()=>({GAME_PREVIEW_ID:"cadre.game-preview",GAME_PREVIEW_EDITOR:"cadre.game-preview.editor",gamePreviewFrame:()=>data.frame}));
+vi.mock("./gamePreviewNative.js",()=>({GAME_PREVIEW_ID:"kax.game-preview",GAME_PREVIEW_EDITOR:"kax.game-preview.editor",gamePreviewFrame:()=>data.frame}));
 vi.mock("./hostRuntime.js",()=>({pluginHostRuntime:()=>data.runtime,requirePluginHostRuntime:()=>data.runtime}));
 vi.mock("../evidence/review.js",()=>({reviewEvidence:vi.fn(async()=>true)}));
 vi.mock("../components/pluginTarget.js",()=>({choosePluginTarget:vi.fn(async()=>"chat-a")}));
 vi.mock("./hostInstall.js",()=>({pluginAgentSessions:()=>[{sessionId:"chat-a",name:"Exact chat",cwd:"/work/game"}],pluginTargetWritable:()=>data.write}));
-const identity={pluginId:"cadre.game-preview",contributionId:"cadre.game-preview.editor",instanceId:"frame-a",machineId:"machine-a",workspacePath:"/work/game",contextId:"local"};
+const identity={pluginId:"kax.game-preview",contributionId:"kax.game-preview.editor",instanceId:"frame-a",machineId:"machine-a",workspacePath:"/work/game",contextId:"local"};
 const scope={viewerId:"viewer-a",machineIdentity:"local:machine-a",workspace:"/work/game"};
 const answer=()=>({ok:true,value:{capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:2,bytes:300},phone:{url:"http://192.168.1.2:1234/secret",qrSvg:"<svg>secret</svg>",state:"running",expiresAt:100,phones:[],measurement:"browser-reported; unverified device identity; no heat or battery measurement"}}});
 function setup(){

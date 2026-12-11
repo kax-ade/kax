@@ -13,8 +13,8 @@
  * the plugin may have been turned off. That re-check used to be hand-written in three places.
  */
 
-import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@cadre/protocol";
-import { minPluginLevel, pluginLevelAtLeast, pluginLevelOf, truncatePluginAnchors, type PluginAnchors } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginScopeLevelMsg } from "@kax/protocol";
+import { minPluginLevel, pluginLevelAtLeast, pluginLevelOf, truncatePluginAnchors, type PluginAnchors } from "@kax/protocol";
 import type { MachineRow } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
@@ -146,8 +146,8 @@ export async function openPlugin(
     exact?: boolean;
   } = {},
 ): Promise<OpenOutcome> {
-  if (opts.exact !== true && action.pluginId === "cadre.gear-zero-sync" && action.contributionId === "cadre.gear-zero-sync.help") {
-    action = { ...action, pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", title: "Gear Zero Assistant" };
+  if (opts.exact !== true && action.pluginId === "kax.gear-zero-sync" && action.contributionId === "kax.gear-zero-sync.help") {
+    action = { ...action, pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", title: "Gear Zero Assistant" };
   }
   const initial = deps.store.getState();
   const contextId = opts.contextId ?? initial.active.contextId;
@@ -225,7 +225,7 @@ export interface PluginFrameOpener {
 }
 
 /**
- * `cadre-plugin-bridge.open` with `{ contributionId, input? }`: open one of the **calling plugin's
+ * `kax-plugin-bridge.open` with `{ contributionId, input? }`: open one of the **calling plugin's
  * own** `panelView`s, as spec §3.1 specifies, or throw a {@link PluginBridgeRefusal} naming why not.
  *
  * Every fact that decides *what* opens comes from `frame` — the bridge's validated identity — and

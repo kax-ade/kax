@@ -51,7 +51,7 @@ const UNPORTABLE = [
  *
  * The artifact still cannot say this — #108 settled it the other way, by making the *generated
  * peers* degrade instead of teaching the artifact a fallback it has no keyword for. Both Rust
- * (`crates/cadre-protocol/src/codegen.rs`, `OPEN_ENUMS`, and `serde_support::optional_degrading`)
+ * (`crates/kax-protocol/src/codegen.rs`, `OPEN_ENUMS`, and `serde_support::optional_degrading`)
  * and Go (`packages/protocol/go/codegen.go`, `DegradingEnumDefs`, and `degrading.go`, #161) port
  * the degrade in generated types and run all 9 `vectors/path-style.json` cases. "Openness lives
  * in the zod source alone" is fenced for both languages by the cross-language tests below rather
@@ -103,7 +103,7 @@ describe("portability guards", () => {
    * JavaScript's regex engine backtracks and therefore has constructs RE2 and Rust's `regex` crate
    * deliberately do not. Both of the artifact's non-TypeScript consumers are one of those:
    * `services/api/internal/registry` compiles the whole schema with `santhosh-tekuri/jsonschema`
-   * over Go's RE2, and `crates/cadre-protocol` reads it through Rust. **One uncompilable pattern
+   * over Go's RE2, and `crates/kax-protocol` reads it through Rust. **One uncompilable pattern
    * fails the entire artifact**, not just its own `$def` — so a lookahead added to a string schema
    * nobody has heard of takes manifest validation down with it.
    *
@@ -115,7 +115,7 @@ describe("portability guards", () => {
    * **This is a fast duplicate of a check that already exists, not the only one.**
    * `go/conformance_test.go` compiles the artifact with the same library the registry uses and does
    * go red on a lookahead (verified by reintroducing one: 485 `$defs` failed to compile and 0 of 85
-   * vectors ran). It runs after vitest in `pnpm --filter @cadre/protocol test` and needs a Go
+   * vectors ran). It runs after vitest in `pnpm --filter @kax/protocol test` and needs a Go
    * toolchain; this runs in 50ms with neither, and names the construct instead of reporting that the
    * whole artifact stopped compiling. Keeping both is the point — the authority stays with the real
    * compiler, and the diagnosis arrives from here.
@@ -194,7 +194,7 @@ describe("portability guards", () => {
     expect(caught).toEqual(["PathStyleField"]);
 
     const rust = await readFile(
-      new URL("../../../crates/cadre-protocol/src/generated.rs", import.meta.url),
+      new URL("../../../crates/kax-protocol/src/generated.rs", import.meta.url),
       "utf8",
     );
     const list = /\npub const OPEN_ENUM_DEFS: &\[&str\] = &\[(.*)\];\n/.exec(rust);

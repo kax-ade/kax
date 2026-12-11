@@ -2,7 +2,7 @@
  * The plugin roster, mirrored where workbench code can read it with no store and no await.
  */
 
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 
 const byMachine = new Map<string, ReadonlyMap<string, MachinePluginStateMsg>>();
 

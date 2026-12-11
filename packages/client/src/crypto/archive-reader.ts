@@ -5,10 +5,10 @@ import {
   convertPublicKey,
   convertSecretKey,
   secretboxOpen,
-} from "@cadre/crypto";
-import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
-import type { ArchiveChunkEntry, ArchiveContentsResponse, ArchiveProjectionEntry } from "@cadre/protocol";
-import type { MachineKeyPinStore } from "@cadre/transport/client";
+} from "@kax/crypto";
+import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@kax/adapter/normalize";
+import type { ArchiveChunkEntry, ArchiveContentsResponse, ArchiveProjectionEntry } from "@kax/protocol";
+import type { MachineKeyPinStore } from "@kax/transport/client";
 import { readPortableTranscript, type PortableTranscriptInfo } from "./portable-transcript.js";
 
 /**
@@ -25,7 +25,7 @@ import { readPortableTranscript, type PortableTranscriptInfo } from "./portable-
  * the granularity because a chunk is the smallest thing that can be decrypted — `FLUSH_SIZE_THRESHOLD`
  * (256 KB) is a *minimum* flush trigger and nothing caps a chunk's size, so "the last k chunks" would
  * have unbounded cost. The window is chosen by prefix-summing `ArchiveChunkEntry.size`, which is the
- * exact plaintext length of each chunk (`crates/cadre-archive/src/archiver.rs`, `delta.len()`), so
+ * exact plaintext length of each chunk (`crates/kax-archive/src/archiver.rs`, `delta.len()`), so
  * every chunk's byte offset in the vendor file is known before anything is fetched.
  *
  * 8 MB is a quarter of {@link MAX_ARCHIVE_PLAINTEXT_BYTES} and far above the p90 of both corpora
@@ -121,7 +121,7 @@ export interface ArchiveReadResult {
    * whole lines only. `windowStart` says where in the file it begins.
    *
    * Nothing in production consumes this — fork-resume shipped in Rust
-   * (`crates/cadre-archive/src/fork.rs`) — so holding a suffix breaks no caller.
+   * (`crates/kax-archive/src/fork.rs`) — so holding a suffix breaks no caller.
    */
   rawJsonl: string;
   /** Plaintext bytes decrypted and held, including the partial first line trimmed off `rawJsonl`. */
@@ -140,7 +140,7 @@ export interface ArchiveReadResult {
   /** Which normalizer rendered `events`; carried so a view can phrase a vendor-specific caveat. */
   vendor: ArchiveContentsResponse["archive"]["vendor"];
   /**
-   * Where `events` came from: the archive's **portable CADRE transcript** (the reconstructed history
+   * Where `events` came from: the archive's **portable KAX transcript** (the reconstructed history
    * the daemon sealed beside the raw one), or the vendor's raw transcript run through this page's
    * own normalizer. A projection is preferred whenever it is present and readable, so the same
    * archive renders the same history whichever readers this build happens to ship.
@@ -150,7 +150,7 @@ export interface ArchiveReadResult {
   projection?: PortableTranscriptInfo;
   /**
    * The decrypted ATIF document, when the projection is one (version 2): what "Export as ATIF"
-   * writes out, with its media, as a bundle a consumer outside CADRE reads (`atif-bundle.ts`).
+   * writes out, with its media, as a bundle a consumer outside KAX reads (`atif-bundle.ts`).
    */
   atifDocument?: string;
   /**
@@ -489,7 +489,7 @@ async function loadOlder(ctx: WindowContext, held: WindowState): Promise<Archive
  * The held chunks as one transcript suffix.
  *
  * **Stitch, then decode once.** Chunk boundaries are arbitrary byte offsets — mid-line and even
- * mid-UTF-8-codepoint (`crates/cadre-archive/src/archiver.rs` writes whatever the delta read
+ * mid-UTF-8-codepoint (`crates/kax-archive/src/archiver.rs` writes whatever the delta read
  * returned) — and {@link bytesToUtf8} uses a non-fatal `TextDecoder`, so decoding chunk by chunk
  * would splice U+FFFD into the text with nothing to say so. `archive-reader.test.ts` pins both
  * halves of that property.
@@ -623,7 +623,7 @@ function wholeRecord(line: string): boolean {
 
 /**
  * Renders the recovered plaintext, which is the vendor's own transcript file byte for byte —
- * `SessionArchiver` (`crates/cadre-archive/src/archiver.rs`) archives whatever
+ * `SessionArchiver` (`crates/kax-archive/src/archiver.rs`) archives whatever
  * `vendor_transcript_path` resolves to, unchanged.
  *
  * For Claude that means `~/.claude/projects/<slug>/<session>.jsonl`, so the normalizer has to be

@@ -17,18 +17,18 @@ test("a fresh local workspace lists no project for discovered sessions, and impo
   await expect(chats).not.toContainText("No sessions in this project");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
 
-  const home = page.locator("[data-cadre-workspace-page='home']");
+  const home = page.locator("[data-kax-workspace-page='home']");
   // Home links to the page; the import itself is not on home.
   await expect(home.getByRole("button", { name: /^Import selected folders/ })).toHaveCount(0);
   await home.getByTestId("home-import-projects").click();
-  const importPage = page.locator("[data-cadre-workspace-page='importProjects']");
+  const importPage = page.locator("[data-kax-workspace-page='importProjects']");
   // Nothing ticked to start with: Select all, then one press imports them all.
   await importPage.getByRole("checkbox", { name: "Select all folders" }).check();
   await importPage.getByRole("button", { name: "Import selected folders (2)" }).click();
 
   // One `project.add` per folder: the worktree's session is in its repository's folder.
   await expect.poll(async () => page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
   )).toEqual(["C:/work/api", "C:/scratch/notes"]);
 
   // The sidebar now lists both, with the worktree's conversation under the repository.
@@ -43,13 +43,13 @@ test("a fresh local workspace lists no project for discovered sessions, and impo
 test("a shared workspace's empty editor is a start page with create project and no local import", async ({ page }) => {
   await gotoScenario(page, "start-page-relay");
 
-  const start = page.locator("[data-cadre-workspace-page='home']");
+  const start = page.locator("[data-kax-workspace-page='home']");
   await expect(start.getByRole("heading", { level: 2, name: "Start" })).toBeVisible();
   await expect(start.getByTestId("home-import-projects")).toHaveCount(0);
 
   await start.getByRole("button", { name: "create a project in this workspace" }).click();
   // The new-project panel takes the start page's place in the editor area, name first.
-  const panel = page.locator("[data-cadre-workspace-page='newProject']");
+  const panel = page.locator("[data-kax-workspace-page='newProject']");
   await expect(panel.getByLabel("project name")).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -61,10 +61,10 @@ test("a shared workspace's empty editor is a start page with create project and 
 
 test("closing Import projects puts the keyboard back on home's Import projects", async ({ page }) => {
   await gotoScenario(page, "start-page-local-fresh");
-  const home = page.locator("[data-cadre-workspace-page='home']");
+  const home = page.locator("[data-kax-workspace-page='home']");
   await home.getByTestId("home-import-projects").focus();
   await page.keyboard.press("Enter");
-  const importPage = page.locator("[data-cadre-workspace-page='importProjects']");
+  const importPage = page.locator("[data-kax-workspace-page='importProjects']");
   await expect(importPage).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(importPage).toHaveCount(0);
@@ -73,7 +73,7 @@ test("closing Import projects puts the keyboard back on home's Import projects",
 
 test("the start page gives way to a file opened with no chat", async ({ page }) => {
   await gotoScenario(page, "start-page-relay-file-open");
-  await expect(page.locator("[data-cadre-workspace-page='home']")).toHaveCount(0);
+  await expect(page.locator("[data-kax-workspace-page='home']")).toHaveCount(0);
   await expect(page.locator(".monaco-editor").first()).toBeVisible();
 });
 

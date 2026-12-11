@@ -63,7 +63,7 @@ test("fresh launch owns the whole app, defers, and reopens from one General sett
   await expect(shell).toHaveCount(0);
   // Daemon and the setup button live in Machine settings › Daemon now.
   await page.getByTestId("home-machine-settings").click();
-  const machine = page.locator("[data-cadre-machine-settings]");
+  const machine = page.locator("[data-kax-machine-settings]");
   await expect(machine).toBeVisible();
   await machine.getByRole("button", { name: "Daemon", exact: true }).click();
   await expect(machine.getByRole("button", { name: "Daemon", exact: true })).toHaveAttribute("aria-current", "page");
@@ -113,7 +113,7 @@ test("completed resources are recognized and revisiting sends no mutation", asyn
   await page.getByRole("button", { name: "Daemon", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Daemon", exact: true })).toBeVisible();
   await expect(page.getByLabel("daemon url", { exact: true })).toHaveCount(0);
-  await expect(page.getByLabel("daemon versions")).toContainText("cadred");
+  await expect(page.getByLabel("daemon versions")).toContainText("kaxd");
   await expect(page.getByText("Process ID", { exact: true })).toBeVisible();
   await page.screenshot({ path: "screenshots/quick-setup-engine-running.png", animations: "disabled" });
   await page.getByRole("button", { name: "Connection settings", exact: true }).click();
@@ -122,7 +122,7 @@ test("completed resources are recognized and revisiting sends no mutation", asyn
   await expect(page.getByRole("heading", { name: "Node runtime", exact: true })).toBeVisible();
   await expect(page.getByTestId("node-runtime-status").getByText("Version", { exact: true })).toBeVisible();
   await page.screenshot({ path: "screenshots/quick-setup-runtime-ready.png", animations: "disabled" });
-  const commands = await page.evaluate(() => window.__cadreScenario?.sent.map((command) => command.type));
+  const commands = await page.evaluate(() => window.__kaxScenario?.sent.map((command) => command.type));
   expect(commands?.filter((type) => /node\.(install|write)|project.add|providers.write/.test(type))).toEqual([]);
 });
 
@@ -153,7 +153,7 @@ test("setup and Settings render the same daemon, runtime and agent configuration
 
   await page.getByRole("button", { name: "Set up later", exact: true }).click();
   await page.getByTestId("home-machine-settings").click();
-  const machine = page.locator("[data-cadre-machine-settings]");
+  const machine = page.locator("[data-kax-machine-settings]");
   await expect(machine).toBeVisible();
   await machine.getByRole("button", { name: "Daemon", exact: true }).click();
   await expect(daemon).toHaveText(engineText, { useInnerText: true });
@@ -218,7 +218,7 @@ test("import selects folders, retains selection across Back, and sends only sele
   await expect(api).not.toBeChecked();
   await expect(page.getByPlaceholder("/absolute/path")).toHaveCount(0);
   await page.getByRole("button", { name: "Import selected folders (1)", exact: true }).click();
-  await expect.poll(async () => page.evaluate(() => window.__cadreScenario?.sent.filter((command) => command.type === "project.add").map((command) => command.path))).toEqual(["C:/scratch/notes"]);
+  await expect.poll(async () => page.evaluate(() => window.__kaxScenario?.sent.filter((command) => command.type === "project.add").map((command) => command.path))).toEqual(["C:/scratch/notes"]);
   await page.screenshot({ path: "screenshots/quick-setup-import.png", animations: "disabled" });
 });
 

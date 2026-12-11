@@ -517,8 +517,8 @@ export function KindIcon({ kind, running }: { kind: ToolKind; running: boolean }
 }
 
 function isOrphan(providerMetadata: unknown): boolean {
-  const cadre = (providerMetadata as { cadre?: { orphanResult?: unknown } } | undefined)?.cadre;
-  return cadre?.orphanResult === true;
+  const kax = (providerMetadata as { kax?: { orphanResult?: unknown } } | undefined)?.kax;
+  return kax?.orphanResult === true;
 }
 
 /**

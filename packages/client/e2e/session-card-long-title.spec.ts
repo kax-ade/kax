@@ -17,7 +17,7 @@ test('the session card clamps a 2,000-character title to three lines', async ({ 
   expect(box!.height).toBeLessThanOrEqual(64);
   // The card, too: the machine and folder lines below the title are still on screen.
   await expect(page.getByRole('dialog').getByText('Studio Workstation')).toBeInViewport();
-  await expect(page.getByRole('dialog').getByText('C:/work/cadre')).toBeInViewport();
+  await expect(page.getByRole('dialog').getByText('C:/work/kax')).toBeInViewport();
 });
 
 test('a short title on the session card is not clamped away', async ({ page }) => {

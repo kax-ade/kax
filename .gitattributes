@@ -22,19 +22,19 @@ packages/client/distribution.env text eol=lf
 packages/protocol/schema/generated/*.json text eol=lf
 # And its subdirectory, for the reason the migrations block below spells out: a `*` does not cross
 # a `/`. The built-in provider manifests under `provider-plugins/` are `include_str!`-ed into
-# `cadred`, whose test rewrites a version by matching `"1.0.0",\n` -- so a CRLF checkout failed it
+# `kaxd`, whose test rewrites a version by matching `"1.0.0",\n` -- so a CRLF checkout failed it
 # on the nightly Windows job (#1414), as well as the freshness test these lines exist for.
 packages/protocol/schema/generated/**/*.json text eol=lf
 
 # The Rust bindings generated from those artifacts, for the same reason and with the same
-# test shape: `cadre-protocol/tests/generated_fresh.rs` byte-compares the committed file
+# test shape: `kax-protocol/tests/generated_fresh.rs` byte-compares the committed file
 # against a fresh run of the generator, and the generator writes LF.
 #
 # This was invisible until the crates gained a CI job, because the file is usually *written*
 # by the generator on a developer's machine and so never round-trips through a checkout. On
 # a clean Windows clone with core.autocrlf=true it comes back CRLF, the byte comparison
 # fails, and the diff renders identical on screen.
-crates/cadre-protocol/src/generated.rs text eol=lf
+crates/kax-protocol/src/generated.rs text eol=lf
 
 # Go sources, for the third time the same reason: gofmt's output is LF, so on a Windows
 # checkout with core.autocrlf=true every .go file reports as unformatted even when it was
@@ -86,12 +86,12 @@ services/api/internal/registry/manifest.schema.json text eol=lf
 services/api/migrations/testdata/*.sql text eol=lf
 
 # The codex app-server schema projection, for the same reason a sixth time. It is written
-# by `CADRE_CODEX_SCHEMA_BLESS=1 cargo test -p cadre-adapter --test codex_contract --
+# by `KAX_CODEX_SCHEMA_BLESS=1 cargo test -p kax-adapter --test codex_contract --
 # --ignored`, and `serde_json::to_string_pretty` writes LF. On a CRLF checkout the next
 # bless would report the whole file as changed with an on-screen-identical diff, which is
 # indistinguishable from the vendor having moved -- the one thing this fixture exists to
 # tell you.
-crates/cadre-adapter/tests/fixtures/codex-schema/*.json text eol=lf
+crates/kax-adapter/tests/fixtures/codex-schema/*.json text eol=lf
 
 # A test fixture whose field separator is a literal NUL, which makes git's binary heuristic
 # fire on an ordinary TypeScript file -- and a binary file is one git does not normalise, so
@@ -107,6 +107,6 @@ packages/client/src/components/transcript/Transcript.test.tsx text eol=lf
 
 # Vendor transcripts, which are LF by definition: Claude and Codex write JSON Lines with `\n`. The
 # fixtures are measured in bytes -- `sourceBytes` and every record's offset in the portable
-# transcript goldens (`crates/cadre-adapter/src/portable.rs`) -- so a CRLF checkout moves every
+# transcript goldens (`crates/kax-adapter/src/portable.rs`) -- so a CRLF checkout moves every
 # number and fails the goldens on Windows only (#1414), from a diff no reader could explain.
 *.jsonl text eol=lf

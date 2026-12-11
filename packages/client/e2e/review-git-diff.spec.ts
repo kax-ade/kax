@@ -3,7 +3,7 @@
  * changes.
  *
  * These used to be reached from rows of the Summary card's built-in git sections
- * (`summary-git.spec.ts`). Those sections are gone - git in the card is the `cadre.git-panel`
+ * (`summary-git.spec.ts`). Those sections are gone - git in the card is the `kax.git-panel`
  * plugin's (#1103) - but the Review tab drawing a git diff is still shipped: the plugin bridge's
  * `openReviewDiff` lands here. The scenarios open it the same way the bridge does
  * (`openGitDiff` in `scenarios/registry.tsx`), so what is asserted is the pane, not a door.
@@ -17,7 +17,7 @@ test.describe.serial("a git diff in the Review tab", () => {
   test("a commit opens showing its own diff", async ({ page }) => {
     await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "buddy-git-commit-review");
-    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    const pane = page.locator("[data-kax-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     // Scoped to the commit, not to the session's edits, and drawn by the git reader.
     await expect(pane.locator("[data-review-source='git']")).toHaveCount(1);
@@ -30,7 +30,7 @@ test.describe.serial("a git diff in the Review tab", () => {
   test("one file's uncommitted changes open showing that file's diff", async ({ page }) => {
     await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "buddy-git-change-review");
-    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    const pane = page.locator("[data-kax-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("[data-review-source='git']")).toHaveCount(1);
     await expect(pane.locator("[data-review-git-scope]")).toHaveText(/Uncommitted changes/);

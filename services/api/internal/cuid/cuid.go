@@ -17,7 +17,7 @@
 // collision anyway.
 //
 // Adding `DEFAULT gen_random_uuid()` to the column instead was the other option and was rejected
-// when it mattered: it would have been `cadre-api` altering a table `packages/relay` also wrote,
+// when it mattered: it would have been `kax-api` altering a table `packages/relay` also wrote,
 // which is the exact coupling §10.1's ownership transfer existed to remove. That relay is gone
 // and the option is now open; it is still not taken, because the ids already written are cuids
 // and a column with two shapes of id in it is worse than either.

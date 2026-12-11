@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // The nine routes, driven over real HTTP against an in-memory store.
@@ -750,7 +750,7 @@ func TestContentsPresignTheStoredObjectKey(t *testing.T) {
 	}
 	entry, _ := chunks[0].(map[string]any)
 	getURL, _ := entry["getUrl"].(string)
-	if want := "/cadre-archives/ws/ws-1/sess/s-1/0-0.bin"; pathOf(t, getURL) != want {
+	if want := "/kax-archives/ws/ws-1/sess/s-1/0-0.bin"; pathOf(t, getURL) != want {
 		t.Fatalf("the presigned GET addresses %q, want the stored key %q", pathOf(t, getURL), want)
 	}
 }

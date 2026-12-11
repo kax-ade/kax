@@ -49,7 +49,7 @@ BEGIN
     RAISE EXCEPTION 'principal key writes must run under READ COMMITTED, not %', current_setting('transaction_isolation')
       USING ERRCODE = 'feature_not_supported';
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('cadre.principal_public_key:' || NEW."publicKey", 0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('kax.principal_public_key:' || NEW."publicKey", 0));
   IF TG_TABLE_NAME = 'Device' THEN
     IF EXISTS (SELECT 1 FROM public."Machine" WHERE "publicKey" = NEW."publicKey") THEN
       RAISE EXCEPTION 'this public key is enrolled as a machine'

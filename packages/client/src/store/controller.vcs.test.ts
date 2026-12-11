@@ -65,7 +65,7 @@ function seedSession(store: ReturnType<typeof createSessionStore>, sessionId: st
 }
 
 const REPO = {
-  repoName: "gear-cadre",
+  repoName: "kax",
   root: "/repo",
   branch: "main",
   isWorktree: false,
@@ -189,7 +189,7 @@ describe("controller vcs reads", () => {
       type: "vcs.remote.result",
       requestId: cmd.requestId,
       sessionId: "s-1",
-      github: { owner: "AlayaGear", repo: "gear-cadre" },
+      github: { owner: "kax-ade", repo: "kax" },
       unavailable: "gh is not installed",
     });
     await expect(read).resolves.toMatchObject({ unavailable: "gh is not installed" });

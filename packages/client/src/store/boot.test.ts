@@ -143,7 +143,7 @@ describe("bootConnect", () => {
   });
 
   /**
-   * The upgrade path, end to end: a `cadre.settings` blob written before #194 keys everything by
+   * The upgrade path, end to end: a `kax.settings` blob written before #194 keys everything by
    * relay url - the server has no `serverId`, the pin names a `relayUrl`, and `lastContextId` *is*
    * a relay url. Boot has to land on the same server and the same workspace the user left, so the
    * app they reopen is the app they closed. Migrating any one of the three in isolation would fail
@@ -151,7 +151,7 @@ describe("bootConnect", () => {
    * daemon, and an unmigrated pin drops the workspace from the restored scope.
    */
   it("restores a pre-#194 settings blob onto the server it used to name", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       servers: [{
         relayUrl: server.relayUrl,
         userId: server.userId,

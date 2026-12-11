@@ -1,6 +1,6 @@
 import { fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { readerIsScrolling, TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
 
 const MESSAGE: SessionEventMsg = {

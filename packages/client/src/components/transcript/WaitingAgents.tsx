@@ -18,7 +18,7 @@ import { Tooltip } from "../ui/tooltip.js";
 import { formatElapsed } from "./elapsed.js";
 import { backgroundAgents } from "./waiting-agents.js";
 import type { SubagentStatus } from "./board.js";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useController } from "../../react/context.js";
 import { useOpenSubagentInPanel } from "../../hooks/useSessionSubagents.js";
 import { useSessionState } from "../../react/context.js";

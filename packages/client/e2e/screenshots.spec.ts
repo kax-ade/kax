@@ -130,9 +130,9 @@ for (const [locale, menuName, filterName] of [
 
 test("captures the project card on the New chat shortcut", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const group = page.getByRole("group", { name: "cadre", exact: true });
-  await group.getByRole("button", { name: "New chat in cadre" }).hover();
-  await expect(page.getByRole("dialog", { name: "cadre project details" })).toBeVisible();
+  const group = page.getByRole("group", { name: "kax", exact: true });
+  await group.getByRole("button", { name: "New chat in kax" }).hover();
+  await expect(page.getByRole("dialog", { name: "kax project details" })).toBeVisible();
   await page.screenshot({ path: "screenshots/sidebar-project-card-shortcut.png" });
 });
 
@@ -156,13 +156,13 @@ for (const width of [720, 1280]) {
  * manifest names, which is art this build already ships and paints immediately; the package's own
  * icon file, a `blob:` image minted a tick or two after first paint from bytes `readPluginAsset`
  * fetches; or a fallback for the contribution kind. Only the middle one arrives late, so that is the
- * only one worth waiting for -- and it is `data-cadre-icon="pending"` until it resolves either way.
+ * only one worth waiting for -- and it is `data-kax-icon="pending"` until it resolves either way.
  *
  * Waiting for a `blob:` image instead would hang on every scenario whose packages name a glyph,
  * which is most of them: the bundled roster sets no `iconFile` at all.
  */
 async function settlePluginIcons(page: Page): Promise<void> {
-  await expect(page.locator('[data-cadre-icon="pending"]')).toHaveCount(0);
+  await expect(page.locator('[data-kax-icon="pending"]')).toHaveCount(0);
 }
 
 for (const id of SCENARIO_IDS) {
@@ -198,7 +198,7 @@ for (const id of SCENARIO_IDS) {
         whatsoever -- which is a capture of the wrong thing, silently.
       */
       await page.setViewportSize({ width: id.endsWith("-workbench") ? 1900 : 1500, height: 1100 });
-      const frame = page.locator("[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary'] iframe");
+      const frame = page.locator("[data-kax-plugin-section='kax.git-panel:kax.git-panel.summary'] iframe");
       await frame.contentFrame().locator("[data-testid='git-panel']").waitFor();
     }
     /*
@@ -208,7 +208,7 @@ for (const id of SCENARIO_IDS) {
     */
     if (id.startsWith("plugin-perforce")) {
       await page.setViewportSize({ width: 1900, height: 1100 });
-      await page.locator("[data-cadre-plugin-section='cadre.perforce:cadre.perforce.summary'] [data-testid='plugin-panel-row']").first().waitFor();
+      await page.locator("[data-kax-plugin-section='kax.perforce:kax.perforce.summary'] [data-testid='plugin-panel-row']").first().waitFor();
     }
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
@@ -261,18 +261,18 @@ for (const id of SCENARIO_IDS) {
       await gif.getByRole("button", { name: "Pause" }).click();
       await page.screenshot({ path: `screenshots/${id}-gif.png`, fullPage: false });
       // The second answer only names its recording; the player follows the paragraph.
-      const named = page.locator("[data-cadre-video-mentions] [data-chat-video=ready]");
+      const named = page.locator("[data-kax-video-mentions] [data-chat-video=ready]");
       await named.scrollIntoViewIfNeeded();
       await named.locator("video").waitFor();
       await page.screenshot({ path: `screenshots/${id}-named.png`, fullPage: false });
     }
     if (id === "session-file-actions" || id === "session-file-actions-remote") {
       // The context menu on a path, then the image's tab action, then the "Run it?" ask.
-      const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]');
+      const link = page.locator('[data-kax-file-link="C:/work/kax/games/rust-town/README.md"]');
       await link.click({ button: "right" });
-      await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/README.md"]').waitFor();
+      await page.locator('[data-kax-file-actions="C:/work/kax/games/rust-town/README.md"]').waitFor();
       if (id === "session-file-actions-remote") {
-        await page.locator('[data-cadre-file-actions] [data-cadre-file-action="reveal"]').first().hover({ force: true });
+        await page.locator('[data-kax-file-actions] [data-kax-file-action="reveal"]').first().hover({ force: true });
         await page.getByRole("tooltip").waitFor();
       }
       await page.screenshot({ path: `screenshots/${id}-link.png`, fullPage: false });
@@ -280,9 +280,9 @@ for (const id of SCENARIO_IDS) {
       if (id === "session-file-actions") {
         await page.locator("[data-chat-image=ready]").first().hover();
         await page.screenshot({ path: `screenshots/${id}-tile.png`, fullPage: false });
-        const script = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/run_demo.bat"]');
+        const script = page.locator('[data-kax-file-link="C:/work/kax/games/rust-town/run_demo.bat"]');
         await script.click({ button: "right" });
-        await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/run_demo.bat"] [data-cadre-file-action="open"]').click();
+        await page.locator('[data-kax-file-actions="C:/work/kax/games/rust-town/run_demo.bat"] [data-kax-file-action="open"]').click();
         await page.getByRole("dialog").waitFor();
         await page.screenshot({ path: `screenshots/${id}-run.png`, fullPage: false });
       }
@@ -404,13 +404,13 @@ for (const mode of ["light", "dark"]) for (const id of ["buddy-git-commit-review
   test(`captures ${id}-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await gotoScenario(page, id, { query: { mode } });
-    await expect(page.locator("[data-cadre-review-pane] [data-review-file]").first()).toBeVisible();
+    await expect(page.locator("[data-kax-review-pane] [data-review-file]").first()).toBeVisible();
     await page.screenshot({ path: `screenshots/${id}-${mode}.png`, fullPage: false });
   });
 }
 
 /**
- * The `cadre.core` section, in both themes and both languages.
+ * The `kax.core` section, in both themes and both languages.
  *
  * Four captures, one native panel: light and dark in English, light and dark in Chinese. The scenario is a
  * single id themed by the `mode` query (the `buddy-git-summary` shape) rather than four roster
@@ -424,9 +424,9 @@ for (const mode of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await gotoScenario(page, "session-core-summary", { query: { mode } });
     await openSummaryCard(page);
-    const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+    const body = page.locator("[data-kax-plugin-section='kax.core:kax.core.summary'] [data-kax-native-panel]");
     await expect(body.locator("li[aria-current='step']")).toBeVisible();
-    await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
+    await page.locator("[data-kax-plugin-section='kax.core:kax.core.summary']").scrollIntoViewIfNeeded();
     // **The card, not the page.** At 1600x1000 the section sits below the fold of a card that is
     // ~1368px of scroll, so a full-page shot photographs the chrome above it and nothing else. The
     // card is also the unit a reader compares: the built-in Subagents and Goals sections draw the
@@ -435,12 +435,12 @@ for (const mode of ["light", "dark"] as const) {
   });
 }
 
-test.describe("the cadre.core section in Chinese", () => {
+test.describe("the kax.core section in Chinese", () => {
   test.use({ locale: "zh-CN" });
 
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+      localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
       Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
       Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
     });
@@ -457,9 +457,9 @@ test.describe("the cadre.core section in Chinese", () => {
       await gotoScenario(page, "session-core-summary", { query: { mode } });
       await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
       await openSummaryCard(page);
-      const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+      const body = page.locator("[data-kax-plugin-section='kax.core:kax.core.summary'] [data-kax-native-panel]");
       await expect(body.getByRole("heading", { name: "子代理", exact: true })).toBeVisible();
-      await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
+      await page.locator("[data-kax-plugin-section='kax.core:kax.core.summary']").scrollIntoViewIfNeeded();
       await page.locator("[data-testid='summary-card']").first().screenshot({ path: `screenshots/session-core-summary-zh-${mode}.png` });
     });
   }
@@ -491,7 +491,7 @@ test.describe("the time line in Chinese", () => {
     // rather than on a tick is what makes this a capture of the Chinese UI: screenshotting on the
     // scenario's ready flag alone photographs English with a Chinese locale set, which is exactly
     // the kind of pass that looks fine and checks nothing.
-    await expect(page.locator("[data-cadre-time-divider]", { hasText: "昨天" }).first()).toBeVisible();
+    await expect(page.locator("[data-kax-time-divider]", { hasText: "昨天" }).first()).toBeVisible();
     await page.screenshot({ path: "screenshots/session-time-separators-zh.png" });
   });
 });
@@ -509,7 +509,7 @@ test.describe("the worktrees page in Chinese", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+      localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
       Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
       Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
     });
@@ -538,18 +538,18 @@ for (const mode of ["light", "dark"]) {
     await page.setViewportSize({ width: 1280, height: 800 });
     await gotoScenario(page, "plugin-sidebar-standalone", { query: { mode } });
     await openPluginEditor(page, "2D Asset Studio");
-    await expect(page.locator('[data-cadre-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
-    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
-    await expect(page.locator('[data-cadre-plugin-placeholder="waiting"]')).toBeVisible();
+    await expect(page.locator('[data-kax-plugin-pane] iframe[title="2D Asset Studio"]')).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.setMachineOnline(false));
+    await expect(page.locator('[data-kax-plugin-placeholder="waiting"]')).toBeVisible();
     await page.screenshot({ path: `screenshots/plugin-tab-waiting-${mode}.png` });
   });
 
   test(`captures plugin-tab-gone-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await gotoScenario(page, "buddy-plugin-pane-open", { query: { mode } });
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.evaluate(() => window.__cadreWorkbench!.endSession("session-editor"));
-    await expect(page.locator('[data-cadre-plugin-placeholder="gone"]')).toBeVisible();
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.endSession("session-editor"));
+    await expect(page.locator('[data-kax-plugin-placeholder="gone"]')).toBeVisible();
     await page.screenshot({ path: `screenshots/plugin-tab-gone-${mode}.png` });
   });
 }
@@ -601,7 +601,7 @@ for (const mode of ["light", "dark"]) {
 */
 test("captures message-actions-tooltip-zh", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
     Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
     Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
   });

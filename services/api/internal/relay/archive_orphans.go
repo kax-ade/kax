@@ -77,7 +77,7 @@ import (
 //     its row, and because the operator acting on the report does so minutes or hours after it was
 //     produced.
 //   - **A key-shape filter.** A key this build could not have written is counted as unrecognised
-//     and never named -- the bucket may not be CADRE's alone, and a key shape a later version
+//     and never named -- the bucket may not be KAX's alone, and a key shape a later version
 //     introduces must read as "not mine" rather than as "collect me".
 //
 // # The epoch invariant is untouched
@@ -363,7 +363,7 @@ func FormatArchiveOrphanReport(report ArchiveOrphanReport, withKeys bool) string
 	if len(report.Orphans) == 0 {
 		return out.String()
 	}
-	fmt.Fprintf(&out, "\nThe keys below were in the bucket and in no chunk row when this ran. CADRE "+
+	fmt.Fprintf(&out, "\nThe keys below were in the bucket and in no chunk row when this ran. KAX "+
 		"does not\ndelete them and cannot: nothing in the relay knows their keys any more. Before "+
 		"deleting\nany of them by hand, know that this is a report from one instant -- a row written "+
 		"since\nthe scan above could name one of these.\n\n")

@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/accountexport"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // `GET /auth/account/export` -- self-service data export (#992 §5, #753 item 5).
@@ -92,7 +92,7 @@ func (h *accountExportHandler) serve(w http.ResponseWriter, r *http.Request) {
 	// A download, and personal data: never cached by anything between here and the person.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition",
-		`attachment; filename="cadre-account-export-`+at.UTC().Format("2006-01-02")+`.json"`)
+		`attachment; filename="kax-account-export-`+at.UTC().Format("2006-01-02")+`.json"`)
 	h.log.Info("account exported by its owner", "userId", principal.ID)
 	writeJSON(w, http.StatusOK, doc)
 }

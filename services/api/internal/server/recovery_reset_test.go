@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/recovery"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 func TestDecodeResetRecoveryRequestRequiresConfirmAndValidFields(t *testing.T) {

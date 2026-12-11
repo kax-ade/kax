@@ -61,14 +61,14 @@ test("a reply that merely names out/boss-fight.mp4 plays it after the paragraph"
 
   // The sentence is as the agent wrote it, the path still a file link inside it.
   const paragraph = page.locator("[data-markdown] > p", { hasText: "saved to out/boss-fight.mp4" });
-  await expect(paragraph.locator("[data-cadre-file-link]").first()).toHaveText("out/boss-fight.mp4");
+  await expect(paragraph.locator("[data-kax-file-link]").first()).toHaveText("out/boss-fight.mp4");
   await expect(paragraph.locator("video")).toHaveCount(0);
 
   // The player follows the paragraph, as the embed's would - and only one: the second take does not
   // exist, so it draws nothing, not even an error.
-  const mentions = page.locator("[data-cadre-video-mentions]");
+  const mentions = page.locator("[data-kax-video-mentions]");
   await expect(mentions).toHaveCount(1);
-  expect(await paragraph.evaluate((p) => p.nextElementSibling?.hasAttribute("data-cadre-video-mentions"))).toBe(true);
+  expect(await paragraph.evaluate((p) => p.nextElementSibling?.hasAttribute("data-kax-video-mentions"))).toBe(true);
   await mentions.scrollIntoViewIfNeeded();
   const video = mentions.locator("[data-chat-video=ready] video[data-chat-video-element]");
   await expect(video).toHaveCount(1);
@@ -102,7 +102,7 @@ test("an agent's GIF plays on a canvas with pause, seek and loop, and the two fa
   // A GIF off screen holds its frame (`ChatGif`'s `useOnScreen`), and the chat opens pinned to its
   // last answer - the boss-fight reply below this one. That reply's player appears only once the file
   // is confirmed, and the chat follows the content as it grows, so let it settle before scrolling up.
-  await expect(page.locator("[data-cadre-video-mentions] [data-chat-video=ready]")).toHaveCount(1);
+  await expect(page.locator("[data-kax-video-mentions] [data-chat-video=ready]")).toHaveCount(1);
   // Scroll the way a reader does - a wheel over the transcript - since the tail-follow yields to
   // that and not to a programmatic `scrollIntoView`, which it pins straight back.
   const box = await page.locator("[data-markdown]").last().boundingBox();

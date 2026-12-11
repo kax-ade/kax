@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, MachineProviderCliPlanMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, MachineProviderCliPlanMsg } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 import { createSessionStore } from "./store.js";
 import { createController } from "./controller.js";

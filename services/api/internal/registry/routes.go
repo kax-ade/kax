@@ -48,8 +48,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -68,7 +68,7 @@ import (
 //     cacheable for materially longer, but **not** `immutable` -- claiming that would strand a
 //     `darwin-arm64` asset behind every cache that saw the `linux-x64`-only answer.
 //   - The two **redirects** carry a presigned URL with a deadline of its own
-//     (CADRE_REGISTRY_URL_TTL). A cache holding one hands out an expired URL, which fails at the
+//     (KAX_REGISTRY_URL_TTL). A cache holding one hands out an expired URL, which fails at the
 //     object store with an error nothing in this deployment can explain. `no-store`.
 //   - Everything **per-caller or refused** is `no-store`: `/publishers/mine` is the caller's own
 //     namespaces and must never reach a shared cache, and a cached 404 would outlive the publish
@@ -90,7 +90,7 @@ const (
 
 // The write bucket, which is a *second* limiter and not the one the binary wraps the whole mux in.
 //
-// `cmd/cadre-registry` already puts `ratelimit.New` in front of everything, so the anonymous reads
+// `cmd/kax-registry` already puts `ratelimit.New` in front of everything, so the anonymous reads
 // are limited -- they are cheap, but a catalog search is still a gin index probe and a page of rows,
 // and nothing about being anonymous makes it free. What that global bucket cannot express is that
 // **the write routes are not comparable to the reads**:
@@ -156,7 +156,7 @@ type routes struct {
 	logger       *log.Logger
 }
 
-// Routes builds the handler `cmd/cadre-registry` mounts at RoutePrefix.
+// Routes builds the handler `cmd/kax-registry` mounts at RoutePrefix.
 //
 // Returns an `http.Handler` over a mux carrying the **full** paths, so the binary mounts it with
 // `mux.Handle(RoutePrefix+"/", routes)` and no prefix is stripped -- `http.StripPrefix` would leave
@@ -703,7 +703,7 @@ func (r *routes) pluginVersion(w http.ResponseWriter, request *http.Request) (st
 //
 // An RS256 bearer goes to trusted publishing, when it is configured; everything else -- including
 // an RS256 token on a registry with no mapping -- goes to the user gate, which refuses it as it
-// refuses any token cadre-api did not sign. Choosing by the unverified header is safe because both
+// refuses any token kax-api did not sign. Choosing by the unverified header is safe because both
 // sides then verify in full: this picks a verifier, it never admits a request.
 //
 // A token that fails verification gets the user gate's 401 body, byte for byte (`{"error":

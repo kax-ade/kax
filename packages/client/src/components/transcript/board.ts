@@ -16,7 +16,7 @@
  *   back is current work whoever is typing — and closes in the turn where its notification lands.
  *
  * **Not the `subagent_start` / `subagent_end` markers**, though they exist
- * (`crates/cadre-adapter/src/claude_tail/thread.rs`). `lane_change()` emits them on every *lane
+ * (`crates/kax-adapter/src/claude_tail/thread.rs`). `lane_change()` emits them on every *lane
  * switch* in the reconstructed thread, so a sub-agent that is still working "ends" the moment the
  * transcript interleaves one main-thread record. They are lane markers, not lifetimes. The spawn
  * call and its `tool_result` are a true start/end pair, they mean the same thing on the SDK and
@@ -35,10 +35,10 @@
  * whether they are still running.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { isSubagentEvent } from "../../store/subagents.js";
 
-/** One task in the agent's plan, coerced. Mirrors `convert.ts`'s `CadrePlanEntry` for its reasons. */
+/** One task in the agent's plan, coerced. Mirrors `convert.ts`'s `KaxPlanEntry` for its reasons. */
 export type BoardPlanEntry = { content: string; status: string; priority: string };
 
 export type SubagentStatus = "running" | "done" | "failed";
@@ -103,7 +103,7 @@ export function planProgress(entries: readonly { status: string }[]): { done: nu
 }
 
 /**
- * The names the vendors give their delegation tools. Not CADRE concepts; they are what the wire
+ * The names the vendors give their delegation tools. Not KAX concepts; they are what the wire
  * carries. Claude Code renamed `Task` to `Agent` in 2.1.x and both are matched, since a transcript
  * from before the rename still says the old one. `spawn_agent` is Codex's.
  */
@@ -259,7 +259,7 @@ function agyStepStatus(raw: unknown): "pending" | "in_progress" | "completed" {
 
 /**
  * Parse Antigravity's `update_steps` input (`{ steps: [{ title, status }] }`) into raw plan
- * entries, matching `crates/cadre-adapter/src/plan.rs` (`plan_entries` + `agy_step_status`).
+ * entries, matching `crates/kax-adapter/src/plan.rs` (`plan_entries` + `agy_step_status`).
  *
  * Returns `undefined` when `steps` is missing or any item lacks a string `title` — rejecting the
  * whole list rather than shortening it, so a malformed call leaves the last good plan standing.

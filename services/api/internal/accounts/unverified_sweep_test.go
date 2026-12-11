@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // #880 review: accounts the sweep cannot delete (they own something) must not hold it in place.

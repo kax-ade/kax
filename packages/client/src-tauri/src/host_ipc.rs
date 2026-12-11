@@ -10,7 +10,7 @@ where
         if invoke.message.webview_ref().label() != "main" {
             invoke
                 .resolver
-                .reject("This surface cannot call Cadre commands");
+                .reject("This surface cannot call Kax commands");
             return true;
         }
         commands(invoke)

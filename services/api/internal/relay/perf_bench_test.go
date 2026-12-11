@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/auth"
 )
 
 func buildBenchFrameEnvelope(ciphertextLen int) []byte {

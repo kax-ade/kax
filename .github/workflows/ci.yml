@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  CADRE_REQUIRE_PLUGINS: '1'
+  KAX_REQUIRE_PLUGINS: '1'
   CARGO_NET_RETRY: '10'
   CARGO_HTTP_TIMEOUT: '120'
   DAEMON_RUST_TOOLCHAIN: '1.96.0'
@@ -198,23 +198,23 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
           CARGO_TERM_COLOR: always
-          CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/../.kax-cargo-target
         run: &build-daemon |
           # This runner often has the daemon's dependencies from an earlier job.
-          build_args=(-p cadre-cli --locked)
+          build_args=(-p kax-cli --locked)
           if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}" --offline; then
             rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${build_args[@]}"
           fi
-          mkdir -p "$RUNNER_TEMP/cadre-bin"
-          cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
+          mkdir -p "$RUNNER_TEMP/kax-bin"
+          cp "$CARGO_TARGET_DIR/debug/kax" "$RUNNER_TEMP/kax-bin/kax"
           if [ -f ../plugins/Cargo.toml ]; then
-            provider_args=(--manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked)
+            provider_args=(--manifest-path ../plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --locked)
             if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${provider_args[@]}" --offline; then
               rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build "${provider_args[@]}"
             fi
-            cp "$CARGO_TARGET_DIR/debug/cadre-provider-claude" "$RUNNER_TEMP/cadre-bin/cadre-provider-claude"
-            cp "$CARGO_TARGET_DIR/debug/cadre-provider-codex" "$RUNNER_TEMP/cadre-bin/cadre-provider-codex"
-            cp "$CARGO_TARGET_DIR/debug/cadre-provider-gemini" "$RUNNER_TEMP/cadre-bin/cadre-provider-gemini"
+            cp "$CARGO_TARGET_DIR/debug/kax-provider-claude" "$RUNNER_TEMP/kax-bin/kax-provider-claude"
+            cp "$CARGO_TARGET_DIR/debug/kax-provider-codex" "$RUNNER_TEMP/kax-bin/kax-provider-codex"
+            cp "$CARGO_TARGET_DIR/debug/kax-provider-gemini" "$RUNNER_TEMP/kax-bin/kax-provider-gemini"
           fi
 
       - name: Install
@@ -236,16 +236,16 @@ jobs:
       - name: Unit tests
         timeout-minutes: 20
         env:
-          CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
+          KAX_TEST_BINARY: ${{ runner.temp }}/kax-bin/kax
         run: pnpm --workspace-concurrency=1 --filter './packages/*' --filter './services/*' test
 
       - name: Relay wire conformance (TS client vs Go relay)
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          (cd services/api && go build -o "$RUNNER_TEMP/cadre-relay" ./cmd/cadre-relay)
-          GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN="$RUNNER_TEMP/cadre-relay" \
-            pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+          (cd services/api && go build -o "$RUNNER_TEMP/kax-relay" ./cmd/kax-relay)
+          GO_RELAY_CONFORMANCE=1 KAX_GO_RELAY_BIN="$RUNNER_TEMP/kax-relay" \
+            pnpm --filter @kax/transport exec vitest run src/relay-ws-socket.go.test.ts
 
       - name: Go race detector
         working-directory: services/api
@@ -268,12 +268,12 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: cadre
-          POSTGRES_PASSWORD: cadre
-          POSTGRES_DB: cadre_api_test_ci
+          POSTGRES_USER: kax
+          POSTGRES_PASSWORD: kax
+          POSTGRES_DB: kax_api_test_ci
         ports: ['5432/tcp']
         options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre_api_test_ci"
+          --health-cmd "pg_isready -h 127.0.0.1 -U kax -d kax_api_test_ci"
           --health-interval 5s --health-timeout 5s --health-retries 12
       redis:
         image: redis:7-alpine
@@ -282,7 +282,7 @@ jobs:
           --health-cmd "redis-cli ping | grep -q PONG"
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
-      CADRE_REQUIRE_DATABASE: '1'
+      KAX_REQUIRE_DATABASE: '1'
     steps:
       - name: Reset sparse checkout state
         working-directory: ${{ github.workspace }}
@@ -303,8 +303,8 @@ jobs:
             echo "::error::service host port missing (postgres='${POSTGRES_HOST_PORT:-}', redis='${REDIS_HOST_PORT:-}')"
             exit 1
           fi
-          echo "DATABASE_URL=postgresql://cadre:cadre@127.0.0.1:$POSTGRES_HOST_PORT/cadre_api_test_ci" >> "$GITHUB_ENV"
-          echo "CADRE_RELAY_REDIS_URL=redis://127.0.0.1:$REDIS_HOST_PORT/0" >> "$GITHUB_ENV"
+          echo "DATABASE_URL=postgresql://kax:kax@127.0.0.1:$POSTGRES_HOST_PORT/kax_api_test_ci" >> "$GITHUB_ENV"
+          echo "KAX_RELAY_REDIS_URL=redis://127.0.0.1:$REDIS_HOST_PORT/0" >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -376,7 +376,7 @@ jobs:
       - name: Build Go relay for live interop tests
         id: relay
         working-directory: services/api
-        run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+        run: go build -o "${{ runner.temp }}/kax-relay" ./cmd/kax-relay
 
       - name: Format (rustfmt)
         run: |
@@ -387,14 +387,14 @@ jobs:
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         run: |
           if [ -f ../plugins/Cargo.toml ]; then
-            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+            cargo build --manifest-path ../plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --locked
           fi
 
       - name: Test
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 30
         env:
-          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+          KAX_GO_RELAY_BIN: ${{ runner.temp }}/kax-relay
         run: cargo test --workspace --locked --no-fail-fast
 
       - name: Clippy
@@ -407,7 +407,7 @@ jobs:
     if: github.event_name != 'schedule' && github.event.action != 'closed'
     # The shared Tokyo runner repeatedly ran out of disk while linking the Rust test suite.
     runs-on:
-      group: gear-cadre
+      group: kax
       labels: [self-hosted, macOS, ARM64, build]
     timeout-minutes: 60
     defaults:
@@ -454,13 +454,13 @@ jobs:
       - name: Build Go relay for live interop tests
         id: relay
         working-directory: services/api
-        run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+        run: go build -o "${{ runner.temp }}/kax-relay" ./cmd/kax-relay
 
       - name: Build native provider plugins
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         run: |
           if [ -f ../plugins/Cargo.toml ]; then
-            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+            cargo build --manifest-path ../plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --locked
           fi
 
       - name: Test
@@ -468,7 +468,7 @@ jobs:
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 30
         env:
-          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+          KAX_GO_RELAY_BIN: ${{ runner.temp }}/kax-relay
         run: |
           # Limit contention between subprocess fixtures on shared macOS runners.
           test_threads=$(sysctl -n hw.logicalcpu)
@@ -558,7 +558,7 @@ jobs:
       - name: Build Go relay for live interop tests
         id: relay
         working-directory: services/api
-        run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
+        run: go build -o "${{ runner.temp }}/kax-relay.exe" ./cmd/kax-relay
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -568,13 +568,13 @@ jobs:
         shell: bash
         run: |
           if [ -f ../plugins/Cargo.toml ]; then
-            cargo build --manifest-path ../plugins/Cargo.toml -p cadre-provider-claude -p cadre-provider-codex -p cadre-acp --locked
+            cargo build --manifest-path ../plugins/Cargo.toml -p kax-provider-claude -p kax-provider-codex -p kax-acp --locked
           fi
 
       - name: Test
         timeout-minutes: 30
         env:
-          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
+          KAX_GO_RELAY_BIN: ${{ runner.temp }}/kax-relay.exe
           # Bound contention between Git subprocess fixtures on shared Windows runners.
           RUST_TEST_THREADS: '4'
         run: cargo test --workspace --locked --no-fail-fast
@@ -590,17 +590,17 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 20
     env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.kax-playwright-browsers
     services:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: cadre
-          POSTGRES_PASSWORD: cadre
-          POSTGRES_DB: cadre_web_e2e_ci
+          POSTGRES_USER: kax
+          POSTGRES_PASSWORD: kax
+          POSTGRES_DB: kax_web_e2e_ci
         ports: ['5432/tcp']
         options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre_web_e2e_ci"
+          --health-cmd "pg_isready -h 127.0.0.1 -U kax -d kax_web_e2e_ci"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Reset sparse checkout state
@@ -621,7 +621,7 @@ jobs:
             echo "::error::service host port missing for postgres"
             exit 1
           fi
-          echo "WEB_E2E_DATABASE_URL=postgresql://cadre:cadre@127.0.0.1:$POSTGRES_HOST_PORT/cadre_web_e2e_ci" >> "$GITHUB_ENV"
+          echo "WEB_E2E_DATABASE_URL=postgresql://kax:kax@127.0.0.1:$POSTGRES_HOST_PORT/kax_web_e2e_ci" >> "$GITHUB_ENV"
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
         with:
@@ -643,17 +643,17 @@ jobs:
         shell: bash
         run: |
           if sudo -n true 2>/dev/null; then
-            pnpm --filter @cadre/web exec playwright install --with-deps chromium \
-              || pnpm --filter @cadre/web exec playwright install chromium
+            pnpm --filter @kax/web exec playwright install --with-deps chromium \
+              || pnpm --filter @kax/web exec playwright install chromium
           else
-            pnpm --filter @cadre/web exec playwright install chromium
+            pnpm --filter @kax/web exec playwright install chromium
           fi
 
       - name: Web sign-in e2e
         timeout-minutes: 10
         env:
           DATABASE_URL: ${{ env.WEB_E2E_DATABASE_URL }}
-        run: pnpm --filter @cadre/web test:e2e
+        run: pnpm --filter @kax/web test:e2e
 
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -674,7 +674,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.kax-playwright-browsers
       E2E_SHARD: ${{ matrix.shard }}
     steps:
       - &client-reset-checkout
@@ -720,7 +720,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
           CARGO_TERM_COLOR: always
-          CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/../.kax-cargo-target
         run: *build-daemon
 
       - &client-install
@@ -737,10 +737,10 @@ jobs:
         shell: bash
         run: |
           if sudo -n true 2>/dev/null; then
-            pnpm --filter @cadre/client exec playwright install --with-deps chromium \
-              || pnpm --filter @cadre/client exec playwright install chromium
+            pnpm --filter @kax/client exec playwright install --with-deps chromium \
+              || pnpm --filter @kax/client exec playwright install chromium
           else
-            pnpm --filter @cadre/client exec playwright install chromium
+            pnpm --filter @kax/client exec playwright install chromium
           fi
 
       - &client-choose-port
@@ -764,7 +764,7 @@ jobs:
             if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
               continue
             fi
-            echo "CADRE_E2E_PORT=$port" >> "$GITHUB_ENV"
+            echo "KAX_E2E_PORT=$port" >> "$GITHUB_ENV"
             exit 0
           done
           echo "::error::no free port in 20000-29999"
@@ -773,10 +773,10 @@ jobs:
       - name: Client e2e
         timeout-minutes: 40
         env:
-          CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
-          CADRE_E2E_WORKERS: '4'
+          KAX_TEST_BINARY: ${{ runner.temp }}/kax-bin/kax
+          KAX_E2E_WORKERS: '4'
         # Playwright shards top-level projects and then adds their whole dependencies back.
-        run: pnpm --filter @cadre/client exec playwright test --project=chromium --shard=${{ matrix.shard }}/3
+        run: pnpm --filter @kax/client exec playwright test --project=chromium --shard=${{ matrix.shard }}/3
 
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -791,13 +791,13 @@ jobs:
         name: Stop scenarios server
         if: always()
         run: |
-          if [ -z "${CADRE_E2E_PORT:-}" ] || [ -z "${RUNNER_WORKSPACE:-}" ]; then
+          if [ -z "${KAX_E2E_PORT:-}" ] || [ -z "${RUNNER_WORKSPACE:-}" ]; then
             exit 0
           fi
           for entry in /proc/[0-9]*; do
             pid=${entry#/proc/}
             cmd=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null) || continue
-            case "$cmd" in *"vite.js --port $CADRE_E2E_PORT "*) ;; *) continue ;; esac
+            case "$cmd" in *"vite.js --port $KAX_E2E_PORT "*) ;; *) continue ;; esac
             cwd=$(readlink "$entry/cwd" 2>/dev/null) || continue
             case "$cwd" in "$RUNNER_WORKSPACE"|"$RUNNER_WORKSPACE"/*) ;; *) continue ;; esac
             kill -9 "$pid" 2>/dev/null || true
@@ -809,7 +809,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.kax-playwright-browsers
       E2E_SHARD: '1'
     steps:
       - *client-reset-checkout
@@ -828,8 +828,8 @@ jobs:
       - name: Client roster timing
         timeout-minutes: 10
         env:
-          CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
-        run: pnpm --filter @cadre/client exec playwright test --project=timing --no-deps --workers=1
+          KAX_TEST_BINARY: ${{ runner.temp }}/kax-bin/kax
+        run: pnpm --filter @kax/client exec playwright test --project=timing --no-deps --workers=1
 
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

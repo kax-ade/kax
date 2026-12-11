@@ -12,7 +12,7 @@
  * The other half is the refusal. A URL this page will not accept is reported **beside the box** and
  * never sent — `parseInstallUrl`, whose `http`/`https` guard exists because the daemon *fetches* the
  * field, so a scheme its fetch stack might resolve locally turns "download this package" into "read
- * the daemon's own disk". `window.__cadrePluginInstalls` is what makes "never sent" checkable:
+ * the daemon's own disk". `window.__kaxPluginInstalls` is what makes "never sent" checkable:
  * "nothing was installed" would also be true of a send whose effect happened not to show.
  */
 import { test, expect } from "./_fixtures.js";
@@ -26,7 +26,7 @@ const GOOD = "https://packages.example.com/hello-frame-1.0.0.tgz";
 
 /** Every source the page put on the wire, as the scenario's stub recorded it. */
 async function sent(page: import("@playwright/test").Page): Promise<string[]> {
-  return page.evaluate(() => window.__cadrePluginInstalls ?? []);
+  return page.evaluate(() => window.__kaxPluginInstalls ?? []);
 }
 
 test.describe("plugin install dialog", () => {
@@ -44,7 +44,7 @@ test.describe("plugin install dialog", () => {
     for (const [typed, reason] of [
       ["", "Enter the URL of a plugin package."],
       ["   ", "Enter the URL of a plugin package."],
-      ["not a url", "That is not a URL CADRE can read."],
+      ["not a url", "That is not a URL KAX can read."],
       ["file:///C:/Users/someone/evil.tgz", "Only http and https URLs can be added."],
       ["ftp://example.com/p.tgz", "Only http and https URLs can be added."],
       [`https://example.com/${"a".repeat(2100)}.tgz`, "That URL is too long to send."],
@@ -71,7 +71,7 @@ test.describe("plugin install dialog", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Add this plugin package?")).toBeVisible();
     // Which machine, because "this machine" is ambiguous the moment a relay is in the picture.
-    await expect(dialog.getByText("CADRE will download and unpack it on Studio Workstation.")).toBeVisible();
+    await expect(dialog.getByText("KAX will download and unpack it on Studio Workstation.")).toBeVisible();
     // The archive's own name, and under it the whole URL untruncated -- the reader's only chance to
     // notice that the host is not the one they meant.
     await expect(dialog.getByText("hello-frame-1.0.0.tgz", { exact: true })).toBeVisible();

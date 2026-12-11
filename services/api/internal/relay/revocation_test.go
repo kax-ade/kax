@@ -16,11 +16,11 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // §4.3, end to end: a token below the floor is refused *and* the socket it already holds is
@@ -57,7 +57,7 @@ func newRevocationHarness(t *testing.T, name string) *revocationHarness {
 }
 
 // newRevocationHarnessWithoutFloor leaves the *verifier* with no floor while still running a
-// watcher. That is not a deployment shape -- cmd/cadre-relay wires both from one database -- it
+// watcher. That is not a deployment shape -- cmd/kax-relay wires both from one database -- it
 // is how a test reaches the state a handshake is in when it has already read the floor and the
 // floor has since risen. See the publish-race test.
 func newRevocationHarnessWithoutFloor(t *testing.T, name string) *revocationHarness {
@@ -82,7 +82,7 @@ func buildRevocationHarness(t *testing.T, name string, withFloor bool) *revocati
 
 	store := lifecycle.NewStore(revocationSchema)
 	// The read-only pool, both for the floor and for the watcher: §10.1 gives the writer
-	// generation for these tables to `cadre-api`, and this service is the read-only side.
+	// generation for these tables to `kax-api`, and this service is the read-only side.
 	var floor auth.EpochFloor
 	if withFloor {
 		floor = auth.NewLifecycleFloor(store, database.Reader)
@@ -98,7 +98,7 @@ func buildRevocationHarness(t *testing.T, name string, withFloor bool) *revocati
 	return &revocationHarness{harness: base, database: database, store: store, watcher: watcher, ctx: ctx}
 }
 
-// bump raises a principal's epoch exactly as `cadre-api` does -- the counter and the outbox
+// bump raises a principal's epoch exactly as `kax-api` does -- the counter and the outbox
 // event in one transaction -- and returns the epoch it reached.
 func (h *revocationHarness) bump(t *testing.T, kind lifecycle.Kind, id string, reason lifecycle.Reason) int64 {
 	t.Helper()
@@ -171,20 +171,20 @@ func revokedPayload(t *testing.T, envelope Envelope) RevokedEvent {
 // TestRustClientStopsAfterLifecycleRevocation uses the real relay handler and lifecycle watcher
 // over WebSocket and Postgres. Build its Rust client from the repository root:
 //
-//	CADRE_RUST_RELAY_TEST_BIN=$(cargo test --manifest-path crates/Cargo.toml --locked \
-//	  -p cadre-relay-client --test live_relay --no-run --message-format=json | \
+//	KAX_RUST_RELAY_TEST_BIN=$(cargo test --manifest-path crates/Cargo.toml --locked \
+//	  -p kax-relay-client --test live_relay --no-run --message-format=json | \
 //	  jq -r 'select(.target.name == "live_relay" and .executable != null) | .executable')
-//	export CADRE_RUST_RELAY_TEST_BIN
+//	export KAX_RUST_RELAY_TEST_BIN
 //	(cd services/api && go test ./internal/relay -run '^TestRustClientStopsAfterLifecycleRevocation$' -count=1 -v)
 //
 // Set DATABASE_URL for the usual disposable-database fixture.
 func TestRustClientStopsAfterLifecycleRevocation(t *testing.T) {
-	binary := os.Getenv("CADRE_RUST_RELAY_TEST_BIN")
+	binary := os.Getenv("KAX_RUST_RELAY_TEST_BIN")
 	if binary == "" {
-		t.Skip("set CADRE_RUST_RELAY_TEST_BIN to the compiled Rust live_relay test")
+		t.Skip("set KAX_RUST_RELAY_TEST_BIN to the compiled Rust live_relay test")
 	}
 	if strings.TrimSpace(os.Getenv(dbtest.EnvDatabaseURL)) == "" {
-		t.Fatalf("CADRE_RUST_RELAY_TEST_BIN is set and %s must point at a Postgres test instance", dbtest.EnvDatabaseURL)
+		t.Fatalf("KAX_RUST_RELAY_TEST_BIN is set and %s must point at a Postgres test instance", dbtest.EnvDatabaseURL)
 	}
 	h := newRevocationHarness(t, "relay_rust_revoked")
 	h.primeAtHead(t)
@@ -193,8 +193,8 @@ func TestRustClientStopsAfterLifecycleRevocation(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "lifecycle_revocation_is_terminal", "--exact", "--ignored", "--nocapture")
 	cmd.Env = append(cmd.Environ(),
-		"CADRE_RELAY_TEST_URL="+h.url,
-		"CADRE_RELAY_TEST_TOKEN="+h.token(t, tokens.KindUser, testOwner),
+		"KAX_RELAY_TEST_URL="+h.url,
+		"KAX_RELAY_TEST_TOKEN="+h.token(t, tokens.KindUser, testOwner),
 	)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -217,7 +217,7 @@ func TestRustClientStopsAfterLifecycleRevocation(t *testing.T) {
 	for {
 		line, err := reader.ReadString('\n')
 		output.WriteString(line)
-		if strings.TrimRight(line, "\r\n") == "cadre revocation client ready" && !ready {
+		if strings.TrimRight(line, "\r\n") == "kax revocation client ready" && !ready {
 			ready = true
 			h.bump(t, lifecycle.KindUser, testOwner, lifecycle.ReasonShareRevoked)
 			h.pollUntilDropped(t, 1)
@@ -250,7 +250,7 @@ func TestARevokedPrincipalLosesItsSocketAndCannotReconnect(t *testing.T) {
 	h.primeAtHead(t)
 
 	// 1. Admitted at epoch 0 -- no bump has happened, so `authorization_epoch` has no row and
-	//    the token carries no `aze`, which is what `cadre-api` mints for such a principal.
+	//    the token carries no `aze`, which is what `kax-api` mints for such a principal.
 	before := h.token(t, tokens.KindUser, testOwner)
 	live := h.dial(t)
 	if kind, id := live.hello(before, "h1"); kind != "user" || id != testOwner {
@@ -331,7 +331,7 @@ func TestTheSweepDropsOnlyTheConnectionsBelowTheFloor(t *testing.T) {
 
 	// One bump, then two connections that are both legitimate at the time they are made: one
 	// carrying the epoch the principal is at, and one carrying the epoch it is *about* to reach
-	// -- which is what a client gets when `cadre-api` mints it a token from the same transaction
+	// -- which is what a client gets when `kax-api` mints it a token from the same transaction
 	// as the next bump. Then the second bump, which separates them.
 	first := h.bump(t, lifecycle.KindUser, testOwner, lifecycle.ReasonMembershipChanged)
 
@@ -388,7 +388,7 @@ func TestAMachineUplinkIsRevokedInItsOwnRoom(t *testing.T) {
 	lookalike.expectNothing(250 * time.Millisecond)
 }
 
-// deviceToken mints what `cadre-api` mints for a signed-in device (#869): a user token naming the
+// deviceToken mints what `kax-api` mints for a signed-in device (#869): a user token naming the
 // device and carrying its epoch.
 func (h *revocationHarness) deviceToken(t *testing.T, userID, deviceID string, dze int64) string {
 	t.Helper()

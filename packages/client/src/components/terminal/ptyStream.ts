@@ -7,14 +7,14 @@
  * is fitted into a pane that is the wrong shape - are arithmetic. Kept here they are testable
  * without either.
  *
- * The protocol half is stated in `@cadre/protocol`'s `pty.ts`: a client feeds
+ * The protocol half is stated in `@kax/protocol`'s `pty.ts`: a client feeds
  * `pty.snapshot.dataB64` and then every `pty.output.dataB64` into whatever terminal it has, and
  * `snapshot.seq` is "the last chunk folded into this snapshot", so `seq + 1` is the next frame it
  * should see. A gap means frames were missed and the client must re-attach.
  */
 
-import type { PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
-import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@cadre/protocol";
+import type { PtyOutputMsg, PtySnapshotMsg } from "@kax/protocol";
+import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS } from "@kax/protocol";
 
 /** A frame off the wire: exactly the two message types the terminal channel delivers. */
 export type PtyFrame = PtySnapshotMsg | PtyOutputMsg;
@@ -26,7 +26,7 @@ export type PtyFrame = PtySnapshotMsg | PtyOutputMsg;
  * importing the renderer - and with it xterm's stylesheet - into the workbench graph. It is set on
  * xterm's own hidden textarea, which is the element that actually receives keystrokes.
  */
-export const TERMINAL_FOCUS_ATTR = "data-cadre-terminal";
+export const TERMINAL_FOCUS_ATTR = "data-kax-terminal";
 
 /**
  * What a terminal should do with a frame, given the sequence number it expects next.
@@ -79,7 +79,7 @@ export function ptyAction(expected: number | undefined, frame: PtyFrame): PtyAct
  *
  * Chunked, because `String.fromCharCode(...bytes)` spreads into the argument list and a snapshot is
  * tens of kilobytes - enough to overflow the call stack on some engines. Same shape as
- * `fs/daemonClient.ts`'s encoder, and deliberately not imported from `@cadre/crypto`: terminal
+ * `fs/daemonClient.ts`'s encoder, and deliberately not imported from `@kax/crypto`: terminal
  * bytes are not a cryptographic payload and the terminal must not depend on that graph.
  */
 export function encodeBase64(bytes: Uint8Array): string {
@@ -106,7 +106,7 @@ export function encodeKeystroke(data: string): string {
 /**
  * The largest number of *bytes* one `pty.input` may carry.
  *
- * `@cadre/protocol` caps `dataB64` at 64 KiB of **base64**, which is 48 KiB of bytes, and the cap is a
+ * `@kax/protocol` caps `dataB64` at 64 KiB of **base64**, which is 48 KiB of bytes, and the cap is a
  * zod `.max()` - so an oversized frame is not truncated, it is **rejected before the daemon looks at
  * it**, and the keystrokes reach no process. 32 KiB leaves headroom: base64 of 32 KiB is 43,692
  * characters, comfortably under the limit whatever rounding a future encoder does.

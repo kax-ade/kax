@@ -41,7 +41,7 @@ export function installPhoneCheckFixture(): void {
   setPluginHostRuntime({
     ...previous,
     async call(identity, method, params) {
-      if (identity.pluginId !== "cadre.phone-check")
+      if (identity.pluginId !== "kax.phone-check")
         return previous.call(identity, method, params);
       calls.push({ method, params });
       if (method === "status")
@@ -70,13 +70,13 @@ export function installPhoneCheckFixture(): void {
       throw new Error("Unknown Phone Check fixture method");
     },
     async sendInput(identity, text, signal) {
-      if (identity.pluginId !== "cadre.phone-check")
+      if (identity.pluginId !== "kax.phone-check")
         return previous.sendInput(identity, text, signal);
       sent = text;
       return true;
     },
   });
-  window.__cadrePhoneCheckFixture = {
+  window.__kaxPhoneCheckFixture = {
     calls,
     get sent() {
       return sent;
@@ -85,7 +85,7 @@ export function installPhoneCheckFixture(): void {
 }
 declare global {
   interface Window {
-    __cadrePhoneCheckFixture?: {
+    __kaxPhoneCheckFixture?: {
       calls: readonly { method: string; params: unknown }[];
       readonly sent: string;
     };

@@ -17,7 +17,7 @@ import {
   type PluginCallMsg,
   type PresenceViewer,
   type SessionSummary,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import {
   ASSET_STUDIO_EDITOR_CONTRIBUTION,
   ASSET_STUDIO_PLUGIN_ID,
@@ -27,7 +27,7 @@ import {
   THREE_D_PREVIEWER_EDITOR_CONTRIBUTION,
   THREE_D_PREVIEWER_PLUGIN_ID,
   PBR_LIST,
-} from "@cadre/3d-previewer-plugin/contract";
+} from "@kax/3d-previewer-plugin/contract";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import { emptyContext, type ContextId, type JoinedServer, type RelayContext } from "../store/context.js";
 import {
@@ -381,7 +381,7 @@ let nonce = 0;
 
 function bridgeRequest(method: string, params?: unknown): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call",
+    type: "kax-plugin-bridge.call",
     nonce: `host-n-${++nonce}`,
     ts: Date.now(),
     pluginId: ASSET_STUDIO_PLUGIN_ID,
@@ -395,7 +395,7 @@ function bridgeRequest(method: string, params?: unknown): PluginBridgeCallReques
 }
 
 function isBridgeError(response: unknown): response is PluginBridgeCallError {
-  return (response as { type?: string } | undefined)?.type === "cadre-plugin-bridge.error";
+  return (response as { type?: string } | undefined)?.type === "kax-plugin-bridge.error";
 }
 
 function messageOf(response: PluginBridgeCallResult | PluginBridgeCallError | undefined): string | undefined {
@@ -451,7 +451,7 @@ describe("plugin image delivery", () => {
       expect(sendInput).toHaveBeenCalledTimes(2);
       const [textCall, imageCall] = sendInput.mock.calls as unknown as [string, string, unknown][];
       // The image path's utterance is the prompt plus the staged path, as it always was.
-      expect(imageCall![1]).toMatch(/^Improve this sprite\n\n\/workspace\/game\/\.cadre\/attachments\/.+-hero\.png$/);
+      expect(imageCall![1]).toMatch(/^Improve this sprite\n\n\/workspace\/game\/\.kax\/attachments\/.+-hero\.png$/);
       const expected = { pluginId: ASSET_STUDIO_PLUGIN_ID, contributionId: ASSET_STUDIO_EDITOR_CONTRIBUTION };
       expect(textCall![2]).toEqual(expected);
       expect(imageCall![2]).toEqual(expected);
@@ -478,7 +478,7 @@ describe("plugin image delivery", () => {
       expect(await allowed).toBe(true);
       expect(writes).toHaveLength(2);
       expect(writes[1]).toMatchObject({ machineId: MACHINE, bytes: image.bytes, overwrite: false });
-      expect(writes[1]!.path).toMatch(/^\/workspace\/game\/\.cadre\/attachments\/.+-hero\.png$/);
+      expect(writes[1]!.path).toMatch(/^\/workspace\/game\/\.kax\/attachments\/.+-hero\.png$/);
       expect(typed).toEqual([[SESSION, `Improve this sprite\n\n${writes[1]!.path}`]]);
       expect(await host.runtime.sendImage!({ ...IDENTITY, machineId: "other" }, "wrong machine", image)).toBe(false);
       expect(typed).toHaveLength(1);
@@ -612,7 +612,7 @@ describe("installPluginHost", () => {
     it("answers nothing for a method that is not its own, leaving the forward in place", () => {
       const { host } = installWithOpener();
       // `undefined` here is what lets an ordinary plugin method reach its own service; the
-      // reservation in `pluginBridge.ts` is what keeps a `cadre-plugin-bridge.*` name from
+      // reservation in `pluginBridge.ts` is what keeps a `kax-plugin-bridge.*` name from
       // following it there. Both are load-bearing, and they are asserted in different files on
       // purpose: this one owns "the family only claims its own name".
       expect(host.openRegistration(bridgeRequest("plugin.data.vcs.summary", { sessionId: SESSION }))).toBeUndefined();
@@ -640,11 +640,11 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { host } = install(state);
-    const identity = { pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", instanceId: INSTANCE,
+    const identity = { pluginId: "kax.godot-play", contributionId: "kax.godot-play.editor", instanceId: INSTANCE,
       machineId: MACHINE, workspacePath: "/workspace/game", contextId: "local" };
     const capabilities = async (scope = identity) => {
       const session = new PluginBridgeSession(scope, () => host.runtime.canWrite(scope.machineId, undefined, scope.workspacePath, scope.contextId));
-      try { return await session.handle({ type: "cadre-plugin-bridge.call", nonce: "capabilities", ts: Date.now(), ...scope, method: "host.capabilities", params: {} }); }
+      try { return await session.handle({ type: "kax-plugin-bridge.call", nonce: "capabilities", ts: Date.now(), ...scope, method: "host.capabilities", params: {} }); }
       finally { session.dispose(); }
     };
     try {
@@ -665,20 +665,20 @@ describe("installPluginHost", () => {
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
     const { fake, host } = install(state);
-    const identity = { pluginId: "cadre.gear-zero-help", contributionId: "cadre.gear-zero-help.editor", instanceId: INSTANCE,
+    const identity = { pluginId: "kax.gear-zero-help", contributionId: "kax.gear-zero-help.editor", instanceId: INSTANCE,
       machineId: MACHINE, contextId: "local" };
     const session = new PluginBridgeSession(identity, () => host.runtime.canWrite(MACHINE, undefined, undefined, "local"));
     try {
-      const pending = session.handle({ type: "cadre-plugin-bridge.call", nonce: "help-status", ts: Date.now(),
+      const pending = session.handle({ type: "kax-plugin-bridge.call", nonce: "help-status", ts: Date.now(),
         ...identity, method: "status", params: {} });
       await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
       expect(fake.calls()[0]).toMatchObject({ type: "plugin.call", context: { machineId: MACHINE },
-        contributionId: "cadre.gear-zero-help.editor", method: "status" });
+        contributionId: "kax.gear-zero-help.editor", method: "status" });
       const envelope = { ok: true, value: { connected: true, canAssistRooms: true } };
       fake.emit(resultFor(fake.calls()[0]!, envelope));
       const reply = await pending;
-      expect(reply?.type).toBe("cadre-plugin-bridge.result");
-      if (reply?.type !== "cadre-plugin-bridge.result") throw new Error("assistance status refused");
+      expect(reply?.type).toBe("kax-plugin-bridge.result");
+      if (reply?.type !== "kax-plugin-bridge.result") throw new Error("assistance status refused");
       const result = reply.result as { encoding: string; bytes: ArrayBuffer };
       expect(result.encoding).toBe("json");
       expect(JSON.parse(new TextDecoder().decode(result.bytes))).toEqual(envelope);
@@ -686,21 +686,21 @@ describe("installPluginHost", () => {
       const foreignIdentity = { ...identity, contextId: "relay" };
       const foreign = new PluginBridgeSession(foreignIdentity, () => true);
       try {
-        expect((await foreign.handle({ type: "cadre-plugin-bridge.call", nonce: "help-foreign", ts: Date.now(),
-          ...foreignIdentity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+        expect((await foreign.handle({ type: "kax-plugin-bridge.call", nonce: "help-foreign", ts: Date.now(),
+          ...foreignIdentity, method: "status", params: {} }))?.type).toBe("kax-plugin-bridge.error");
       } finally { foreign.dispose(); }
       const wrongMachine = new PluginBridgeSession(identity, () => true);
       state.contexts.get("local")!.machines.clear();
       state.machines.clear();
       try {
-        expect((await wrongMachine.handle({ type: "cadre-plugin-bridge.call", nonce: "help-wrong-machine", ts: Date.now(),
-          ...identity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+        expect((await wrongMachine.handle({ type: "kax-plugin-bridge.call", nonce: "help-wrong-machine", ts: Date.now(),
+          ...identity, method: "status", params: {} }))?.type).toBe("kax-plugin-bridge.error");
       } finally { wrongMachine.dispose(); }
       state.machines.set(MACHINE, machine);
       state.contexts.get("local")!.machines.set(MACHINE, machine);
       state.active = { contextId: "relay" };
-      expect((await session.handle({ type: "cadre-plugin-bridge.call", nonce: "help-remote", ts: Date.now(),
-        ...identity, method: "status", params: {} }))?.type).toBe("cadre-plugin-bridge.error");
+      expect((await session.handle({ type: "kax-plugin-bridge.call", nonce: "help-remote", ts: Date.now(),
+        ...identity, method: "status", params: {} }))?.type).toBe("kax-plugin-bridge.error");
       expect(fake.sent).toHaveLength(1);
     } finally { session.dispose(); host.dispose(); }
   });
@@ -741,8 +741,8 @@ describe("installPluginHost", () => {
     const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
     store.getState().setMachines([machine]);
     const identity = {
-      pluginId: "cadre.game-library",
-      contributionId: "cadre.game-library.editor",
+      pluginId: "kax.game-library",
+      contributionId: "kax.game-library.editor",
       instanceId: INSTANCE,
       machineId: MACHINE,
       contextId: "local",
@@ -750,7 +750,7 @@ describe("installPluginHost", () => {
     setMachinePlugins(MACHINE, [{
       enabled: true,
       manifest: {
-        id: identity.pluginId, name: "Game Library", version: "1.0.0", engines: { cadre: "*" },
+        id: identity.pluginId, name: "Game Library", version: "1.0.0", engines: { kax: "*" },
         permissions: [], contributions: [{
           kind: "editor", id: identity.contributionId, title: "Game Library", entry: "editor.html",
           scope: { min: "machine", max: "machine" },
@@ -795,8 +795,8 @@ describe("installPluginHost", () => {
       fileSystemFor: () => undefined,
     });
     const identity = {
-      pluginId: "cadre.game-design",
-      contributionId: "cadre.game-design.toolbox",
+      pluginId: "kax.game-design",
+      contributionId: "kax.game-design.toolbox",
       instanceId: INSTANCE,
       machineId: MACHINE,
       contextId: "local",
@@ -823,15 +823,15 @@ describe("installPluginHost", () => {
     const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
     state.machines = new Map([[MACHINE, machine]]);
     state.contexts.get("local")!.machines.set(MACHINE, machine);
-    const tripo = { pluginId: "cadre.tripo", contributionId: "cadre.tripo.editor", instanceId: INSTANCE,
+    const tripo = { pluginId: "kax.tripo", contributionId: "kax.tripo.editor", instanceId: INSTANCE,
       machineId: MACHINE, contextId: "local" };
-    const gameExport = { ...tripo, pluginId: "cadre.game-export", contributionId: "cadre.game-export.editor",
+    const gameExport = { ...tripo, pluginId: "kax.game-export", contributionId: "kax.game-export.editor",
       workspacePath: "/workspace/game" };
     state.installedPlugins = [tripo.pluginId, gameExport.pluginId];
     setMachinePlugins(MACHINE, [tripo, gameExport].map(identity => ({
       enabled: true,
       manifest: {
-        id: identity.pluginId, name: identity.pluginId, version: "1.0.0", engines: { cadre: "*" },
+        id: identity.pluginId, name: identity.pluginId, version: "1.0.0", engines: { kax: "*" },
         permissions: [], contributions: [{
           kind: "editor", id: identity.contributionId, title: identity.pluginId, entry: "editor.html",
           scope: { min: "machine", max: "session" },
@@ -847,7 +847,7 @@ describe("installPluginHost", () => {
     });
     try {
       expect(await context()).toMatchObject({
-        type: "cadre-plugin-bridge.result", result: { ok: true, value: { hasSession: false } },
+        type: "kax-plugin-bridge.result", result: { ok: true, value: { hasSession: false } },
       });
       const localReview = review();
       await vi.waitFor(() => expect(fake.calls()).toHaveLength(1));
@@ -859,7 +859,7 @@ describe("installPluginHost", () => {
       state.active = { contextId: RELAY_CONTEXT };
       expect(messageOf(await context())).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
       const refused = await review();
-      expect(refused).toMatchObject({ type: "cadre-plugin-bridge.result", result: { bytes: expect.anything() } });
+      expect(refused).toMatchObject({ type: "kax-plugin-bridge.result", result: { bytes: expect.anything() } });
       const payload = (refused as PluginBridgeCallResult).result as { bytes: Uint8Array | ArrayBuffer };
       expect(JSON.parse(new TextDecoder().decode(payload.bytes))).toMatchObject({
         ok: false, error: { code: "GAME_EXPORT" },
@@ -889,13 +889,13 @@ describe("installPluginHost", () => {
     };
     const plugins = [
       { pluginId: identity.pluginId, contributionId: identity.contributionId },
-      { pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets" },
+      { pluginId: "kax.game-design", contributionId: "kax.game-design.assets" },
     ];
     state.installedPlugins = plugins.map(({ pluginId }) => pluginId);
     setMachinePlugins(MACHINE, plugins.map(({ pluginId, contributionId }) => ({
       enabled: true,
       manifest: {
-        id: pluginId, name: pluginId, version: "1.0.0", engines: { cadre: "*" },
+        id: pluginId, name: pluginId, version: "1.0.0", engines: { kax: "*" },
         permissions: [], contributions: [{
           kind: "editor", id: contributionId, title: pluginId, entry: "editor.html",
           scope: { min: "project", max: "session" },
@@ -909,7 +909,7 @@ describe("installPluginHost", () => {
       const routed = [
         { method: "blender.program.discover", pluginId: identity.pluginId, contributionId: identity.contributionId },
         { method: "blender.program.installation", pluginId: identity.pluginId, contributionId: identity.contributionId },
-        { method: "model.read", pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets" },
+        { method: "model.read", pluginId: "kax.game-design", contributionId: "kax.game-design.assets" },
       ];
       for (const [index, route] of routed.entries()) {
         const pending = call(route.method);
@@ -923,7 +923,7 @@ describe("installPluginHost", () => {
       expect(await call("host.cancelBlenderInstall")).toMatchObject({ result: { ok: true, value: { cancelled: false } } });
 
       state.active = { contextId: RELAY_CONTEXT };
-      expect(await call("blender.program.installation")).toMatchObject({ type: "cadre-plugin-bridge.error" });
+      expect(await call("blender.program.installation")).toMatchObject({ type: "kax-plugin-bridge.error" });
       expect(fake.calls()).toHaveLength(routed.length);
 
       state.active = { contextId: "local" };
@@ -948,7 +948,7 @@ describe("installPluginHost", () => {
     setMachinePlugins(MACHINE, [{
       enabled: true,
       manifest: {
-        id: GAME_PREVIEW_ID, name: "Game Preview", version: "1.0.0", engines: { cadre: "*" },
+        id: GAME_PREVIEW_ID, name: "Game Preview", version: "1.0.0", engines: { kax: "*" },
         permissions: [], contributions: [{
           kind: "editor", id: GAME_PREVIEW_EDITOR, title: "Game Preview", entry: "editor.html",
           scope: { min: "project", max: "session" },
@@ -1029,7 +1029,7 @@ describe("installPluginHost", () => {
     // The staging directory is made first (a fresh workspace has none), then the file is written.
     const mkdir = fake.sent.find((c) => c.type === "fs.mkdir");
     if (mkdir === undefined) throw new Error("no fs.mkdir was sent");
-    expect((mkdir as { path: string }).path).toBe("/workspace/game/.cadre/asset-studio/.import-tmp");
+    expect((mkdir as { path: string }).path).toBe("/workspace/game/.kax/asset-studio/.import-tmp");
     fake.emit({ type: "fs.mkdir.result", requestId: mkdir.requestId, machineId: IDENTITY.machineId, path: (mkdir as { path: string }).path });
     const write = await vi.waitFor(() => {
       const found = fake.sent.find((c) => c.type === "fs.writeFile");
@@ -1037,7 +1037,7 @@ describe("installPluginHost", () => {
       return found;
     });
     expect((write as { path: string }).path).toMatch(
-      /^\/workspace\/game\/\.cadre\/asset-studio\/\.import-tmp\//,
+      /^\/workspace\/game\/\.kax\/asset-studio\/\.import-tmp\//,
     );
     // The transfers object's staging write, not the plugin client: a `client.call` alone would
     // carry no frames at all.
@@ -1124,7 +1124,7 @@ describe("installPluginHost", () => {
     vi.useFakeTimers();
     try {
       const { fake, host } = install();
-      const pending = host.runtime.call({ ...IDENTITY, pluginId: "cadre.gear-zero-assets" }, "assets.import", {});
+      const pending = host.runtime.call({ ...IDENTITY, pluginId: "kax.gear-zero-assets" }, "assets.import", {});
       let settled = false;
       void pending.then(() => { settled = true; }, () => { settled = true; });
       await vi.advanceTimersByTimeAsync(300_000);
@@ -1170,7 +1170,7 @@ describe("installPluginHost", () => {
     // The registration is what puts this on the wire at all; without one the bridge refuses.
     expect(fake.sent).toHaveLength(1);
     fake.emit(resultFor(fake.calls()[0]!, { projects: [] }));
-    expect(await pending).toMatchObject({ type: "cadre-plugin-bridge.result", result: { projects: [] } });
+    expect(await pending).toMatchObject({ type: "kax-plugin-bridge.result", result: { projects: [] } });
 
     host.dispose();
     // Not the generic failure: an *unregistered* method is refused before any handler runs, which
@@ -1182,7 +1182,7 @@ describe("installPluginHost", () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it("registers cadre.3d-previewer's read-only bridge, and dispose unregisters it", async () => {
+  it("registers kax.3d-previewer's read-only bridge, and dispose unregisters it", async () => {
     const { host } = install();
     const identity = {
       pluginId: THREE_D_PREVIEWER_PLUGIN_ID,
@@ -1193,14 +1193,14 @@ describe("installPluginHost", () => {
     };
     const session = new PluginBridgeSession(identity, () => true);
     const call: PluginBridgeCallRequest = {
-      type: "cadre-plugin-bridge.call",
+      type: "kax-plugin-bridge.call",
       nonce: "pbr-list",
       ts: Date.now(),
       ...identity,
       method: PBR_LIST,
     };
     expect(await session.handle(call)).toMatchObject({
-      type: "cadre-plugin-bridge.result",
+      type: "kax-plugin-bridge.result",
       result: { error: expect.stringMatching(/workspace/i) },
     });
 
@@ -1397,7 +1397,7 @@ describe("project AI delivery", () => {
       await first;
       expect(hasStandingConsent(IDENTITY.pluginId, SESSION)).toBe(true);
       // Another plugin, and another chat: neither holds the grant.
-      expect(hasStandingConsent("cadre.other", SESSION)).toBe(false);
+      expect(hasStandingConsent("kax.other", SESSION)).toBe(false);
       expect(hasStandingConsent(IDENTITY.pluginId, "s-other")).toBe(false);
     } finally { host.dispose(); }
   });
@@ -1563,16 +1563,16 @@ describe("installWidgetPrefs", () => {
   afterEach(() => { globalThis.localStorage?.removeItem(LEGACY_WIDGET_PREFS_KEY); resetPluginWidgetPrefsForTest(); });
 
   it("adopts the old localStorage document once, then removes the key", () => {
-    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
+    globalThis.localStorage?.setItem(LEGACY_WIDGET_PREFS_KEY, JSON.stringify({ [JSON.stringify(["kax.desktop-pet", "kax.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } }));
     let held: Record<string, PluginWidgetPrefs> = {};
     const store = { getState: () => ({ pluginWidgets: held, setPluginWidgets: (next: Record<string, PluginWidgetPrefs>) => { held = next; } }) };
     const uninstall = installWidgetPrefs(store);
-    expect(held).toEqual({ [JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
+    expect(held).toEqual({ [JSON.stringify(["kax.desktop-pet", "kax.desktop-pet.widget"])]: { hidden: true, dx: -12, dy: 3 } });
     expect(globalThis.localStorage?.getItem(LEGACY_WIDGET_PREFS_KEY)).toBeNull();
     // The seam now writes to the store, and reads from it.
-    expect(pluginWidgetPrefs("cadre.desktop-pet", "cadre.desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
-    setPluginWidgetHidden("cadre.desktop-pet", "cadre.desktop-pet.widget", false);
-    expect(held[JSON.stringify(["cadre.desktop-pet", "cadre.desktop-pet.widget"])]?.hidden).toBe(false);
+    expect(pluginWidgetPrefs("kax.desktop-pet", "kax.desktop-pet.widget")).toEqual({ hidden: true, dx: -12, dy: 3 });
+    setPluginWidgetHidden("kax.desktop-pet", "kax.desktop-pet.widget", false);
+    expect(held[JSON.stringify(["kax.desktop-pet", "kax.desktop-pet.widget"])]?.hidden).toBe(false);
     uninstall();
   });
 

@@ -7,18 +7,18 @@ import (
 	"testing"
 )
 
-// The vector `packages/transport/src/relay-client.test.ts` and `crates/cadre-cli/src/verbs/pair.rs`
+// The vector `packages/transport/src/relay-client.test.ts` and `crates/kax-cli/src/verbs/pair.rs`
 // pin too (#995 §2): Ed25519 seed 0x00..0x1f, nonce 0xff..0xe0. Ed25519 is deterministic, so the
 // signature is a fixed string in every language.
 const (
 	vectorPublicKey  = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
 	vectorNonce      = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA="
-	vectorTranscript = "cadre-key-binding:v1:enroll-machine:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=://79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA="
-	vectorSignature  = "g+91IzaKSVQZPXifmGrNm6CkeN2f1OAwbk4RI13I3he6nP5B3yfF6SrcjNMK/Pf1W4gSBA/0m7lXmoqy4vA3DA=="
+	vectorTranscript = "kax-key-binding:v1:enroll-machine:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=://79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA="
+	vectorSignature  = "NYeszpPd8epaoiCh+TCvG7CC2qPsyOjZRbqpFf1NsFIOjXUft2axS46z6mB+83usb347U05puPsl7ZL5ekXyAA=="
 )
 
 func TestTheKeyBindingTranscriptIsThePinnedLiteral(t *testing.T) {
-	if KeyBindingPrefix != "cadre-key-binding:v1:" {
+	if KeyBindingPrefix != "kax-key-binding:v1:" {
 		t.Fatalf("KeyBindingPrefix = %q", KeyBindingPrefix)
 	}
 	if got := KeyBindingTranscript(PurposeEnrollMachine, vectorPublicKey, vectorNonce); got != vectorTranscript {

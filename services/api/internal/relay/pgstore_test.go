@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // The SQL half of the port, against a real Postgres.
@@ -21,7 +21,7 @@ import (
 // `EffectiveRole` gives the same answers over SQL as it does over the fixture.
 //
 // Skipped, not failed, with no DATABASE_URL -- and every database these create is a throwaway
-// named `cadre_api_test_*`. See internal/dbtest for the rule and for why it exists.
+// named `kax_api_test_*`. See internal/dbtest for the rule and for why it exists.
 
 func relayTestContext(t *testing.T) context.Context {
 	t.Helper()
@@ -31,7 +31,7 @@ func relayTestContext(t *testing.T) context.Context {
 }
 
 // newTestPostgresStores builds a throwaway database with the three fixtures applied and a store over
-// the read-only pool -- the same wiring cmd/cadre-relay uses.
+// the read-only pool -- the same wiring cmd/kax-relay uses.
 func newTestPostgresStores(t *testing.T, name string) (*PostgresStore, *PostgresRegistryStore, string, context.Context) {
 	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
@@ -334,7 +334,7 @@ func TestTheDirectoryJoinTakesEveryLiveDeviceKey(t *testing.T) {
 
 // Two devices enrolled in the same millisecond come back in a fixed order.
 //
-// `Device.createdAt` is `timestamp(3)`, so two `cadre login`s in one millisecond is a real
+// `Device.createdAt` is `timestamp(3)`, so two `kax login`s in one millisecond is a real
 // collision rather than a theoretical one, and with `ORDER BY "createdAt" ASC` alone the plan
 // chooses. That is not merely untidy: `publicKey` reports element zero, so an older daemon would be
 // told a different key on different reads, and the share sweep diffs the whole value, so the fleet

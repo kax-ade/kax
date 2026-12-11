@@ -6,10 +6,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/rolelattice"
 )
 
 /*
@@ -24,7 +24,7 @@ duplicated on purpose from drifting: each service does its own reads, through it
 interface, with its own SQL, its own ErrNotFound sentinel and -- on the org write path -- its own
 `FOR UPDATE`. A `WHERE` clause that gains a filter on one side only, a scan that starts treating
 an absent row as an empty value, or a sentinel that stops being wrapped, all produce a privilege
-difference between `cadre-api` and the relay that every other test in the repo reports as green.
+difference between `kax-api` and the relay that every other test in the repo reports as green.
 
 So the assertion here is not "the lattice is correct" -- lattice_test.go and role_test.go each
 pin that against their own store. It is that the two *agree*, on one seeded world, for every
@@ -188,11 +188,11 @@ func TestBothEffectiveRolesAgreeOverOneDatabase(t *testing.T) {
 			}
 
 			if string(orgRole) != string(relayRole) {
-				t.Errorf("the two services disagree for %q over %+v: cadre-api says %q, the relay says %q",
+				t.Errorf("the two services disagree for %q over %+v: kax-api says %q, the relay says %q",
 					question.userID, question.scope, orgRole, relayRole)
 			}
 			if orgTxRole != orgRole {
-				t.Errorf("cadre-api's write path disagrees with its read path for %q over %+v: %q vs %q",
+				t.Errorf("kax-api's write path disagrees with its read path for %q over %+v: %q vs %q",
 					question.userID, question.scope, orgTxRole, orgRole)
 			}
 		})
@@ -226,7 +226,7 @@ func TestBothRoleVocabulariesAreTheResolvers(t *testing.T) {
 			t.Errorf("the relay spells %s %q, the resolver %q", pair.what, pair.relay, pair.resolver)
 		}
 		if pair.orgOne != pair.resolver {
-			t.Errorf("cadre-api spells %s %q, the resolver %q", pair.what, pair.orgOne, pair.resolver)
+			t.Errorf("kax-api spells %s %q, the resolver %q", pair.what, pair.orgOne, pair.resolver)
 		}
 	}
 }
@@ -283,7 +283,7 @@ func TestBothEffectiveRolesTurnAReadFailureIntoAnError(t *testing.T) {
 				t.Errorf("the relay returned %v for a failing %s read, want the failure", relayErr, testCase.read)
 			}
 			if !errors.Is(orgErr, boom) {
-				t.Errorf("cadre-api returned %v for a failing %s read, want the failure", orgErr, testCase.read)
+				t.Errorf("kax-api returned %v for a failing %s read, want the failure", orgErr, testCase.read)
 			}
 			if relayRole != RoleNone || orgRole != org.RoleNone {
 				t.Errorf("a failing %s read produced roles (%q, %q), want no role on either side",

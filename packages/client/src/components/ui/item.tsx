@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ROW } from "./focus.js";
 
-// Adapted from shadcn/ui Item, using CADRE's spacing and accessible focus treatment.
+// Adapted from shadcn/ui Item, using KAX's spacing and accessible focus treatment.
 const itemVariants = cva(
   `group/item flex flex-wrap items-center rounded-md border border-transparent text-sm transition-colors ${FOCUS_RING_ROW}`,
   {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Backs up the stateful volumes of the CADRE stack: the Postgres database and the Garage
+# Backs up the stateful volumes of the KAX stack: the Postgres database and the Garage
 # object store's two volumes (issue #6). Caddy's certificate
 # volume is included when it exists, because losing it is a rate-limit problem rather than a
 # data-loss one - see below.
@@ -9,8 +9,8 @@
 # seconds its two volumes take to tar and started again (see "Why Garage is stopped" below).
 #
 #   deploy/backup.sh                       # -> deploy/backups/<UTC timestamp>/
-#   CADRE_BACKUP_DIR=/srv/cadre-backups deploy/backup.sh
-#   CADRE_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.dev.yml" deploy/backup.sh
+#   KAX_BACKUP_DIR=/srv/kax-backups deploy/backup.sh
+#   KAX_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.dev.yml" deploy/backup.sh
 #
 # ## Why Postgres is dumped *before* the object store, and why that is not arbitrary
 #
@@ -62,7 +62,7 @@
 # ## What this does NOT capture
 #
 # `.env`, which is a file on the host and not in any volume. It holds POSTGRES_PASSWORD,
-# CADRE_API_SIGNING_KEY, the S3 credentials and Garage's two secrets, and a restore without it
+# KAX_API_SIGNING_KEY, the S3 credentials and Garage's two secrets, and a restore without it
 # is a restore of data
 # nothing can be pointed at. It is deliberately not copied into the backup - it would
 # replicate every secret into whatever off-host store these get synced to - so its sha256
@@ -87,13 +87,13 @@ docker_run() { MSYS_NO_PATHCONV=1 docker run "$@"; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
-BACKUP_DIR="${CADRE_BACKUP_DIR:-$here/backups}"
-KEEP="${CADRE_BACKUP_KEEP:-14}"
-ENV_FILE="${CADRE_ENV_FILE:-$here/.env}"
+BACKUP_DIR="${KAX_BACKUP_DIR:-$here/backups}"
+KEEP="${KAX_BACKUP_KEEP:-14}"
+ENV_FILE="${KAX_ENV_FILE:-$here/.env}"
 # Used only for `tar`, `gzip` and `sha256sum`. It is the Postgres image because that one
 # is already pinned in docker-compose.yml and already present on any host running this
 # stack; pinning a second image to get a tar would be a new dependency for nothing.
-HELPER_IMAGE="${CADRE_BACKUP_HELPER_IMAGE:-postgres:17-alpine}"
+HELPER_IMAGE="${KAX_BACKUP_HELPER_IMAGE:-postgres:17-alpine}"
 
 # Word-split into an array because a shell has no way to pass a real list through the
 # environment. `set -f` first so a `*` in the value is not expanded against the current
@@ -101,7 +101,7 @@ HELPER_IMAGE="${CADRE_BACKUP_HELPER_IMAGE:-postgres:17-alpine}"
 # not supported, which is the price of the interface rather than an oversight.
 set -f
 # shellcheck disable=SC2206  # deliberate word splitting: this is a list of compose flags
-COMPOSE_FILES=(${CADRE_COMPOSE_FILES:--f docker-compose.yml})
+COMPOSE_FILES=(${KAX_COMPOSE_FILES:--f docker-compose.yml})
 set +f
 
 compose() {
@@ -111,7 +111,7 @@ compose() {
 die() { echo "backup: $*" >&2; exit 1; }
 log() { echo "backup: $*"; }
 
-[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (set CADRE_ENV_FILE)"
+[ -f "$ENV_FILE" ] || die "no env file at $ENV_FILE (set KAX_ENV_FILE)"
 
 # The volume names are read back off the running containers rather than assembled from a
 # guessed project prefix: `-p`, `COMPOSE_PROJECT_NAME` and a `name:` key in an override
@@ -188,7 +188,7 @@ mkdir -p "$partial"
 # and reorder from it. pg_dump takes one MVCC snapshot for the whole run, so the dump is
 # internally consistent no matter how long it takes or what the relay is doing meanwhile.
 log "dumping postgres"
-compose exec -T postgres pg_dump -U cadre -d cadre -Fc --no-owner --no-privileges \
+compose exec -T postgres pg_dump -U kax -d kax -Fc --no-owner --no-privileges \
   > "$partial/postgres.dump" \
   || die "pg_dump failed (is the stack running?)"
 [ -s "$partial/postgres.dump" ] || die "pg_dump produced an empty file"
@@ -246,8 +246,8 @@ elif has_service garage; then
 elif s3_var="$(s3_configured_by)" && [ -n "$s3_var" ]; then
   # No garage service, and S3 is configured anyway: the `s3` profile is off or an override
   # removed the service, while the relay is still set up to archive. The compose file refuses
-  # the plain version of this state (S3 set, CADRE_S3 unset), so this is the one it cannot see:
-  # CADRE_S3=false with S3 still set - an external store, whose backups are that store's
+  # the plain version of this state (S3 set, KAX_S3 unset), so this is the one it cannot see:
+  # KAX_S3=false with S3 still set - an external store, whose backups are that store's
   # business - or a compose file of your own.
   die "$s3_var is set, so this deployment is configured to store archives, but this project has no garage service (is COMPOSE_PROFILES=s3 missing from $ENV_FILE?). Refusing to write a backup with no object store. Enable the s3 profile, or unset S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_BUCKET if archives are really off. An external S3 store is backed up by its own provider, not by this script."
 else

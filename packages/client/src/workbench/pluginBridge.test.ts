@@ -45,10 +45,10 @@ import {
 import { GEAR_ZERO_PURCHASE_QUOTE, GEAR_ZERO_PURCHASE_CONFIRM } from "../plugins/gearZeroPurchase.js";
 import { PLUGIN_BRIDGE_OPEN_METHOD, pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_HEIGHT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
-import { PLUGIN_PANEL_RESIZE } from "@cadre/protocol/plugin-panel";
+import { PLUGIN_PANEL_RESIZE } from "@kax/protocol/plugin-panel";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 import { resetPluginRegistry, setMachinePlugins } from "./pluginRegistry.js";
-import type { PluginContributionMsg, PluginManifestMsg } from "@cadre/protocol";
+import type { PluginContributionMsg, PluginManifestMsg } from "@kax/protocol";
 import { declaresDataPermission } from "./pluginFrames.js";
 
 afterEach(() => {
@@ -59,8 +59,8 @@ afterEach(() => {
 });
 
 const IDENTITY = {
-  pluginId: "cadre.asset-studio",
-  contributionId: "cadre.asset-studio.editor",
+  pluginId: "kax.asset-studio",
+  contributionId: "kax.asset-studio.editor",
   instanceId: "instance-1",
   machineId: "m-1",
   sessionId: "s-1",
@@ -68,7 +68,7 @@ const IDENTITY = {
 
 function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call",
+    type: "kax-plugin-bridge.call",
     nonce: "n-1",
     ts: Date.now(),
     pluginId: IDENTITY.pluginId,
@@ -84,7 +84,7 @@ function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallR
 
 /** The one handler every case that only needs *a* registration shares. */
 function registerGenerate(handler: () => unknown = () => "x"): void {
-  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+  registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
     handler: async () => handler(),
   });
 }
@@ -105,7 +105,7 @@ function bytes(length: number, fill: number): ArrayBuffer {
  */
 function blobFrame(over: Partial<PluginBridgeBlobFrame> = {}): PluginBridgeBlobFrame {
   return {
-    type: "cadre-plugin-bridge.blob",
+    type: "kax-plugin-bridge.blob",
     nonce: `bn-${over.blobId ?? BLOB_ID}-${String(over.seq ?? 0)}`,
     ts: Date.now(),
     pluginId: IDENTITY.pluginId,
@@ -132,7 +132,7 @@ function consumeRequest(over: Partial<PluginBridgeCallRequest> = {}): PluginBrid
  */
 function registerConsume(): { taken: (number[] | undefined)[] } {
   const taken: (number[] | undefined)[] = [];
-  registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
+  registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "consume", {
     handler: (params, _identity, context) => {
       const blob = context.takeBlob((params as { blobId: string }).blobId);
       taken.push(blob ? [...blob] : undefined);
@@ -152,13 +152,13 @@ describe("PluginBridgeSession", () => {
     const buffer = bytes(1024 * 1024, 7);
     const envelope = request({ method: "snapshot", bytes: buffer });
     const observer = new PluginBridgeSession(IDENTITY, () => false);
-    expect((await observer.handle(envelope))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await observer.handle(envelope))?.type).toBe("kax-plugin-bridge.error");
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    expect((await session.handle({ ...envelope, sessionId: "someone-else" }))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle({ ...envelope, sessionId: "someone-else" }))?.type).toBe("kax-plugin-bridge.error");
     expect(received).toHaveLength(0);
-    expect((await session.handle(envelope))?.type).toBe("cadre-plugin-bridge.result");
+    expect((await session.handle(envelope))?.type).toBe("kax-plugin-bridge.result");
     expect(received).toEqual([new Uint8Array(buffer)]);
-    expect((await session.handle(envelope))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle(envelope))?.type).toBe("kax-plugin-bridge.error");
     session.dispose(); observer.dispose();
   });
 
@@ -174,7 +174,7 @@ describe("PluginBridgeSession", () => {
       request({ method: "snapshot", bytes: bytes(1, 1), params: "x".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) }),
       request({ bytes: bytes(1, 1) }),
     ].entries()) {
-      expect((await session.handle({ ...envelope, nonce: String(i) }))?.type).toBe("cadre-plugin-bridge.error");
+      expect((await session.handle({ ...envelope, nonce: String(i) }))?.type).toBe("kax-plugin-bridge.error");
     }
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
@@ -183,16 +183,16 @@ describe("PluginBridgeSession", () => {
   it("refuses a call naming no registered method, with the generic disabled/refused semantics", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: expect.stringContaining("no handler registered") });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: expect.stringContaining("no handler registered") });
   });
 
   it("dispatches to a registered handler and echoes the call's identity on the result", async () => {
     const handler = vi.fn(async () => ({ url: "https://example/asset.png" }));
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response).toEqual({
-      type: "cadre-plugin-bridge.result",
+      type: "kax-plugin-bridge.result",
       nonce: "n-1",
       pluginId: IDENTITY.pluginId,
       contributionId: IDENTITY.contributionId,
@@ -211,19 +211,19 @@ describe("PluginBridgeSession", () => {
   });
 
   it("refuses a method registered for a different plugin or contribution", async () => {
-    registerPluginBridgeMethod("other-plugin", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
-    registerPluginBridgeMethod("cadre.asset-studio", "other.contribution", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("other-plugin", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "other.contribution", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response?.type).toBe("cadre-plugin-bridge.error");
+    expect(response?.type).toBe("kax-plugin-bridge.error");
   });
 
   it("refuses a request whose declared identity does not match this session's, on every field", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const field of ["pluginId", "contributionId", "instanceId", "machineId", "sessionId"] as const) {
       const response = await session.handle(request({ [field]: "forged", nonce: `n-${field}` }));
-      expect(response, field).toMatchObject({ type: "cadre-plugin-bridge.error", message: "identity mismatch" });
+      expect(response, field).toMatchObject({ type: "kax-plugin-bridge.error", message: "identity mismatch" });
     }
   });
 
@@ -231,7 +231,7 @@ describe("PluginBridgeSession", () => {
     registerGenerate();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request({ params: { blob: "a".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) } }));
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: "request too large" });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: "request too large" });
   });
 
   it("measures the whole envelope without echoing an oversized correlation field", async () => {
@@ -240,7 +240,7 @@ describe("PluginBridgeSession", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const padding = "x".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES);
     const method = await session.handle(request({ method: `generate${padding}`, params: { prompt: "small" } }));
-    expect(method).toMatchObject({ type: "cadre-plugin-bridge.error", message: "request too large" });
+    expect(method).toMatchObject({ type: "kax-plugin-bridge.error", message: "request too large" });
 
     // `nonce` must be echoed for correlation. Echoing this one would itself break the response
     // ceiling, so silence is the only bounded response.
@@ -262,14 +262,14 @@ describe("PluginBridgeSession", () => {
     // exactly the difference between the cap and an otherwise-identical empty-string envelope.
     const overhead = JSON.stringify(request({ params: "" })).length;
     const response = await session.handle(request({ params: "a".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES - overhead) }));
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("refuses an expired request", async () => {
     registerGenerate();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request({ ts: Date.now() - PLUGIN_BRIDGE_REQUEST_TTL_MS - 1 }));
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: "request expired" });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: "request expired" });
   });
 
   it("refuses a timestamp that is not a finite number", async () => {
@@ -280,7 +280,7 @@ describe("PluginBridgeSession", () => {
     for (const ts of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const response = await session.handle(request({ ts, nonce: `n-${String(ts)}` }));
       expect(response, String(ts)).toMatchObject({
-        type: "cadre-plugin-bridge.error",
+        type: "kax-plugin-bridge.error",
         message: "request timestamp is not a finite number",
       });
     }
@@ -293,7 +293,7 @@ describe("PluginBridgeSession", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request({ ts: Date.now() + PLUGIN_BRIDGE_MAX_CLOCK_SKEW_MS + 60_000 }));
     expect(response).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: "request timestamp is in the future",
     });
   });
@@ -302,27 +302,27 @@ describe("PluginBridgeSession", () => {
     registerGenerate();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request({ ts: Date.now() + PLUGIN_BRIDGE_MAX_CLOCK_SKEW_MS - 1_000 }));
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("refuses a replayed nonce, even though the first delivery succeeded", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const first = await session.handle(request());
     const second = await session.handle(request());
-    expect(first?.type).toBe("cadre-plugin-bridge.result");
-    expect(second).toMatchObject({ type: "cadre-plugin-bridge.error", message: "replayed request" });
+    expect(first?.type).toBe("kax-plugin-bridge.result");
+    expect(second).toMatchObject({ type: "kax-plugin-bridge.error", message: "replayed request" });
   });
 
   it("does not consume the nonce bound on a request that was refused before dispatch", async () => {
     // A flood of forged-identity or oversized requests, all sharing distinct nonces but never
     // reaching a handler, must not be able to starve out a legitimate nonce recorded later. Refusal
     // before recording is what this proves: the same nonce succeeds once genuine handling occurs.
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     await session.handle(request({ pluginId: "forged" }));
     const response = await session.handle(request()); // Same nonce ("n-1") as the forged one above.
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("still refuses a replay after far more live nonces than the old fixed-size window held", async () => {
@@ -334,10 +334,10 @@ describe("PluginBridgeSession", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (let i = 0; i < 300; i += 1) {
       const response = await session.handle(request({ nonce: `churn-${i}` }));
-      expect(response?.type, `churn-${i}`).toBe("cadre-plugin-bridge.result");
+      expect(response?.type, `churn-${i}`).toBe("kax-plugin-bridge.result");
     }
     const replay = await session.handle(request({ nonce: "churn-0" }));
-    expect(replay).toMatchObject({ type: "cadre-plugin-bridge.error", message: "replayed request" });
+    expect(replay).toMatchObject({ type: "kax-plugin-bridge.error", message: "replayed request" });
   });
 
   it("fails closed at the hard nonce cap rather than evicting a live nonce, and recovers as the window ages out", async () => {
@@ -348,46 +348,46 @@ describe("PluginBridgeSession", () => {
       // Asserted only on the way out of the happy path: `expect` per call, thousands of times
       // over, costs more than the case is worth and reports nothing extra when it passes.
       const response = await session.handle(request({ nonce: `live-${i}`, ts: clock }));
-      if (response?.type !== "cadre-plugin-bridge.result") {
-        expect(response, `live-${i}`).toMatchObject({ type: "cadre-plugin-bridge.result" });
+      if (response?.type !== "kax-plugin-bridge.result") {
+        expect(response, `live-${i}`).toMatchObject({ type: "kax-plugin-bridge.result" });
       }
     }
 
     // Full, with every entry still inside its window: refuse rather than make room.
     expect(await session.handle(request({ nonce: "overflow", ts: clock }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: "too many requests in flight",
     });
     // And refusing did not quietly drop the oldest entry to fit the new one.
     expect(await session.handle(request({ nonce: "live-0", ts: clock }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: "replayed request",
     });
 
     // Once the whole window has aged out, timestamp pruning frees the slots again.
     clock += PLUGIN_BRIDGE_REQUEST_TTL_MS + 1;
     const afterExpiry = await session.handle(request({ nonce: "after-expiry", ts: clock }));
-    expect(afterExpiry?.type).toBe("cadre-plugin-bridge.result");
+    expect(afterExpiry?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("refuses a write-requiring method for a viewer who can only read the machine", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
     const session = new PluginBridgeSession(IDENTITY, () => false);
     const response = await session.handle(request());
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: expect.stringContaining("read-only") });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: expect.stringContaining("read-only") });
   });
 
   it("allows a write-requiring method for a viewer who can write", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
   });
 
   /*
@@ -398,42 +398,42 @@ describe("PluginBridgeSession", () => {
     same instance answers both calls, which is the whole point.
   */
   it("reads the write predicate live, so a viewer downgraded mid-session stops being served", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
     let canWrite = true;
     const session = new PluginBridgeSession(IDENTITY, () => canWrite);
-    expect((await session.handle(request({ nonce: "n-collaborator" })))?.type).toBe("cadre-plugin-bridge.result");
+    expect((await session.handle(request({ nonce: "n-collaborator" })))?.type).toBe("kax-plugin-bridge.result");
 
     canWrite = false; // A `presence` event demoted this viewer to `observer`; nothing was rebuilt.
     expect(await session.handle(request({ nonce: "n-observer" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
   });
 
   it("reads it live in the other direction, so a tab opened before any role was known is not read-only forever", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => "x",
       requiresWrite: true,
     });
     let canWrite = false; // A restored tab, before the roster and presence have landed.
     const session = new PluginBridgeSession(IDENTITY, () => canWrite);
     expect(await session.handle(request({ nonce: "n-pending" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
 
     canWrite = true;
-    expect((await session.handle(request({ nonce: "n-granted" })))?.type).toBe("cadre-plugin-bridge.result");
+    expect((await session.handle(request({ nonce: "n-granted" })))?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("asks exactly once per call, and hands the handler the same answer the gate read", async () => {
     const seen: boolean[] = [];
     let canWrite = false;
     const predicate = vi.fn(() => canWrite);
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: (_params, _identity, context) => {
         seen.push(context.canWrite);
         return "x";
@@ -451,12 +451,12 @@ describe("PluginBridgeSession", () => {
 
   it("turns a thrown handler error into one generic refusal, forwarding none of its text", async () => {
     registerGenerate(() => {
-      throw new Error("provider token sk-abc123 rejected reading C:/Users/me/.cadre/providers.json");
+      throw new Error("provider token sk-abc123 rejected reading C:/Users/me/.kax/providers.json");
     });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_GENERIC_FAILURE,
     });
     // Nothing from the error reaches the frame -- not the token, not the path, not the wording.
@@ -470,11 +470,11 @@ describe("PluginBridgeSession", () => {
     // `String(err)` on a plain object is "[object Object]", but on one with a `toString` it is
     // whatever that returns -- a handler's own choice of text, straight into the sandboxed frame.
     registerGenerate(() => {
-      throw { toString: () => "/home/me/.cadre/state.json is locked" };
+      throw { toString: () => "/home/me/.kax/state.json is locked" };
     });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
     expect(JSON.stringify(response)).not.toContain("state.json");
   });
 
@@ -483,7 +483,7 @@ describe("PluginBridgeSession", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
     expect(response).toEqual({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       nonce: "n-1",
       pluginId: IDENTITY.pluginId,
       contributionId: IDENTITY.contributionId,
@@ -500,25 +500,25 @@ describe("PluginBridgeSession", () => {
     registerGenerate(() => cyclic);
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
   });
 
   it("accepts a result right at the cap", async () => {
     registerGenerate(() => "a".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES - 2)); // Two bytes for the quotes.
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const response = await session.handle(request());
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
   });
 
   it("says nothing back for a shape too malformed to attribute to any instance", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    for (const raw of [null, 42, "a string", {}, { type: "cadre-plugin-bridge.call" }]) {
+    for (const raw of [null, 42, "a string", {}, { type: "kax-plugin-bridge.call" }]) {
       expect(await session.handle(raw)).toBeUndefined();
     }
   });
 
   it("ignores every call once disposed", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
     const session = new PluginBridgeSession(IDENTITY, () => true);
     session.dispose();
     expect(await session.handle(request())).toBeUndefined();
@@ -536,7 +536,7 @@ describe("PluginBridgeSession blob frames", () => {
 
     const first = session.handleBlob(blobFrame({ seq: 0, final: false, chunk: bytes(3, 1) }));
     expect(first).toEqual({
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
       nonce: "bn-b-1-0",
       pluginId: IDENTITY.pluginId,
       contributionId: IDENTITY.contributionId,
@@ -555,7 +555,7 @@ describe("PluginBridgeSession blob frames", () => {
     expect(session.stagedBytes).toBe(5);
 
     const response = await session.handle(consumeRequest());
-    expect(response).toMatchObject({ type: "cadre-plugin-bridge.result", result: { length: 5 } });
+    expect(response).toMatchObject({ type: "kax-plugin-bridge.result", result: { length: 5 } });
     // Byte for byte, in frame order -- not a short file assembled out of what happened to arrive.
     expect(taken).toEqual([[1, 1, 1, 2, 2]]);
     expect(session.stagedBytes).toBe(0);
@@ -565,7 +565,7 @@ describe("PluginBridgeSession blob frames", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const field of ["pluginId", "contributionId", "instanceId", "machineId", "sessionId"] as const) {
       const refusal = session.handleBlob(blobFrame({ [field]: "forged", nonce: `bn-${field}` }));
-      expect(refusal, field).toMatchObject({ type: "cadre-plugin-bridge.error", message: "identity mismatch" });
+      expect(refusal, field).toMatchObject({ type: "kax-plugin-bridge.error", message: "identity mismatch" });
     }
     // A forged frame is not a staged frame: nothing was held on the strength of a claim it made.
     expect(session.stagedBytes).toBe(0);
@@ -576,7 +576,7 @@ describe("PluginBridgeSession blob frames", () => {
     for (const ts of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const refusal = session.handleBlob(blobFrame({ ts, nonce: `bn-${String(ts)}` }));
       expect(refusal, String(ts)).toMatchObject({
-        type: "cadre-plugin-bridge.error",
+        type: "kax-plugin-bridge.error",
         message: "request timestamp is not a finite number",
       });
     }
@@ -593,7 +593,7 @@ describe("PluginBridgeSession blob frames", () => {
     });
     // ...and one inside the skew is honoured, so the bound is two-sided rather than a blanket no.
     expect(session.handleBlob(blobFrame({ ts: Date.now() + PLUGIN_BRIDGE_MAX_CLOCK_SKEW_MS - 1_000, nonce: "bn-skewed" }))).toMatchObject({
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
     });
     expect(session.stagedBytes).toBe(4);
   });
@@ -601,18 +601,18 @@ describe("PluginBridgeSession blob frames", () => {
   it("refuses a replayed blob frame, and shares the nonce window with calls", async () => {
     registerGenerate();
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    expect(session.handleBlob(blobFrame({ nonce: "shared-nonce", final: false }))?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame({ nonce: "shared-nonce", final: false }))?.type).toBe("kax-plugin-bridge.blob.ack");
 
     // The same nonce again, as a blob frame: refused, and the blob it would have extended is intact.
     expect(session.handleBlob(blobFrame({ nonce: "shared-nonce", seq: 1 }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: "replayed request",
     });
     expect(session.stagedBytes).toBe(4);
 
     // And as a *call*: one window, so a nonce spent on bytes cannot be spent again on a method.
     expect(await session.handle(request({ nonce: "shared-nonce" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: "replayed request",
     });
   });
@@ -623,7 +623,7 @@ describe("PluginBridgeSession blob frames", () => {
     // must not push a legitimate nonce out of the live window. Same rule the call path is held to.
     session.handleBlob(blobFrame({ pluginId: "forged", nonce: "bn-reused" }));
     expect(session.handleBlob(blobFrame({ nonce: "bn-reused" }))).toMatchObject({
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
     });
   });
 
@@ -635,13 +635,13 @@ describe("PluginBridgeSession blob frames", () => {
       blobId: "b".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES),
       nonce: "bn-large-metadata",
     }));
-    expect(refusal).toMatchObject({ type: "cadre-plugin-bridge.error", message: "request too large" });
+    expect(refusal).toMatchObject({ type: "kax-plugin-bridge.error", message: "request too large" });
     expect(session.stagedBytes).toBe(0);
 
     // A full-size chunk with small metadata is accepted: the 256 KiB of bytes are not what the
     // 64 KiB envelope bound measures -- `JSON.stringify` renders an `ArrayBuffer` as `{}` anyway.
     const ack = session.handleBlob(blobFrame({ chunk: bytes(PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES, 9), nonce: "bn-full" }));
-    expect(ack).toMatchObject({ type: "cadre-plugin-bridge.blob.ack", received: PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES });
+    expect(ack).toMatchObject({ type: "kax-plugin-bridge.blob.ack", received: PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES });
   });
 
   it("says nothing back for a chunk that is not a real ArrayBuffer", () => {
@@ -667,17 +667,17 @@ describe("PluginBridgeSession blob frames", () => {
   it("refuses an empty chunk and one over the per-frame cap, and accepts one exactly at it", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     expect(session.handleBlob(blobFrame({ chunk: bytes(0, 0), nonce: "bn-empty" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_CHUNK_TOO_LARGE,
     });
     expect(session.handleBlob(blobFrame({ chunk: bytes(PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES + 1, 1), nonce: "bn-over" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_CHUNK_TOO_LARGE,
     });
     expect(session.stagedBytes).toBe(0);
 
     expect(session.handleBlob(blobFrame({ chunk: bytes(PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES, 1), nonce: "bn-at-cap" }))).toMatchObject({
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
       complete: true,
     });
     expect(session.stagedBytes).toBe(PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES);
@@ -686,7 +686,7 @@ describe("PluginBridgeSession blob frames", () => {
   it("requires the first frame of a blob to be seq 0", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     expect(session.handleBlob(blobFrame({ seq: 3 }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_MALFORMED,
     });
     expect(session.stagedBytes).toBe(0);
@@ -706,9 +706,9 @@ describe("PluginBridgeSession blob frames", () => {
       ["repeat", blobFrame({ seq: 0, nonce: "bn-repeat" })],
     ] as const) {
       const session = new PluginBridgeSession(IDENTITY, () => true);
-      expect(session.handleBlob(blobFrame({ seq: 0, final: false }))?.type, label).toBe("cadre-plugin-bridge.blob.ack");
+      expect(session.handleBlob(blobFrame({ seq: 0, final: false }))?.type, label).toBe("kax-plugin-bridge.blob.ack");
       expect(session.handleBlob(torn), label).toMatchObject({
-        type: "cadre-plugin-bridge.error",
+        type: "kax-plugin-bridge.error",
         message: PLUGIN_BRIDGE_BLOB_MALFORMED,
       });
       // Not merely "this frame was refused": the bytes that had already arrived are gone, because a
@@ -721,9 +721,9 @@ describe("PluginBridgeSession blob frames", () => {
 
     // Anything after `final`, including a frame that would otherwise be the next in sequence.
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    expect(session.handleBlob(blobFrame({ seq: 0, final: true }))?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame({ seq: 0, final: true }))?.type).toBe("kax-plugin-bridge.blob.ack");
     expect(session.handleBlob(blobFrame({ seq: 1, nonce: "bn-after-final" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_MALFORMED,
     });
     expect(session.stagedBytes).toBe(0);
@@ -741,13 +741,13 @@ describe("PluginBridgeSession blob frames", () => {
     const frames = PLUGIN_BRIDGE_MAX_BLOB_BYTES / PLUGIN_BRIDGE_MAX_BLOB_CHUNK_BYTES;
     for (let seq = 0; seq < frames; seq += 1) {
       const ack = session.handleBlob(blobFrame({ seq, final: false, chunk }));
-      if (ack?.type !== "cadre-plugin-bridge.blob.ack") expect(ack, `seq ${seq}`).toMatchObject({ type: "cadre-plugin-bridge.blob.ack" });
+      if (ack?.type !== "kax-plugin-bridge.blob.ack") expect(ack, `seq ${seq}`).toMatchObject({ type: "kax-plugin-bridge.blob.ack" });
     }
     // Exactly at the cap is accepted -- the bound is on what would exceed it, not on reaching it.
     expect(session.stagedBytes).toBe(PLUGIN_BRIDGE_MAX_BLOB_BYTES);
 
     expect(session.handleBlob(blobFrame({ seq: frames, chunk: bytes(1, 4) }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_TOO_LARGE,
     });
     expect(session.stagedBytes).toBe(0);
@@ -758,13 +758,13 @@ describe("PluginBridgeSession blob frames", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (let i = 0; i < PLUGIN_BRIDGE_MAX_STAGED_BLOBS; i += 1) {
       expect(session.handleBlob(blobFrame({ blobId: `b-${i}`, chunk: bytes(2, i) }))?.type, `b-${i}`).toBe(
-        "cadre-plugin-bridge.blob.ack",
+        "kax-plugin-bridge.blob.ack",
       );
     }
     const held = session.stagedBytes;
 
     expect(session.handleBlob(blobFrame({ blobId: "b-one-too-many" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_TOO_MANY,
     });
     // Fail-closed: the frame that would open one too many is refused, and nothing already staged is
@@ -776,14 +776,14 @@ describe("PluginBridgeSession blob frames", () => {
     expect(taken).toEqual([[0, 0], [1, 1]]);
 
     // And once they are consumed the slots are free again, so the cap bounds rather than latches.
-    expect(session.handleBlob(blobFrame({ blobId: "b-later" }))?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame({ blobId: "b-later" }))?.type).toBe("kax-plugin-bridge.blob.ack");
   });
 
   it("drops a staged blob that has sat past its TTL, freeing both its bytes and its slot", async () => {
     const { taken } = registerConsume();
     let clock = 1_700_000_000_000;
     const session = new PluginBridgeSession(IDENTITY, () => true, () => clock);
-    expect(session.handleBlob(blobFrame({ ts: clock, chunk: bytes(2, 1) }))?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame({ ts: clock, chunk: bytes(2, 1) }))?.type).toBe("kax-plugin-bridge.blob.ack");
     expect(session.stagedBytes).toBe(2);
 
     // Lazily, on the next frame or call that looks at the map: there is no timer, so nothing here
@@ -794,7 +794,7 @@ describe("PluginBridgeSession blob frames", () => {
     expect(session.stagedBytes).toBe(0);
 
     // The same blob id may be staged again from seq 0 -- the expired one left nothing behind.
-    expect(session.handleBlob(blobFrame({ ts: clock, nonce: "bn-restaged" }))?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame({ ts: clock, nonce: "bn-restaged" }))?.type).toBe("kax-plugin-bridge.blob.ack");
     expect(session.stagedBytes).toBe(4);
   });
 
@@ -811,7 +811,7 @@ describe("PluginBridgeSession blob frames", () => {
     });
     clock += 2;
     expect(session.handleBlob(blobFrame({ ts: clock, seq: 1, nonce: "bn-late" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_BLOB_MALFORMED, // Pruned, so this reads as a first frame with seq 1.
     });
     expect(session.stagedBytes).toBe(0);
@@ -837,7 +837,7 @@ describe("PluginBridgeSession blob frames", () => {
   });
 
   it("frees a blob a handler took and then threw on", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "consume", {
       handler: (params, _identity, context) => {
         context.takeBlob((params as { blobId: string }).blobId);
         throw new Error("upload rejected by the daemon");
@@ -846,23 +846,23 @@ describe("PluginBridgeSession blob frames", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     session.handleBlob(blobFrame({ chunk: bytes(8, 1) }));
     expect(await session.handle(consumeRequest())).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_GENERIC_FAILURE,
     });
     expect(session.stagedBytes).toBe(0);
   });
 
   it("stages bytes for a viewer who may not write, and refuses them at the call that would import them", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "consume", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "consume", {
       handler: () => "unreachable",
       requiresWrite: true,
     });
     const session = new PluginBridgeSession(IDENTITY, () => false);
     // Staging mutates nothing, so there is no role check here -- the one that matters is below, and
     // a second one in a second place would only be a second thing to get wrong.
-    expect(session.handleBlob(blobFrame())?.type).toBe("cadre-plugin-bridge.blob.ack");
+    expect(session.handleBlob(blobFrame())?.type).toBe("kax-plugin-bridge.blob.ack");
     expect(await session.handle(consumeRequest())).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
   });
@@ -870,7 +870,7 @@ describe("PluginBridgeSession blob frames", () => {
   it("says nothing back for a blob shape too malformed to attribute to any instance", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const raw of [
-      { type: "cadre-plugin-bridge.blob" },
+      { type: "kax-plugin-bridge.blob" },
       blobFrame({ blobId: "" }),
       blobFrame({ nonce: "" }),
       { ...blobFrame(), final: "yes" },
@@ -897,7 +897,7 @@ describe("PluginBridgeSession blob frames", () => {
 describe("PluginBridgeSession binary results", () => {
   /** Register a handler that answers with `bytes` and `metadata`, exactly as `host.preview` does. */
   function registerBinary(bytesOut: Uint8Array, metadata: Record<string, unknown> = { mime: "image/png" }): void {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: () => pluginBridgeBinaryResult(bytesOut, metadata),
     });
   }
@@ -910,7 +910,7 @@ describe("PluginBridgeSession binary results", () => {
 
   it("posts the metadata's own fields beside the bytes, as an ArrayBuffer to transfer", async () => {
     const response = await binaryResultOf(new Uint8Array([9, 8, 7]), { mime: "image/png", frames: 4 });
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
     const result = (response as PluginBridgeCallResult).result as { bytes: ArrayBuffer; mime: string; frames: number };
     // Flat, not `{ metadata, bytes }`: the frame reads `{ bytes, mime }` and nothing unwraps a level.
     expect(result.mime).toBe("image/png");
@@ -977,7 +977,7 @@ describe("PluginBridgeSession binary results", () => {
     for (const length of [0, PLUGIN_BRIDGE_MAX_BLOB_BYTES + 1]) {
       resetPluginBridgeMethods();
       expect(await binaryResultOf(new Uint8Array(length))).toMatchObject({
-        type: "cadre-plugin-bridge.error",
+        type: "kax-plugin-bridge.error",
         // The same string a thrown handler gets: the frame learns its call produced no answer, and
         // nothing about which of the two ways that happened.
         message: PLUGIN_BRIDGE_GENERIC_FAILURE,
@@ -986,26 +986,26 @@ describe("PluginBridgeSession binary results", () => {
     resetPluginBridgeMethods();
     // One byte under the ceiling still passes, so the bound is a ceiling rather than a cliff.
     expect(await binaryResultOf(new Uint8Array(PLUGIN_BRIDGE_MAX_BLOB_BYTES)))
-      .toMatchObject({ type: "cadre-plugin-bridge.result" });
+      .toMatchObject({ type: "kax-plugin-bridge.result" });
   });
 
   it("refuses metadata past the payload cap, or metadata that would collide with the bytes", async () => {
     // A binary answer is not a way to smuggle unbounded JSON past the 64 KiB cap by hanging one
     // byte of image off it.
     expect(await binaryResultOf(new Uint8Array([1]), { mime: "x".repeat(PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) }))
-      .toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+      .toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
 
     resetPluginBridgeMethods();
     // `bytes` in the metadata would silently replace the buffer -- or silently not.
     expect(await binaryResultOf(new Uint8Array([1]), { bytes: "mine" }))
-      .toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+      .toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
 
     resetPluginBridgeMethods();
     // Unmeasurable metadata is refused rather than waved through, as everywhere else here.
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     expect(await binaryResultOf(new Uint8Array([1]), cyclic))
-      .toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+      .toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
   });
 
   it("treats a look-alike JSON result as ordinary JSON, tag and all", async () => {
@@ -1013,7 +1013,7 @@ describe("PluginBridgeSession binary results", () => {
     // is only worth anything if what is measured is what is copied.
     registerGenerate(() => ({ type: PLUGIN_BRIDGE_BINARY_RESULT, bytes: { byteLength: 99 }, metadata: {} }));
     const response = await new PluginBridgeSession(IDENTITY, () => true).handle(request());
-    expect(response?.type).toBe("cadre-plugin-bridge.result");
+    expect(response?.type).toBe("kax-plugin-bridge.result");
     expect((response as PluginBridgeCallResult).transfer).toBeUndefined();
     expect((response as PluginBridgeCallResult).result).toMatchObject({ bytes: { byteLength: 99 } });
   });
@@ -1021,7 +1021,7 @@ describe("PluginBridgeSession binary results", () => {
   it("says nothing back at all when the session was disposed mid-download", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => {
         await gate;
         return pluginBridgeBinaryResult(new Uint8Array([1, 2]), { mime: "image/png" });
@@ -1069,7 +1069,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
       id: "p",
       name: "P",
       version: "1.0.0",
-      engines: { cadre: "*" },
+      engines: { kax: "*" },
       permissions: [],
       contributions: [
         { kind: "editor", id: "p.editor", title: "P", entry: "frame/p.html", scope: { min: "project", max: "session" } },
@@ -1084,7 +1084,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
       id: "p",
       name: "P",
       version: "1.0.0",
-      engines: { cadre: "*" },
+      engines: { kax: "*" },
       permissions: [],
       contributions: [
         { kind: "editor", id: "p.editor", title: "P", entry: "frame/p.html", scope: { min: "project", max: "session" } },
@@ -1151,7 +1151,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     // #1113 gate — the two refusals are adjacent at dispatch and must not be confused for each other.
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, family, undefined, () => true);
     const answer = await session.handle(forwardRequest({ method: "plugin.data.notOurs" }));
-    expect(answer).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(answer).toMatchObject({ type: "kax-plugin-bridge.error" });
     expect((answer as { message?: string }).message).toMatch(/no effect class is declared/);
     expect(family).toHaveBeenCalledTimes(1);
     // The plugin's own service was never asked.
@@ -1166,26 +1166,26 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
     const answered = await session.handle(forwardRequest({ method: "status", params: { a: 1 } }));
-    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: true } });
+    expect(answered).toMatchObject({ type: "kax-plugin-bridge.result", result: { answered: true } });
     expect(call).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "p", contributionId: "p.editor" }), "status", { a: 1 });
 
     setMachinePlugins("m", [{ manifest: manifestWith(), enabled: true }]); // no service contribution
     const refused = await session.handle(forwardRequest({ method: "status" }));
-    expect(refused).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(refused).toMatchObject({ type: "kax-plugin-bridge.error", message: 'no handler registered for "status"' });
     expect(call).toHaveBeenCalledTimes(1);
   });
 
   /*
     **The open family's arm, and the one hazard it exists to close.**
 
-    `cadre-plugin-bridge.open` is host-owned, so it must answer for every plugin — including one that
+    `kax-plugin-bridge.open` is host-owned, so it must answer for every plugin — including one that
     ships its own `service`. The service forward is the arm after it, and a forward routes a call to
     the *calling plugin's own* service: so a name the host owns reaching it would be a plugin
     answering on the host's behalf. These cases make the forward **reachable** rather than assume it
     absent — the roster entry declares a `service` and a method of exactly that name — which is the
     only way the assertion says anything about *which* arm ran.
   */
-  it("answers cadre-plugin-bridge.open from the host, never from the plugin's own service", async () => {
+  it("answers kax-plugin-bridge.open from the host, never from the plugin's own service", async () => {
     setMachinePlugins("m", [{ manifest: serviceManifest(PLUGIN_BRIDGE_OPEN_METHOD), enabled: true }]);
     const hostCall = vi.fn(async () => "service");
     setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
@@ -1222,7 +1222,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     // the plugin's own service, and it produces the "no handler registered" refusal.
     const unarmed = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
     expect(await unarmed.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD })))
-      .toMatchObject({ type: "cadre-plugin-bridge.error", message: `no handler registered for "${PLUGIN_BRIDGE_OPEN_METHOD}"` });
+      .toMatchObject({ type: "kax-plugin-bridge.error", message: `no handler registered for "${PLUGIN_BRIDGE_OPEN_METHOD}"` });
 
     // The arm a real un-openered host wires — `pluginBridgeOpenRegistration` over the empty
     // opener, *not* a stub returning `undefined`. The two are different answers and the difference
@@ -1232,7 +1232,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const wired = new PluginBridgeSession(FORWARD_IDENTITY, () => true, undefined, undefined, undefined,
       (request) => pluginBridgeOpenRegistration(request, { openReviewDiff: () => Promise.reject(new Error("opening a review is not wired in this build")) }));
     expect(await wired.handle(forwardRequest({ method: PLUGIN_BRIDGE_OPEN_METHOD })))
-      .toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+      .toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
 
     // The plugin's own service was never asked, which is the property every case here is about.
     expect(hostCall).not.toHaveBeenCalled();
@@ -1243,26 +1243,26 @@ describe("PluginBridgeSession forwarding to a service", () => {
   it("does not forward a reserved bridge name, but still forwards other unregistered methods", async () => {
     /*
       The reservation is a property of the **namespace**, so it must not swallow ordinary methods.
-      `status` is a plugin's own and still reaches its service; a `cadre-plugin-bridge.*` name the
+      `status` is a plugin's own and still reaches its service; a `kax-plugin-bridge.*` name the
       host does not answer is refused. Both in one case, because the failure mode of a too-broad
       guard is exactly that it stops forwarding something it should.
     */
-    setMachinePlugins("m", [{ manifest: serviceManifest("cadre-plugin-bridge.notOurs"), enabled: true }]);
+    setMachinePlugins("m", [{ manifest: serviceManifest("kax-plugin-bridge.notOurs"), enabled: true }]);
     const hostCall = vi.fn(async () => "service");
     setPluginHostRuntime({ ...stubRuntime(), call: hostCall });
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
-    expect(await session.handle(forwardRequest({ method: "cadre-plugin-bridge.notOurs" })))
-      .toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await session.handle(forwardRequest({ method: "kax-plugin-bridge.notOurs" })))
+      .toMatchObject({ type: "kax-plugin-bridge.error" });
     expect(hostCall).not.toHaveBeenCalled();
     // Native purchase tokens are host-owned: a frame cannot obtain or redeem one through its service.
     for (const method of [GEAR_ZERO_PURCHASE_QUOTE, GEAR_ZERO_PURCHASE_CONFIRM]) {
-      expect(await session.handle(forwardRequest({method}))).toMatchObject({type:"cadre-plugin-bridge.error"});
+      expect(await session.handle(forwardRequest({method}))).toMatchObject({type:"kax-plugin-bridge.error"});
     }
     expect(hostCall).not.toHaveBeenCalled();
 
     expect(await session.handle(forwardRequest({ method: "status" })))
-      .toMatchObject({ type: "cadre-plugin-bridge.result", result: "service" });
+      .toMatchObject({ type: "kax-plugin-bridge.result", result: "service" });
     expect(hostCall).toHaveBeenCalledTimes(1);
     session.dispose();
   });
@@ -1302,9 +1302,9 @@ describe("PluginBridgeSession forwarding to a service", () => {
     setPluginHostRuntime({ ...stubRuntime(), call });
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
-    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "kax-plugin-bridge.error", message: 'no handler registered for "status"' });
     setMachinePlugins("m", [{ manifest: { ...manifestWith(SERVICE), id: "someone-else" }, enabled: true }]);
-    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "kax-plugin-bridge.error", message: 'no handler registered for "status"' });
     expect(call).not.toHaveBeenCalled();
   });
 
@@ -1314,7 +1314,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     setMachinePlugins("m", [{ manifest: manifestWith(SERVICE), enabled: false }]);
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
-    expect(await session.handle(forwardRequest())).toMatchObject({ type: "cadre-plugin-bridge.error", message: 'no handler registered for "status"' });
+    expect(await session.handle(forwardRequest())).toMatchObject({ type: "kax-plugin-bridge.error", message: 'no handler registered for "status"' });
     expect(call).not.toHaveBeenCalled();
   });
 
@@ -1327,7 +1327,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
     const answered = await session.handle(forwardRequest());
-    expect(answered).toMatchObject({ type: "cadre-plugin-bridge.result", result: { answered: "client" } });
+    expect(answered).toMatchObject({ type: "kax-plugin-bridge.result", result: { answered: "client" } });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(call).not.toHaveBeenCalled();
   });
@@ -1354,7 +1354,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
     const outcome = await session.handle(forwardRequest());
-    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(outcome).toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_BRIDGE_GENERIC_FAILURE });
     expect(JSON.stringify(outcome)).not.toContain("sk-secret");
     expect(JSON.stringify(outcome)).not.toContain("read-only-role");
   });
@@ -1366,7 +1366,7 @@ describe("PluginBridgeSession forwarding to a service", () => {
     const session = new PluginBridgeSession(FORWARD_IDENTITY, () => true);
 
     const outcome = await session.handle(forwardRequest({ bytes: bytes(8, 1) }));
-    expect(outcome).toMatchObject({ type: "cadre-plugin-bridge.error", message: "binary input is not permitted or exceeds the method limit" });
+    expect(outcome).toMatchObject({ type: "kax-plugin-bridge.error", message: "binary input is not permitted or exceeds the method limit" });
     expect(call).not.toHaveBeenCalled();
   });
 });
@@ -1400,7 +1400,7 @@ describe("PluginBridgeSession data-permission gate", () => {
       const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, () => ({ handler }), undefined, () => false);
       const answer = await session.handle(requestData({ method }));
       expect(answer, method).toMatchObject({
-        type: "cadre-plugin-bridge.error",
+        type: "kax-plugin-bridge.error",
         message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
       });
       // The handler never ran: the refusal is before the arm, not a discarded answer from it.
@@ -1435,7 +1435,7 @@ describe("PluginBridgeSession data-permission gate", () => {
       // case drives the same predicate the pane does.
       const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => declaresDataPermission([permission]));
       const answer = await session.handle(requestData({ method: "plugin.data.sessions.list" }));
-      expect(answer, permission).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
+      expect(answer, permission).toMatchObject({ type: "kax-plugin-bridge.result", result: "from the host" });
       session.dispose();
     }
   });
@@ -1446,7 +1446,7 @@ describe("PluginBridgeSession data-permission gate", () => {
     expect(declaresDataPermission(["panel"])).toBe(false);
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => declaresDataPermission(["panel", "storage", "network", "downloads"]));
     expect(await session.handle(requestData())).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
     });
     session.dispose();
@@ -1466,7 +1466,7 @@ describe("PluginBridgeSession data-permission gate", () => {
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.sessions.list", { handler });
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
     expect(await session.handle(requestData())).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
     });
     expect(handler).not.toHaveBeenCalled();
@@ -1480,7 +1480,7 @@ describe("PluginBridgeSession data-permission gate", () => {
     // older wiring and every test harness that does not care about this rule is in.
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family);
     expect(await session.handle(requestData())).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: PLUGIN_BRIDGE_DATA_PERMISSION_REFUSED,
     });
     session.dispose();
@@ -1492,7 +1492,7 @@ describe("PluginBridgeSession data-permission gate", () => {
     // plugins that ship a manifest with no data permission at all.
     registerGenerate(() => ({ ok: true }));
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => false);
-    expect(await session.handle(request())).toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    expect(await session.handle(request())).toMatchObject({ type: "kax-plugin-bridge.result", result: { ok: true } });
     session.dispose();
   });
 
@@ -1502,9 +1502,9 @@ describe("PluginBridgeSession data-permission gate", () => {
     let declared = false;
     const asked: number[] = [];
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, family, undefined, () => { asked.push(1); return declared; });
-    expect(await session.handle(requestData())).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await session.handle(requestData())).toMatchObject({ type: "kax-plugin-bridge.error" });
     declared = true;
-    expect(await session.handle(requestData())).toMatchObject({ type: "cadre-plugin-bridge.result", result: "from the host" });
+    expect(await session.handle(requestData())).toMatchObject({ type: "kax-plugin-bridge.result", result: "from the host" });
     expect(asked).toHaveLength(2);
     session.dispose();
   });
@@ -1562,14 +1562,14 @@ describe("attachPluginBridge", () => {
     const previousLanguage = document.documentElement.lang;
     document.documentElement.lang = "zh-CN";
     const host = attachPluginBridge(iframe, IDENTITY, () => true);
-    expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+    expect(iframe.dataset.kaxPluginDocument).toBe("loading");
     iframe.dispatchEvent(new Event("load"));
-    expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+    expect(iframe.dataset.kaxPluginDocument).toBe("loaded");
 
     document.documentElement.lang = previousLanguage;
     expect(posted).toHaveLength(1);
     expect(posted[0].data).toMatchObject({
-      type: "cadre-plugin-bridge.init",
+      type: "kax-plugin-bridge.init",
       locale: "zh-CN",
       pluginId: IDENTITY.pluginId,
       contributionId: IDENTITY.contributionId,
@@ -1582,7 +1582,7 @@ describe("attachPluginBridge", () => {
     // sandboxed document's origin, so it revokes the old document and never grants the new one.
     iframe.dispatchEvent(new Event("load"));
     expect(posted).toHaveLength(1);
-    expect(iframe.dataset.cadrePluginDocument).toBe("revoked");
+    expect(iframe.dataset.kaxPluginDocument).toBe("revoked");
     host.dispose();
     document.body.removeChild(iframe);
   });
@@ -1596,17 +1596,17 @@ describe("attachPluginBridge", () => {
     const port = await posted;
     const call = (nonce: string, params: unknown) => new Promise<unknown>((resolve) => {
       port.onmessage = (event) => resolve(event.data);
-      port.postMessage(request({ nonce, method: "cadre-plugin-bridge.panel.render", params }));
+      port.postMessage(request({ nonce, method: "kax-plugin-bridge.panel.render", params }));
     });
     const document = { version: 1, blocks: [{ kind: "section", id: "test", title: "Test", rows: [{ id: "one", text: "Row" }] }] };
-    expect(await call("native-one", document)).toMatchObject({ type: "cadre-plugin-bridge.result" });
+    expect(await call("native-one", document)).toMatchObject({ type: "kax-plugin-bridge.result" });
     expect(render).toHaveBeenCalledWith(document);
-    expect(await call("native-two", { ...document, html: "<b>unsafe</b>" })).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await call("native-two", { ...document, html: "<b>unsafe</b>" })).toMatchObject({ type: "kax-plugin-bridge.error" });
     expect(render).toHaveBeenCalledTimes(1);
     const action = new Promise<unknown>((resolve) => { port.onmessage = (event) => resolve(event.data); });
     host.pushPanelAction!("refresh");
-    expect(await action).toEqual({ type: "cadre-plugin-bridge.panel.action", id: "refresh" });
-    expect(await call("native-clear", null)).toMatchObject({ type: "cadre-plugin-bridge.result", result: { rendered: false } });
+    expect(await action).toEqual({ type: "kax-plugin-bridge.panel.action", id: "refresh" });
+    expect(await call("native-clear", null)).toMatchObject({ type: "kax-plugin-bridge.result", result: { rendered: false } });
     expect(render).toHaveBeenLastCalledWith(undefined);
     host.dispose();
     port.close();
@@ -1621,10 +1621,10 @@ describe("attachPluginBridge", () => {
     iframe.dispatchEvent(new Event("load"));
     const port = await posted;
     const rendered = new Promise<unknown>((resolve) => { port.onmessage = (event) => resolve(event.data); });
-    port.postMessage(request({ nonce: "native", method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [{ kind: "section", id: "s", title: "S", rows: [{ id: "r", text: "Row", action: { url: "https://example.com/" } }] }] } }));
+    port.postMessage(request({ nonce: "native", method: "kax-plugin-bridge.panel.render", params: { version: 1, blocks: [{ kind: "section", id: "s", title: "S", rows: [{ id: "r", text: "Row", action: { url: "https://example.com/" } }] }] } }));
     await rendered;
     expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ version: 1 }));
-    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "end" }));
+    port.postMessage(request({ method: "kax-plugin-bridge.end", nonce: "end" }));
     await vi.waitFor(() => expect(render).toHaveBeenLastCalledWith(undefined));
     host.dispose();
     port.close();
@@ -1633,8 +1633,8 @@ describe("attachPluginBridge", () => {
 
   it("refuses native panel rendering outside an opted-in panel host", async () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
-    expect(await session.handle(request({ method: "cadre-plugin-bridge.panel.render", params: { version: 1, blocks: [] } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
-    expect(await session.handle(request({ method: PLUGIN_PANEL_RESIZE, params: { height: 220 } }))).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await session.handle(request({ method: "kax-plugin-bridge.panel.render", params: { version: 1, blocks: [] } }))).toMatchObject({ type: "kax-plugin-bridge.error" });
+    expect(await session.handle(request({ method: PLUGIN_PANEL_RESIZE, params: { height: 220 } }))).toMatchObject({ type: "kax-plugin-bridge.error" });
     session.dispose();
   });
 
@@ -1681,16 +1681,16 @@ describe("attachPluginBridge", () => {
       port!.onmessage = (event) => resolve(event.data);
       port!.postMessage(request({ nonce, method: PLUGIN_PANEL_RESIZE, params }));
     });
-    expect(await call("resize-ok", { height: 245 })).toMatchObject({ type: "cadre-plugin-bridge.result", result: { height: 245 } });
+    expect(await call("resize-ok", { height: 245 })).toMatchObject({ type: "kax-plugin-bridge.result", result: { height: 245 } });
     expect(resize).toHaveBeenLastCalledWith(245);
-    expect(await call("resize-bad", { height: -5 })).toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(await call("resize-bad", { height: -5 })).toMatchObject({ type: "kax-plugin-bridge.error" });
 
     // Once a plugin explicitly calls panel.resize, subsequent automatic loader reports do not overwrite it.
     window.dispatchEvent(new MessageEvent("message", { source: contentWindow, data: { type: PLUGIN_FRAME_HEIGHT_MESSAGE, height: 120 } }));
     expect(resize).toHaveBeenLastCalledWith(245);
 
     // Ending the channel clears the height override.
-    port!.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "end" }));
+    port!.postMessage(request({ method: "kax-plugin-bridge.end", nonce: "end" }));
     await vi.waitFor(() => expect(resize).toHaveBeenLastCalledWith(undefined));
     host.dispose();
     port!.close();
@@ -1752,14 +1752,14 @@ describe("attachPluginBridge", () => {
       host.pushTokens();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(received).toHaveLength(1);
-      expect(received[0]).toMatchObject({ type: "cadre-plugin-bridge.tokens" });
+      expect(received[0]).toMatchObject({ type: "kax-plugin-bridge.tokens" });
       // The re-read is the point: the value is the one the document has *now*, not the one `init`
       // carried to this frame when it was granted.
       expect((received[0] as { tokens: { colors: Record<string, string> } }).tokens.colors.background).toBe("#abcdef");
 
       // No second grant: the message rides the port the frame already holds, which is why it is a
       // separate kind rather than another `init`.
-      expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+      expect(iframe.dataset.kaxPluginDocument).toBe("loaded");
     } finally {
       root.style.setProperty("--background", previous);
       host.dispose();
@@ -1783,7 +1783,7 @@ describe("attachPluginBridge", () => {
     try {
       host.pushLocale();
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(received).toEqual([{ type: "cadre-plugin-bridge.locale.changed", locale: "zh-CN" }]);
+      expect(received).toEqual([{ type: "kax-plugin-bridge.locale.changed", locale: "zh-CN" }]);
     } finally {
       document.documentElement.lang = previousLanguage;
       host.dispose();
@@ -1819,7 +1819,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("revokes the channel on a later load and never grants the replacement document", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -1873,7 +1873,7 @@ describe("attachPluginBridge", () => {
     const host = attachPluginBridge(iframe, IDENTITY, () => true, {
       // Observed from inside the callback: the dataset already says revoked and no second port
       // has been posted, so an owner that rebuilds here cannot race a grant to the old document.
-      onRevoked: () => seen.push(`${iframe.dataset.cadrePluginDocument}:${ports.length}`),
+      onRevoked: () => seen.push(`${iframe.dataset.kaxPluginDocument}:${ports.length}`),
     });
 
     iframe.dispatchEvent(new Event("load"));
@@ -1927,14 +1927,14 @@ describe("attachPluginBridge", () => {
       expect(posted[0].data).toEqual({ type: PLUGIN_FRAME_DOCUMENT_MESSAGE, html: DOCUMENT });
       expect(posted[0].transfer).toBeUndefined();
       // Not loaded yet: the loader has the document but has not said it ran.
-      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+      expect(iframe.dataset.kaxPluginDocument).toBe("loading");
 
       loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
       expect(posted).toHaveLength(2);
-      expect(posted[1].data).toMatchObject({ type: "cadre-plugin-bridge.init", instanceId: IDENTITY.instanceId });
+      expect(posted[1].data).toMatchObject({ type: "kax-plugin-bridge.init", instanceId: IDENTITY.instanceId });
       expect(posted[1].transfer).toHaveLength(1);
       expect(posted[1].transfer![0]).toBeInstanceOf(MessagePort);
-      expect(iframe.dataset.cadrePluginDocument).toBe("loaded");
+      expect(iframe.dataset.kaxPluginDocument).toBe("loaded");
       expect(blocked).not.toHaveBeenCalled();
 
       // A second `loaded` is not a second grant.
@@ -1956,7 +1956,7 @@ describe("attachPluginBridge", () => {
       expect(blocked).toHaveBeenCalledWith(PLUGIN_BRIDGE_DOCUMENT_FAILED);
       expect(blocked.mock.calls[0][0]).not.toContain("token");
       expect(posted).toHaveLength(1); // the document; no init, no port
-      expect(iframe.dataset.cadrePluginDocument).toBe("loading");
+      expect(iframe.dataset.kaxPluginDocument).toBe("loading");
       // Too late to change its mind.
       loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
       expect(posted).toHaveLength(1);
@@ -1995,7 +1995,7 @@ describe("attachPluginBridge", () => {
       iframe.dispatchEvent(new Event("load"));
       loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, other.contentWindow);
       loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE }, null);
-      loaderSays(iframe, { type: "cadre-plugin-bridge.something-else" });
+      loaderSays(iframe, { type: "kax-plugin-bridge.something-else" });
       loaderSays(iframe, "loaded");
       expect(posted).toHaveLength(1);
       expect(blocked).not.toHaveBeenCalled();
@@ -2018,7 +2018,7 @@ describe("attachPluginBridge", () => {
         // The loader reloaded (or navigated) before answering: revoked, the wait is over, no grant.
         iframe.dispatchEvent(new Event("load"));
         expect(revoked).toHaveBeenCalledTimes(1);
-        expect(iframe.dataset.cadrePluginDocument).toBe("revoked");
+        expect(iframe.dataset.kaxPluginDocument).toBe("revoked");
         loaderSays(iframe, { type: PLUGIN_FRAME_LOADED_MESSAGE });
         vi.advanceTimersByTime(PLUGIN_BRIDGE_LOADED_TIMEOUT_MS);
         expect(posted).toHaveLength(1);
@@ -2044,7 +2044,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("routes a request that arrives on the transferred port through the session", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
     });
     const iframe = fakeIframe();
@@ -2059,7 +2059,7 @@ describe("attachPluginBridge", () => {
     iframeSidePort.start();
     iframeSidePort.postMessage(request());
 
-    await expect(reply).resolves.toMatchObject({ type: "cadre-plugin-bridge.result", result: { ok: true } });
+    await expect(reply).resolves.toMatchObject({ type: "kax-plugin-bridge.result", result: { ok: true } });
     host.dispose();
     document.body.removeChild(iframe);
   });
@@ -2126,8 +2126,8 @@ describe("attachPluginBridge", () => {
     port.postMessage(request({ method: "snapshot", nonce: "forged", sessionId: "another-session", bytes: bytes(4, 1) }));
     port.postMessage(request({ method: "snapshot", nonce: "oversize", bytes: bytes(9, 1) }));
     port.postMessage(request({ method: "snapshot", bytes: bytes(4, 1) })); // replay
-    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "forged-end", instanceId: "another-frame" }));
-    port.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "document-end" }));
+    port.postMessage(request({ method: "kax-plugin-bridge.end", nonce: "forged-end", instanceId: "another-frame" }));
+    port.postMessage(request({ method: "kax-plugin-bridge.end", nonce: "document-end" }));
     port.postMessage(request({ method: "snapshot", nonce: "after-end", bytes: bytes(4, 9) }));
     // Synchronous load happens before the real MessageChannel dispatches its first queued event.
     iframe.dispatchEvent(new Event("load"));
@@ -2178,7 +2178,7 @@ describe("attachPluginBridge", () => {
     expect(blocked).toHaveBeenCalledOnce();
     expect(onRevoked).not.toHaveBeenCalled();
     ports[0]!.postMessage(request({ method: "snapshot", bytes: bytes(4, 7) }));
-    ports[0]!.postMessage(request({ method: "cadre-plugin-bridge.end", nonce: "late-end" }));
+    ports[0]!.postMessage(request({ method: "kax-plugin-bridge.end", nonce: "late-end" }));
     await rebuilding;
     expect(retained).toHaveBeenCalledOnce();
     expect(onRevoked).toHaveBeenCalledOnce();
@@ -2208,11 +2208,11 @@ describe("attachPluginBridge", () => {
 
     const chunk = bytes(4, 3);
     const ack = await exchange(port, blobFrame({ chunk }), [chunk]);
-    expect(ack).toMatchObject({ type: "cadre-plugin-bridge.blob.ack", blobId: BLOB_ID, received: 4, complete: true });
+    expect(ack).toMatchObject({ type: "kax-plugin-bridge.blob.ack", blobId: BLOB_ID, received: 4, complete: true });
     // Answered synchronously by the session, and on the same port the frame sent it down -- the
     // frame side needs the acknowledgement before it sends the next chunk.
     const result = await exchange(port, consumeRequest());
-    expect(result).toMatchObject({ type: "cadre-plugin-bridge.result", result: { length: 4 } });
+    expect(result).toMatchObject({ type: "kax-plugin-bridge.result", result: { length: 4 } });
     expect(taken).toEqual([[3, 3, 3, 3]]);
 
     host.dispose();
@@ -2231,7 +2231,7 @@ describe("attachPluginBridge", () => {
 
     const lost = bytes(6, 2);
     expect(await exchange(first, blobFrame({ blobId: "b-lost", chunk: lost }), [lost])).toMatchObject({
-      type: "cadre-plugin-bridge.blob.ack",
+      type: "kax-plugin-bridge.blob.ack",
       received: 6,
       complete: true,
     });
@@ -2249,7 +2249,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("reads the write predicate live on the channel it already handed over", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", {
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", {
       handler: async () => ({ ok: true }),
       requiresWrite: true,
     });
@@ -2262,7 +2262,7 @@ describe("attachPluginBridge", () => {
     port.start();
 
     expect(await exchange(port, request({ nonce: "n-observer" }))).toMatchObject({
-      type: "cadre-plugin-bridge.error",
+      type: "kax-plugin-bridge.error",
       message: expect.stringContaining("read-only"),
     });
 
@@ -2270,7 +2270,7 @@ describe("attachPluginBridge", () => {
     // session, and the next call is served. A boolean captured at load could not do this.
     canWrite = true;
     expect(await exchange(port, request({ nonce: "n-collaborator" }))).toMatchObject({
-      type: "cadre-plugin-bridge.result",
+      type: "kax-plugin-bridge.result",
       result: { ok: true },
     });
 
@@ -2279,7 +2279,7 @@ describe("attachPluginBridge", () => {
   });
 
   it("stops answering once disposed, even if a message still arrives on the port", async () => {
-    registerPluginBridgeMethod("cadre.asset-studio", "cadre.asset-studio.editor", "generate", { handler: async () => "x" });
+    registerPluginBridgeMethod("kax.asset-studio", "kax.asset-studio.editor", "generate", { handler: async () => "x" });
     const iframe = fakeIframe();
     const { port: gotPort } = capturePostedPort(iframe);
     const host = attachPluginBridge(iframe, IDENTITY, () => true);
@@ -2302,10 +2302,10 @@ it("binds a project-only call and blob to the exact directory and connection", a
   const handler = vi.fn(() => "project-result");
   registerGenerate(handler);
   const session = new PluginBridgeSession(identity, () => true);
-  expect(await session.handle(request({ ...identity }))).toMatchObject({ type: "cadre-plugin-bridge.result", workspacePath: "/game", contextId: "relay-a", result: "project-result" });
+  expect(await session.handle(request({ ...identity }))).toMatchObject({ type: "kax-plugin-bridge.result", workspacePath: "/game", contextId: "relay-a", result: "project-result" });
   for (const changed of [{ workspacePath: "/other" }, { contextId: "relay-b" }, { sessionId: "forged" }]) {
-    expect(await session.handle(request({ ...identity, ...changed, nonce: JSON.stringify(changed) }))).not.toMatchObject({ type: "cadre-plugin-bridge.result" });
-    expect(session.handleBlob(blobFrame({ ...identity, ...changed }))).not.toMatchObject({ type: "cadre-plugin-bridge.blob.ack" });
+    expect(await session.handle(request({ ...identity, ...changed, nonce: JSON.stringify(changed) }))).not.toMatchObject({ type: "kax-plugin-bridge.result" });
+    expect(session.handleBlob(blobFrame({ ...identity, ...changed }))).not.toMatchObject({ type: "kax-plugin-bridge.blob.ack" });
   }
   expect(handler).toHaveBeenCalledTimes(1);
   session.dispose();
@@ -2342,7 +2342,7 @@ describe("the effect class and the data family", () => {
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.unknown", { handler });
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, undefined, undefined, declaresData);
     const answer = await session.handle(request({ method: "plugin.data.unknown" }));
-    expect(answer?.type).toBe("cadre-plugin-bridge.error");
+    expect(answer?.type).toBe("kax-plugin-bridge.error");
     // The *namespace* rule, named: with the declaration satisfied this case must reach the effect
     // check rather than stop at the #1113 gate, or it would be asserting nothing about the effect
     // rule it is named for.
@@ -2362,7 +2362,7 @@ describe("the effect class and the data family", () => {
     expect(handler).not.toHaveBeenCalled();
     // Declining is an ordinary outcome, and the frame learns only that it produced no answer.
     surface.mock.calls[0]![1].dispatchEvent(new Event("abort"));
-    expect((await answer)?.type).toBe("cadre-plugin-bridge.error");
+    expect((await answer)?.type).toBe("kax-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
   });
@@ -2376,7 +2376,7 @@ describe("the effect class and the data family", () => {
     const answer = session.handle(request({ method: "plugin.data.gated" }));
     expect(handler).not.toHaveBeenCalled();
     resolveConfirm!(true);
-    expect((await answer)?.type).toBe("cadre-plugin-bridge.result");
+    expect((await answer)?.type).toBe("kax-plugin-bridge.result");
     expect(handler).toHaveBeenCalledTimes(1);
     session.dispose();
   });
@@ -2389,7 +2389,7 @@ describe("the effect class and the data family", () => {
     // The registration is present and the declaration is satisfied, so what refuses here is the
     // *absent surface* and not the #1113 gate or the lookup — the check this case is named for.
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, undefined, () => ({ handler, effect: "confirm" }), undefined, declaresData);
-    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("kax-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
   });
@@ -2398,7 +2398,7 @@ describe("the effect class and the data family", () => {
     const handler = vi.fn(() => "typed");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
     const session = new PluginBridgeSession(IDENTITY, () => true, undefined, () => "yes" as never, () => ({ handler, effect: "confirm" }), undefined, declaresData);
-    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("cadre-plugin-bridge.error");
+    expect((await session.handle(request({ method: "plugin.data.gated" })))?.type).toBe("kax-plugin-bridge.error");
     expect(handler).not.toHaveBeenCalled();
     session.dispose();
   });
@@ -2425,7 +2425,7 @@ describe("the effect class and the data family", () => {
     // Settled by the race and not by the surface: the surface never resolves, and the dispatch is
     // not parked on it. The effect is what matters -- the handler does not run.
     const outcome = await answer;
-    expect(outcome?.type).not.toBe("cadre-plugin-bridge.result");
+    expect(outcome?.type).not.toBe("kax-plugin-bridge.result");
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -2471,7 +2471,7 @@ describe("the effect class and the data family", () => {
       expect(signals).toHaveLength(1);
       expect(session.beginReloadDrain()).toBe(true);
       expect(signals[0]!.aborted).toBe(true);
-      expect((await pending)?.type).toBe("cadre-plugin-bridge.error");
+      expect((await pending)?.type).toBe("kax-plugin-bridge.error");
       expect(handler).not.toHaveBeenCalled();
     } finally {
       session.dispose();

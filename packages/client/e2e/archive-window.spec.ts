@@ -126,7 +126,7 @@ test("a window step keeps the reader's place even when the content reflowed whil
     .poll(async () => { const at = await metrics(); return at.scrollHeight - at.clientHeight; })
     .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
 
-  await page.evaluate(() => window.__cadreArchiveGate!.hold());
+  await page.evaluate(() => window.__kaxArchiveGate!.hold());
   /*
     Nothing held yet, so the one held below is provably the step and not a straggler from the initial
     read. Without this baseline `pending >= 1` would also be satisfied by a first-window chunk that
@@ -134,7 +134,7 @@ test("a window step keeps the reader's place even when the content reflowed whil
     `FROM_THE_STEP` before the release says the same thing from the other end; this says it about the
     request rather than about the text, which is where the ambiguity actually is.)
   */
-  expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
+  expect(await page.evaluate(() => window.__kaxArchiveGate!.pending)).toBe(0);
 
   // Standing in the band asks for the step, because the scroll *is* the request. Retried: the reader
   // starts at the end, and a `scroll` is dispatched once per frame with wherever the box ended up.
@@ -143,7 +143,7 @@ test("a window step keeps the reader's place even when the content reflowed whil
     // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
     await viewport.evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, READER_AT);
     await frame(page);
-    expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(await page.evaluate(() => window.__kaxArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });
 
   // Precondition 2, stated in numbers, and precondition 3, asserted with the step still unanswered.
@@ -168,7 +168,7 @@ test("a window step keeps the reader's place even when the content reflowed whil
   expect(reflowed.scrollHeight - parked.scrollHeight).toBe(REFLOW_PX);
   expect(reflowed.clientHeight).toBe(parked.clientHeight);
 
-  expect(await page.evaluate(() => window.__cadreArchiveGate!.release())).toBeGreaterThanOrEqual(1);
+  expect(await page.evaluate(() => window.__kaxArchiveGate!.release())).toBeGreaterThanOrEqual(1);
   await expect(page.getByText(FROM_THE_STEP, { exact: false }).first()).toBeAttached();
 
   /*
@@ -243,13 +243,13 @@ test("a window step keeps the reader's place when the reflow lands in the same t
     .poll(async () => { const at = await metrics(); return at.scrollHeight - at.clientHeight; })
     .toBeGreaterThan(SEAM_LOOKAHEAD_PX + AT_BOTTOM_PX);
 
-  await page.evaluate(() => window.__cadreArchiveGate!.hold());
-  expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
+  await page.evaluate(() => window.__kaxArchiveGate!.hold());
+  expect(await page.evaluate(() => window.__kaxArchiveGate!.pending)).toBe(0);
 
   await expect(async () => {
     await viewport.evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, READER_AT);
     await frame(page);
-    expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(await page.evaluate(() => window.__kaxArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });
 
   const parked = await metrics();
@@ -287,7 +287,7 @@ test("a window step keeps the reader's place when the reflow lands in the same t
     const style = document.createElement("style");
     style.textContent = css;
     document.head.append(style);
-    return window.__cadreArchiveGate!.release();
+    return window.__kaxArchiveGate!.release();
   }, LATE_REFLOW)).toBeGreaterThanOrEqual(1);
 
   await expect(page.getByText(FROM_THE_STEP, { exact: false }).first()).toBeAttached();

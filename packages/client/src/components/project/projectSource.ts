@@ -1,4 +1,4 @@
-import type { OrgProjectNode } from "@cadre/protocol";
+import type { OrgProjectNode } from "@kax/protocol";
 import { LOCAL_MACHINE_SEED_ID } from "../machine-overview.js";
 
 /**

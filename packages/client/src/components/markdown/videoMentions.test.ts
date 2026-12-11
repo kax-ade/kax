@@ -80,7 +80,7 @@ describe("what counts as naming a video", () => {
 describe("where the player goes", () => {
   it("after the paragraph, keeping the words as a file link", () => {
     expect(shape("Saved to out/playtest.mp4 just now.\n\nNext paragraph.")).toEqual(["p", "videos", "p"]);
-    // The sentence is untouched: the path is still a `cadre-file` inside it, words either side.
+    // The sentence is untouched: the path is still a `kax-file` inside it, words either side.
     const [sentence] = blocks("Saved to out/playtest.mp4 just now.");
     expect(sentence!.textContent).toBe("Saved to out/playtest.mp4 just now.");
   });

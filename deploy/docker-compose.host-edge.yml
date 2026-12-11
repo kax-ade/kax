@@ -15,10 +15,10 @@
 # front of caddy as a TCP multiplexer only:
 #
 #   :443/tcp -> host nginx `stream` (ssl_preread: routes on the TLS server name, decrypts nothing)
-#                 SNI = CADRE_RELAY_DOMAIN -> caddy:443 on the hostedge network, with a PROXY
+#                 SNI = KAX_RELAY_DOMAIN -> caddy:443 on the hostedge network, with a PROXY
 #                                             protocol header
 #                 anything else            -> the host's own https vhosts on 127.0.0.1:10443
-#   :80/tcp  -> host nginx http, which proxies CADRE_RELAY_DOMAIN to caddy:80 (ACME HTTP-01, and
+#   :80/tcp  -> host nginx http, which proxies KAX_RELAY_DOMAIN to caddy:80 (ACME HTTP-01, and
 #               caddy's own redirect to https)
 #   :443/udp -> caddy directly (HTTP/3). nginx 1.24 does not hold it.
 #
@@ -45,7 +45,7 @@ services:
       - "443:443/udp"
     environment:
       # global.caddy's name for the one address a PROXY header is believed from.
-      CADRE_EDGE_IP: ${CADRE_HOST_EDGE_GATEWAY:-198.18.254.1}
+      KAX_EDGE_IP: ${KAX_HOST_EDGE_GATEWAY:-198.18.254.1}
     volumes:
       - ./caddy/turn-tls/global.caddy:/etc/caddy/global.d/proxy-protocol.caddy:ro
     networks:
@@ -53,7 +53,7 @@ services:
       default: {}
       hostedge:
         # A fixed address, because the host nginx config names it.
-        ipv4_address: ${CADRE_HOST_EDGE_CADDY_IP:-198.18.254.2}
+        ipv4_address: ${KAX_HOST_EDGE_CADDY_IP:-198.18.254.2}
 
 networks:
   hostedge:
@@ -66,6 +66,6 @@ networks:
     # `ip_range` keeps Docker's own allocations away from caddy's fixed address (.2).
     ipam:
       config:
-        - subnet: ${CADRE_HOST_EDGE_SUBNET:-198.18.254.0/29}
-          gateway: ${CADRE_HOST_EDGE_GATEWAY:-198.18.254.1}
-          ip_range: ${CADRE_HOST_EDGE_IP_RANGE:-198.18.254.4/30}
+        - subnet: ${KAX_HOST_EDGE_SUBNET:-198.18.254.0/29}
+          gateway: ${KAX_HOST_EDGE_GATEWAY:-198.18.254.1}
+          ip_range: ${KAX_HOST_EDGE_IP_RANGE:-198.18.254.4/30}

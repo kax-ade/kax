@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { pickByLabel } from "../test-support/select.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "./RecoveryConfigPanel.js";
 

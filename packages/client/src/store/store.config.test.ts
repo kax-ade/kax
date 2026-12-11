@@ -18,7 +18,7 @@ import {
   settingsFromDocument,
 } from "./store.js";
 
-/** A config store standing in for `~/.cadre/gui/`, with the writes observable. */
+/** A config store standing in for `~/.kax/gui/`, with the writes observable. */
 function machineStore(seed?: Record<string, string>) {
   const documents = new Map<string, string>(Object.entries(seed ?? {}));
   const writes: { name: string; body: string }[] = [];
@@ -67,7 +67,7 @@ describe("resolveSettings", () => {
 
   it("persists the full core-set upgrade to the desktop config exactly once", async () => {
     const { store, documents } = machineStore({ [SETTINGS_DOC]: JSON.stringify({
-      installedPlugins: ["cadre.core", "cadre.git-panel", "cadre.claude"],
+      installedPlugins: ["kax.core", "kax.git-panel", "kax.claude"],
       corePluginDefaultVersion: 1,
       gitPanelDefaultVersion: 1,
       localKeptBefore: "2026-10-01T00:00:00.000Z",
@@ -79,13 +79,13 @@ describe("resolveSettings", () => {
     await flushConfigWritesForTests();
     expect(settingsIn(documents).corePluginDefaultVersion).toBe(2);
     expect(settingsIn(documents).installedPlugins).toEqual([
-      "cadre.core", "cadre.git-panel", "cadre.claude", "cadre.github", "cadre.codex", "cadre.gemini",
+      "kax.core", "kax.git-panel", "kax.claude", "kax.github", "kax.codex", "kax.gemini",
     ]);
     expect((await resolveSettings(store)).persist).toBeUndefined();
   });
 
   it("falls back to localStorage when the machine holds no document yet", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     const { store, writes } = machineStore();
     const resolved = await resolveSettings(store);
     expect(resolved.external).toBe(true);
@@ -100,7 +100,7 @@ describe("resolveSettings", () => {
    * never have a stale webview blob adopted over the top of it.
    */
   it("does not adopt the localStorage copy over a document that exists and is empty", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     // The empty string, not `"{}"`: that is the value a truthiness check would get wrong, and the
     // whole reason `read` promises `undefined` for absent rather than reusing falsiness.
     const { store } = machineStore({ [SETTINGS_DOC]: "" });
@@ -113,7 +113,7 @@ describe("resolveSettings", () => {
    * a theme preference; trusting the machine anyway would discard the only copy there is.
    */
   it("stays on localStorage when the machine read fails, and reports why", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     const store: ConfigStore = {
       ...createLocalConfigStore(),
       external: true,
@@ -169,7 +169,7 @@ describe("writing settings to the machine", () => {
 
     expect(settingsIn(documents).themeId).toBe("warm-refined");
     // Not a second copy in the webview profile, which is the whole point of the move.
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
   });
 
   /**
@@ -351,7 +351,7 @@ describe("writing settings to the machine", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const store: ConfigStore = {
       external: true,
-      async read() { throw new Error("cadre config read exited with 2"); },
+      async read() { throw new Error("kax config read exited with 2"); },
       async write() {},
       async list() { return []; },
       async remove() {},
@@ -399,7 +399,7 @@ describe("writing settings to the machine", () => {
   /**
    * The migration's ordering, end to end: once the machine holds the accounts, the config document
    * must not carry them - they are the device secret key and the `usk`, and they belong in
-   * `~/.cadre/accounts`.
+   * `~/.kax/accounts`.
    *
    * The redaction is `credentialsAreExternal`, a *second* module flag, so this also pins the order
    * `main.tsx` adopts the two in: credentials first, config second. The other way round leaves a
@@ -415,7 +415,7 @@ describe("writing settings to the machine", () => {
       displayName: "Yihao",
       usk: "usk-secret",
     };
-    localStorage.setItem("cadre.settings", JSON.stringify({ servers: [server] }));
+    localStorage.setItem("kax.settings", JSON.stringify({ servers: [server] }));
     const { store, documents } = machineStore();
     const credentials = { external: true, async load() { return []; }, async upsert() {}, async signOut() {} };
     // Exactly the order `main.tsx` evaluates them in.
@@ -439,8 +439,8 @@ describe("writing settings to the machine", () => {
    * the accounts are still in the settings blob, and that blob is what moves to the config document.
    * Redacting them there would destroy the only copy and sign the user out, so they are written. The
    * exposure is not new and is not worse: they were in `localStorage`, which is XSS-reachable from
-   * the page; `~/.cadre/gui/settings.json` is `0o600` where the OS has modes. `credentials.ts`
-   * records the same "no encryption at rest" caveat for `~/.cadre` generally.
+   * the page; `~/.kax/gui/settings.json` is `0o600` where the OS has modes. `credentials.ts`
+   * records the same "no encryption at rest" caveat for `~/.kax` generally.
    */
   it("keeps servers in the document when the machine could not hold the accounts", async () => {
     const server = {
@@ -464,7 +464,7 @@ describe("writing settings to the machine", () => {
   });
 
   it("clears the localStorage copy only after the machine has one", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     const { store, documents } = machineStore();
     const settings = adoptConfig(await resolveSettings(store), store);
     const session = createSessionStore({ settings });
@@ -474,7 +474,7 @@ describe("writing settings to the machine", () => {
     expect(settingsIn(documents).themeId).toBe("warm-refined");
 
     forgetLocalSettings();
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
   });
 });
 
@@ -500,7 +500,7 @@ describe("the migration's failure modes", () => {
    */
   it("reports a failed write, so the local copy is not cleared over nothing", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     const store: ConfigStore = {
       external: true,
       async read() { return undefined; },
@@ -515,7 +515,7 @@ describe("the migration's failure modes", () => {
     persistSettingsNow(session);
     expect(await configWritesSettled()).toBe(false);
     // So boot does not clear, and the only copy survives for the next launch to find.
-    expect(localStorage.getItem("cadre.settings")).not.toBeNull();
+    expect(localStorage.getItem("kax.settings")).not.toBeNull();
 
     error.mockRestore();
   });
@@ -549,7 +549,7 @@ describe("the migration's failure modes", () => {
   });
 
   it("does write on the launch that has something to migrate", async () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "warm-refined" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "warm-refined" }));
     const { store, writes } = machineStore();
     const resolved = await resolveSettings(store);
     expect(resolved.migrated).toBe(true);
@@ -583,12 +583,12 @@ describe("the migration's failure modes", () => {
 
     // This is what `main.tsx` now passes to `resolveCredentials`, instead of `readPersistedServers()`.
     expect(resolved.settings.servers.map((candidate) => candidate.serverId)).toEqual([server.serverId]);
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
   });
 });
 
 /**
- * The 1M-context switch's preference: a `~/.cadre/gui` document like every other GUI setting, and
+ * The 1M-context switch's preference: a `~/.kax/gui` document like every other GUI setting, and
  * **not** a new `localStorage` key.
  *
  * It is only ever the *default a new chat starts from* - a live session's switch reads the model the
@@ -623,7 +623,7 @@ describe("the 1M-context preference", () => {
     await flushConfigWritesForTests();
 
     expect(settingsIn(documents).longContext).toBe(false);
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
     // ...and the next launch reads it back rather than starting on again.
     expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
       .getState().longContext).toBe(false);
@@ -671,7 +671,7 @@ describe("the transcript log level", () => {
     await flushConfigWritesForTests();
 
     expect(settingsIn(documents).logLevel).toBe("debug");
-    expect(localStorage.getItem("cadre.settings")).toBeNull();
+    expect(localStorage.getItem("kax.settings")).toBeNull();
     expect(createSessionStore({ settings: settingsFromDocument(documents.get(SETTINGS_DOC)) })
       .getState().logLevel).toBe("debug");
   });
@@ -756,10 +756,10 @@ describe("the local workspace's kept folders", () => {
   });
 
   it("writes the upgrade moment back to a browser's copy too, once", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ themeId: "quiet-editorial" }));
+    localStorage.setItem("kax.settings", JSON.stringify({ themeId: "quiet-editorial" }));
     const before = createSessionStore().getState().localKeptBefore;
     expect(before).toBeDefined();
-    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localKeptBefore).toBe(before);
+    expect(JSON.parse(localStorage.getItem("kax.settings")!).localKeptBefore).toBe(before);
   });
 
   it("reads a document this version wrote on a fresh install as fresh", () => {
@@ -799,19 +799,19 @@ describe("the local workspace's kept folders", () => {
   });
 
   it("keeps an unparseable document's folders in memory without writing over the document", () => {
-    localStorage.setItem("cadre.settings", "{ \"themeId\": \"quiet-editorial\", }");
+    localStorage.setItem("kax.settings", "{ \"themeId\": \"quiet-editorial\", }");
     const store = createSessionStore();
     store.getState().applyEvent({ type: "session.list.result", sessions: [mirrored("a", "C:/work/api", OLD)] });
     expect(store.getState().localKeptFolders).toEqual(["cwd:c:/work/api"]);
     // Left as it was, so it can still be recovered by hand.
-    expect(localStorage.getItem("cadre.settings")).toBe("{ \"themeId\": \"quiet-editorial\", }");
+    expect(localStorage.getItem("kax.settings")).toBe("{ \"themeId\": \"quiet-editorial\", }");
   });
 
   it("treats an empty document as an upgrade, and writes its moment", () => {
-    localStorage.setItem("cadre.settings", "");
+    localStorage.setItem("kax.settings", "");
     const before = createSessionStore().getState().localKeptBefore;
     expect(before).toBeDefined();
-    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localKeptBefore).toBe(before);
+    expect(JSON.parse(localStorage.getItem("kax.settings")!).localKeptBefore).toBe(before);
   });
 
   it("has boot write the document once when the upgrade moment was taken, and not otherwise", () => {
@@ -857,13 +857,13 @@ describe("local project names", () => {
   it("stores a name and reads it back for the folder it was given for", () => {
     const store = createSessionStore();
     expect(projectName(store.getState().localProjectNames, root)).toBeUndefined();
-    store.getState().renameLocalProject(ROOT, "Cadre Platform");
-    expect(projectName(store.getState().localProjectNames, root)).toBe("Cadre Platform");
+    store.getState().renameLocalProject(ROOT, "Kax Platform");
+    expect(projectName(store.getState().localProjectNames, root)).toBe("Kax Platform");
   });
 
   it("reads the stored name back on the next launch", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({ localProjectNames: { [ROOT]: "Cadre Platform" } }));
-    expect(projectName(createSessionStore().getState().localProjectNames, root)).toBe("Cadre Platform");
+    localStorage.setItem("kax.settings", JSON.stringify({ localProjectNames: { [ROOT]: "Kax Platform" } }));
+    expect(projectName(createSessionStore().getState().localProjectNames, root)).toBe("Kax Platform");
   });
 
   /**
@@ -874,18 +874,18 @@ describe("local project names", () => {
    * rename that silently did not would look like it worked and lose the name on the next launch.
    */
   it("writes from a launch whose settings document could not be read", () => {
-    localStorage.setItem("cadre.settings", "{ \"themeId\": \"quiet-editorial\", }");
+    localStorage.setItem("kax.settings", "{ \"themeId\": \"quiet-editorial\", }");
     const store = createSessionStore();
     expect(store.getState().localKeptVolatile).toBe(true);
-    store.getState().renameLocalProject(ROOT, "Cadre Platform");
-    expect(JSON.parse(localStorage.getItem("cadre.settings")!).localProjectNames).toEqual({ [ROOT]: "Cadre Platform" });
+    store.getState().renameLocalProject(ROOT, "Kax Platform");
+    expect(JSON.parse(localStorage.getItem("kax.settings")!).localProjectNames).toEqual({ [ROOT]: "Kax Platform" });
   });
 
   it("drops a name that is not a string, or is blank, rather than reading it as one", () => {
     const parsed = settingsFromDocument(JSON.stringify({
-      localProjectNames: { "local:p-root": "Cadre Platform", "local:p-blank": "  ", "local:p-num": 4 },
+      localProjectNames: { "local:p-root": "Kax Platform", "local:p-blank": "  ", "local:p-num": 4 },
     }));
-    expect(parsed.localProjectNames).toEqual({ "local:p-root": "Cadre Platform" });
+    expect(parsed.localProjectNames).toEqual({ "local:p-root": "Kax Platform" });
   });
 
   /**
@@ -915,7 +915,7 @@ describe("local project names", () => {
     const child = daemonProject("p-child", "local", "/work/child", "p-root");
     store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: root });
     store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: child });
-    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+    store.getState().renameLocalProject(ROOT, "Kax Platform");
 
     // The daemon removes the root and promotes the first folder filed under it -- `Removed` first,
     // then the promoted folder with no parent (`ProjectRegistry::remove` -> `emit_refiled`).
@@ -926,7 +926,7 @@ describe("local project names", () => {
     });
 
     expect(projectName(store.getState().localProjectNames, { machineId: "local", projectId: "p-child" }))
-      .toBe("Cadre Platform");
+      .toBe("Kax Platform");
   });
 
   it("writes the carried name, so it survives a relaunch", () => {
@@ -937,13 +937,13 @@ describe("local project names", () => {
       type: "project.lifecycle", change: "added",
       project: daemonProject("p-child", "local", "/work/child", "p-root"),
     });
-    store.getState().renameLocalProject(ROOT, "Cadre Platform");
+    store.getState().renameLocalProject(ROOT, "Kax Platform");
     store.getState().applyEvent({
       type: "project.lifecycle", change: "added",
       project: daemonProject("p-child", "local", "/work/child"),
     });
-    expect(settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined).localProjectNames)
-      .toEqual({ [folderKey("local", "p-child")]: "Cadre Platform" });
+    expect(settingsFromDocument(localStorage.getItem("kax.settings") ?? undefined).localProjectNames)
+      .toEqual({ [folderKey("local", "p-child")]: "Kax Platform" });
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * @-mentions end to end, two clients against a **real `cadred`** in its own process.
+ * @-mentions end to end, two clients against a **real `kaxd`** in its own process.
  *
  * Everything else about this feature is tested against a boundary: the daemon's unit tests know what
  * `FakeAdapter` received, the client's know what the store did with a hand-made event. Neither can

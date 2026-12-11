@@ -42,7 +42,7 @@ function host(machineId: string, sessionCount: number): HostGroup {
 }
 
 function persisted(): Record<string, unknown> {
-  return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+  return JSON.parse(localStorage.getItem("kax.settings") ?? "{}") as Record<string, unknown>;
 }
 
 interface Setters {
@@ -188,7 +188,7 @@ describe("useMachineSessionView", () => {
 
   /** The whole point of persisting it: a machine narrowed last week is still narrowed today. */
   it("reads a view written by a previous launch", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       machineSessionViews: { "m-1": { sort: "created", window: "1m" } },
     }));
 
@@ -198,7 +198,7 @@ describe("useMachineSessionView", () => {
   });
 
   it("preserves an explicit saved week and defaults missing or invalid ranges to all time", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       machineSessionViews: {
         "week": { sort: "created", window: "7d" },
         "missing": { sort: "created" },
@@ -218,7 +218,7 @@ describe("useMachineSessionView", () => {
    * horizon beside it, and certainly not the machine next to it.
    */
   it("falls back field by field when a stored entry is half nonsense", () => {
-    localStorage.setItem("cadre.settings", JSON.stringify({
+    localStorage.setItem("kax.settings", JSON.stringify({
       machineSessionViews: {
         "m-1": { sort: "by-vibes", window: "1m" },
         "m-2": "not an object",

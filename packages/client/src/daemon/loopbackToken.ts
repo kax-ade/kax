@@ -2,7 +2,7 @@
  * The local daemon's loopback capability token, as the webview obtains and presents it (#746).
  *
  * The daemon requires the token in `client.hello` by default. It lives in `daemon.lock`, which a
- * page cannot read, so the desktop host hands it over (`cadre_loopback_token`, which returns it only
+ * page cannot read, so the desktop host hands it over (`kax_loopback_token`, which returns it only
  * for a `ws://` loopback URL on the port the lock records). Every dial of the local daemon asks for
  * it afresh, because the daemon mints a new one on every boot: a token cached across a restart is
  * a token the new daemon refuses.
@@ -11,12 +11,12 @@
  * `Origin` at the upgrade anyway. The relay-served build reaches machines through the relay only.
  *
  * The host hands over the lock's boot nonce with the token. The transport sends the token only to a
- * listener that proved it holds it (#995 §1, `@cadre/transport`'s identity check), and the boot
+ * listener that proved it holds it (#995 §1, `@kax/transport`'s identity check), and the boot
  * nonce is what lets a daemon that predates that check still be recognised, by the nonce its
  * pre-auth `daemon.info` reports.
  */
-import { PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, type ClientCommandMsg } from "@cadre/protocol";
-import type { LoopbackCredentials } from "@cadre/transport/client";
+import { PLUGIN_CONTRIBUTION_KINDS, PROTOCOL_VERSION, type ClientCommandMsg } from "@kax/protocol";
+import type { LoopbackCredentials } from "@kax/transport/client";
 import type { LocalDaemon } from "../platform/localDaemon.js";
 
 export type { LoopbackCredentials };
@@ -37,11 +37,11 @@ export function loopbackTokenSource(localDaemon: Pick<LocalDaemon, "loopbackToke
 /**
  * Ask, and **never fail the dial over it**. A host that cannot answer (the Tauri-target bundle
  * served into a plain tab, as the e2e suites do) is a dial without a token - which a daemon that
- * wants one refuses, and which one started with `CADRE_REQUIRE_TOKEN=0` accepts. Either way the
+ * wants one refuses, and which one started with `KAX_REQUIRE_TOKEN=0` accepts. Either way the
  * connection's own outcome is what the UI reports, not a failure to read a file.
  *
  * The rejection is still said out loud. Swallowing it silently would make a **broken host command**
- * - a renamed or unregistered `cadre_loopback_token` - look exactly like "not this daemon", and the
+ * - a renamed or unregistered `kax_loopback_token` - look exactly like "not this daemon", and the
  * user would get a daemon that ignores every command with nothing anywhere saying why.
  */
 export async function resolveLoopbackToken(source: LoopbackTokenSource | undefined, url: string): Promise<LoopbackCredentials | undefined> {
@@ -54,7 +54,7 @@ export async function resolveLoopbackToken(source: LoopbackTokenSource | undefin
     return bootNonce === undefined ? { token: answer.token } : { token: answer.token, bootNonce };
   } catch (err) {
     console.warn(
-      `[cadre] the loopback token for ${url} could not be read (${err instanceof Error ? err.message : String(err)}); connecting without it`,
+      `[kax] the loopback token for ${url} could not be read (${err instanceof Error ? err.message : String(err)}); connecting without it`,
     );
     return undefined;
   }

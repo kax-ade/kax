@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { DEFAULT_MODEL_ID } from "./modelIdentity.js";
 import type { ModelOption } from "./useAvailableModels.js";
 
@@ -10,7 +10,7 @@ import type { ModelOption } from "./useAvailableModels.js";
  * and nothing is hidden by it; it only sorts a model menu into groups, so a person can see which
  * entries are another vendor's before picking one.
  *
- * The twin of `model_family` in `crates/cadred/src/models.rs`, which orders the daemon's list by the
+ * The twin of `model_family` in `crates/kaxd/src/models.rs`, which orders the daemon's list by the
  * same rules. Both are tested against one table, `packages/protocol/fixtures/model-families.json`,
  * so the GUI's groups and the daemon's order cannot drift apart. `codex` is OpenAI's family: it is
  * the engine those ids are native to. `undefined` is *unrecognised*, not "some other vendor".
@@ -41,7 +41,7 @@ const FAMILY_ORDER: readonly Vendor[] = ["claude", "codex", "gemini"];
 /**
  * Which family a menu row belongs to.
  *
- * The CLI's own rows and CADRE's `default` are the engine's own by definition — the CLI only ever
+ * The CLI's own rows and KAX's `default` are the engine's own by definition — the CLI only ever
  * lists its own models, and its aliases (`opusplan`, `sonnet[1m]`) are not all spelled like one. An
  * endpoint's row and an id a person added are read by their spelling.
  */

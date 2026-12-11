@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { describe, expect, it } from "vitest";
 import { aggregateEdits, displayPath, parseApplyPatch, parseUnifiedDiff, sessionEdits, type ToolFileEdit } from "./fileEdits.js";
 

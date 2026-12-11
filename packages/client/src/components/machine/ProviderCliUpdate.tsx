@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { MachineProviderCliPlanMsg, Vendor } from "@cadre/protocol";
+import type { MachineProviderCliPlanMsg, Vendor } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
@@ -15,9 +15,9 @@ import { sessionTitle } from "../session-list.js";
 
 /**
  * **Update {{vendor}}**, done by the vendor's own CLI rather than by sending the reader to a web
- * page: `claude update` / `codex update` on the machine (`crates/cadred/src/provider_cli.rs`).
+ * page: `claude update` / `codex update` on the machine (`crates/kaxd/src/provider_cli.rs`).
  *
- * Two steps, because the update closes **every** process of that CLI on the machine -- CADRE's own
+ * Two steps, because the update closes **every** process of that CLI on the machine -- KAX's own
  * chats and anything else, a terminal session or an editor's agent -- and that is not something a
  * person should find out about afterwards. Pressing the button asks the daemon what would happen;
  * the dialog shows the command and lists each process on one line -- what it is, the folder it works

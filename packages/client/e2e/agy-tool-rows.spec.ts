@@ -1,7 +1,7 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-test("Antigravity tool rows render in CADRE format with shell cards and inline diffs", async ({ page }) => {
+test("Antigravity tool rows render in KAX format with shell cards and inline diffs", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 960 });
   await gotoScenario(page, "agy-tool-rows");
 
@@ -31,7 +31,7 @@ test("Antigravity tool rows render in CADRE format with shell cards and inline d
   await expect(fileRows.nth(0).locator("[data-diff-line]")).toHaveCount(2);
   await expect(fileRows.nth(1).getByRole("button", { name: "Created newHelper.ts", exact: true })).toBeVisible();
 
-  // search_web, call_mcp_tool, invoke_subagent render with their CADRE kinds
+  // search_web, call_mcp_tool, invoke_subagent render with their KAX kinds
   await expect(page.locator('[data-tool-call="search_web"]')).toHaveAttribute("data-tool-kind", "web");
   const mcpRow = page.locator('[data-tool-call="call_mcp_tool"]');
   await expect(mcpRow).toHaveAttribute("data-tool-kind", "mcp");

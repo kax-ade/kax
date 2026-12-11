@@ -30,7 +30,7 @@ describe("the local config store", () => {
   it("keeps settings on the key it has always used", async () => {
     const store = createLocalConfigStore();
     await store.write(SETTINGS_DOC, '{"themeId":"quiet-editorial"}');
-    expect(localStorage.getItem("cadre.settings")).toBe('{"themeId":"quiet-editorial"}');
+    expect(localStorage.getItem("kax.settings")).toBe('{"themeId":"quiet-editorial"}');
     expect(await store.read(SETTINGS_DOC)).toBe('{"themeId":"quiet-editorial"}');
   });
 
@@ -85,8 +85,8 @@ describe("the Tauri config store", () => {
   it("moves documents by name over the four commands", async () => {
     const restore = withBridge();
     const invoke = vi.fn(async (command: string) => {
-      if (command === "cadre_config_read") return '{"themeId":"x"}';
-      if (command === "cadre_config_list") return [["themes/apple", '{"id":"apple"}']];
+      if (command === "kax_config_read") return '{"themeId":"x"}';
+      if (command === "kax_config_list") return [["themes/apple", '{"id":"apple"}']];
       return null;
     });
     const store = createTauriConfigStore(emptyConfigStore, async () => invoke as never);
@@ -97,10 +97,10 @@ describe("the Tauri config store", () => {
     expect(await store.list(THEMES_PREFIX)).toEqual([{ name: "themes/apple", contents: '{"id":"apple"}' }]);
     await store.remove("themes/apple");
 
-    expect(invoke).toHaveBeenCalledWith("cadre_config_read", { name: SETTINGS_DOC });
-    expect(invoke).toHaveBeenCalledWith("cadre_config_write", { name: "themes/apple", body: '{"id":"apple"}' });
-    expect(invoke).toHaveBeenCalledWith("cadre_config_list", { prefix: THEMES_PREFIX });
-    expect(invoke).toHaveBeenCalledWith("cadre_config_remove", { name: "themes/apple" });
+    expect(invoke).toHaveBeenCalledWith("kax_config_read", { name: SETTINGS_DOC });
+    expect(invoke).toHaveBeenCalledWith("kax_config_write", { name: "themes/apple", body: '{"id":"apple"}' });
+    expect(invoke).toHaveBeenCalledWith("kax_config_list", { prefix: THEMES_PREFIX });
+    expect(invoke).toHaveBeenCalledWith("kax_config_remove", { name: "themes/apple" });
     restore();
   });
 

@@ -1,7 +1,7 @@
 # Drill override: the dev stack with **no published host ports**, for the backup -> mutate
 # -> restore drill in deploy/README.md (issue #744).
 #
-#   docker compose -p cadre-drill-<run> --env-file <env> \
+#   docker compose -p kax-drill-<run> --env-file <env> \
 #     -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.drill.yml up -d --wait
 #
 # Avoiding host ports keeps the drill from colliding with other projects on the same
@@ -28,7 +28,7 @@
 # ## The object store is off, as it is by default
 #
 # The bundled store (Garage) is behind the `s3` profile in
-# docker-compose.yml, and cadre-relay's edge to it is required only when CADRE_S3=true. So the
+# docker-compose.yml, and kax-relay's edge to it is required only when KAX_S3=true. So the
 # drill runs the base file's own default, with archive storage off and all three S3_* unset, and
 # proves the default stack starts without an object store, not a drill-only variant of it.
 # Run `deploy/archive-guard.test.sh` separately to check the archive configuration.
@@ -43,9 +43,9 @@ services:
     ports: !reset []
   garage:
     ports: !reset []
-  cadre-api:
+  kax-api:
     ports: !reset []
-  cadre-relay:
+  kax-relay:
     ports: !reset []
   caddy:
     profiles: !reset []
@@ -63,5 +63,5 @@ services:
   # compose file. Its data is a tmpfs, so teardown leaves nothing behind.
   offsite-s3:
     image: rclone/rclone:1.75.1
-    command: ["serve", "s3", "--auth-key", "cadre-drill-offsite,cadre-drill-offsite-secret", "--addr", ":8080", "/data"]
+    command: ["serve", "s3", "--auth-key", "kax-drill-offsite,kax-drill-offsite-secret", "--addr", ":8080", "/data"]
     tmpfs: ["/data"]

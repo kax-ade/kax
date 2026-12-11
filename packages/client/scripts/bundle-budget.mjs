@@ -71,7 +71,7 @@ const MIB = 1024 * 1024;
  * Rollup entry and therefore stays off the application's first-paint path: its React Flow canvas,
  * editor shell and stylesheet are emitted as `assetStudio-*.js` (0.243 MiB) and
  * `assetStudio-*.css` (0.058 MiB), fetched only after an enabled Asset Studio tab is opened. The
- * remainder is the host bridge, manifest/settings UI and shared protocol surface that CADRE needs
+ * remainder is the host bridge, manifest/settings UI and shared protocol surface that KAX needs
  * to discover and open a plugin safely.
  *
  * ## Raised to 28.0 for the bundled 3d-previewer editor (2026-09-05)
@@ -102,7 +102,7 @@ let files;
 try {
   files = walk(DIST);
 } catch {
-  console.error(`bundle-budget: no build found at ${DIST}\nRun \`pnpm --filter @cadre/client build\` first.`);
+  console.error(`bundle-budget: no build found at ${DIST}\nRun \`pnpm --filter @kax/client build\` first.`);
   process.exit(2);
 }
 

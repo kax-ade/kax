@@ -1,11 +1,11 @@
 # Static web preview substrate
 
 This is an internal prerequisite for the Game Preview plugin tracked in
-[#1580](https://github.com/DASHUIBOJI/gear-cadre/issues/1580), G17. It adds no
+[#1580](https://github.com/kax-ade/kax/issues/1580), G17. It adds no
 command, plugin, UI, automatically started listener, or project execution.
 Godot Play remains the available native game preview.
 
-`cadred::web_preview` currently builds on macOS. A caller supplies an **already
+`kaxd::web_preview` currently builds on macOS. A caller supplies an **already
 authorized open workspace directory handle**, a relative built-output directory
 and an HTML entry. The caller must pin and authorize that exact handle, rather
 than authorize a pathname and reopen it later. Capture accepts no workspace
@@ -80,7 +80,7 @@ Existence preconditions are evaluated before ranges: If-None-Match `*` returns a
 and non-wildcard If-Match cannot match an unpublished validator and returns 412.
 
 **This HTTP server is not a browser sandbox.** A native consumer must use a
-separate data store, deny privileged Cadre commands and OS permissions, prevent
+separate data store, deny privileged Kax commands and OS permissions, prevent
 external navigation/new windows, and clip/occlude its surface within the host.
 It must obtain the URL through the authenticated daemon, never from game or
 plugin parameters. Game contract state is untrusted game output. Native WebView
@@ -104,7 +104,7 @@ cd packages/client/src-tauri
 cargo run --example ipc_isolation_probe --features ipc-isolation-probe
 ```
 
-`CADRE_IPC_PROBE_UNGUARDED=1` removes the app guard and
-`CADRE_IPC_PROBE_WINDOW_GRANT=1` restores a broad window capability. Each negative
+`KAX_IPC_PROBE_UNGUARDED=1` removes the app guard and
+`KAX_IPC_PROBE_WINDOW_GRANT=1` restores a broad window capability. Each negative
 control must fail. This fixture supplies no general game WebView or screenshot
 API and does not connect to the interactive development daemon.

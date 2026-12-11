@@ -8,7 +8,7 @@ import { decoder, deferred, png, scope } from "./test-support.js";
 function setup() {
   let allowed = true, generation = "image-frame";
   const repository = new EvidenceRepository(new IDBFactory(), crypto.randomUUID());
-  const surface = new StaticEvidenceSurface({ pluginId: "cadre.image-viewer", contributionId: "image", repository,
+  const surface = new StaticEvidenceSurface({ pluginId: "kax.image-viewer", contributionId: "image", repository,
     access: () => allowed ? { scope, generation } : undefined, reviewRecovery: async () => true, decode: decoder,
     read: async () => ({ bytes: png(), source: { kind: "image", path: "assets/a.png", revision: "original-hash" } }),
   });

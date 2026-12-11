@@ -173,7 +173,7 @@ func TestTheOwnerRouteOffersTheRelayOnlyForATrustedWorkspace(t *testing.T) {
 
 // No user can deposit a grant under the reserved relay grantee id, the machine's owner included:
 // `POST /machines/{id}/key-grants` admits only a grant for the caller, and no caller is
-// `cadre:relay`. Were this to slip, a member could plant the key the relay later re-seals to every
+// `kax:relay`. Were this to slip, a member could plant the key the relay later re-seals to every
 // reader. Pinned here because the design leans on it (§3).
 func TestNoUserCanDepositAGrantForTheRelay(t *testing.T) {
 	harness := newMachineHarness(t)

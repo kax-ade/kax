@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { joinSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import {
   MAX_REMEMBERED_SECTIONS,
@@ -402,7 +402,7 @@ describe("the folded-sections document", () => {
     expect(loadSummaryCardSections("plan")).toEqual({});
     expect(loadSummaryCardSections({ plan: true, outputs: true })).toEqual({ plan: true, outputs: true });
     // A section that was renamed or removed takes its entry with it rather than lingering for ever -
-    // which is now what happens to the built-in git ids: git is the `cadre.git-panel` plugin's
+    // which is now what happens to the built-in git ids: git is the `kax.git-panel` plugin's
     // section, and a fold an older build stored for `git` or `git-*` is dropped on load.
     expect(loadSummaryCardSections({ "git": true, "git-commits": true, "old-section": true, plan: "yes" })).toEqual({});
   });

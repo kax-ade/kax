@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 
 export const QUICK_SETUP_PAGES = ["appearance", "engine", "node", "agent", "import"] as const;
 export type QuickSetupPage = typeof QUICK_SETUP_PAGES[number];

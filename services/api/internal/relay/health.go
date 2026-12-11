@@ -76,7 +76,7 @@ const (
 // OutboxHealth is the revocation watcher's own view of itself.
 //
 //   - `ok` -- a poll has completed inside the staleness budget.
-//   - `stale` -- it has not. Revocations committed by `cadre-api` are not reaching this relay.
+//   - `stale` -- it has not. Revocations committed by `kax-api` are not reaching this relay.
 //
 // `overtaken` exists in the TypeScript vocabulary and is never produced here: it reports a cursor
 // write coming back higher than it was written, and this relay's watcher reads the outbox without
@@ -234,13 +234,13 @@ type HealthConfig struct {
 	// second return, omits the `visibility` key entirely.
 	Visibility func() (VisibilityStatus, bool)
 	// OrgBus reports the org-event carrier. Nil, or a false second return, omits the `orgbus` key
-	// entirely -- which is what a fixture relay in a test gets. `cmd/cadre-relay` always wires it,
+	// entirely -- which is what a fixture relay in a test gets. `cmd/kax-relay` always wires it,
 	// so on a real deployment the key is always present and always says something.
 	//
 	// **`disabled` degrades the report here, where `redis: disabled` does not**, and the asymmetry
 	// is the point rather than an inconsistency. A single-node relay genuinely does not need Redis
 	// for fan-out, so `redis: disabled` is a true statement about a supported deployment. There is
-	// no supported deployment in which org decisions do not cross: `cadre-api` always serves the
+	// no supported deployment in which org decisions do not cross: `kax-api` always serves the
 	// routes that raise them, so a relay with no carrier is one where removing a workspace member
 	// leaves the daemon serving them at the old role until it reconnects -- the pre-#103 behaviour,
 	// and invisible from every other angle, since every socket, every token check and every route
@@ -248,7 +248,7 @@ type HealthConfig struct {
 	OrgBus func() (OrgBusStatus, bool)
 	// ArchiveGC reports §6's garbage collector. Nil, or a false second return, omits the
 	// `archivegc` key entirely -- which is what a fixture relay in a test gets.
-	// `cmd/cadre-relay` always wires it on a deployment that has an archive store, so the key is
+	// `cmd/kax-relay` always wires it on a deployment that has an archive store, so the key is
 	// always present there and always says something.
 	//
 	// **`disabled` degrades the report here, as it does for `orgbus` and unlike `redis`**, and the
@@ -610,7 +610,7 @@ const HealthPath = "/health"
 // callers that route or page rather than restart. Only the two dependencies every connection needs
 // decide it: a stale sweep or a disabled archive GC degrades /health but does not stop this relay
 // admitting and forwarding, so paging on it would page for the wrong thing. There is no migration
-// check because the relay applies none; cadre-api owns the schema and migrates before it listens.
+// check because the relay applies none; kax-api owns the schema and migrates before it listens.
 const ReadyPath = "/ready"
 
 // Ready is the readiness verdict over a report.

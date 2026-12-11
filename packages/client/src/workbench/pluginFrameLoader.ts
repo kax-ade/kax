@@ -29,7 +29,7 @@ import { isSelfContainedPluginDocument } from "../plugins/frameLoader.js";
 export { isSelfContainedPluginDocument };
 
 /**
- * Where the loader document is served from: by the `cadre-plugin-frames` vite plugin from
+ * Where the loader document is served from: by the `kax-plugin-frames` vite plugin from
  * `dist-plugin/` in dev, and emitted into `dist/plugin-frames/` by the build. Root-relative, because
  * the page fetching it varies (`index.html` in the app, `scenarios.html` under the harness).
  */

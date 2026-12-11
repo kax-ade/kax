@@ -62,7 +62,7 @@ for (const width of [1280, 720]) {
     await expect(view.getByLabel("在此目录新建子目录", { exact: false })).toBeChecked();
     await view.locator("#cloud-current").check();
     await expect(view.locator("#cloud-name-wrap")).toBeHidden();
-    await expect(view.locator("#cloud-target")).toContainText("C:/work/cadre");
+    await expect(view.locator("#cloud-target")).toContainText("C:/work/kax");
     await view.locator("#cloud-target").scrollIntoViewIfNeeded();
     await iframe.screenshot({ path: `screenshots/gear-zero-direct-picker-${width}.png` });
     await view.locator("#cloud-new").check();
@@ -90,7 +90,7 @@ test("direct download uses the current folder and shows its linked cloud name", 
   await view.locator("#cloud-open").click();
   await view.locator("#cloud-games").selectOption("game_cloud_pond");
   await view.locator("#cloud-current").check();
-  await expect(view.locator("#cloud-target")).toContainText("C:/work/cadre");
+  await expect(view.locator("#cloud-target")).toContainText("C:/work/kax");
   await view.locator("#cloud-download").click();
   await expect(view.locator("#project")).toHaveValue(".");
   await expect(view.getByLabel("云端游戏名称", { exact: true })).toHaveValue("鱼塘小馆 · 云端原作");

@@ -32,7 +32,7 @@ export function registerModelEvidenceBridge(deps: StaticEvidenceHostDeps & {
     });
     const entry = { surface, current, clear() { alive = false; surface.clear(); if (surfaces.get(key) === entry) surfaces.delete(key); } }; surfaces.set(key, entry); return entry;
   };
-  for (const method of commonEvidenceMethods) disposers.push(registerMachinePluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+  for (const method of commonEvidenceMethods) disposers.push(registerMachinePluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", method, {
     requiresWrite: true,
     async handler(params, identity, context) {
       const entry = get(identity); context.registerCleanup(entry.clear);
@@ -40,7 +40,7 @@ export function registerModelEvidenceBridge(deps: StaticEvidenceHostDeps & {
       return handleEvidenceMethod(method, evidenceSchemas[method].parse(params), identity, { surface: entry.surface, current: entry.current, scope, repository, prepare: deps.prepare });
     },
   }));
-  disposers.push(registerMachinePluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "evidence.model", {
+  disposers.push(registerMachinePluginBridgeMethod("kax.3d-previewer", "kax.3d-previewer.editor", "evidence.model", {
     requiresWrite: true, inputBytesLimit: 4 * 1024 * 1024,
     async handler(params, identity, context) {
       const payload = modelParams.parse(params), entry = get(identity); context.registerCleanup(entry.clear);

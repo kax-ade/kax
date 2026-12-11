@@ -37,7 +37,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -163,8 +163,8 @@ func openPublish(t *testing.T, name string) *publishFixture {
 }
 
 const (
-	testPublisher = "cadre"
-	testPluginID  = "cadre.hello"
+	testPublisher = "kax"
+	testPluginID  = "kax.hello"
 	testVersion   = "1.2.3"
 	testUser      = "user_publish"
 )
@@ -229,29 +229,29 @@ func manifestFields() map[string]any {
 		"name":        "Hello",
 		"version":     testVersion,
 		"description": "A package that says hello",
-		"engines":     map[string]any{"cadre": ">=0.2.0"},
+		"engines":     map[string]any{"kax": ">=0.2.0"},
 		"permissions": []any{},
 		"icon":        map[string]any{"glyph": "canvas", "tone": "violet"},
 		"contributions": []any{
 			map[string]any{
-				"kind": "editor", "id": "cadre.hello.editor", "title": "Hello",
+				"kind": "editor", "id": "kax.hello.editor", "title": "Hello",
 				"entry": frameEntry,
 				"scope": map[string]any{"min": "app", "max": "session"},
 			},
 			map[string]any{
-				"kind": "service", "id": "cadre.hello.service", "name": "Hello",
+				"kind": "service", "id": "kax.hello.service", "name": "Hello",
 				"runtime": "node", "entry": serviceEntry,
 				"methods": []any{map[string]any{"name": "greet", "access": "read"}},
 				"scope":   map[string]any{"min": "app", "max": "session"},
 			},
 			// The two panel kinds. Both name a frame document, so both are held to it.
 			map[string]any{
-				"kind": "panelSection", "id": "cadre.hello.section", "title": "Hello",
+				"kind": "panelSection", "id": "kax.hello.section", "title": "Hello",
 				"panel": "summary", "entry": sectionEntry,
 				"scope": map[string]any{"min": "app", "max": "session"},
 			},
 			map[string]any{
-				"kind": "panelView", "id": "cadre.hello.view", "title": "Hello",
+				"kind": "panelView", "id": "kax.hello.view", "title": "Hello",
 				"entry": viewEntry,
 				"scope": map[string]any{"min": "app", "max": "session"},
 			},
@@ -521,8 +521,8 @@ func TestPublishStoresATarGzArchiveItsIconAndItsRow(t *testing.T) {
 	if plugin.PublisherName != testPublisher {
 		t.Errorf("publisher %q, want the id's own prefix %q", plugin.PublisherName, testPublisher)
 	}
-	if result.Version.EnginesCadre != ">=0.2.0" {
-		t.Errorf("engines_cadre %q, want the manifest's >=0.2.0", result.Version.EnginesCadre)
+	if result.Version.EnginesKax != ">=0.2.0" {
+		t.Errorf("engines_kax %q, want the manifest's >=0.2.0", result.Version.EnginesKax)
 	}
 }
 
@@ -670,7 +670,7 @@ func TestPublishRefusesAnArchiveWhoseFramingAloneBlowsTheCap(t *testing.T) {
 }
 
 func TestPublishRefusesAnEntryThatCouldLandOutsideThePackage(t *testing.T) {
-	// The Rust twin's list (crates/cadred/src/plugins/unpack.rs): `..`, an absolute name, a drive
+	// The Rust twin's list (crates/kaxd/src/plugins/unpack.rs): `..`, an absolute name, a drive
 	// prefix, and a backslash -- which is a separator on Windows and an ordinary character on Unix,
 	// so an archive carrying one means two different trees on two platforms.
 	for _, name := range []string{"../escape", "nested/../../escape", "/abs", `C:\abs`, `sub\escape`} {
@@ -781,7 +781,7 @@ func TestPublishRefusesAVersionItCannotOrder(t *testing.T) {
 // have removed it returned `context.Canceled` without issuing anything.
 func TestDiscardRemovesObjectsEvenWhenTheRequestIsAlreadyCancelled(t *testing.T) {
 	fixture := openPublish(t, "publish_discard_cancelled")
-	const key = "plugins/cadre.hello/1.2.3/any.tgz"
+	const key = "plugins/kax.hello/1.2.3/any.tgz"
 	if err := fixture.objects.Put(fixture.ctx, key, []byte("archive"), "application/gzip"); err != nil {
 		t.Fatalf("staging the object: %v", err)
 	}
@@ -835,7 +835,7 @@ func TestPublishRefusesAnArchiveDeclaringTooManyEntries(t *testing.T) {
 // redacted before it reaches a log.
 func TestAnObjectStoreErrorDocumentLosesItsSigningParameters(t *testing.T) {
 	const document = `<Error><Code>AuthorizationQueryParametersError</Code><Resource>` +
-		`/cadre-plugins/plugins/cadre.hello/1.2.3/any.tgz?X-Amz-Credential=AKIAEXAMPLE%2F20260909` +
+		`/kax-plugins/plugins/kax.hello/1.2.3/any.tgz?X-Amz-Credential=AKIAEXAMPLE%2F20260909` +
 		`%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeefcafe&X-Amz-Expires=300` +
 		`</Resource></Error>`
 
@@ -877,7 +877,7 @@ func TestPublishRefusesAnArchiveWithNoManifest(t *testing.T) {
 func TestPublishRefusesAManifestTheSchemaRejects(t *testing.T) {
 	fixture := openPublish(t, "publish_bad_manifest")
 	fields := manifestFields()
-	// A runtime no CADRE knows: the enum is closed, so the emitted schema refuses it and names
+	// A runtime no KAX knows: the enum is closed, so the emitted schema refuses it and names
 	// the path -- which is the field a publisher has to fix.
 	fields["contributions"].([]any)[1].(map[string]any)["runtime"] = "wasm"
 	archive := tarGz(t, packageFiles(t, manifestJSON(t, fields)))
@@ -896,12 +896,12 @@ func TestPublishRefusesAManifestThatDisagreesWithTheRoute(t *testing.T) {
 	t.Run("id", func(t *testing.T) {
 		fixture := openPublish(t, "publish_id_mismatch")
 		fields := manifestFields()
-		fields["id"] = "cadre.goodbye"
+		fields["id"] = "kax.goodbye"
 		archive := tarGz(t, packageFiles(t, manifestJSON(t, fields)))
 
 		_, err := fixture.publish(archive, "any")
 
-		assertRefused(t, err, "cadre.goodbye", testPluginID)
+		assertRefused(t, err, "kax.goodbye", testPluginID)
 		fixture.assertNothingStored(t)
 	})
 
@@ -938,8 +938,8 @@ func TestPublishRefusesAFileTheManifestNamesAndTheArchiveLacks(t *testing.T) {
 	}
 }
 
-// The daemon's load-time rule, applied here so the registry cannot serve a package no CADRE can
-// load (crates/cadred/src/plugins/packages.rs::validate_package).
+// The daemon's load-time rule, applied here so the registry cannot serve a package no KAX can
+// load (crates/kaxd/src/plugins/packages.rs::validate_package).
 func TestPublishRefusesANodeServiceWithNoEntry(t *testing.T) {
 	fixture := openPublish(t, "publish_service_no_entry")
 	fields := manifestFields()
@@ -1180,7 +1180,7 @@ func TestPublishCannotCommitAfterLosingItsTransaction(t *testing.T) {
 // The race itself is not reproducible in a test -- it lives between the pre-check and the insert --
 // so what is pinned is the decision that governs it.
 func TestALostRaceDoesNotDeleteTheWinnersObject(t *testing.T) {
-	if discardable(fmt.Errorf("%w: cadre.hello@1.2.3 for any", ErrVersionExists)) {
+	if discardable(fmt.Errorf("%w: kax.hello@1.2.3 for any", ErrVersionExists)) {
 		t.Errorf("an ErrVersionExists publish would delete the surviving row's object")
 	}
 	if !discardable(errors.New("the database is unreachable")) {
@@ -1201,10 +1201,10 @@ func TestALostRaceDoesNotDeleteTheWinnersObject(t *testing.T) {
 // this file adds: PUT the bytes at a presigned URL, read them back, delete them. Opt-in behind the
 // same environment variable, and it reuses the configured bucket under a prefix of its own rather
 // than creating one -- `relay.S3ArchiveStorage` exposes no bucket-level PUT, and §4.1's own bucket
-// (`cadre-plugins`) is provisioned by the deploy task, not by this one.
+// (`kax-plugins`) is provisioned by the deploy task, not by this one.
 func TestTheS3AdapterWritesThroughToARealObjectStore(t *testing.T) {
-	if os.Getenv("CADRE_ARCHIVE_S3_TEST") != "1" {
-		t.Skip("CADRE_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
+	if os.Getenv("KAX_ARCHIVE_S3_TEST") != "1" {
+		t.Skip("KAX_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
 			"with S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY to run it " +
 			"against an S3-compatible store (the dev stack's Garage); the objects it writes are under a prefix of its own and are deleted.")
 	}
@@ -1229,7 +1229,7 @@ func TestTheS3AdapterWritesThroughToARealObjectStore(t *testing.T) {
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("cannot name a throwaway object: %v", err)
 	}
-	key := ".cadre-registry-live-test/" + hex.EncodeToString(suffix) + "/any.tgz"
+	key := ".kax-registry-live-test/" + hex.EncodeToString(suffix) + "/any.tgz"
 	body := tarGz(t, packageFiles(t, manifestJSON(t, manifestFields())))
 
 	ctx := context.Background()
@@ -1349,7 +1349,7 @@ func sortedNames(files map[string][]byte) []string {
 // to be checked on. The function is a pure function of a manifest and a file map, so holding it
 // here costs nothing and runs everywhere. It is the registry's mirror of the daemon's
 // `validate_package`: a kind that names a frame document and is not walked here is a package this
-// service publishes and no CADRE can load.
+// service publishes and no KAX can load.
 func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 	files := map[string][]byte{frameEntry: nil, sectionEntry: nil, viewEntry: nil}
 	cases := []struct {
@@ -1401,26 +1401,26 @@ func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 		},
 		{
 			name:         "an extension point under another plugin's id",
-			contribution: []map[string]any{{"kind": "extensionPoint", "id": "cadre.git-panel.reviewRequests", "version": "1.0.0", "mode": "collection"}},
+			contribution: []map[string]any{{"kind": "extensionPoint", "id": "kax.git-panel.reviewRequests", "version": "1.0.0", "mode": "collection"}},
 			wantErr:      "an extension point must be named under " + testPluginID,
 		},
 		{
 			name: "an extension whose handler is a method of its own service",
 			contribution: []map[string]any{
 				{"kind": "service", "id": "s", "runtime": "daemon", "methods": []any{map[string]any{"name": "reviews", "access": "read"}}},
-				{"kind": "extension", "id": "r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"},
+				{"kind": "extension", "id": "r", "target": "kax.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"},
 			},
 		},
 		{
 			name:         "an extension whose handler is no method of its service",
-			contribution: []map[string]any{{"kind": "extension", "id": "r", "target": "cadre.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"}},
+			contribution: []map[string]any{{"kind": "extension", "id": "r", "target": "kax.git-panel.reviewRequests", "version": "^1.0.0", "handler": "reviews"}},
 			wantErr:      "handler \"reviews\" is not a method of this package's service",
 		},
 		{
 			name: "an extension whose contract range is not semver",
 			contribution: []map[string]any{
 				{"kind": "service", "id": "s", "runtime": "daemon", "methods": []any{map[string]any{"name": "reviews", "access": "read"}}},
-				{"kind": "extension", "id": "r", "target": "cadre.git-panel.reviewRequests", "version": "soon", "handler": "reviews"},
+				{"kind": "extension", "id": "r", "target": "kax.git-panel.reviewRequests", "version": "soon", "handler": "reviews"},
 			},
 			wantErr: "is not a semver range",
 		},
@@ -1463,14 +1463,14 @@ func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 				"drivers":      []any{},
 				"capabilities": map[string]any{},
 			}}},
-			wantErr: "can only be declared by cadre.claude",
+			wantErr: "can only be declared by kax.claude",
 		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest, err := readManifest(manifestJSON(t, map[string]any{
 				"id": testPluginID, "name": "Hello", "version": testVersion,
-				"engines": map[string]any{"cadre": ">=0.2.0"}, "permissions": []any{},
+				"engines": map[string]any{"kax": ">=0.2.0"}, "permissions": []any{},
 				"contributions": testCase.contribution,
 			}))
 			if err != nil {

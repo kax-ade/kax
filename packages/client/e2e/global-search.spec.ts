@@ -28,21 +28,21 @@ test.describe.serial("global search", () => {
   test("opens as a dialog over the conversation, with the caret in its box", async ({ page }) => {
     await gotoScenario(page, "buddy-search-empty");
 
-    const panel = page.locator("[data-cadre-search-panel]");
+    const panel = page.locator("[data-kax-search-panel]");
     await expect(panel).toHaveCount(1);
     // A dialog (owner, 2026-10-28), not a page in the editor column.
     const dialog = page.getByRole("dialog", { name: "Search all chats" });
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator("[data-cadre-search-panel]")).toHaveCount(1);
-    await expect(page.locator("[data-cadre-workspace-page]")).toHaveCount(0);
+    await expect(dialog.locator("[data-kax-search-panel]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-workspace-page]")).toHaveCount(0);
 
     // The conversation is still mounted under it, so closing it costs nothing to return.
-    await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-session-pane]")).toHaveCount(1);
     // Focused, which is what the icon and `Ctrl+Shift+F` both ask for: the caret is the point of
     // opening search, and a dialog whose box has to be clicked before typing wasted the trip.
-    await expect(page.locator("[data-cadre-search-input]")).toBeFocused();
+    await expect(page.locator("[data-kax-search-input]")).toBeFocused();
     // And the syntax card is simply there, with nothing to unfold.
-    await expect(page.locator("[data-cadre-search-empty]")).toBeVisible();
+    await expect(page.locator("[data-kax-search-empty]")).toBeVisible();
 
     // Escape closes it, back to the conversation.
     await page.keyboard.press("Escape");
@@ -52,7 +52,7 @@ test.describe.serial("global search", () => {
   test("answers across machines, naming the machine each conversation is on", async ({ page }) => {
     await gotoScenario(page, "buddy-search-results");
 
-    const hits = page.locator("[data-cadre-search-hit]");
+    const hits = page.locator("[data-kax-search-hit]");
     await expect(hits.first()).toBeVisible();
     // Every hit carries a highlighted span. A row without one is a result the daemon matched and
     // the client cannot show the user *why*, which reads as a false positive.
@@ -66,7 +66,7 @@ test.describe.serial("global search", () => {
 
     // `from:me`, so the agent's own messages about deploying must be absent - the filter is the
     // feature, and a panel that quietly ignored a token would still look full of plausible hits.
-    const groups = page.locator("[data-cadre-search-group]");
+    const groups = page.locator("[data-kax-search-group]");
     const text = (await groups.allTextContents()).join("\n");
     expect(text).toContain("Studio Workstation");
     expect(text).toContain("Travel Laptop");
@@ -78,12 +78,12 @@ test.describe.serial("global search", () => {
   test("names the machine that did not answer", async ({ page }) => {
     await gotoScenario(page, "buddy-search-partial");
 
-    const banner = page.locator("[data-cadre-search-coverage]");
+    const banner = page.locator("[data-kax-search-coverage]");
     await expect(banner).toBeVisible();
     // Named rather than counted: "1 of 2 answered" alone leaves the user to guess which half of
     // their history this list is missing.
     await expect(banner).toContainText("Travel Laptop");
     // And the hits that *did* arrive are still on screen - a partial answer is not an error state.
-    await expect(page.locator("[data-cadre-search-hit]").first()).toBeVisible();
+    await expect(page.locator("[data-kax-search-hit]").first()).toBeVisible();
   });
 });

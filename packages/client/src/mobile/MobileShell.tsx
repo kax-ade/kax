@@ -22,7 +22,7 @@ import {
   selectActiveRelayUrl, selectActiveWorkspace, selectRailServer, selectRequiresRelayAuth,
   type JoinedServer,
 } from "../store/context.js";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { SessionProviderIcon } from "../components/ProviderIcon.js";
 import { InstallHint } from "./InstallHint.js";
 import { Tooltip } from "../components/ui/tooltip.js";
@@ -80,7 +80,7 @@ export function MobileShell() {
 
   const title = activeDraft !== undefined
     ? t("mobile.shell.untitled")
-    : session ? sessionTitle(session, transcripts) : "Cadre";
+    : session ? sessionTitle(session, transcripts) : "Kax";
   const canStart = machine !== undefined && machine.known;
 
   // Escape closes the drawer, for a keyboard on a tablet.

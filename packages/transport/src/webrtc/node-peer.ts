@@ -8,7 +8,7 @@ export { toNdcIceServers };
  *  re-offer onto a spent one); pc/dc references are held by the returned closure so V8
  *  can't GC them mid-gathering (both are P2P-spike lessons). */
 export const createNodePeer: PeerFactory = (opts: PeerOptions): RtcDataPeer => {
-  const pc = new nodeDataChannel.PeerConnection(`cadre-${opts.role}`, {
+  const pc = new nodeDataChannel.PeerConnection(`kax-${opts.role}`, {
     iceServers: toNdcIceServers(opts.iceServers) as never,
     ...(opts.relayOnly ? { iceTransportPolicy: "relay" as const } : {}),
   });
@@ -42,7 +42,7 @@ export const createNodePeer: PeerFactory = (opts: PeerOptions): RtcDataPeer => {
 
   return {
     async start() {
-      if (opts.role === "offerer") wireChannel(pc.createDataChannel("cadre"));
+      if (opts.role === "offerer") wireChannel(pc.createDataChannel("kax"));
     },
     async acceptRemoteDescription(sdp, type) {
       pc.setRemoteDescription(sdp, type as never);

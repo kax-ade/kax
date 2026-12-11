@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ConfigEditMsg, MachineEnvironmentFixResultMsg, Vendor } from "@cadre/protocol";
+import type { ConfigEditMsg, MachineEnvironmentFixResultMsg, Vendor } from "@kax/protocol";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, RefreshCw } from "lucide-react";
 import type { TOptions } from "i18next";
 import { useT } from "../../i18n/index.js";

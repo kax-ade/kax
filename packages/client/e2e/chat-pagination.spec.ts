@@ -14,19 +14,19 @@ test('a project shows one batch and offers the rest, by count', async ({ page })
   const chats = page.getByRole('region', { name: 'chats' });
   // Scoped to one heading: batching is per project, and this fixture's other projects have rows of
   // their own that a list-wide count would fold in and make the assertion say nothing.
-  const cadre = chats.getByRole('group', { name: 'cadre', exact: true });
-  const rows = cadre.getByRole('button', { name: /^open session / });
+  const kax = chats.getByRole('group', { name: 'kax', exact: true });
+  const rows = kax.getByRole('button', { name: /^open session / });
 
   await expect(rows).toHaveCount(10);
-  const more = cadre.getByRole('button', { name: /more chats in cadre$/ });
+  const more = kax.getByRole('button', { name: /more chats in kax$/ });
   await expect(more).toBeVisible();
 
   await more.click();
   await expect(rows).toHaveCount(20);
 
   // Each press is one more batch, and the offer goes when there is nothing left behind it.
-  await cadre.getByRole('button', { name: /more chats in cadre$/ }).click();
-  await expect(cadre.getByRole('button', { name: /more chats in/ })).toHaveCount(0);
+  await kax.getByRole('button', { name: /more chats in kax$/ }).click();
+  await expect(kax.getByRole('button', { name: /more chats in/ })).toHaveCount(0);
 });
 
 /** A project that fits in one batch is not given a control that would do nothing. */
@@ -51,6 +51,6 @@ test('the batch size is a control in workspace settings', async ({ page }) => {
 
   await group.getByRole('radio', { name: '25', exact: true }).check();
   await page.keyboard.press('Escape');
-  const cadre = page.getByRole('group', { name: 'cadre', exact: true });
-  await expect(cadre.getByRole('button', { name: /^open session / })).toHaveCount(24);
+  const kax = page.getByRole('group', { name: 'kax', exact: true });
+  await expect(kax.getByRole('button', { name: /^open session / })).toHaveCount(24);
 });

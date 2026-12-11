@@ -21,7 +21,7 @@ const relayUser: RelayUser = {
   secretKey: "sk-1",
 };
 
-vi.mock("@cadre/transport/client", () => ({
+vi.mock("@kax/transport/client", () => ({
   relayAuthenticate: vi.fn(async () => "tok-1"),
 }));
 

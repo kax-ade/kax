@@ -2,7 +2,7 @@ import {
   ArchiveRotateKeyResponse,
   type ArchiveRotateKeyRequest,
   type ArchiveRotateKeyResponse as ArchiveRotateKeyResponseType,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 
 function archiveUrl(base: string, sessionId: string): string {
   const root = base.replace(/\/+$/, "");

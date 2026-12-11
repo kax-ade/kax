@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -17,8 +17,8 @@ import { useSidebarTree } from "./use-sidebar-tree.js";
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -32,7 +32,7 @@ function session(sessionId: string): SessionSummary {
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: sessionId,
     status: "running",
     startedAt: new Date().toISOString(),

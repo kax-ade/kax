@@ -20,12 +20,12 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
   let spriteVersion = 'things-v1';
   let id = 2000, writes = 0, resourceCalls = 0; const ok = (value: unknown) => ({ ok: true, value });
   const token = (bytes: Uint8Array, mime: string, filename: string) => { const key = (++id).toString(16).padStart(32, '0'); tokens.set(key, bytes); return { token: key, filename, mime, byteLength: bytes.length, expiresAt: new Date(Date.now() + 300000).toISOString() }; };
-  window.__cadre2dFixture = { files, revisions, unlisted, generations, spriteImports, changeThings: () => { spriteVersion += '-changed'; }, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
+  window.__kax2dFixture = { files, revisions, unlisted, generations, spriteImports, changeThings: () => { spriteVersion += '-changed'; }, scanError: '', get resourceCalls() { return resourceCalls; }, get writes() { return writes; }, change: path => { const file = files.get(path)!; file.bytes = png('#ff7100'); file.mtime++; } };
   return { ...runtime,
-    stage: async (_identity, bytes) => { const path = `/workspace/.cadre/asset-studio/.import-tmp/${++id}`; staged.set(path, new Uint8Array(bytes)); return path; },
+    stage: async (_identity, bytes) => { const path = `/workspace/.kax/asset-studio/.import-tmp/${++id}`; staged.set(path, new Uint8Array(bytes)); return path; },
     download: async (identity, t) => tokens.has(t.token) ? { filename: t.filename, mime: t.mime, bytes: new Uint8Array(tokens.get(t.token)!) } : runtime.download(identity, t),
     call: async (identity, method, raw) => {
-      window.__cadre2dFixture!.identity = identity;
+      window.__kax2dFixture!.identity = identity;
       const p = (raw ?? {}) as StudioParams, file = files.get(p.path);
       if (method === 'sprite.targets') return ok({game:'',gameId:'fixture-game',title:'Sprite demo',version:spriteVersion,things:[{id:'hero',name:'Hero',file:'art/hero.png',final:false}]});
       if (method === 'sprite.import') {
@@ -44,7 +44,7 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
         if(method==='nativeImages.start') {if(!input.confirmed)throw new Error('Usage confirmation required');const job={id:`native-${++id}`,prompt:input.prompt,status:'completed',createdAt:Date.now(),result:{bytes:nativeBytes.length,sha256:hash,width:128,height:96}};nativeJobs.set(job.id,job);generations.push({method});return ok(job);}
         const job=nativeJobs.get(input.id);if(!job)throw new Error('Native image not found');
         if(method==='nativeImages.get')return ok(job);
-        if(method==='nativeImages.read'){const fixture=window.__cadre2dFixture!;if(fixture.nativeReadWait){fixture.nativeReadPending=true;await fixture.nativeReadWait;fixture.nativeReadPending=false;}const offset=input.offset??0;return ok({offset,total:nativeBytes.length,sha256:hash,base64:btoa(String.fromCharCode(...nativeBytes.subarray(offset,offset+24576)))});}
+        if(method==='nativeImages.read'){const fixture=window.__kax2dFixture!;if(fixture.nativeReadWait){fixture.nativeReadPending=true;await fixture.nativeReadWait;fixture.nativeReadPending=false;}const offset=input.offset??0;return ok({offset,total:nativeBytes.length,sha256:hash,base64:btoa(String.fromCharCode(...nativeBytes.subarray(offset,offset+24576)))});}
         if(method==='nativeImages.discard'){nativeJobs.delete(input.id);return ok({discarded:true});}
         if(method==='nativeImages.place'){const path=`${input.kind==='reference'?'references/generated':'assets/imported'}/${job.id}.png`;if(files.has(path))throw new Error('Destination exists');files.set(path,{bytes:nativeBytes,mime:'image/png',mtime:1});writes++;return ok({path});}
         if(method==='nativeImages.cancel')return ok({requested:true});
@@ -52,7 +52,7 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
 
       if (method === 'resource.list' || method === 'resource.state') resourceCalls++;
       if (method === 'resource.list') {
-        if (window.__cadre2dFixture!.scanError) return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: window.__cadre2dFixture!.scanError } };
+        if (window.__kax2dFixture!.scanError) return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: window.__kax2dFixture!.scanError } };
         const matching = [...files].filter(([path, f]) => !unlisted.has(path) && path.toLowerCase().includes((p.query ?? '').toLowerCase()) && (!p.format || p.format === 'all' || (p.format === 'ase' ? f.mime === 'application/octet-stream' : f.mime === (p.format === 'svg' ? 'image/svg+xml' : `image/${p.format}`))));
         const offset = Number(p.cursor ?? 0), page = matching.slice(offset, offset + 100);
         return ok({ workspace: '/workspace', canWrite: true, truncated: false, cursor: offset + 100 < matching.length ? String(offset + 100) : null, files: page.map(([path, f]) => ({ path, mime: f.mime, size: f.bytes.length, mtime: f.mtime })) });
@@ -65,7 +65,7 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
       if (method === 'document.save') { const revision = { id: `revision-${++id}`, label: p.label, createdAt: new Date().toISOString() }; revisions.set(p.path, [revision, ...revisions.get(p.path) ?? []]); revisionBytes.set(revision.id, staged.get(p.stagedPath)!); staged.delete(p.stagedPath); return ok(revision); }
       if (method === 'resource.save') { if ((file ? fingerprint(file.bytes) : null) !== p.expectedFingerprint) return { ok: false, error: { code: 'CONFLICT', message: 'Source changed. Draft preserved.', recoverable: true } }; const bytes = staged.get(p.stagedPath)!; files.set(p.path, { bytes, mime: /aseprite$/.test(p.path) ? 'application/octet-stream' : 'image/png', mtime: (file?.mtime ?? 0) + 1 }); staged.delete(p.stagedPath); writes++; return ok({ path: p.path, fingerprint: fingerprint(bytes), saved: true }); }
       if (method === 'importPath') { staged.delete(p.path); return ok({ operations: [{ kind: 'import', resultVersionId: '2d-source' }] }); }
-      const paid = window.__cadre2dPaid;
+      const paid = window.__kax2dPaid;
       if (paid?.readinessFails && method === 'readiness') return { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'The service did not answer.', recoverable: true } };
       if (paid?.placeholder && method === 'readiness') return ok({ ready: true, provider: 'deterministic', model: 'local-fixture-v1', providers: providerRows(true) });
       if (paid && method === 'readiness') return ok({ ready: true, provider: 'openai-compatible', model: 'gpt-image-2', baseUrl: 'https://api.openai.com/v1', confirmAboveUsd: paid.threshold, providers: providerRows(false) });
@@ -83,10 +83,10 @@ export function withStudioWorkspace(runtime: PluginHostRuntime): PluginHostRunti
     },
   };
 }
-// A paid image provider, for the cost and key-check flows: set `window.__cadre2dPaid` before the studio opens.
+// A paid image provider, for the cost and key-check flows: set `window.__kax2dPaid` before the studio opens.
 const PAID_PRICES = { checked: '2026-10-22', basis: 'one 1024×1024 image, output only, standard rate', source: 'fixture', currency: 'USD' };
 // The service's provider list (`providerList` in plugins/asset-studio/service.mjs), with a saved key.
-const JIMENG_GUIDANCE = ['A website login is not an API sign-in: CADRE never reads browser cookies or website sessions.', "即梦's official API is Volcengine (火山引擎): create an API key in 火山方舟 (Ark) → API Key 管理."];
+const JIMENG_GUIDANCE = ['A website login is not an API sign-in: KAX never reads browser cookies or website sessions.', "即梦's official API is Volcengine (火山引擎): create an API key in 火山方舟 (Ark) → API Key 管理."];
 const providerRows = (placeholder: boolean) => [
   { id: 'openai-compatible', name: 'OpenAI image API', signIn: 'api-key', supported: true, selected: !placeholder, configured: true },
   { id: 'deterministic', name: 'Built-in placeholder', signIn: 'none', supported: true, selected: placeholder, configured: true },
@@ -96,4 +96,4 @@ const PAID_MODELS = [
   { id: 'gpt-image-2.5-sunburst', name: 'GPT Image 2.5 Sunburst', version: '2.5', positioning: 'Newest, highest quality.', usd: { low: 0.0059, medium: 0.0132, high: 0.0527 } },
   { id: 'gpt-image-2', name: 'GPT Image 2', version: '2', positioning: 'Previous generation.', usd: { low: 0.006, medium: 0.053, high: 0.211 } },
 ];
-declare global { interface Window { __cadre2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __cadre2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; spriteImports:{path:string;metadataPath:string;descriptor:unknown;thingId:string}[]; changeThings():void; scanError: string; nativeReadWait?: Promise<void>; nativeReadPending?: boolean; releaseNativeRead?: () => void; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }
+declare global { interface Window { __kax2dPaid?: { threshold: number; keyValid: boolean; readinessFails?: boolean; placeholder?: boolean }; __kax2dFixture?: { files: Map<string, { bytes: Uint8Array; mime: string; mtime: number }>; revisions: Map<string, StudioRevision[]>; unlisted: Set<string>; generations: { method: string; model?: string }[]; spriteImports:{path:string;metadataPath:string;descriptor:unknown;thingId:string}[]; changeThings():void; scanError: string; nativeReadWait?: Promise<void>; nativeReadPending?: boolean; releaseNativeRead?: () => void; identity?: { machineId: string; sessionId?: string; contextId?: string; workspacePath?: string }; readonly resourceCalls: number; readonly writes: number; change(path: string): void } } }

@@ -67,7 +67,7 @@ export function formatRecoveryKit(input: {
   savedAt: Date;
 }): string {
   return [
-    "CADRE recovery code",
+    "KAX recovery code",
     "===================",
     "",
     `Recovery code:  ${oneLine(input.code)}`,

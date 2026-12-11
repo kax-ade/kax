@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { SessionEventMsg } from "@cadre/protocol";
-import { normalizeCodexRollout } from "@cadre/adapter";
+import type { SessionEventMsg } from "@kax/protocol";
+import { normalizeCodexRollout } from "@kax/adapter";
 
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
 import { ToolRowExtensionsProvider, type ToolRowExtension } from "./toolRowSlots.js";
@@ -718,7 +718,7 @@ describe("live reasoning between tool runs", () => {
     expect(screen.queryByText(/bundled runtime|bundled version/)).toBeNull();
   });
 
-  it("renders Antigravity run_command, read_file, search_web, call_mcp_tool, and invoke_subagent in CADRE format", () => {
+  it("renders Antigravity run_command, read_file, search_web, call_mcp_tool, and invoke_subagent in KAX format", () => {
     const view = openRuns(mount([
       evt(0, "tool_call", {
         toolCallId: "agy-step-2",
@@ -729,13 +729,13 @@ describe("live reasoning between tool runs", () => {
       evt(2, "tool_call", {
         toolCallId: "agy-step-3",
         name: "read_file",
-        input: { Path: "D:\\cadre\\AGENTS.md", StartLine: 1, EndLine: 50 },
+        input: { Path: "D:\\kax\\AGENTS.md", StartLine: 1, EndLine: 50 },
       }),
       result(3, "agy-step-3", "Showing lines 1-50 of 451\n1: # AGENTS.md"),
       evt(4, "tool_call", {
         toolCallId: "agy-step-4",
         name: "search_web",
-        input: { query: "cadre protocol" },
+        input: { query: "kax protocol" },
       }),
       result(5, "agy-step-4", "Summary"),
       evt(6, "tool_call", {
@@ -771,7 +771,7 @@ describe("live reasoning between tool runs", () => {
 
     const webRow = view.container.querySelector('[data-tool-call="search_web"]')!;
     expect(webRow.getAttribute("data-tool-kind")).toBe("web");
-    expect(webRow.querySelector("[data-tool-target]")?.textContent).toBe("cadre protocol");
+    expect(webRow.querySelector("[data-tool-target]")?.textContent).toBe("kax protocol");
 
     const mcpRow = view.container.querySelector('[data-tool-call="call_mcp_tool"]')!;
     expect(mcpRow.getAttribute("data-tool-kind")).toBe("mcp");

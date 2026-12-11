@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {webcrypto} from "node:crypto";
 import {report as proofReport,png,digest,frameId} from "../../../../plugins/game-build/proof-fixture.js";
 import { createSessionStore } from "../store/store.js";
-import type { ProjectInfo } from "@cadre/protocol";
+import type { ProjectInfo } from "@kax/protocol";
 import { sampleNativeReport } from "../scenarios/gameBuildNativeReportFixture.js";
 import { observeNativeBuild, type NativeBuildReader } from "./gameBuildNativeObservations.js";
 const runId = "11111111-1111-4111-8111-111111111111";
-const identity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.editor", contextId: "local", machineId: "machine-studio", instanceId: "frame" };
+const identity = { pluginId: "kax.game-build", contributionId: "kax.game-build.editor", contextId: "local", machineId: "machine-studio", instanceId: "frame" };
 function fixture() {
   const store = createSessionStore(), state = store.getState(), local = state.contexts.get("local")!;
   const machines = new Map([[identity.machineId, { machineId: identity.machineId, name: "Mac", online: true, lastSeenAt: "2026-11-08T00:00:00Z", capabilities: ["codex" as const] }]]);
@@ -29,7 +29,7 @@ describe("fixed native build observation reader", () => {
     const { deps, calls } = fixture();
     const answer = await observeNativeBuild(deps, identity, "/games/a");
     expect(answer.complete).toBe(true); expect(answer.runs).toEqual([]);
-    expect(calls).toEqual([{ identity: { pluginId: "cadre.game-build", contributionId: "cadre.game-build.execution-service", contextId: "local", machineId: identity.machineId, workspacePath: "/games/a" }, method: "run.list", params: {} }]);
+    expect(calls).toEqual([{ identity: { pluginId: "kax.game-build", contributionId: "kax.game-build.execution-service", contextId: "local", machineId: identity.machineId, workspacePath: "/games/a" }, method: "run.list", params: {} }]);
   });
   it("does not let saved metadata select an unregistered project, foreign context or contribution", async () => {
     for (const [target, project] of [[identity, "/unregistered"], [{ ...identity, contextId: "relay" }, "/games/a"], [{ ...identity, contributionId: "untrusted.editor" }, "/games/a"]] as const) {

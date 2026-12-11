@@ -29,9 +29,9 @@ export const SessionMode = z.enum(["sdk", "pty", "acp"]);
 export type SessionMode = z.infer<typeof SessionMode>;
 
 /**
- * **How much of CADRE's own approval gate a person has switched off.**
+ * **How much of KAX's own approval gate a person has switched off.**
  *
- * CADRE does not hand tool permissions to the vendor. A session is started with the gate on
+ * KAX does not hand tool permissions to the vendor. A session is started with the gate on
  * (the deleted Rust driver's `ClaudeOptions::gate_tools`, #1182; the Node host passes no
  * permission mode of its own and every request still becomes a `permission_request` event), and a
  * human answers it — which is what makes a decision auditable and what lets somebody
@@ -52,7 +52,7 @@ export type SessionMode = z.infer<typeof SessionMode>;
  * `read` and `write` — "approve reads automatically", "and edits inside this folder" — are the two
  * people ask for most, and they need something this repo does not yet have: a **measured** list of
  * which tools each vendor's gate actually sees. `can_use_tool` fires only for calls the CLI decides
- * need permission (`crates/cadre-adapter/src/claude/adapter.rs`, and
+ * need permission (`crates/kax-adapter/src/claude/adapter.rs`, and
  * `docs/superpowers/specs/2026-08-17-permission-translation-matrix.md` §3 on the scheduler tools it
  * never fires for), so a table built from the tool names a transcript happens to show would be a
  * guess in both directions: it could auto-approve a mutation, or it could describe a mode that does
@@ -108,7 +108,7 @@ export function permissionModeGrantsAll(mode: PermissionMode | undefined): boole
  *
  * Per vendor because `plan` is the vendor's own: Claude has `--permission-mode plan` and Codex has
  * nothing equivalent, so offering it there would draw a control that could only ever be refused.
- * `ask` and `bypass` are CADRE's own gate and therefore true everywhere, including for a vendor
+ * `ask` and `bypass` are KAX's own gate and therefore true everywhere, including for a vendor
  * added later — which is why the default answer for an unknown mode is *false* but for these two is
  * *true*: a mode this build does not know is one this build cannot honour.
  *
@@ -187,7 +187,7 @@ export const MachineCapabilitiesField = z.array(MachineCapability).optional();
  *
  * - `vendor` — the agent itself listed it. Claude's `initialize` reply carries a `models[]` array,
  *   and codex answers `model/list`.
- * - `custom` — a human wrote it into the `models` section of `~/.cadre/config.json`. Never
+ * - `custom` — a human wrote it into the `models` section of `~/.kax/config.json`. Never
  *   validated against the vendor, because nothing on this side can validate it (see below).
  */
 export const ModelSource = z.enum(["vendor", "custom"]);
@@ -216,13 +216,13 @@ export type ModelOrigin = OpenEnum<(typeof MODEL_ORIGINS)[number]>;
  * One model a machine can start a vendor with.
  *
  * **This is data, not a capability gate, and the difference is why it is allowed to exist at all.**
- * `crates/cadre-adapter/src/contract.rs` argues against advertisements that can disagree with the
+ * `crates/kax-adapter/src/contract.rs` argues against advertisements that can disagree with the
  * running process — it is the reason `set_model` is deliberately *not* a `SessionCapability` — and a
  * reviewer meeting this field will reach for that rule. It does not bind here. That rule governs
  * **capability gates**, where a boolean claims a method will work and the method then does something
  * else; the failure is silent and structural. A model list is a menu: a stale entry produces a
  * vendor-side error the moment a turn runs, which is exactly what typing an unknown id does today
- * (measured on claude 2.1.218 in `crates/cadre-claude-sdk/src/session.rs`, deleted in #1182 —
+ * (measured on claude 2.1.218 in `crates/kax-claude-sdk/src/session.rs`, deleted in #1182 —
  * `set_model` accepts `no-such-model-xyz` and answers `{"subtype":"success"}`, and only the turn
  * fails). So the worst a stale entry costs is the error the user would have got anyway, and the
  * alternative — a hardcoded client table — goes stale between vendor releases with no way for a
@@ -280,7 +280,7 @@ export type MachineModel = z.infer<typeof MachineModel>;
  * beside "Sonnet 5".
  *
  * `name` is optional because an id is a perfectly good thing to call a model, and requiring one
- * would make an add form refuse a paste. It is stored beside the id in `~/.cadre/config.json` and
+ * would make an add form refuse a paste. It is stored beside the id in `~/.kax/config.json` and
  * read back as {@link MachineModel.label}, so one rendering path serves both kinds of row.
  *
  * See {@link MachineModelsWriteCmd.models} for how this reaches the daemon and why it did not
@@ -321,7 +321,7 @@ export type CustomModelInput = z.infer<typeof CustomModelInput>;
 export const MachineModelsField = z.array(MachineModel).optional();
 
 /**
- * The row every vendor's floor leads with, and **it is CADRE's sentinel rather than a model id**.
+ * The row every vendor's floor leads with, and **it is KAX's sentinel rather than a model id**.
  *
  * A draft whose model is `default` sends **no `model` at all** — `draftSpawn.ts` drops the key — so
  * this row means *"let the agent use whatever it is configured for"*: `~/.codex/config.toml`,
@@ -359,7 +359,7 @@ export interface BuiltinModel {
 }
 
 /**
- * **Only the `default` row — CADRE keeps no model catalogue of its own.**
+ * **Only the `default` row — KAX keeps no model catalogue of its own.**
  *
  * Every model a picker offers comes from the vendor: its CLI's own list (claude's `initialize`
  * reply, codex's `model/list`, read when the daemon starts and on every Refresh), the provider
@@ -389,7 +389,7 @@ export const BUILTIN_MODELS: Record<Vendor, readonly BuiltinModel[]> = {
  *
  * Overloading `"vendor"` is honest on its own terms: `source` answers *who chose this id* — the
  * vendor's own catalogue versus a human's `config.json` — and a builtin entry is a vendor id.
- * What differs is *how CADRE learned it*, which is a different axis and is exactly what
+ * What differs is *how KAX learned it*, which is a different axis and is exactly what
  * {@link MachineModelHarvest} carries. So the distinction a settings surface needs is on the wire
  * without an open-enum change.
  *
@@ -439,7 +439,7 @@ export const MODEL_HARVEST_OUTCOMES = [
   /** The vendor answered an error, or a paginated answer ran out before it completed. */
   "vendor-error",
   /**
-   * **This build cannot read this vendor's list at all** — a property of CADRE, not of the
+   * **This build cannot read this vendor's list at all** — a property of KAX, not of the
    * machine. Gemini: `agent-client-protocol` 2.0.0's `NewSessionResponse` has no field for the
    * `availableModels` the agent really sends, so serde discards them. "Nothing harvested yet"
    * would promise a list that never arrives, and send the reader off to start a session instead
@@ -460,8 +460,8 @@ export const MachineModelHarvest = z.object({
    *
    * A reader must therefore **branch on `outcome`** and treat this as decoration, never the reverse.
    * The daemon omits it on `ok`, and it can be absent on a failure too: the message is dropped when
-   * it is empty or not fit for the wire (`cadre_adapter::models::ModelCatalog::record_outcome`
-   * applies the same bound to it that ids and labels get, because it comes from a vendor reply CADRE
+   * it is empty or not fit for the wire (`kax_adapter::models::ModelCatalog::record_outcome`
+   * applies the same bound to it that ids and labels get, because it comes from a vendor reply KAX
    * may have misread). A UI with no sentence to show still has an outcome to name, which is the part
    * that carries the meaning.
    */
@@ -500,7 +500,7 @@ export const MachineModelHarvestField = z.array(MachineModelHarvest).optional();
  *
  * **Opaque, and deliberately not the list itself.** Three properties fall out of that:
  *
- * - it is derived from the **file**, so a hand edit moves it exactly as a CADRE write does — the
+ * - it is derived from the **file**, so a hand edit moves it exactly as a KAX write does — the
  *   command has never been allowed to assume it wrote what it last read, and this keeps that true;
  * - it is **not** derived from the advertised list, so a vendor harvest landing between a read and a
  *   write cannot move it. A custom id the vendor also reports is dropped from the advertisement but
@@ -539,10 +539,10 @@ export const MachineModelVersionsField = z.array(MachineModelVersion).optional()
  * {@link DEFAULT_BUILTIN_MODEL}, and `draftSpawn.ts`, which drops it). That has always meant *"let
  * the agent use whatever it is configured for"*, and this field is the machine saying what it is
  * configured for. The substitution therefore happens **on the machine**, in
- * `cadred::adapters::BridgedAdapter::start` — the same layer that already injects the active
+ * `kaxd::adapters::BridgedAdapter::start` — the same layer that already injects the active
  * provider profile's environment, and for the same reason: it is a property of the box rather than
  * of the request, so it must apply to every spawn that reaches that box, whether it came from the
- * desktop app, from `cadre run` on the machine itself, or from another human over a relay.
+ * desktop app, from `kax run` on the machine itself, or from another human over a relay.
  *
  * Three consequences, each deliberate:
  *
@@ -551,7 +551,7 @@ export const MachineModelVersionsField = z.array(MachineModelVersion).optional()
  *   substitution only fills an *absent* `model`.
  * - **The `default` row says so.** With a default configured, the vendor's own description of that
  *   row ("Use the default model (currently …)") would be actively false, so the daemon replaces it
- *   with its own — see `cadred::models::ModelsStore::describe_default`. That is machine-reported
+ *   with its own — see `kaxd::models::ModelsStore::describe_default`. That is machine-reported
  *   data on `MachineModel.description`, exactly like a vendor label, which is why it is not
  *   translated.
  * - **It is not a validity claim.** No id is validated anywhere — `set_model` accepts
@@ -561,8 +561,8 @@ export const MachineModelVersionsField = z.array(MachineModelVersion).optional()
  *
  * # Why `default` is never stored here
  *
- * `default` is CADRE's sentinel rather than a model id, so a stored `"default"` would be a
- * substitution that substitutes the sentinel. `cadred::paths::set_custom_models` normalises it to
+ * `default` is KAX's sentinel rather than a model id, so a stored `"default"` would be a
+ * substitution that substitutes the sentinel. `kaxd::paths::set_custom_models` normalises it to
  * *no default at all*, which is the same statement and the one that leaves `config.json` free of a
  * value nothing can act on.
  */
@@ -616,13 +616,13 @@ export const PROVIDER_AUTH_MODES = [
   /**
    * The settings file the vendor CLI already has on that machine — `~/.claude/settings.json`.
    *
-   * **Selecting this never makes CADRE write that file**, and the distinction is the whole reason
-   * the mode is named rather than implied: CADRE reads it to say what is there, and a session
+   * **Selecting this never makes KAX write that file**, and the distinction is the whole reason
+   * the mode is named rather than implied: KAX reads it to say what is there, and a session
    * started this way is one where the vendor resolves its own credentials from its own file.
    */
   "settings-file",
   /**
-   * A profile CADRE owns: a base URL and a token kept in *CADRE's* `~/.cadre/config.json` and
+   * A profile KAX owns: a base URL and a token kept in *KAX's* `~/.kax/config.json` and
    * handed to a session as environment. Nothing about it touches a vendor's files.
    */
   "profile",
@@ -631,7 +631,7 @@ export const ProviderAuthMode = openEnum(PROVIDER_AUTH_MODES);
 export type ProviderAuthMode = OpenEnum<(typeof PROVIDER_AUTH_MODES)[number]>;
 
 /**
- * One CADRE-owned endpoint, **as it is read back** — and the missing field is the point.
+ * One KAX-owned endpoint, **as it is read back** — and the missing field is the point.
  *
  * There is no `token` here, and the object is `.strip()`ped rather than passthrough, so a daemon
  * that ever put one in would have it removed by the client's own parse. A secret that is echoed is
@@ -683,13 +683,13 @@ export type ProviderProfileInput = z.infer<typeof ProviderProfileInput>;
 /**
  * What the vendor's own installation already says — **read-only, and read-only on purpose**.
  *
- * CADRE reads `~/.claude.json` and `~/.codex/config.toml` to show a person which account or
+ * KAX reads `~/.claude.json` and `~/.codex/config.toml` to show a person which account or
  * endpoint their CLI is actually using, and **never writes either**. Two independent reasons, both
  * measured rather than assumed:
  *
  * - the reference implementation removed its own `settings.json` write because it destructively
  *   wiped user-configured keys with no recovery path;
- * - `crates/cadre-claude-sdk/src/options.rs` (deleted in #1182) passed an empty `--setting-sources`
+ * - `crates/kax-claude-sdk/src/options.rs` (deleted in #1182) passed an empty `--setting-sources`
  *   to keep `~/.claude/settings.json` out of sessions, because an ambient
  *   `"defaultMode": "bypassPermissions"` there silently ungated approvals. The Node host keeps that
  *   boundary as the SDK's `settingSources: []` (`packages/claude-host/src/session.mjs`).
@@ -718,7 +718,7 @@ export type ProviderReference = z.infer<typeof ProviderReference>;
  *
  * Two defects made this a wire field rather than a client-side guess.
  *
- * - The mode's own description named no file at all ("credentials CADRE reads out of the vendor's
+ * - The mode's own description named no file at all ("credentials KAX reads out of the vendor's
  *   own settings file"), so a person was asked to trust a document they could not identify. Only
  *   the daemon knows where `$HOME` is, and for claude the file is **not** the one
  *   {@link ProviderReference} names: the reference is `~/.claude.json` (the OAuth login) and this
@@ -757,12 +757,12 @@ export type ProviderSettingsFile = z.infer<typeof ProviderSettingsFile>;
  * **How a machine is told which program to launch for a vendor** — the Providers page's first
  * section, picked the way an auth mode is picked.
  *
- * - `auto` — search `PATH` for the vendor's command, **ignoring** `CADRE_*_PATH`, so the choice
+ * - `auto` — search `PATH` for the vendor's command, **ignoring** `KAX_*_PATH`, so the choice
  *   means what it says rather than silently deferring to a variable the person may not know is set.
- * - `path` — one absolute path the owner chose, stored in `~/.cadre/config.json` beside the Node
+ * - `path` — one absolute path the owner chose, stored in `~/.kax/config.json` beside the Node
  *   path. Not `providers.json`: a path is not a secret, and that file's compare-and-swap guards
  *   credentials, which this must not be able to refuse or be refused by.
- * - `env` — the daemon's own `CADRE_CLAUDE_PATH` / `CADRE_CODEX_PATH` / `CADRE_GEMINI_PATH`, and
+ * - `env` — the daemon's own `KAX_CLAUDE_PATH` / `KAX_CODEX_PATH` / `KAX_GEMINI_PATH`, and
  *   *only* that: an unset variable is reported as nothing found rather than falling back to `PATH`.
  *
  * Nothing stored reports as `env` when that variable is set and `auto` otherwise, which is exactly
@@ -808,19 +808,19 @@ export type ProviderExecutableState = OpenEnum<(typeof PROVIDER_EXECUTABLE_STATE
  *
  * # Why it is a wire field and not a client-side guess
  *
- * Because the client cannot know either half. The path is the resolver's answer — `CADRE_CLAUDE_PATH`
+ * Because the client cannot know either half. The path is the resolver's answer — `KAX_CLAUDE_PATH`
  * outranks a `PATH` walk, a version manager may put a shim in front, and on Windows the same name
  * resolves differently per `PATHEXT` entry — and the version is a `--version` call on that path.
  * Both live in the daemon, both were already measured there
- * (`cadre_adapter::availability::AvailabilityProbe` memoises the path;
- * `cadre_adapter::version::VersionProbe` memoises the version on the pair *(path, size+mtime)*), and
+ * (`kax_adapter::availability::AvailabilityProbe` memoises the path;
+ * `kax_adapter::version::VersionProbe` memoises the version on the pair *(path, size+mtime)*), and
  * neither had any way to reach a reader.
  *
  * # Why a reader needs it
  *
  * It is the fact that turns "claude is broken" into "claude moved", which is the entire argument
- * `cadre_adapter::version`'s header makes. On this page specifically it answers two questions the
- * rest of it cannot: *which* of the several `claude` installations on this box is CADRE using, and
+ * `kax_adapter::version`'s header makes. On this page specifically it answers two questions the
+ * rest of it cannot: *which* of the several `claude` installations on this box is KAX using, and
  * is the model list I am looking at from the build I just upgraded to. `claude` **updates itself in
  * place**, so the second question is asked far more often than it looks.
  *
@@ -861,7 +861,7 @@ export const ProviderExecutable = z.object({
   method: ProviderExecutableMethod.optional(),
   /** The stored path for `path`, echoed whether or not it works so the field can be corrected. */
   configuredPath: z.string().optional(),
-  /** The variable `env` reads — `CADRE_CLAUDE_PATH` and its siblings. Always sent by a new daemon. */
+  /** The variable `env` reads — `KAX_CLAUDE_PATH` and its siblings. Always sent by a new daemon. */
   envVar: z.string().optional(),
   /** That variable's value in the daemon's environment. Absent when it is unset. Not a secret. */
   envValue: z.string().optional(),
@@ -915,7 +915,7 @@ export type ProviderProbeState = OpenEnum<(typeof PROVIDER_PROBE_STATES)[number]
  * PATH*; `VersionProbe` answers *what `--version` prints*; {@link ProviderReference} answers *the
  * vendor's files name an account*; and `discovery.rs` — the closest — sends one `GET /models` and its
  * own header says "Not a validation". So a stale OAuth session, a revoked key and a dead proxy in
- * `ANTHROPIC_BASE_URL` all read as ready everywhere in CADRE and fail at the first real turn, with
+ * `ANTHROPIC_BASE_URL` all read as ready everywhere in KAX and fail at the first real turn, with
  * the vendor's raw error, in a chat the reader had just started.
  *
  * # What a `pass` claims
@@ -945,10 +945,10 @@ export const ProviderProbe = z.object({
   /** When the verdict was reached. Absent while `unprobed`. */
   checkedAt: z.string().optional(),
   /**
-   * Why it failed, **in the vendor's own words**. Composing a CADRE sentence here would throw away
+   * Why it failed, **in the vendor's own words**. Composing a KAX sentence here would throw away
    * the one thing that tells a person what to fix.
    *
-   * Bounded by the daemon, because it is the one field here whose content comes from a process CADRE
+   * Bounded by the daemon, because it is the one field here whose content comes from a process KAX
    * does not control.
    */
   error: z.string().optional(),
@@ -983,7 +983,7 @@ export const MachineProvider = z.object({
   /** What the installed CLI has. Absent when this daemon does not report it. */
   reference: ProviderReference.optional(),
   /**
-   * What `settings-file` mode would supply, and from where. Absent when CADRE reads no settings
+   * What `settings-file` mode would supply, and from where. Absent when KAX reads no settings
    * file for this vendor (gemini) or when the daemon is older than the field.
    */
   settingsFile: ProviderSettingsFile.optional(),
@@ -1066,13 +1066,13 @@ export type MachineProviderVersion = z.infer<typeof MachineProviderVersion>;
 export const MachineProviderVersionsField = z.array(MachineProviderVersion).optional();
 
 /**
- * A vendor CADRE supports here but cannot launch, and why.
+ * A vendor KAX supports here but cannot launch, and why.
  *
  * The other half of `capabilities`. That field lists what a machine *can run*, so a vendor whose CLI
  * is missing must not appear in it — but dropping it silently answers "why is codex not offered?"
  * with nothing at all, and that question is asked by someone who has just had a spawn fail. So the
  * absence is stated, once, with the resolver's own message: it names the executable that was looked
- * for, and the two fixes (install it, or point `CADRE_CLAUDE_PATH`/`CADRE_CODEX_PATH` at it).
+ * for, and the two fixes (install it, or point `KAX_CLAUDE_PATH`/`KAX_CODEX_PATH` at it).
  *
  * Carried on `daemon.info.result` only. A local daemon is talking to someone who can act on the
  * answer; a relay client picking a remote machine only needs that machine's `capabilities` to have
@@ -1095,12 +1095,12 @@ export function advertisesMode(
 }
 
 /**
- * Which modes CADRE has an adapter for **at all**, per vendor — the *product* half of the question
+ * Which modes KAX has an adapter for **at all**, per vendor — the *product* half of the question
  * {@link advertisesMode} answers the *per-machine* half of.
  *
  * The two are not interchangeable and the difference is the whole reason this exists. "This daemon
  * registered no pty adapter" is a property of one install and another machine may not share it;
- * "CADRE ships no codex pty adapter" is true of every machine there will ever be until one is
+ * "KAX ships no codex pty adapter" is true of every machine there will ever be until one is
  * written, and a refusal that cannot tell the reader which of those it is has told them nothing they
  * can act on.
  *
@@ -1124,12 +1124,12 @@ export function advertisesMode(
  *   automatically — that flag is derived from {@link TERMINAL_CAPABLE_VENDORS}, so no test is edited;
  * - `packages/client/e2e/pty-live-sync.spec.ts` — the live-PTY GUI suite (issue #211), which is *not*
  *   automatic: it needs a `claude` on the machine and spends real API calls, so it has its own config
- *   and is run by hand with `pnpm --filter @cadre/client test:pty-live`. It reads the gate off the
+ *   and is run by hand with `pnpm --filter @kax/client test:pty-live`. It reads the gate off the
  *   daemon's own advertisement rather than off this table, and throws with both edits named when the
  *   daemon advertises no `claude/pty`.
  *
  * `gemini` runs in `acp` and nothing else (D11). There is no `sdk` row for it because `sdk` names
- * *the vendor's own Agent SDK driven as a subprocess*, which CADRE does not do for Gemini — the
+ * *the vendor's own Agent SDK driven as a subprocess*, which KAX does not do for Gemini — the
  * ACP client adapter speaks JSON-RPC to `gemini --acp` instead.
  */
 const VENDOR_MODES: Record<Vendor, readonly SessionMode[]> = {
@@ -1140,13 +1140,13 @@ const VENDOR_MODES: Record<Vendor, readonly SessionMode[]> = {
   gemini: providerModes("gemini") as readonly SessionMode[],
 };
 
-/** Does CADRE have an adapter for this `(vendor, mode)` anywhere? See {@link VENDOR_MODES}. */
+/** Does KAX have an adapter for this `(vendor, mode)` anywhere? See {@link VENDOR_MODES}. */
 export function vendorCanRunMode(vendor: Vendor, mode: SessionMode): boolean {
   return VENDOR_MODES[vendor].includes(mode);
 }
 
 /**
- * The vendors CADRE can run in a terminal — **none, for Preview**. See {@link VENDOR_MODES}.
+ * The vendors KAX can run in a terminal — **none, for Preview**. See {@link VENDOR_MODES}.
  *
  * Derived rather than declared, which is what makes D9's gate one edit: this list empties itself
  * when the `pty` rows go, and refills when they come back.
@@ -1160,9 +1160,9 @@ export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
  * modes.
  *
  * This mirrors the `can_set_model` flag each adapter is registered with in
- * `crates/cadred/src/adapters.rs`, and it is a *registration-site* boolean there rather than a
+ * `crates/kaxd/src/adapters.rs`, and it is a *registration-site* boolean there rather than a
  * per-session capability on the wire — deliberately, for the reason
- * `crates/cadre-adapter/src/contract.rs` argues at length: a capability gate that can disagree with
+ * `crates/kax-adapter/src/contract.rs` argues at length: a capability gate that can disagree with
  * the running process fails silently, whereas a stale model list only produces the vendor error the
  * user would have got anyway. So there is nothing on the wire to read, and a client that wants to
  * offer a model picker has to know this the same way it knows {@link TERMINAL_CAPABLE_VENDORS}.
@@ -1204,9 +1204,9 @@ export function vendorCanSetModel(vendor: Vendor | undefined): boolean {
  * - `codex` has `mcpServerStatus/list`, which its driver already calls when a server finishes
  *   starting. Asking again costs one request.
  * - `claude` reports its roster once, on the `init` frame. The SDK **does** expose a re-query —
- *   `mcpServerStatus()`, over `subtype: "mcp_status"` (`sdk.d.ts`, 0.3.287) — but CADRE's host
+ *   `mcpServerStatus()`, over `subtype: "mcp_status"` (`sdk.d.ts`, 0.3.287) — but KAX's host
  *   (`packages/claude-host/src/session.mjs`) does not relay it, and only `init`'s list reaches the
- *   adapter today. So this is CADRE's limitation rather than the vendor's: a re-query is available
+ *   adapter today. So this is KAX's limitation rather than the vendor's: a re-query is available
  *   to build, and until it is, the only way to learn anything new about a claude session's MCP
  *   servers is to start the process again.
  *
@@ -1241,24 +1241,24 @@ export function vendorCanRequeryMcp(vendor: Vendor | undefined): boolean {
  */
 export const MODE_REFUSAL_REASONS = [
   /**
-   * CADRE ships no adapter for this `(vendor, mode)` pair anywhere. A **boundary of the product**:
+   * KAX ships no adapter for this `(vendor, mode)` pair anywhere. A **boundary of the product**:
    * retrying, choosing another machine or restarting the daemon changes nothing, so the only honest
    * answer is what the conversation *can* be instead.
    */
   "vendor-has-no-adapter",
   /**
-   * The pair exists in CADRE and *this daemon* registered nothing for it — the `node-pty` that
+   * The pair exists in KAX and *this daemon* registered nothing for it — the `node-pty` that
    * failed to load (`cli/src/host.ts` probes and warns). A property of one install; another machine
    * may well offer it.
    */
   "not-registered-here",
   /**
-   * The conversation exists, but CADRE cannot **adopt** it: this vendor is driven over ACP, and
+   * The conversation exists, but KAX cannot **adopt** it: this vendor is driven over ACP, and
    * take-over is native-only (ACP alignment design D12).
    *
    * A third reason rather than a flavour of the first two, because it answers a different
    * question. Those two are about a `(vendor, mode)` *adapter*; this one is about **acquiring a
-   * conversation CADRE did not start**. The deciding argument is upstream of the protocol: mirror
+   * conversation KAX did not start**. The deciding argument is upstream of the protocol: mirror
    * discovery finds sessions by tailing vendor transcript files, and an ACP agent need not write
    * one — so mapping take-over onto `session/load` would specify a path discovery never reaches.
    * A fresh session with this vendor is unaffected and is what the message points at.
@@ -1290,7 +1290,7 @@ const VENDOR_LABELS: Record<Vendor, string> = {
 };
 
 /**
- * Which vendors CADRE drives over the Agent Client Protocol, as opposed to a native driver.
+ * Which vendors KAX drives over the Agent Client Protocol, as opposed to a native driver.
  *
  * Derived from {@link VENDOR_MODES} rather than declared, for the same reason
  * {@link TERMINAL_CAPABLE_VENDORS} is: a hand-written list is a second place to update, and the
@@ -1318,7 +1318,7 @@ export function takeoverRefusal(_vendor: Vendor): ModeRefusal | undefined {
  * Not vendor-conditional, unlike {@link takeoverRefusal}: the cause is the same for every vendor
  * that has subagents at all. A child is the agent's own — Claude Code's `/tasks` panel is the one
  * place a person can type into one, and only from inside the TUI that runs it; Codex drives its
- * children through its own tools alone. CADRE mirrors the transcript and says where to steer.
+ * children through its own tools alone. KAX mirrors the transcript and says where to steer.
  */
 export function subagentRefusal(vendor: Vendor): ModeRefusal {
   const name = VENDOR_LABELS[vendor];
@@ -1361,13 +1361,13 @@ export function modeRefusal(
     return {
       reason: "vendor-has-no-adapter",
       message: mode === "pty"
-        ? "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation "
+        ? "Terminal (pty) bindings are gated off for the KAX Preview, so this conversation "
           + "cannot run in a terminal — only as a chat (sdk) binding. The terminal adapter is "
           + "retained rather than removed, but its paste-versus-submit timing heuristic and its "
-          + "fail-open approval hook are the two least trustworthy paths in CADRE, and shipping "
+          + "fail-open approval hook are the two least trustworthy paths in KAX, and shipping "
           + "them unsupported would be worse than not shipping them. This is a product decision, "
           + "not a failure of this session, and no other machine will do better."
-        : `CADRE has no ${mode} adapter for ${vendor}, so this conversation cannot run in ${mode} `
+        : `KAX has no ${mode} adapter for ${vendor}, so this conversation cannot run in ${mode} `
           + `mode. ${name} runs in: ${runnable}.`,
     };
   }
@@ -1423,7 +1423,7 @@ const TerminalAxis = z.number().int().positive().max(1000);
 export const SpawnArgs = z
   .object({
     adapterId: z.string().min(1).optional(),
-    /** The CADRE provider instance to use for this session. Never a credential. */
+    /** The KAX provider instance to use for this session. Never a credential. */
     profileId: z.string().min(1).optional(),
     /** Vendor-neutral model identifier. Each adapter maps it to its own option. */
     model: z.string().min(1).optional(),
@@ -1438,7 +1438,7 @@ export const SpawnArgs = z
     endpoint: z.string().min(1).optional(),
     mode: SessionMode.optional(),
     /**
-     * How much of CADRE's approval gate this conversation starts with switched off. See
+     * How much of KAX's approval gate this conversation starts with switched off. See
      * {@link PermissionMode}; absent is {@link DEFAULT_PERMISSION_MODE}, which is `ask`.
      */
     permissionMode: PermissionMode.optional(),
@@ -1455,15 +1455,15 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  * `cliArgs` is the raw argv escape hatch: the `pty` adapter appends it **verbatim, last** to the
  * command line it builds (`claudePtyArgv`), after the `--session-id <uuid>` the daemon minted. So a
  * caller-supplied identity flag wins at the vendor CLI and silently decouples the running process
- * from the conversation CADRE believes it is executing — the transcript path is derived for one id
+ * from the conversation KAX believes it is executing — the transcript path is derived for one id
  * while the CLI writes another, the structure channel tails a file nobody writes, and
  * `pinnedNativeId` (the guard that refuses a second CLI on a transcript a surviving terminal still
  * holds) never sees it, because it reads the *structured* args and not this array.
  *
- * Here rather than in the CLI, and that is the whole point of this table: `cadre run` refusing these
- * only binds `cadre run`. The daemon is where `session.spawn` arrives from every caller — the desktop
+ * Here rather than in the CLI, and that is the whole point of this table: `kax run` refusing these
+ * only binds `kax run`. The daemon is where `session.spawn` arrives from every caller — the desktop
  * app, a script, a relay peer, a front-end not written yet — so the namespace has to be reserved at
- * the surface that launches the process. It lives in `@cadre/protocol` beside {@link SpawnArgs},
+ * the surface that launches the process. It lives in `@kax/protocol` beside {@link SpawnArgs},
  * whose contract it qualifies ("an open record, except these"), next to {@link endpointEnv}, which is
  * the existing precedent for vendor-CLI knowledge in this package.
  *
@@ -1486,7 +1486,7 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  *   is running. A `pty` binding installs its `PreToolUse` hook through `--settings`
  *   (`pty/approval-hook.ts`); a caller-supplied one arriving in `cliArgs` would be a second
  *   `--settings` on the same command line, and whichever the CLI honours, the answer must not be
- *   "the caller's". `claudePtyArgv` also appends CADRE's copy *after* `cliArgs` so the ordering
+ *   "the caller's". `claudePtyArgv` also appends KAX's copy *after* `cliArgs` so the ordering
  *   cannot be lost — two locks, because this one lives in a different package from the adapter and
  *   a caller reaching the adapter directly passes only through that one.
  *   `--setting-sources` was reserved on an **unmeasured** risk — it selects which setting *sources*
@@ -1500,10 +1500,10 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  *   The reservation is kept anyway, now on a smaller and honestly-stated ground: the flag silently
  *   changes which settings a session runs under, and one measured build of somebody else's CLI is
  *   not a contract. It no longer stands on a danger that turned out not to exist.
- * - `--` — the end-of-options marker, and the reason "append CADRE's `--settings` last" is not on
+ * - `--` — the end-of-options marker, and the reason "append KAX's `--settings` last" is not on
  *   its own a defence. **Measured** against 2.1.218: `claude -- --version` printed no version and
  *   started a session instead, so everything after `--` is a positional prompt. A caller passing
- *   `cliArgs: ["--"]` would therefore turn CADRE's trailing `--settings <json>` into prompt text —
+ *   `cliArgs: ["--"]` would therefore turn KAX's trailing `--settings <json>` into prompt text —
  *   the CLI starts happily, the approval hook is never installed, and under `bypassPermissions`
  *   every tool call runs ungated. Nothing about that failure is visible: the session looks normal
  *   and the gate is simply not there. Found by review, then measured before it was believed.
@@ -1539,7 +1539,7 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  * `sessionId` the *agent* mints in its `session/new` reply — there is no flag that joins one, so
  * there is no identity to smuggle. What there is, is a flag that stops the agent asking:
  * `--yolo` / `-y` and `--approval-mode yolo` make Gemini CLI auto-accept, and an agent that never
- * sends `session/request_permission` produces a CADRE session whose approval trail is empty
+ * sends `session/request_permission` produces a KAX session whose approval trail is empty
  * because nothing was ever asked — indistinguishable, from the outside, from a session where
  * nothing needed approval.
  *
@@ -1562,18 +1562,18 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
     //   --settings <hook>          → hook fired 5 times, tool ran
     //   --settings <hook> --bare   → hook never fired,   tool ran
     //
-    // CADRE's gate *is* a `PreToolUse` hook installed through `--settings`
+    // KAX's gate *is* a `PreToolUse` hook installed through `--settings`
     // (`packages/adapter/src/pty/approval-hook.ts`), so `--bare` suppresses the gate while
     // leaving the session looking entirely ordinary. That is the same failure `--settings` and
     // `--` are reserved against, reached through a flag that was not.
     "--bare",
-    // The SDK path's approval gate by name (#893): prompts reach CADRE through
+    // The SDK path's approval gate by name (#893): prompts reach KAX through
     // `--permission-prompt-tool stdio`, and a second one in `cliArgs` could route them to any other
     // handler while the resolved mode still reads `default`. Not measured; reserved fail-closed
-    // because it is CADRE's own plumbing. `crates/cadre-protocol/src/binding.rs` carries the rest.
+    // because it is KAX's own plumbing. `crates/kax-protocol/src/binding.rs` carries the rest.
     "--permission-prompt-tool",
     // `claude --help` (2.1.280): --safe-mode disables hooks, and only policy settings still apply;
-    // CADRE's pty gate is a `--settings` hook. Read off the help text, not measured (#893).
+    // KAX's pty gate is a `--settings` hook. Read off the help text, not measured (#893).
     "--safe-mode",
     "--",
   ],
@@ -1661,7 +1661,7 @@ export function reservedCliFlag(vendor: Vendor, args: Record<string, unknown> | 
 }
 
 /**
- * Why the flag was refused, in one sentence every caller gets — the desktop app, a script, `cadre
+ * Why the flag was refused, in one sentence every caller gets — the desktop app, a script, `kax
  * run`, a relay peer.
  *
  * A **refusal**, not a silent strip, and the choice is deliberate. Stripping would run a command
@@ -1686,22 +1686,22 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
   // worse than naming none: it sends the reader to `args.resume`, which does not exist here.
   if (vendor === "gemini") {
     return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it turns off `
-      + "Gemini CLI's own permission prompting, and an agent that never asks produces a CADRE "
+      + "Gemini CLI's own permission prompting, and an agent that never asks produces a KAX "
       + "session whose approval trail is empty because nothing was ever requested — which reads "
       + "exactly like a session that needed no approvals. Approvals are the daemon's to arbitrate; "
-      + "if you want them relaxed, relax them in CADRE where the decision is recorded against a "
+      + "if you want them relaxed, relax them in KAX where the decision is recorded against a "
       + "person.";
   }
   // Claude's gate-class entries likewise: naming a conversation would be a false explanation (#893).
   if (vendor === "claude" && CLAUDE_GATE_FLAGS.includes(flag)) {
-    return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: CADRE's approval `
+    return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: KAX's approval `
       + "gate depends on it, and passing it would let tool calls run without that gate asking anyone "
       + "while the session looks ordinary. Approvals are the daemon's to arbitrate; if you want them "
-      + "relaxed, choose a permission mode in CADRE, where the decision is recorded.";
+      + "relaxed, choose a permission mode in KAX, where the decision is recorded.";
   }
   return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which `
     + `${vendor} conversation the process joins, and cliArgs is appended after the identity the `
-    + `daemon minted — so the CLI would silently write a different transcript than the one CADRE is `
+    + `daemon minted — so the CLI would silently write a different transcript than the one KAX is `
     + `tracking, past the guard that refuses two CLIs on one transcript. Resume through `
     + `args.${vendor === "claude" ? "resume" : "resumeThreadId"}, continue a durable conversation `
     + `with session.spawn's conversationId, or fork it.`;
@@ -1728,7 +1728,7 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  * - `persistSession: false` (`@anthropic-ai/claude-agent-sdk`, "disables session persistence to disk.
  *   Sessions will not be saved to ~/.claude/projects/ and cannot be resumed later") defeats
  *   **durability layers 2 and 3** (§2.2). Layer 2 mirrors the vendor's own transcript into
- *   `~/.cadre/transcripts` — `SessionManager.captureTranscript` locates the vendor file and copies it,
+ *   `~/.kax/transcripts` — `SessionManager.captureTranscript` locates the vendor file and copies it,
  *   so with nothing written there is nothing to mirror. Layer 3 restores that copy before a T1 rebind
  *   asks the vendor to resume from it (`restoreTranscript`, then `resume: nativeId`), so a
  *   conversation spawned this way cannot be rebound either. Both fail as *absence*: the session runs,
@@ -1766,7 +1766,7 @@ export const RESERVED_ARG_KEYS: Record<Vendor, readonly string[]> = {
 /**
  * The spawn `args` keys only `session.branch` sets (#1027): where a native fork cuts. Refused on
  * `session.spawn` whatever the value and the vendor. The twin of `BRANCH_ARG_KEYS` in
- * `crates/cadre-protocol/src/binding.rs`, which says why.
+ * `crates/kax-protocol/src/binding.rs`, which says why.
  */
 export const BRANCH_ARG_KEYS: readonly string[] = ["resumeSessionAt", "forkThreadId", "forkLastTurnId"];
 
@@ -1810,15 +1810,15 @@ export function reservedSpawnArg(
  * Forcing `persistSession: true` would be the more convenient answer and it is the wrong one: the
  * caller asked for a conversation that leaves nothing on disk, and quietly writing their transcript
  * to `~/.claude/projects` anyway is a privacy decision taken on their behalf without telling them.
- * Refusing states the incompatibility — CADRE's durability guarantees are built on that file — and
+ * Refusing states the incompatibility — KAX's durability guarantees are built on that file — and
  * leaves the choice where it belongs.
  */
 export function reservedSpawnArgRefusal(key: string, vendor: Vendor): string {
   return `args.${key} is reserved by the daemon and cannot be set to that value: it stops ${vendor} `
-    + `writing the transcript CADRE's durability layers are built on — the local transcript vault has `
+    + `writing the transcript KAX's durability layers are built on — the local transcript vault has `
     + `nothing to mirror, and a rebind cannot resume a conversation the vendor never persisted. `
     + `Spawn without it, or accept that this conversation has no durable history and say so `
-    + `explicitly by not asking CADRE to manage it.`;
+    + `explicitly by not asking KAX to manage it.`;
 }
 
 /**
@@ -1830,7 +1830,7 @@ export function reservedSpawnArgRefusal(key: string, vendor: Vendor): string {
 export const BindingSpec = z.object({
   vendor: Vendor,
   mode: SessionMode,
-  /** The selected CADRE provider instance, when one was requested. */
+  /** The selected KAX provider instance, when one was requested. */
   profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
@@ -1956,8 +1956,8 @@ export function rebindTier(
     **T0 unconditionally, and unlike `model` it does not degrade to T1.**
 
     Not an optimism about adapters — a statement about where the mechanism lives. `ask` and
-    `bypass` are CADRE's *own* gate: changing between them changes what
-    `crates/cadre-daemon/src/state.rs` does with the next `permission_request` and asks the vendor
+    `bypass` are KAX's *own* gate: changing between them changes what
+    `crates/kax-daemon/src/state.rs` does with the next `permission_request` and asks the vendor
     for nothing at all, so there is no in-place capability that could be missing and nothing a
     restart would achieve. `plan` is the vendor's, and the one vendor that has it takes it as a
     control request on the live session (`Session::set_permission_mode`), so it is in-place too.
@@ -1972,7 +1972,7 @@ export function rebindTier(
   // **The reason has changed, and the old one is now false.** This used to say that §7.3 made the
   // size a property of the binding, so a viewer could not resize anyone's screen and a deliberate
   // change had to be bought with a restart. `pty.resize` retires that: a terminal follows the pane
-  // of whoever may write to it, arbitrated in `cadred` by the same turn lease that arbitrates
+  // of whoever may write to it, arbitrated in `kaxd` by the same turn lease that arbitrates
   // typing, and costs nothing. What survives is narrower and still true — *this* message tears the
   // process down and starts a new one, so a target that names a size the live binding does not have
   // describes a restart, and the tier has to say so. The cheap path is simply no longer spelled as
@@ -2060,7 +2060,7 @@ export function endpointEnv(vendor: Vendor, endpoint: string): Record<string, st
  * that reaches those must not be the one handed to the subprocess. The full endpoint stays in the
  * daemon's own env for the agent.
  *
- * A value with no `scheme://` is returned unchanged: it is not CADRE's to reinterpret, and mangling
+ * A value with no `scheme://` is returned unchanged: it is not KAX's to reinterpret, and mangling
  * it would make the summary describe something that is not running.
  *
  * Done with string surgery rather than `URL` on purpose — this package declares `lib: ES2022` and

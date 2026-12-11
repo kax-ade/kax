@@ -6,7 +6,7 @@ import { pluginTargetWritable, pluginWorkspace } from "./hostInstall.js";
 import type { PluginIdentity } from "./pluginClient.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { isUnderRoot } from "../fs/sandbox.js";
-import type { GodotPlayEnvelope } from "@cadre/godot-play-plugin/contract";
+import type { GodotPlayEnvelope } from "@kax/godot-play-plugin/contract";
 
 /** Only a host-owned picker can grant a different directory to a new plugin tab. */
 export async function chooseGodotPlayDirectory(
@@ -34,7 +34,7 @@ export async function chooseGodotPlayDirectory(
     path = result.value.path;
   }
   // Registration may resolve to a Git root. Keep the exact chosen Godot subdirectory.
-  const opened = await openPlugin(deps, { pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", title: "Godot Play" },
+  const opened = await openPlugin(deps, { pluginId: "kax.godot-play", contributionId: "kax.godot-play.editor", title: "Godot Play" },
     { machineId: identity.machineId, workspacePath: path }, { contextId: "local", stillWanted: current });
   if (opened !== "opened" && current()) throw new Error("Could not open the selected directory");
 }

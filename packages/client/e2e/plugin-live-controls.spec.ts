@@ -23,7 +23,7 @@ for(const width of [390,1280]) test(`cooperative Live controls bind explicit com
   await expect(frame.locator(".live-clear")).toContainText("preview-1");
   await frame.locator("[data-live=confirm]").check();await expect(clear).toBeEnabled();await clear.click();
   await expect(frame.locator("[data-live=confirm]")).not.toBeChecked();
-  const commands=await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.filter(call=>call.method==="game.control").map(call=>call.params));
+  const commands=await page.evaluate(()=>window.__kaxGamePreviewFixture!.calls.filter(call=>call.method==="game.control").map(call=>call.params));
   expect(commands.at(-1)).toMatchObject({runId:"preview-1",command:{kind:"reset",schemaRevision:"fixture-1",clearRuntimeSaves:true,saveScope:{id:"fixture-progress",revision:"scope-1"}}});
   await frame.locator(".live-controls").scrollIntoViewIfNeeded();
   await page.screenshot({path:`screenshots/live-controls-${width}.png`,animations:"disabled"});

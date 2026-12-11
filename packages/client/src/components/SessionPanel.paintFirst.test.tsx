@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { SessionRoundsResultMsg } from "@cadre/protocol";
+import type { SessionRoundsResultMsg } from "@kax/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";

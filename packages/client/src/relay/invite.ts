@@ -12,10 +12,10 @@
  *
  * The *workspace* invite reader lives here too - {@link parseWorkspaceInvite} and
  * {@link workspaceInviteLink} - because both halves of one link belong in one file: the page that
- * mints `cadre://join?code=&relay=` and the box that reads it cannot be allowed to drift, and
+ * mints `kax://join?code=&relay=` and the box that reads it cannot be allowed to drift, and
  * `readJoinLink` is the single definition of what a join link is that both parsers share.
  *
- * Deliberately pure and `fetch`-free. Whether that origin is a CADRE relay is `probeRelay`'s
+ * Deliberately pure and `fetch`-free. Whether that origin is a KAX relay is `probeRelay`'s
  * question, asked immediately afterwards and before any password is typed.
  */
 
@@ -24,7 +24,7 @@ export type ServerInvite = { relayUrl: string } | { problem: string };
 /**
  * Accepts, in this order:
  *
- * - `cadre://join?relay=<url>` — the app's own link shape, and the only one that can carry more
+ * - `kax://join?relay=<url>` — the app's own link shape, and the only one that can carry more
  *   later without changing what the other shapes mean;
  * - any `https://host/...` URL, including a `/join/<code>` path a relay might hand out — the
  *   origin is taken and the rest dropped;
@@ -55,7 +55,7 @@ export function parseServerInvite(raw: string): ServerInvite {
  *
  * `relayUrl` is optional because the thing a person is most often handed is the bare code - it is
  * what `POST /workspaces/:id/invites` returns and what fits in a chat message - and a bare code is
- * good on the server you are already signed in to. A `cadre://join` link carries both, which is what
+ * good on the server you are already signed in to. A `kax://join` link carries both, which is what
  * lets a reader notice they are about to redeem it on the wrong server.
  */
 export type WorkspaceInvite =
@@ -66,7 +66,7 @@ export type WorkspaceInvite =
        * Which kind of secret the *link* said this is, when a link said so at all.
        *
        * Absent for a bare paste, which carries no such claim and has to be guessed at by
-       * {@link classifyWorkspaceSecret}. Present only for `cadre://join?code=` or `?key=`, and that is
+       * {@link classifyWorkspaceSecret}. Present only for `kax://join?code=` or `?key=`, and that is
        * the whole point of having two parameters: a caller that then re-guessed from 43 characters of
        * base64url would make `key=` buy nothing, and would send a workspace **bearer key** to the
        * invite-redeem endpoint as its fallback — a secret handed to a call nobody asked for.
@@ -107,9 +107,9 @@ export function classifyWorkspaceSecret(raw: string): WorkspaceSecretShape {
 /**
  * Read whatever was pasted into the "invite code" box.
  *
- * Two shapes, and the second is why this exists: a `cadre://join?relay=<url>&code=<code>` link is
+ * Two shapes, and the second is why this exists: a `kax://join?relay=<url>&code=<code>` link is
  * what the invite page hands out, and before this the box took only the raw code - so the link the
- * app itself generated was the one thing it could not accept. Anything that is not a `cadre:` link
+ * app itself generated was the one thing it could not accept. Anything that is not a `kax:` link
  * is returned verbatim as a code, deliberately: invite codes are opaque relay-minted strings, and a
  * client that tried to validate their shape would start refusing codes the relay considers valid.
  *
@@ -142,7 +142,7 @@ export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
   const key = link.params.get("key")?.trim() ?? "";
   const code = invite !== "" ? invite : key;
   const kind: Exclude<WorkspaceSecretShape, "unknown"> = invite !== "" ? "invite" : "authKey";
-  // A `cadre://join` link with a relay and no code is a *server* invite - `parseServerInvite`'s job,
+  // A `kax://join` link with a relay and no code is a *server* invite - `parseServerInvite`'s job,
   // and reached from "Join a server" rather than from this box. Saying so beats redeeming "".
   if (code === "") return { problem: "That link does not carry an invite code." };
   const relay = link.params.get("relay")?.trim() ?? "";
@@ -159,7 +159,7 @@ export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
  * containing a colon would otherwise be reported as "not readable" rather than tried as a code.
  */
 function isJoinLinkAttempt(trimmed: string): boolean {
-  return /^cadre:/i.test(trimmed);
+  return /^kax:/i.test(trimmed);
 }
 
 function isWebJoinLinkAttempt(trimmed: string): boolean {
@@ -193,14 +193,14 @@ function parseWebJoinLink(trimmed: string): WorkspaceInvite {
 }
 
 /**
- * `cadre://join`, not any `cadre:` link that happens to carry the parameters we want.
+ * `kax://join`, not any `kax:` link that happens to carry the parameters we want.
  *
  * The app owns this scheme and will grow other links in it, so accepting every one of them here
- * would let an unrelated deep link - `cadre://open?relay=...` - be pasted into one of these boxes
+ * would let an unrelated deep link - `kax://open?relay=...` - be pasted into one of these boxes
  * and silently read as an invitation. This is where the shape is defined rather than a rule imposed
  * on existing ones.
  *
- * Both spellings count: `cadre://join?relay=` puts the word in the host and `cadre:join?relay=` puts
+ * Both spellings count: `kax://join?relay=` puts the word in the host and `kax:join?relay=` puts
  * it in the path (a non-special scheme with no `//` has no authority at all), and someone pasting a
  * link cannot be expected to know which one they were handed.
  *
@@ -232,12 +232,12 @@ function readJoinLink(
  */
 export function workspaceInviteLink(relayUrl: string, code: string): string {
   const params = new URLSearchParams({ code, relay: relayUrl });
-  return `cadre://join?${params.toString()}`;
+  return `kax://join?${params.toString()}`;
 }
 
 /**
  * Clickable HTTPS landing link served by `packages/web` at `/join?code=...` (#999 §2).
- * Works in any browser (including when CADRE is not installed yet) and can also be pasted
+ * Works in any browser (including when KAX is not installed yet) and can also be pasted
  * directly into the desktop app's `+ -> Join` box.
  */
 export function workspaceWebInviteLink(relayUrl: string, code: string): string {
@@ -256,7 +256,7 @@ export function workspaceWebInviteLink(relayUrl: string, code: string): string {
  */
 export function workspaceKeyLink(relayUrl: string, key: string): string {
   const params = new URLSearchParams({ key, relay: relayUrl });
-  return `cadre://join?${params.toString()}`;
+  return `kax://join?${params.toString()}`;
 }
 
 function originOf(raw: string): ServerInvite {

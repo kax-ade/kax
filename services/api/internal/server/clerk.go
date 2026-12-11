@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
 )
 
-const clerkStateCookie = "cadre_clerk_state"
-const clerkSessionCookie = "cadre_clerk_handoff"
-const clerkDeletionCookie = "cadre_clerk_deletion"
+const clerkStateCookie = "kax_clerk_state"
+const clerkSessionCookie = "kax_clerk_handoff"
+const clerkDeletionCookie = "kax_clerk_deletion"
 
 type clerkAttempt struct {
 	State          string

@@ -11,7 +11,7 @@
 
 import { useMemo, useState } from "react";
 import { MessageSquarePlus, X } from "lucide-react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { contextUsageOf, isLongConversation } from "./longConversation.js";

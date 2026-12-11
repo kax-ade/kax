@@ -1,4 +1,4 @@
-import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineModel, MachineProvider, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -53,8 +53,8 @@ function project(): ProjectInfo {
   return {
     projectId: "p-1",
     machineId: "m-1",
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     vcs: {
       kind: "git",
       refKind: "branch",

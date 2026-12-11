@@ -7,7 +7,7 @@ import { OFFICIAL_RELAY_URL } from "./officialRelay.js";
  * rendered from `docs/legal/`), so they are paths on the official relay's origin rather than a
  * second URL to keep in step with it.
  *
- * **Only the official relay has them.** The texts describe the service the CADRE maintainers run;
+ * **Only the official relay has them.** The texts describe the service the KAX maintainers run;
  * a relay somebody else runs is theirs to describe, and naming our documents under their form would
  * tell the user the wrong party holds their data. So a custom relay gets `null` and no links, even
  * when its gateway happens to serve the same bundle.

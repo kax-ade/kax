@@ -85,7 +85,7 @@ const MaxAze int64 = 1<<53 - 1
 type IssuerConfig struct {
 	Issuer string
 	// UserAudience and MachineAudience must differ. §4.1: a machine credential carries a
-	// separate audience so `cadre-api`'s own product routes reject an uplink token by
+	// separate audience so `kax-api`'s own product routes reject an uplink token by
 	// default instead of each route remembering to. The relay pins the same pair, and its
 	// config refuses them equal - so this refuses it too rather than assuming the operator
 	// configured both services from one file.
@@ -215,7 +215,7 @@ func confirmationFor(principal Principal) (*Confirmation, error) {
 		if principal.KeyThumbprint == "" {
 			// Refusing to mint is the fail-closed direction. The alternative -- mint without the
 			// claim and let the relay refuse it -- turns a caller's omission into a machine that
-			// authenticates against `cadre-api`'s REST surface and then cannot open a socket,
+			// authenticates against `kax-api`'s REST surface and then cannot open a socket,
 			// which is a far harder failure to read than an error at the mint.
 			return nil, errors.New("a machine principal needs the thumbprint of its enrolment key")
 		}

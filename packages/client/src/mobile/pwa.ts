@@ -12,7 +12,7 @@ export function registerServiceWorker(): void {
   const register = () => {
     navigator.serviceWorker.register("/mobile-sw.js", { scope: "/" }).catch((error: unknown) => {
       // Diagnosis only: the app works without the worker, it just cannot be opened offline.
-      console.warn("[cadre] service worker registration failed", error);
+      console.warn("[kax] service worker registration failed", error);
     });
   };
   // The caller runs after the settings and credentials have resolved, by which time `load` has

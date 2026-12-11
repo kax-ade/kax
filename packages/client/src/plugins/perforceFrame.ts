@@ -1,1 +1,1 @@
-import "@cadre/perforce-plugin/browser";
+import "@kax/perforce-plugin/browser";

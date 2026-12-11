@@ -23,19 +23,19 @@ const RUNNING = "bn0zrmlgx";
 test.describe.serial("background shells in buddy mode", () => {
   test("a shell opens in the right group with its live output, read-only, and the parent keeps the left one", async ({ page }) => {
     await gotoScenario(page, "buddy-shell-open");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const groups = page.locator(".part.editor > .content .editor-group-container");
     await expect(groups).toHaveCount(2);
-    await expect(groups.nth(0).locator(".cadre-session-pane[data-session-id='session-editor']")).toHaveCount(1);
-    const pane = groups.nth(1).locator(`[data-cadre-shell-pane][data-task-id='${RUNNING}']`);
+    await expect(groups.nth(0).locator(".kax-session-pane[data-session-id='session-editor']")).toHaveCount(1);
+    const pane = groups.nth(1).locator(`[data-kax-shell-pane][data-task-id='${RUNNING}']`);
     await expect(pane).toHaveCount(1);
     // The tab is titled from the row's label, and kept: it is the reference's close button.
     await expect(groups.nth(1).locator(".tabs-container > .tab").filter({ hasText: "Run the e2e suite" })).toBeVisible();
 
     // The header is the row: label, command, running.
     await expect(pane.locator("[data-testid='shell-label']")).toHaveText("Run the e2e suite");
-    await expect(pane).toContainText("pnpm --filter @cadre/client test:e2e");
+    await expect(pane).toContainText("pnpm --filter @kax/client test:e2e");
     await expect(pane.locator("[data-testid='shell-status']")).toContainText("running");
 
     // Both windows the mock daemon serves land, in order: the tail first, then what was appended.
@@ -46,17 +46,17 @@ test.describe.serial("background shells in buddy mode", () => {
     expect(text.indexOf("app-boot.spec.ts")).toBeLessThan(text.indexOf("buddy.spec.ts"));
 
     // Read-only: no composer in the shell's pane, and the note names the parent.
-    await expect(pane.locator("[data-cadre-composer]")).toHaveCount(0);
+    await expect(pane.locator("[data-kax-composer]")).toHaveCount(0);
     const note = pane.locator("[data-testid='shell-read-only']");
     await expect(note).toBeVisible();
     await expect(note).toContainText("read-only");
-    await expect(groups.nth(0).locator("[data-cadre-composer]")).toBeVisible();
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    await expect(groups.nth(0).locator("[data-kax-composer]")).toBeVisible();
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
   test("the Summary card lists the running shell, and clicking it opens the pane beside the chat", async ({ page }) => {
     await gotoScenario(page, "buddy-shells-strip");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await expect(page.locator(".part.editor > .content .editor-group-container")).toHaveCount(1);
     await openSummaryCard(page);
     const running = page.locator(`[data-testid='summary-shell'][data-task-id='${RUNNING}']`);
@@ -64,18 +64,18 @@ test.describe.serial("background shells in buddy mode", () => {
 
     await running.click();
 
-    const pane = page.locator(`[data-cadre-shell-pane][data-task-id='${RUNNING}']`);
+    const pane = page.locator(`[data-kax-shell-pane][data-task-id='${RUNNING}']`);
     await expect(pane).toBeVisible();
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const groups = page.locator(".part.editor > .content .editor-group-container");
     await expect(groups).toHaveCount(2);
-    await expect(groups.nth(1).locator("[data-cadre-shell-pane]")).toHaveCount(1);
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    await expect(groups.nth(1).locator("[data-kax-shell-pane]")).toHaveCount(1);
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
   test("the Summary card lists the finished shell with its exit code, and opens its row", async ({ page }) => {
     await gotoScenario(page, "buddy-shells-strip");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openSummaryCard(page);
     const rows = page.locator("[data-testid='summary-shell']");
     await expect(rows).toHaveCount(2);
@@ -85,7 +85,7 @@ test.describe.serial("background shells in buddy mode", () => {
     await expect(finished).toContainText("exit code 0");
 
     await finished.click();
-    const pane = page.locator("[data-cadre-shell-pane][data-task-id='b7d0neabc']");
+    const pane = page.locator("[data-kax-shell-pane][data-task-id='b7d0neabc']");
     await expect(pane).toBeVisible();
     // Nothing answers this task's read in the scenario: the pane says so and keeps its header.
     await expect(pane.locator("[data-testid='shell-label']")).toHaveText("Build the daemon");

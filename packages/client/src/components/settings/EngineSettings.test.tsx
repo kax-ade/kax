@@ -1,4 +1,4 @@
-import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
+import { DEFAULT_REGISTRY_URL } from "@kax/protocol";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { EngineSettings, REGISTRY_URL_COMMIT_DELAY_MS } from "./EngineSettings.js";
@@ -80,7 +80,7 @@ describe("EngineSettings", () => {
 
   /**
    * The Registry URL (spec 2026-09-08 §3.5): one registry, defaulted to the official one, refused
-   * inline when it is not an address the Store could ever reach, and kept in the `~/.cadre/gui`
+   * inline when it is not an address the Store could ever reach, and kept in the `~/.kax/gui`
    * config document through the same `saveSettings` seam every other field on this page uses.
    */
   describe("registry url", () => {
@@ -101,7 +101,7 @@ describe("EngineSettings", () => {
 
       expect(store.getState().registryUrl).toBe("http://localhost:8792");
       // The config document, not a key of this field's own: the same blob `saveSettings` writes.
-      expect(JSON.parse(localStorage.getItem("cadre.settings")!).registryUrl).toBe("http://localhost:8792");
+      expect(JSON.parse(localStorage.getItem("kax.settings")!).registryUrl).toBe("http://localhost:8792");
       // And nothing invented a second home for it.
       expect(Object.keys(localStorage).filter((key) => /registry/i.test(key))).toEqual([]);
       // A fresh store reads it back rather than falling to the default.
@@ -115,7 +115,7 @@ describe("EngineSettings", () => {
 
       expect(screen.getByRole("alert").textContent).toContain("https://");
       expect(store.getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
-      expect(localStorage.getItem("cadre.settings")).toBeNull();
+      expect(localStorage.getItem("kax.settings")).toBeNull();
     });
 
     it("does not save an earlier valid prefix when the current address is invalid", () => {
@@ -171,7 +171,7 @@ describe("EngineSettings", () => {
 
     /** A document a person hand-edited into a shape the client cannot address falls back, not through. */
     it("ignores a stored address the field would have refused", () => {
-      localStorage.setItem("cadre.settings", JSON.stringify({ registryUrl: "ftp://registry.example" }));
+      localStorage.setItem("kax.settings", JSON.stringify({ registryUrl: "ftp://registry.example" }));
       expect(createSessionStore().getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
     });
   });
@@ -251,7 +251,7 @@ describe("EngineSettings", () => {
       readMachineName: vi.fn(async () => ({ name: null, hostname: "DESKTOP-4K7QH2", version: "v1" })),
     } as unknown as Controller;
     const daemon = {
-      async paths() { return { nativeCli: "cadre", stateDir: "/state", isDev: false }; },
+      async paths() { return { nativeCli: "kax", stateDir: "/state", isDev: false }; },
       async status() { return { state: "running" as const, url: "ws://127.0.0.1:7878", canStop: true }; },
       async logs() { return ""; },
       async reveal() { /* nothing to reveal in a test */ },

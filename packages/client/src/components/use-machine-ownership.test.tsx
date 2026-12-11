@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { b64, generateSigningKeyPair } from "@cadre/crypto";
+import { b64, generateSigningKeyPair } from "@kax/crypto";
 import { createSessionStore, type SessionState } from "../store/store.js";
 import type { StoreApi } from "zustand/vanilla";
 import type { JoinedServer } from "../store/context.js";

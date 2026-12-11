@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // inProcessRelay starts the real relay server over the scenario's own fixture, trusting the
-// harness identity -- the same wiring cmd/cadre-loadgen gives a spawned cadre-relay, minus the
+// harness identity -- the same wiring cmd/kax-loadgen gives a spawned kax-relay, minus the
 // process boundary.
 func inProcessRelay(t *testing.T, identity *Identity, scenario Scenario) Target {
 	t.Helper()

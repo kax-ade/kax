@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { codexExecOperations, linkCodexCommands, readCodexCommand } from "./codexCommands.js";
 import { describeTool, summarizeRun, toolOutcome } from "./tool-kind.js";
 
@@ -13,7 +13,7 @@ const completed = (seq: number, item: ReturnType<typeof command>) => event(seq, 
 describe("native Codex commands", () => {
   it("keeps the native command and output together when completion order differs from source order", () => {
     const script = 'await Promise.all([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]);';
-    const metadata = { cadre: { codexCommands: [command("second"), command("first")] } };
+    const metadata = { kax: { codexCommands: [command("second"), command("first")] } };
     const operations = codexExecOperations(script, metadata);
     expect(operations.map((op) => [describeTool(op.name, op.input).command, op.execution?.output])).toEqual([
       ["second", "second output"], ["first", "first output"],
@@ -22,7 +22,7 @@ describe("native Codex commands", () => {
   });
   it("counts executed commands instead of every branch in the source, retaining non-command activities", () => {
     const script = 'if (false) await tools.exec_command({cmd: "unused"}); await tools.exec_command({cmd: "real"}); await tools.apply_patch("*** Update File: a.ts");';
-    const operations = codexExecOperations(script, { cadre: { codexCommands: [command("actual", "real")] } });
+    const operations = codexExecOperations(script, { kax: { codexCommands: [command("actual", "real")] } });
     expect(operations.map((op) => op.name)).toEqual(["commandExecution", "apply_patch"]);
     expect(operations[1]?.resultIndex).toBe(2);
   });
@@ -41,15 +41,15 @@ describe("native Codex commands", () => {
     const item = readCodexCommand({ ...command("one"), cwd: "file:///Users/ada/a%20folder", durationMs: 1200, exitCode: 1 });
     expect(item?.cwd).toBe("/Users/ada/a folder");
     const output = "Chunk ID: actual-cli-text\nWall time: 2 seconds\nProcess exited with code 0\nOutput:\nactual text";
-    expect(toolOutcome("shell", output, false, { cadre: { nativeOutput: true, exitCode: 1, durationMs: 1200 } })).toMatchObject({ output, durationMs: 1200, exitCode: 1, failed: true });
+    expect(toolOutcome("shell", output, false, { kax: { nativeOutput: true, exitCode: 1, durationMs: 1200 } })).toMatchObject({ output, durationMs: 1200, exitCode: 1, failed: true });
     expect(readCodexCommand({ ...command("one"), command: [null] })).toBeUndefined();
   });
   it("restores unique agent parameters while identical commands retain their own native outputs", () => {
     const script = 'await tools.exec_command({cmd: "same", max_output_tokens: 100}); await tools.exec_command({cmd: "same", max_output_tokens: 200});';
-    const operations = codexExecOperations(script, { cadre: { codexCommands: [command("a", "same", "one"), command("b", "same", "two")] } });
+    const operations = codexExecOperations(script, { kax: { codexCommands: [command("a", "same", "one"), command("b", "same", "two")] } });
     expect(operations.map((op) => op.execution?.output)).toEqual(["one", "two"]);
     expect(operations[0]?.input).not.toHaveProperty("max_output_tokens");
-    const unique = codexExecOperations('await tools.exec_command({cmd: "unique", max_output_tokens: 1500});', { cadre: { codexCommands: [command("c", "unique")] } });
+    const unique = codexExecOperations('await tools.exec_command({cmd: "unique", max_output_tokens: 1500});', { kax: { codexCommands: [command("c", "unique")] } });
     expect(unique[0]?.input).toHaveProperty("max_output_tokens", 1500);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * The two #1103 members of the `cadre-plugin-bridge.open` family: a web address (`openExternal`) and
+ * The two #1103 members of the `kax-plugin-bridge.open` family: a web address (`openExternal`) and
  * the plugin's own panel view (`open` with a `contributionId`, spec §3.1).
  *
  * `openExternal` has four properties, and each case below fails without the change that provides it:
@@ -37,13 +37,13 @@ import {
 const CONTEXT = {} as PluginBridgeCallContext;
 
 function identity(over: Partial<PluginBridgeIdentity> = {}): PluginBridgeIdentity {
-  return { pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "instance-1", machineId: "m-1", sessionId: "s-1", ...over };
+  return { pluginId: "kax.example", contributionId: "kax.example.section", instanceId: "instance-1", machineId: "m-1", sessionId: "s-1", ...over };
 }
 
 function request(over: Partial<PluginBridgeCallRequest> = {}): PluginBridgeCallRequest {
   return {
-    type: "cadre-plugin-bridge.call", nonce: "n-1", ts: Date.now(),
-    pluginId: "cadre.example", contributionId: "cadre.example.section", instanceId: "instance-1", machineId: "m-1", sessionId: "s-1",
+    type: "kax-plugin-bridge.call", nonce: "n-1", ts: Date.now(),
+    pluginId: "kax.example", contributionId: "kax.example.section", instanceId: "instance-1", machineId: "m-1", sessionId: "s-1",
     method: PLUGIN_BRIDGE_OPEN_METHOD, params: {},
     ...over,
   };
@@ -70,7 +70,7 @@ describe("pluginExternalUrl", () => {
     for (const url of [
       "javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,<script>1</script>", "file:///etc/passwd",
       "ftp://example.com/", "vbscript:msgbox", "about:blank", "blob:https://example.com/x", "mailto:a@example.com",
-      "cadre://open", "tauri://localhost", "ws://example.com/", "chrome://settings",
+      "kax://open", "tauri://localhost", "ws://example.com/", "chrome://settings",
     ]) {
       expect(pluginExternalUrl(url), url).toBeUndefined();
     }
@@ -115,7 +115,7 @@ describe("pluginExternalUrl", () => {
   });
 });
 
-describe("cadre-plugin-bridge.openExternal at dispatch", () => {
+describe("kax-plugin-bridge.openExternal at dispatch", () => {
   const URL_SENT = "https://Example.com/pulls/7?tab=files";
   const URL_OPENED = "https://example.com/pulls/7?tab=files";
 
@@ -141,7 +141,7 @@ describe("cadre-plugin-bridge.openExternal at dispatch", () => {
     let n = 0;
     for (const url of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "ftp://example.com/x", "ws://example.com/", "https://a@b.example/", 42]) {
       const answer = await bridge.handle(externalRequest({ url }, `n-${n++}`));
-      expect(answer, String(url)).toMatchObject({ type: "cadre-plugin-bridge.error", message: PLUGIN_OPEN_REFUSED.url });
+      expect(answer, String(url)).toMatchObject({ type: "kax-plugin-bridge.error", message: PLUGIN_OPEN_REFUSED.url });
     }
     expect(await bridge.handle(externalRequest(undefined, "n-none"))).toMatchObject({ message: PLUGIN_OPEN_REFUSED.url });
     expect(confirm).not.toHaveBeenCalled();
@@ -178,9 +178,9 @@ describe("cadre-plugin-bridge.openExternal at dispatch", () => {
     const asked: PluginConfirmRequest[] = [];
     const { bridge, openExternal } = session((question) => { asked.push(question); return true; });
     const answer = await bridge.handle(externalRequest({ url: URL_SENT }));
-    expect(answer?.type).toBe("cadre-plugin-bridge.result");
+    expect(answer?.type).toBe("kax-plugin-bridge.result");
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ method: PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD, effect: "gesture", pluginId: "cadre.example", params: { url: URL_OPENED } });
+    expect(asked[0]).toMatchObject({ method: PLUGIN_BRIDGE_OPEN_EXTERNAL_METHOD, effect: "gesture", pluginId: "kax.example", params: { url: URL_OPENED } });
     // Shown the normalised address, not the frame's string, and that very address is the one
     // opened -- so what a person read and what the browser got cannot differ.
     expect(openExternal).toHaveBeenCalledTimes(1);
@@ -216,26 +216,26 @@ describe("cadre-plugin-bridge.openExternal at dispatch", () => {
   tested in `openPlugin.test.ts`; what this layer owns is the request's shape, and that the identity
   -- not the params -- is what the opener is handed.
 */
-describe("cadre-plugin-bridge.open with a panel view", () => {
+describe("kax-plugin-bridge.open with a panel view", () => {
   it("hands the opener the bridge's identity, the id and the input -- nothing the frame said about where", async () => {
     const openPanelView = vi.fn(async () => {});
     const found = registration({}, deps({ openPanelView }));
-    await found.handler({ contributionId: "cadre.example.view", input: "commit:abc", title: "Settings", pluginId: "cadre.other", machineId: "m-9" }, identity(), CONTEXT);
-    expect(openPanelView).toHaveBeenCalledWith(identity(), "cadre.example.view", "commit:abc");
+    await found.handler({ contributionId: "kax.example.view", input: "commit:abc", title: "Settings", pluginId: "kax.other", machineId: "m-9" }, identity(), CONTEXT);
+    expect(openPanelView).toHaveBeenCalledWith(identity(), "kax.example.view", "commit:abc");
   });
 
   it("needs no session, unlike the diff open", async () => {
     const openPanelView = vi.fn(async () => {});
     const found = registration({}, deps({ openPanelView }));
-    await found.handler({ contributionId: "cadre.example.view" }, identity({ sessionId: undefined }), CONTEXT);
-    expect(openPanelView).toHaveBeenCalledWith(identity({ sessionId: undefined }), "cadre.example.view", undefined);
+    await found.handler({ contributionId: "kax.example.view" }, identity({ sessionId: undefined }), CONTEXT);
+    expect(openPanelView).toHaveBeenCalledWith(identity({ sessionId: undefined }), "kax.example.view", undefined);
   });
 
   it("refuses a request naming both a diff target and a view", async () => {
     const openPanelView = vi.fn(async () => {});
     const openers = deps({ openPanelView });
     const found = registration({}, openers);
-    await expect(found.handler({ contributionId: "cadre.example.view", target: "commit:abc" }, identity(), CONTEXT)).rejects.toThrow(PLUGIN_OPEN_REFUSED.ambiguous);
+    await expect(found.handler({ contributionId: "kax.example.view", target: "commit:abc" }, identity(), CONTEXT)).rejects.toThrow(PLUGIN_OPEN_REFUSED.ambiguous);
     expect(openPanelView).not.toHaveBeenCalled();
     expect(openers.openReviewDiff).not.toHaveBeenCalled();
   });
@@ -247,21 +247,21 @@ describe("cadre-plugin-bridge.open with a panel view", () => {
       await expect(found.handler({ contributionId }, identity(), CONTEXT)).rejects.toThrow(PLUGIN_OPEN_REFUSED.contribution);
     }
     for (const input of [7, {}, "x".repeat(PLUGIN_VIEW_INPUT_MAX + 1)]) {
-      await expect(found.handler({ contributionId: "cadre.example.view", input }, identity(), CONTEXT)).rejects.toThrow(PLUGIN_OPEN_REFUSED.input);
+      await expect(found.handler({ contributionId: "kax.example.view", input }, identity(), CONTEXT)).rejects.toThrow(PLUGIN_OPEN_REFUSED.input);
     }
     expect(openPanelView).not.toHaveBeenCalled();
   });
 
   it("is a read, as the spec reasons: opening one's own tab is not typing, writing or sending", () => {
-    expect(registration({ contributionId: "cadre.example.view" }, deps()).effect).toBe("read");
+    expect(registration({ contributionId: "kax.example.view" }, deps()).effect).toBe("read");
   });
 
   it("crosses a host refusal to the frame in the host's words, and nothing else a handler throws", async () => {
     const openers = deps({ openPanelView: vi.fn(async () => { throw new PluginBridgeRefusal(PLUGIN_OPEN_REFUSED.notOwnView); }) });
     const bridge = new PluginBridgeSession(identity(), () => true, undefined, undefined, undefined, (call) => pluginBridgeOpenRegistration(call, openers));
-    expect(await bridge.handle(request({ params: { contributionId: "cadre.other.view" } }))).toMatchObject({ message: PLUGIN_OPEN_REFUSED.notOwnView });
+    expect(await bridge.handle(request({ params: { contributionId: "kax.other.view" } }))).toMatchObject({ message: PLUGIN_OPEN_REFUSED.notOwnView });
     openers.openPanelView = vi.fn(async () => { throw new Error("/Users/someone/secret path"); });
-    expect(await bridge.handle(request({ nonce: "n-2", params: { contributionId: "cadre.other.view" } }))).toMatchObject({ message: PLUGIN_BRIDGE_GENERIC_FAILURE });
+    expect(await bridge.handle(request({ nonce: "n-2", params: { contributionId: "kax.other.view" } }))).toMatchObject({ message: PLUGIN_BRIDGE_GENERIC_FAILURE });
     bridge.dispose();
   });
 });

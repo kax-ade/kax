@@ -11,7 +11,7 @@ describe("describeSource", () => {
 
   /** The path is shown whole: shortening it here would decide how much of it a reader may check. */
   it("never truncates the detail, however long the path", () => {
-    const path = `/${"deep/".repeat(80)}cadre.asset-studio.tgz`;
+    const path = `/${"deep/".repeat(80)}kax.asset-studio.tgz`;
     expect(describeSource({ kind: "path", path }).detail).toBe(path);
   });
 
@@ -27,8 +27,8 @@ describe("describeSource", () => {
   });
 
   it("names a registry install by id and version, over the registry's base", () => {
-    expect(describeSource({ kind: "registry", registry: "https://registry.example", pluginId: "cadre.asset-studio", version: "1.2.0" }))
-      .toEqual({ label: "cadre.asset-studio@1.2.0", detail: "https://registry.example" });
+    expect(describeSource({ kind: "registry", registry: "https://registry.example", pluginId: "kax.asset-studio", version: "1.2.0" }))
+      .toEqual({ label: "kax.asset-studio@1.2.0", detail: "https://registry.example" });
   });
 });
 

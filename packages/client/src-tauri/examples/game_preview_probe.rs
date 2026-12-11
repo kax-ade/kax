@@ -22,7 +22,7 @@ mod source_values_probe;
 #[cfg(target_os = "macos")]
 mod paths {
     pub fn state_dir() -> Result<std::path::PathBuf, String> {
-        std::env::var("CADRE_CONFIG_DIR")
+        std::env::var("KAX_CONFIG_DIR")
             .map(std::path::PathBuf::from)
             .map_err(|_| "The probe requires an isolated state directory".into())
     }
@@ -85,11 +85,11 @@ fn main() {
         }
         Ok(())
     }
-    let machine = std::env::var("CADRE_GAME_PROBE_MACHINE").expect("isolated machine");
-    let project = std::env::var("CADRE_GAME_PROBE_PROJECT").expect("isolated project");
-    let run = std::env::var("CADRE_GAME_PROBE_RUN").expect("isolated run");
-    let output = std::env::var("CADRE_GAME_PROBE_OUTPUT").expect("isolated evidence path");
-    let mode = std::env::var("CADRE_GAME_PROBE_MODE").unwrap_or_else(|_| "baseline".into());
+    let machine = std::env::var("KAX_GAME_PROBE_MACHINE").expect("isolated machine");
+    let project = std::env::var("KAX_GAME_PROBE_PROJECT").expect("isolated project");
+    let run = std::env::var("KAX_GAME_PROBE_RUN").expect("isolated run");
+    let output = std::env::var("KAX_GAME_PROBE_OUTPUT").expect("isolated evidence path");
+    let mode = std::env::var("KAX_GAME_PROBE_MODE").unwrap_or_else(|_| "baseline".into());
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
     // Keep the whole shared helper in the real build; this fixture uses its second service.
@@ -106,7 +106,7 @@ fn main() {
         .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
         .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
         .setup(move |app| {
-            let main = tauri::WebviewWindowBuilder::new(app,"main",tauri::WebviewUrl::External("game-probe://localhost/host".parse()?)).title("Cadre isolated game fixture").inner_size(640.,480.).build()?;
+            let main = tauri::WebviewWindowBuilder::new(app,"main",tauri::WebviewUrl::External("game-probe://localhost/host".parse()?)).title("Kax isolated game fixture").inner_size(640.,480.).build()?;
             // A second empty host window keeps the test process alive after main closes.
             let _sentinel = tauri::WebviewWindowBuilder::new(app,"sentinel",tauri::WebviewUrl::External("game-probe://localhost/host".parse()?)).visible(false).build()?;
             let handle = app.handle().clone();

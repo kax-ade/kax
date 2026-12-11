@@ -16,7 +16,7 @@
 //     plus the words people type when they mean "fill this in later" (`change-me`,
 //     `changeme`, `replace-me`, `placeholder`, ...). Matched case-insensitively, as a
 //     substring for the multi-word markers, because `CHANGE_ME_openssl_rand_hex_32` and
-//     `cadre-dev-secret-please-change` are the shapes that actually get deployed.
+//     `kax-dev-secret-please-change` are the shapes that actually get deployed.
 //   - Short values, below a per-secret minimum the caller states.
 //   - Values with almost no distinct characters (`aaaaaaaaaaaaaaaaaaaa`), which pass a length
 //     check and are not secrets.
@@ -73,7 +73,7 @@ const minDistinct = 6
 // secret values is accepted, so a placeholder added there without being added here is caught.
 var knownPlaceholders = []string{
 	"change-me",
-	"cadre-dev-secret-please-change",
+	"kax-dev-secret-please-change",
 	"change_me_openssl_rand_hex_32",
 	"base64-32-bytes-from-openssl-rand",
 	"password",
@@ -81,7 +81,7 @@ var knownPlaceholders = []string{
 	"minioadmin", // the most widely published default S3 credential: a weak value, not a store we run
 	"redis",
 	"postgres",
-	"cadre",
+	"kax",
 }
 
 // placeholderMarkers are substrings that mark a value as a stand-in wherever they appear.
@@ -158,7 +158,7 @@ func distinct(value string) int {
 // CheckPostgresPassword applies Check to the password a Postgres connection string carries.
 //
 // It is parsed with pgconn, the parser that will actually connect, rather than as a URL: libpq
-// accepts a keyword/value DSN (`host=db password=... dbname=cadre`), a `?host=` parameter that
+// accepts a keyword/value DSN (`host=db password=... dbname=kax`), a `?host=` parameter that
 // overrides the URL's authority, a `password=` parameter, and a comma-separated host list it
 // fails over across. Every one of those was a way past a `net/url` reading of the string, and
 // the relay passes DATABASE_URL to pgx without a shape check of its own.
@@ -169,7 +169,7 @@ func distinct(value string) int {
 // Such a password never crosses a network: the database is reachable only from the machine it
 // runs on, where anyone who can reach it can already read the process environment holding the
 // password. That is also the shape of the test harnesses and CI jobs in this repository
-// (`postgresql://cadre:cadre@127.0.0.1:...`), and a check that failed them would be switched
+// (`postgresql://kax:kax@127.0.0.1:...`), and a check that failed them would be switched
 // off by the first person it annoyed. Every deployed shape - compose's `postgres:5432`, a
 // managed database's hostname - is checked.
 //

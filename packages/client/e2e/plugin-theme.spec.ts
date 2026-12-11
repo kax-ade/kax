@@ -34,7 +34,7 @@ async function settingsPopButton(page: Page) {
 test.describe("plugin theme", () => {
   test("an enabled theme plugin paints its tokens and the pop surface reaches a real button", async ({ page }) => {
     await gotoScenario(page, "buddy-zero-theme");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
     expect(await rootVar(page, "--shadow-pop")).toBe("4px 4px 0 0 var(--border)");
@@ -68,10 +68,10 @@ test.describe("plugin theme", () => {
 
   test("uninstalling the plugin falls back to a built-in and installing it again restores the saved choice", async ({ page }) => {
     await gotoScenario(page, "buddy-zero-theme");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", false));
+    await page.evaluate(() => window.__kaxWorkbench!.setPluginInstalled("kax.zero-theme", false));
     await expect.poll(() => rootVar(page, "--background")).not.toBe(ZERO_LIGHT_BG);
     expect(await rootVar(page, "--shadow-pop")).toBe("0 0 #0000");
     // The default built-in's own hairline (Alaya Lab outlines its panels), not Zero's 2px.
@@ -80,18 +80,18 @@ test.describe("plugin theme", () => {
     const shadow = await (await settingsPopButton(page)).evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toMatch(/4px 4px 0/);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", true));
+    await page.evaluate(() => window.__kaxWorkbench!.setPluginInstalled("kax.zero-theme", true));
     await expect.poll(() => rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
     expect(await rootSurface(page)).toBe("pop");
   });
 
   test("an app-level theme needs no daemon: the roster switch and the machine going offline leave it painted", async ({ page }) => {
     await gotoScenario(page, "buddy-zero-theme");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     expect(await rootVar(page, "--background")).toBe(ZERO_LIGHT_BG);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.zero-theme", false));
-    await page.evaluate(() => window.__cadreWorkbench!.setMachineOnline(false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachinePluginEnabled("kax.zero-theme", false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachineOnline(false));
     // Settle a render, then read: a fallback to a built-in would have landed by now (the test above
     // observes it within one poll), so a still-painted token is the theme surviving, not a race.
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));

@@ -1,0 +1,126 @@
+# `kax-cli` — the `kax` binary: every verb *and* the daemon, in one executable.
+#
+# # Why this crate exists at all
+#
+# `kaxd` merged with 1,543 tests green and **nothing spawned it**: no doc, script or config
+# outside `crates/` named it. This crate is the link between a finished port and a shipped one, and
+# it is why `kaxd` is now a library — see the port design,
+# `docs/superpowers/specs/2026-08-16-rust-cli-port-design.md`.
+#
+# # `clap`, which `kaxd`'s manifest refused
+#
+# That refusal was conditional and said so: "if this ever grows the whole `kax` CLI (`ps`,
+# `attach`, `spawn`, the auth flows — all deliberately not here), that decision should be revisited
+# *then*, with the surface that justifies it." This is that surface. `kax daemon` alone is five
+# subcommands over nine flags with per-verb applicability, and the hand-written `match` that served
+# four daemon flags would become the parser, the validator and the help text at once.
+#
+# `default-features = false` plus the five features actually used: `std`, `derive`, `help`, `usage`
+# and `error-context`. `usage` is not decoration — `cli.daemon.test.ts` asserts that
+# `kax daemon frobnicate` prints something naming `kax daemon`, and without it clap's refusal is
+# only "unrecognized subcommand", which tells the reader nothing about what the verb belongs to.
+# What is dropped is `color`, `suggestions` (which pulls `strsim`) and `wrap_help` (which pulls
+# `terminal_size`).
+[package]
+name = "kax-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "KAX's command-line interface: the `kax` binary, containing the daemon and every verb that drives it."
+
+# The binary is `kax`, not `kax-cli`. The name is the product's vocabulary and the package name
+# is cargo's; `kax-cli` exists only so the `kax-*` glob in the workspace manifest reaches it.
+[[bin]]
+name = "kax"
+path = "src/main.rs"
+
+[features]
+# A pass-through to `kaxd/fake-adapter`, so a harness that needs a **release** `kax` able to
+# honour `KAX_FAKE_ADAPTER` writes `--features fake-adapter` rather than having to know which
+# crate the gate lives in. Off by default; a debug build needs neither. See
+# `kaxd::adapters::FAKE_ADAPTER_PERMITTED` for why the gate is compile-time at all.
+fake-adapter = ["kaxd/fake-adapter"]
+
+[dependencies]
+kax-process = { path = "../kax-process" }
+kaxd = { path = "../kaxd" }
+kax-adapter = { path = "../kax-adapter" }
+# For `HttpTransport`, not for the archive. `fanout.ts` takes `fetchImpl?: typeof fetch`; Rust has
+# no ambient `fetch`, and this crate already owns the trait the daemon's own HTTP client
+# implements (`kaxd::http::DaemonHttpTransport`). A second HTTP abstraction would mean a second
+# proxy configuration and a second TLS trust store in one binary.
+kax-archive = { path = "../kax-archive" }
+# `kax ps` dials every online machine at once, which is `MultiMachineTransport` — and the client
+# it pools is `relay_transport`, both of which live here. The CLI already links this crate's
+# dependency set transitively through `kaxd`, so the edge costs nothing it was not already paying.
+kax-forwarder = { path = "../kax-forwarder" }
+kax-daemon-support = { path = "../kax-daemon-support" }
+kax-protocol = { path = "../kax-protocol" }
+kax-transport = { path = "../kax-transport" }
+# `kax login` and `kax login --key` each mint a fresh ed25519 identity before they talk to the
+# relay — `generateSigningKeyPair()` in `pair.ts`. Already a transitive dependency through
+# `kax-forwarder`; this is the manifest edge, not a new build.
+kax-crypto = { path = "../kax-crypto" }
+# To *implement* `kax_archive::HttpTransport`: `verbs::account_auth` wraps the relay transport to
+# read the body of a refused `/auth/verify`, and the tests fake a relay with it. The trait is
+# `#[async_trait]`, so an implementor needs the macro. Already in the lockfile.
+async-trait = { workspace = true }
+
+# One hash, in one function: `bindingIdFor` is
+# `sha256(`${relayUrl}|${machineId}`).hex.slice(0, 12)` and that value is the **file name** a
+# binding is stored under. Both CLIs read the same `~/.kax/bindings/` directory until PR 7, so
+# the digest is not an implementation detail — a different one would hide every binding the other
+# CLI wrote.
+sha2 = { workspace = true }
+
+# `kax plugin pack` writes the archive the daemon's own unpacker reads
+# (`kaxd::plugins::unpack`), so the writer is pinned to the same crates and the same versions as
+# that reader: one opinion about what a package archive is, in one lockfile entry each. Nothing here
+# *reads* an archive — the daemon does that, and its `unpack_archive` is what the pack tests read
+# their own output back through.
+flate2 = "1"
+tar = "0.4"
+
+# `pty.input` is base64 on the wire and `pty.output`/`pty.snapshot` arrive that way. Node's
+# `Buffer.from(x, "base64")` is *forgiving* and the receive-side schema carries no base64 regex, so
+# the decode here is deliberately built on the no-pad engine plus a filter rather than on the
+# strict one — see `verbs::run_wrapper::decode_forgiving_base64`.
+base64 = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true, features = ["formatting", "large-dates", "macros"] }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+# `SetHandleInformation`, and nothing else. A detached spawn on Windows hands the child every
+# inheritable handle, including a stdout pipe this process was itself given — see
+# `control::spawn_detached`, which measured the caller hanging forever on it. There is no stable
+# `std` API for clearing that flag, so this is the one place the crate leaves safe Rust.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+# `tcgetattr`/`cfmakeraw`/`tcsetattr` and one `TIOCGWINSZ` ioctl, for `kax run`'s local terminal.
+# `std` answers "is this a TTY" (`IsTerminal`) and nothing else, and a terminal library would be a
+# large dependency for four calls. Already in the lockfile as a transitive dependency of tokio, so
+# this adds a manifest edge rather than a build.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# Windows reply-command integration drives the real service and its shared PTY byte bridge.
+kax-shell = { path = "../kax-shell" }
+tempfile = "3"
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+kax-test-ports = { path = "../kax-test-ports" }
+tokio = { workspace = true, features = ["test-util"] }
+# `tests/loopback_auth.rs` (#746) dials the real daemon with a hand-set `Origin` header, which the
+# crate's own `TransportClient` deliberately cannot send — a native client never does.
+tokio-tungstenite = "0.30"
+futures = { workspace = true }
+# One test, one constant: `run_wrapper` re-declares `PTY_OUTPUT_BINARY_TYPE` because the Rust
+# original lives in the *daemon* half (`kax-daemon/src/pty/mod.rs`), which this crate reaches
+# only transitively. The dev-dependency is what makes the second copy an assertion rather than a
+# hope — two copies of a wire string is exactly how a binary path goes quietly dark.
+kax-daemon = { path = "../kax-daemon" }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { WorktreeInfo } from "@cadre/protocol";
+import type { WorktreeInfo } from "@kax/protocol";
 import { AlertTriangle, Archive, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw, SquareArrowOutUpRight, Trash2, Unlink } from "lucide-react";
 import { useController, useStoreApi, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -78,7 +78,7 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
   /*
     The listing is a **read of the disk**, so it is asked for on open rather than trusted from the map.
     The map is kept fresh by `worktree.lifecycle` and by the watcher's `worktree.status`, and neither
-    covers a worktree somebody cut with `git worktree add` in a terminal: git does not tell CADRE, and
+    covers a worktree somebody cut with `git worktree add` in a terminal: git does not tell KAX, and
     no listing this client has seen since would include it.
 
     Keyed on the project id, so switching projects in the rail refetches rather than showing the

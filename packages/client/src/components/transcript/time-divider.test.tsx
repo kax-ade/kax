@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { changeLocale } from "../../i18n/index.js";
 import { TranscriptRuntimeProvider, TranscriptThread } from "./Transcript.js";
@@ -57,14 +57,14 @@ function acrossDays(firstDaysAgo: number, secondDaysAgo: number) {
 
 /** The divider's own row, found by the part the converter emits for it. */
 function dividerText(): string {
-  const node = document.querySelector("[data-cadre-time-divider]");
+  const node = document.querySelector("[data-kax-time-divider]");
   if (!node) throw new Error(`no time divider in:\n${document.body.textContent}`);
   return node.textContent ?? "";
 }
 
 /** Every divider on screen, in order. */
 function dividerTexts(): string[] {
-  return [...document.querySelectorAll("[data-cadre-time-divider]")].map((n) => n.textContent ?? "");
+  return [...document.querySelectorAll("[data-kax-time-divider]")].map((n) => n.textContent ?? "");
 }
 
 /**
@@ -202,7 +202,7 @@ describe("a time separator", () => {
 
   it("is centred and muted, like every other aside between the turns", () => {
     acrossDays(1, 0);
-    const node = document.querySelector("[data-cadre-time-divider]") as HTMLElement;
+    const node = document.querySelector("[data-kax-time-divider]") as HTMLElement;
     expect(node.className).toContain("text-center");
     expect(node.className).toContain("text-muted-foreground");
   });

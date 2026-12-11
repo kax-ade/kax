@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MachineProviderAccountsResultMsg, Vendor } from "@cadre/protocol";
+import type { MachineProviderAccountsResultMsg, Vendor } from "@kax/protocol";
 import { useController } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
@@ -72,7 +72,7 @@ export function ProviderAccounts({ machineId, machineName, vendor }: {
           {account.loginPending && <span>{t(`${prefix}interrupted`)}</span>}
           {account.sealed && <span>{t(`${prefix}sealed`)}</span>}
         </div>
-        {!account.sealed && !account.retired && !account.loginPending && <><p className="text-xs text-muted-foreground">{t(`${prefix}login`, { machine: machineName })}</p><code className="break-all text-xs">cadre provider-accounts login {vendor} {account.id}</code></>}
+        {!account.sealed && !account.retired && !account.loginPending && <><p className="text-xs text-muted-foreground">{t(`${prefix}login`, { machine: machineName })}</p><code className="break-all text-xs">kax provider-accounts login {vendor} {account.id}</code></>}
         <div className="text-xs text-muted-foreground">
           {quota ? <><p>{t(`${prefix}measured`, { time: new Date(quota.measuredAt).toLocaleString() })}{stale ? ` · ${t(`${prefix}stale`)}` : ""}</p>
             {!quota.available && <p>{t(`${prefix}unavailable`)}</p>}

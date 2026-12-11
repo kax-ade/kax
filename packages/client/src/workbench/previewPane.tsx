@@ -12,7 +12,7 @@
  *
  * The placeholder is transient: `planBuddyLayout` closes it the moment a real file arrives, and
  * `describe()` gives it no `resource`, so I4's per-session memory never records it and nothing ever
- * tries to reopen `cadre-preview:/empty` as a file.
+ * tries to reopen `kax-preview:/empty` as a file.
  *
  * # Shape
  *
@@ -58,7 +58,7 @@ export function registerPreviewPane(): Promise<PreviewPaneApi> {
 
     /**
      * One editor, identified by a resource that is **identity, not storage** - the same rule
-     * `SESSION_SCHEME` states in `panes.tsx`. `cadre-preview:` has no file system provider, so a
+     * `SESSION_SCHEME` states in `panes.tsx`. `kax-preview:` has no file system provider, so a
      * stray attempt to read it fails loudly rather than quietly opening some file.
      *
      * `matches()` is therefore a type check and not a resource comparison: there is only ever one
@@ -99,7 +99,7 @@ export function registerPreviewPane(): Promise<PreviewPaneApi> {
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-preview-pane", "");
+        host.setAttribute("data-kax-preview-pane", "");
         parent.appendChild(host);
         this.host = host;
         portals.set(this, addPortal(host, <PreviewEmpty />));

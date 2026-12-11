@@ -167,7 +167,7 @@ contract, without tools/files. Eleven findings were triaged before completing th
 Claude's inline code review could not complete: an isolated settings invocation reported not
 logged in, and the configured invocation timed out twice without an answer. A fresh Codex CLI
 reviewed the complete inline runtime, journal/coordinator context, plugin and host bridge. Its
-ranked list is retained at `/tmp/cadre-g14-code-codex-final.md` during development. Eleven findings
+ranked list is retained at `/tmp/kax-g14-code-codex-final.md` during development. Eleven findings
 were checked against source; all identified real defects, with one triggering detail corrected:
 manager exclusive worktree acquisition refuses rather than waits, while project locks and Git
 preflight still provide reachable asynchronous gaps. These are the resulting fixes:
@@ -204,7 +204,7 @@ preflight still provide reachable asynchronous gaps. These are the resulting fix
 Verification of the newly added native regressions and follow-up review remain pending until the
 shared native target is available; no draft is published before those complete.
 
-The fresh inline follow-up review (`/tmp/cadre-g14-fixes-review.md`) found five residual defects;
+The fresh inline follow-up review (`/tmp/kax-g14-fixes-review.md`) found five residual defects;
 each was confirmed against source and fixed before native verification:
 
 1. Empty Build pauses now satisfy the global lead-receipt invariant, and their Resume returns to
@@ -219,7 +219,7 @@ each was confirmed against source and fixed before native verification:
 5. Race regressions use per-root, test-only barriers at the actual Git status calls. Production
    Git continues disabling hooks/fsmonitor, and tests no longer depend on a disabled hook firing.
 
-A third fresh inline Codex pass (`/tmp/cadre-g14-final-fixes-review.md`) confirmed those five
+A third fresh inline Codex pass (`/tmp/kax-g14-final-fixes-review.md`) confirmed those five
 reported fixes and found two additional defects, both source-confirmed:
 
 - Stop acceptance can overlap the scheduler's ReadyToLand exit. Actor retirement now shares the
@@ -229,12 +229,12 @@ reported fixes and found two additional defects, both source-confirmed:
 - Test barrier keys now canonicalize both registration and lookup, including macOS `/tmp` aliases.
   The landing race tests therefore meet the same root identity as the retained execution record.
 
-The focused independent retirement review (`/tmp/cadre-g14-retirement-review.md`) identified one
+The focused independent retirement review (`/tmp/kax-g14-retirement-review.md`) identified one
 confirmed residual: a late scheduler publication could replace Stopping with ReadyToLand while
 retaining Stop. Retirement now recognizes Stop in every unsettled phase, including ReadyToLand
 and Conflict. The regression also simulates a late ReadyToLand publication before retirement.
 
-The coherent final state-machine review (`/tmp/cadre-g14-state-machine-review.md`) found two
+The coherent final state-machine review (`/tmp/kax-g14-state-machine-review.md`) found two
 confirmed interactions that were then corrected:
 
 - A real merge conflict racing Stop must keep its repair route. Conflict settlement retains the
@@ -246,7 +246,7 @@ confirmed interactions that were then corrected:
   rerunning checks. A focused regression requires that pause and unchanged evidence count.
 
 
-The final coherent resume/clock review (`/tmp/cadre-g14-final-coherent-review.md`) found four
+The final coherent resume/clock review (`/tmp/kax-g14-final-coherent-review.md`) found four
 source-confirmed interactions, all corrected and independently falsified by removing each guard:
 
 - Resume integrates retained Completed workers before starting its fresh lead, so their merge
@@ -259,7 +259,7 @@ source-confirmed interactions, all corrected and independently falsified by remo
 - A deadline before first native dispatch charges measured Reserved preparation before closing,
   including validation when reading retained journal transitions.
 
-A follow-up fresh review (`/tmp/cadre-g14-four-fixes-review.md`) confirmed a remaining asynchronous
+A follow-up fresh review (`/tmp/kax-g14-four-fixes-review.md`) confirmed a remaining asynchronous
 Wrap interaction: its settlement stopped the permitted fresh lead on each loop. Wrap settlement
 now preserves planning/review turns while retiring workers; Stop, cancellation and error settlement
 still stops every attributed turn. The existing regression now keeps its review running across
@@ -273,7 +273,7 @@ was rejected by the crate's unsafe-code prohibition and replaced before executio
 
 
 The focused fresh inline review of asynchronous Wrap settlement and lock ownership
-(`/tmp/cadre-g14-wrap-lock-review.md`) returned no specific defects in the supplied artifacts.
+(`/tmp/kax-g14-wrap-lock-review.md`) returned no specific defects in the supplied artifacts.
 Both new production guards were then independently disabled for their exact regression: the
 fresh review changed Running to Failed under Wrap, and the retained descriptor prevented new
 runtime authority acquisition. Both tests failed for those expected reasons; sources were restored.
@@ -317,8 +317,8 @@ All three failures were the Store layout spec's broad exact-text title locator: 
 legitimately repeats its package title as an action label. The title and card locators now anchor
 to the accessible `View details for <name>` button; title-painting, action placement, bounds and
 glyph assertions remain intact. All three failure artifact directories and the complete broad log
-were retained under `/tmp/cadre-g14-standard-broad-failures` and
-`/tmp/cadre-g14-standard-e2e-final.log`. A fresh independent inline review of the complete corrected
+were retained under `/tmp/kax-g14-standard-broad-failures` and
+`/tmp/kax-g14-standard-e2e-final.log`. A fresh independent inline review of the complete corrected
 spec returned no specific defects. The whole Store spec then passed all six cases with the
 standard configuration/global setup (6.2 seconds). This is a broad run with a focused correction,
 not a claim that the complete broad suite was rerun clean. Both new execution cases passed

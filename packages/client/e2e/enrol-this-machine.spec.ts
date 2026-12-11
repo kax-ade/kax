@@ -55,9 +55,9 @@ test("an empty workspace offers enrollment outside the machine roster", async ({
  * The click, on a daemon whose idleness is unproven — which is the ordinary case, because a restored
  * relay context never dials the local daemon.
  *
- * That used to be the *hard* case, and this test used to assert the consequence: `cadred` read its
+ * That used to be the *hard* case, and this test used to assert the consequence: `kaxd` read its
  * bindings at boot, so the enrolment left the machine on the relay and offline, a dialog aimed at it
- * could only fail on Spawn, and what the click produced was a banner offering a restart. `cadred`
+ * could only fail on Spawn, and what the click produced was a banner offering a restart. `kaxd`
  * reconciles `bindings/` while it runs now, so the local daemon's state has stopped mattering here —
  * one click, one draft chat, and no banner to dismiss.
  *

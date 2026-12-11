@@ -72,11 +72,11 @@ export function runFor(resource: unknown, id: SessionMenuItemId): (() => void) |
 
 /** The context key holding which session resources offer `id`. */
 export function sessionMenuKey(id: SessionMenuItemId): string {
-  return `cadre.sessionMenu.${id}`;
+  return `kax.sessionMenu.${id}`;
 }
 /** The command `id`'s menu item runs. */
 export function sessionMenuCommand(id: SessionMenuItemId): string {
-  return `cadre.sessionMenu.${id}`;
+  return `kax.sessionMenu.${id}`;
 }
 
 /** Which resources offer each item, as the object a `resource in <key>` clause reads. */
@@ -154,7 +154,7 @@ function register(deps: SessionTitleMenuDeps): () => void {
   onPublished.add(sync);
 
   const group = (id: SessionMenuItemId): string =>
-    id === "branch" ? "0_cadre_2_branch" : id === "close" ? "0_cadre_3_close" : "0_cadre_1_worktree";
+    id === "branch" ? "0_kax_2_branch" : id === "close" ? "0_kax_3_close" : "0_kax_1_worktree";
   const entries: Disposable[] = ITEMS.flatMap((id, order) => [
     // The menu hands the command its group's resource -- which session, when two are split.
     CommandsRegistry.registerCommand(sessionMenuCommand(id), (_accessor, resource: unknown) => runFor(resource, id)?.()),

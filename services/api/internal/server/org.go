@@ -3,12 +3,12 @@ package server
 import (
 	"context"
 	"errors"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
 	"net/http"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/org"
 )
 
 /*
@@ -89,7 +89,7 @@ type OrgRoutes struct {
 	MaxMachinesPerAccount int
 	// Challenges verifies the optional enrolment `proof` (#995 §2): a challenge issued for the
 	// machine key, signed over the `enroll-machine` key-binding transcript. Nil refuses any proof
-	// that is sent (it cannot be checked) and, with RequireEnrollProof, every enrolment. cadre-api
+	// that is sent (it cannot be checked) and, with RequireEnrollProof, every enrolment. kax-api
 	// shares the account routes' store, so a challenge from `POST /auth/challenge` redeems here.
 	Challenges *challenge.Store
 	// RequireEnrollProof refuses an enrolment that sends no proof. A proof that is sent is checked
@@ -126,7 +126,7 @@ type OrgRoutes struct {
 // # Why this is an interface and why nil is tolerated
 //
 // The relay answers it from `presence.listOnline()`, an in-process (or Redis-backed) view of who
-// holds a socket. `cadre-api` holds no sockets, so it cannot answer the question itself: after the
+// holds a socket. `kax-api` holds no sockets, so it cannot answer the question itself: after the
 // split, presence lives in the other binary. The dependency is stated as one method that a
 // deployment supplies -- and a nil one reports everybody offline, which is the honest answer for a
 // service with no view of connections.
@@ -174,7 +174,7 @@ type OnlineUsers interface {
 //
 // # Nil is a real deployment state, and what it costs
 //
-// `cadre-api` and `cadre-relay` are separate processes, and no cross-process carrier for these
+// `kax-api` and `kax-relay` are separate processes, and no cross-process carrier for these
 // events exists yet -- the Go relay has no inbound org-event path. A nil sink drops them, which
 // means a daemon keeps the role it was last told until it reconnects. That is the pre-#103
 // behaviour and it is a real gap; it is an interface rather than a stub so that the ordering the

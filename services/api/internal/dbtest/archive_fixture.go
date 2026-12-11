@@ -11,7 +11,7 @@ func CreateArchiveTables(t *testing.T, dsn string) {
 	migrateToHead(t, dsn)
 }
 
-// EnableWorkspaceArchive turns on §6's archive setting, which is the state `cadre-api`'s settings
+// EnableWorkspaceArchive turns on §6's archive setting, which is the state `kax-api`'s settings
 // route leaves behind and which four of the archive routes refuse without. An empty
 // orgRecoveryPublicKey stores NULL.
 func EnableWorkspaceArchive(t *testing.T, dsn, workspaceID, orgRecoveryPublicKey string) {

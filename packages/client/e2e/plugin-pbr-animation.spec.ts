@@ -16,9 +16,9 @@ const EXAMPLES = [
 
 async function openViewer(page: Page): Promise<Locator> {
   await gotoScenario(page, "buddy-3d-previewer");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
   await openPluginEditor(page, "3D Asset Studio");
-  const viewer = page.locator("[data-cadre-plugin-pane] iframe").contentFrame().getByTestId("3d-previewer");
+  const viewer = page.locator("[data-kax-plugin-pane] iframe").contentFrame().getByTestId("3d-previewer");
   await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
   await expect(viewer).toHaveAttribute("data-pbr-model", EXAMPLES[0]);
   await expect(viewer.getByRole("button", { name: "Pause animation", exact: true })).toBeVisible();
@@ -26,7 +26,7 @@ async function openViewer(page: Page): Promise<Locator> {
 }
 
 async function selectModel(page: Page, viewer: Locator, model: string): Promise<void> {
-  await page.locator("[data-cadre-plugin-pane] iframe").contentFrame()
+  await page.locator("[data-kax-plugin-pane] iframe").contentFrame()
     .getByRole("option", { name: new RegExp(model.replaceAll(".", "\\.")) }).click();
   await expect(viewer).toHaveAttribute("data-pbr-model", model);
   await expect(viewer).not.toHaveAttribute("data-pbr-error", /.+/);

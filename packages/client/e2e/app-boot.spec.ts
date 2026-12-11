@@ -14,13 +14,13 @@
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
+import { TransportServer, type ReplyContext, type SessionHost } from "@kax/transport";
 import type {
   ClientCommandMsg,
   DaemonEventMsg,
   ProjectInfo,
   SessionSummary,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 import { newChatOnAnyMachine } from "./_newChat.js";
 import { minutesAgo } from "../src/scenarios/seed.js";
@@ -76,7 +76,7 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
   await expect(page.locator("#root")).not.toBeEmpty({ timeout: 15_000 });
 
   /*
-   * Something recognisably CADRE, so a rendered error page cannot pass as success. That used to be
+   * Something recognisably KAX, so a rendered error page cannot pass as success. That used to be
    * the wordmark in the top strip, and the strip was deleted - so the claim moved onto the two
    * pieces of chrome that are unmistakably this app and that no error page has: the workspace rail
    * down the side, and the switcher naming the workspace the window is scoped to.
@@ -98,7 +98,7 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
  * `scenarios.html`, whose entry (`src/scenarios/main.tsx`) seeds the store *before* it starts the
  * workbench and never runs `src/main.tsx`'s ordering at all.
  *
- * These drive the real entry against a real WebSocket daemon (the same `TransportServer` cadred
+ * These drive the real entry against a real WebSocket daemon (the same `TransportServer` kaxd
  * serves on), reached the way the app reaches one: `daemonUrl` out of persisted settings, dialled by
  * `bootConnect`. Three separate facts are asserted separately, because they fail for different
  * reasons and a single "it works" assertion cannot tell them apart:
@@ -117,7 +117,7 @@ const SESSION: SessionSummary = {
   sessionId: "boot-session",
   machineId: "local",
   vendor: "claude",
-  cwd: "C:/work/cadre",
+  cwd: "C:/work/kax",
   name: "Fix the boot ordering",
   projectId: "project-boot",
   status: "running",
@@ -130,8 +130,8 @@ const SESSION: SessionSummary = {
 const PROJECT: ProjectInfo = {
   projectId: "project-boot",
   machineId: "local",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -159,7 +159,7 @@ const PTY_SESSION: SessionSummary = {
   sessionId: "boot-terminal",
   machineId: "local",
   vendor: "claude",
-  cwd: "C:/work/cadre",
+  cwd: "C:/work/kax",
   name: "Run it in a terminal",
   projectId: "project-boot",
   status: "running",
@@ -180,7 +180,7 @@ const TERMINAL_LINE = "42 passed";
  * The smallest daemon that can answer a boot: a roster, a project list, and a transcript on attach.
  *
  * Deliberately the real `TransportServer` rather than a hand-rolled socket, so the frame encoding,
- * the protocol-version handshake and the reply routing are the ones cadred uses.
+ * the protocol-version handshake and the reply routing are the ones kaxd uses.
  */
 function stubDaemonHost(received: ClientCommandMsg[] = []): SessionHost {
   return {
@@ -266,7 +266,7 @@ async function bootAgainstStubDaemon(page: Page): Promise<void> {
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${origin}/index.html`);
 }
@@ -316,7 +316,7 @@ test("the real entry shows the daemon's conversations, and opens one", async ({ 
   //    pane host is what the editor part mounts our React tree into.
   await row.click();
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-id='${SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-id='${SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
   await expect(page.getByText(TRANSCRIPT_LINE)).toBeVisible({ timeout: 15_000 });
 
@@ -375,7 +375,7 @@ test("a generic new chat stays out of the sidebar, and closing it returns to the
     it; without something putting it back, closing the draft would leave an empty editor area under
     a sidebar still pointing at the session.
   */
-  await expect(page.locator("[data-cadre-session-pane][data-session-id='boot-session']")).toBeVisible({
+  await expect(page.locator("[data-kax-session-pane][data-session-id='boot-session']")).toBeVisible({
     timeout: 15_000,
   });
   await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
@@ -404,7 +404,7 @@ test("clicking the chat you came from puts it back, and throws the unsent draft 
 
   const chats = page.getByRole("region", { name: "chats" });
   const session = chats.getByRole("button", { name: /^open session Fix the boot ordering/ });
-  const pane = page.locator("[data-cadre-session-pane][data-session-id='boot-session']");
+  const pane = page.locator("[data-kax-session-pane][data-session-id='boot-session']");
   await expect(session).toBeVisible({ timeout: 30_000 });
 
   await session.click();
@@ -462,7 +462,7 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
   });
   await chats.getByRole("button", { name: /^open session Run it in a terminal/ }).click();
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-id='${PTY_SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-id='${PTY_SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
 
   // The switch offers the terminal because the *binding* is a PTY, and clicking it changes what this
@@ -472,7 +472,7 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
   await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
   await expect(page.locator(".tabs-container .tab")).toHaveCount(1);
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
   ).toHaveCount(1, { timeout: 15_000 });
 
   // The bytes are on screen: the snapshot, and the delta that followed it.
@@ -485,7 +485,7 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
    * fact only the shipping entry can prove.
    *
    * **The live activity light** (§7.2 R1), from the `pty.activity` this stub replays on attach the
-   * way `cadred` does. This transcript lags the terminal by a block boundary, so the standing note
+   * way `kaxd` does. This transcript lags the terminal by a block boundary, so the standing note
    * says that and the light says whether the terminal is working *now*. Every other gate for it uses
    * the mock transport, which skips `decodeDaemonEvent` - so this is the one that would fail if the
    * frame did not survive the wire.
@@ -520,10 +520,10 @@ test("the real entry opens a terminal tab and renders the daemon's bytes into it
   await page.getByRole("group", { name: "session views" }).getByRole("button", { name: "Terminal" }).click();
   await chats.getByRole("button", { name: /^open session Run it in a terminal/ }).click();
   await expect(
-    page.locator(`[data-cadre-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
+    page.locator(`[data-kax-session-pane][data-session-kind='terminal'][data-session-id='${PTY_SESSION.sessionId}']`),
   ).toHaveCount(1);
   await expect
-    .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-cadre-terminal")))
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-kax-terminal")))
     .toBe("");
 
   // And typing into it reaches the daemon as `pty.input` - the half a screenshot cannot show.

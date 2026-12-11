@@ -1,5 +1,5 @@
 import { useId, useMemo } from "react";
-import { PROVIDERS } from "@cadre/protocol";
+import { PROVIDERS } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import type { DraftChat } from "../../store/drafts.js";

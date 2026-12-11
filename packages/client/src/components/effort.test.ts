@@ -33,7 +33,7 @@ describe("reasoning effort", () => {
     expect(effortLevelsFor("claude", { efforts: ["low", "max"] })).toEqual(["low", "max"]);
     // A model the CLI did not list gets the levels it reported for its default model.
     expect(effortLevelsFor("codex", undefined, ["low", "ultra"])).toEqual(["low", "ultra"]);
-    // Nothing reported: CADRE ships no list, so the picker has nothing to offer.
+    // Nothing reported: KAX ships no list, so the picker has nothing to offer.
     expect(effortLevelsFor("codex", undefined)).toEqual([]);
     expect(effortLevelsFor("claude", { efforts: [] }, ["low"])).toEqual([]);
     expect(effortLevelsFor(undefined, undefined)).toEqual([]);
@@ -80,7 +80,7 @@ describe("reasoning effort", () => {
     store.getState().setEffort("claude", "s-1", "high");
     expect(store.getState().sessionEfforts).toEqual({ "s-1": "high" });
     expect(store.getState().effortByVendor).toEqual({ claude: "high" });
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").effortByVendor).toEqual({ claude: "high" });
+    expect(JSON.parse(localStorage.getItem("kax.settings") ?? "{}").effortByVendor).toEqual({ claude: "high" });
 
     store.getState().setEffort("claude", undefined, "default");
     expect(store.getState().effortByVendor).toEqual({});

@@ -1,7 +1,7 @@
 {
   "id": "warm-refined",
   "name": "Warm Refined",
-  "author": "cadre",
+  "author": "kax",
   "radius": "0.8rem",
   "density": "comfortable",
   "light": { "bg": "#fbf9f6", "surface": "#f3efe8", "fg": "#241f1a", "muted": "#776b5f", "border": "#90897f", "accent": "#b75e35", "accentFg": "#ffffff", "ok": "#007d4a", "warn": "#936303", "err": "#c0362c" },

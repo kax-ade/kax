@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/org"
 )
 
 // InviteLinkMaxTTL and DefaultInviteLinkTTL bound multi-use workspace invite links (#999 §2).

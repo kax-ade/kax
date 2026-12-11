@@ -9,13 +9,13 @@ import {
   generateSigningKeyPair,
   generateSymmetricKey,
   secretboxSeal,
-} from "@cadre/crypto";
-import type { ArchiveContentsResponse, PortableTranscript } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { ArchiveContentsResponse, PortableTranscript } from "@kax/protocol";
 import { ArchiveReadError, readArchive } from "./archive-reader.js";
 import { PORTABLE_UNKNOWN_PHASE, PORTABLE_UNKNOWN_PREVIEW_CHARS, readPortableTranscript } from "./portable-transcript.js";
 
 /**
- * The portable CADRE transcript an archive carries beside the vendor's raw one: preferred whenever it
+ * The portable KAX transcript an archive carries beside the vendor's raw one: preferred whenever it
  * is present and readable, the raw normalizers kept as the compatibility path, and an archive with
  * neither reported as unavailable rather than guessed at.
  */
@@ -31,13 +31,13 @@ const RAW_CLAUDE = `${JSON.stringify({
 
 function projection(overrides: Partial<PortableTranscript> = {}, events?: unknown[]): unknown {
   return {
-    format: "cadre.portable-transcript",
+    format: "kax.portable-transcript",
     version: 1,
     provider: "claude",
     revision: 2,
     sessionId: "s-1",
     producedAt: "2026-10-13T00:00:00.000Z",
-    producer: { name: "cadred 0.2.19", reader: "cadre-adapter/history.read_full" },
+    producer: { name: "kaxd 0.2.19", reader: "kax-adapter/history.read_full" },
     coverage: { complete: true, sourceBytes: 100, omittedEvents: 0 },
     events: events ?? [
       { seq: 0, ts: "2026-10-01T00:00:01.000Z", event: { kind: "user_message", data: { text: "second try" } }, sourceId: "sent" },

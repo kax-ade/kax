@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, MachinePluginsAssetReadCmdMsg } from "@cadre/protocol";
-import { PLUGIN_ASSET_CHUNK, PLUGIN_ASSET_MAX_BYTES } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg, MachinePluginsAssetReadCmdMsg } from "@kax/protocol";
+import { PLUGIN_ASSET_CHUNK, PLUGIN_ASSET_MAX_BYTES } from "@kax/protocol";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import {
   PLUGIN_ASSET_DISCONNECTED_MESSAGE,

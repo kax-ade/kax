@@ -1,0 +1,290 @@
+{
+  "agent": {
+    "name": "claude-code",
+    "version": "2.1.280"
+  },
+  "extra": {
+    "kax": {
+      "coverage": {
+        "complete": true,
+        "omittedEvents": 0,
+        "sourceBytes": 1388
+      },
+      "evidence": [
+        {
+          "callSeq": 468,
+          "executionId": "t1",
+          "resultSeq": 802,
+          "source": "tool",
+          "succeeded": true
+        }
+      ],
+      "format": "kax.portable-transcript",
+      "producedAt": "2026-10-13T00:00:00.000Z",
+      "producer": {
+        "name": "kaxd test",
+        "reader": "kax-adapter/history.read_full"
+      },
+      "provider": "claude",
+      "revision": 1,
+      "subagents": {
+        "embedded": 1,
+        "omitted": 0
+      },
+      "version": 2
+    }
+  },
+  "final_metrics": {
+    "total_cached_tokens": 1500,
+    "total_completion_tokens": 19,
+    "total_prompt_tokens": 1850,
+    "total_steps": 3
+  },
+  "schema_version": "ATIF-v1.7",
+  "session_id": "s-1",
+  "steps": [
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {},
+              "kind": "user_message",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 0,
+              "sourceId": "u1",
+              "ts": "2026-10-01T00:00:00.000Z"
+            }
+          ]
+        }
+      },
+      "message": "delegate this",
+      "source": "user",
+      "step_id": 1,
+      "timestamp": "2026-10-01T00:00:00.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {},
+              "kind": "assistant_text",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 157,
+              "sourceId": "a1",
+              "ts": "2026-10-01T00:00:02.000Z"
+            }
+          ]
+        }
+      },
+      "llm_call_count": 1,
+      "message": "working",
+      "metrics": {
+        "cached_tokens": 1000,
+        "completion_tokens": 12,
+        "extra": {
+          "cache_creation_input_tokens": 50
+        },
+        "prompt_tokens": 1150
+      },
+      "observation": {
+        "results": [
+          {
+            "content": "done",
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "agentId": "abc123",
+                      "isError": false
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "key": "output",
+                      "to": "observation"
+                    },
+                    "seq": 802,
+                    "sourceId": "r1",
+                    "ts": "2026-10-01T00:00:04.000Z"
+                  }
+                ]
+              }
+            },
+            "source_call_id": "t1",
+            "subagent_trajectory_ref": [
+              {
+                "session_id": "s-1",
+                "trajectory_id": "abc123"
+              }
+            ]
+          }
+        ]
+      },
+      "source": "agent",
+      "step_id": 2,
+      "timestamp": "2026-10-01T00:00:02.000Z",
+      "tool_calls": [
+        {
+          "arguments": {},
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {},
+                  "kind": "tool_call",
+                  "lift": {
+                    "key": "input",
+                    "to": "tool_call"
+                  },
+                  "seq": 468,
+                  "sourceId": "a2",
+                  "ts": "2026-10-01T00:00:03.000Z"
+                }
+              ]
+            }
+          },
+          "function_name": "Agent",
+          "tool_call_id": "t1"
+        }
+      ]
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {},
+              "kind": "assistant_text",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 1079,
+              "sourceId": "a3",
+              "ts": "2026-10-01T00:00:05.000Z"
+            }
+          ]
+        }
+      },
+      "llm_call_count": 1,
+      "message": "finished",
+      "metrics": {
+        "cached_tokens": 500,
+        "completion_tokens": 7,
+        "extra": {
+          "cache_creation_input_tokens": 0
+        },
+        "prompt_tokens": 700
+      },
+      "source": "agent",
+      "step_id": 3,
+      "timestamp": "2026-10-01T00:00:05.000Z"
+    }
+  ],
+  "subagent_trajectories": [
+    {
+      "agent": {
+        "name": "claude-code",
+        "version": "2.1.280"
+      },
+      "extra": {
+        "kax": {
+          "coverage": {
+            "complete": true,
+            "omittedEvents": 0,
+            "sourceBytes": 584
+          },
+          "evidence": [],
+          "format": "kax.portable-transcript",
+          "producedAt": "2026-10-13T00:00:00.000Z",
+          "producer": {
+            "name": "kaxd test",
+            "reader": "kax-adapter/history.read_full"
+          },
+          "provider": "claude",
+          "revision": 1,
+          "version": 2
+        }
+      },
+      "final_metrics": {
+        "total_cached_tokens": 40,
+        "total_completion_tokens": 9,
+        "total_prompt_tokens": 75,
+        "total_steps": 2
+      },
+      "schema_version": "ATIF-v1.7",
+      "session_id": "s-1",
+      "steps": [
+        {
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {},
+                  "kind": "user_message",
+                  "lift": {
+                    "index": 0,
+                    "key": "text",
+                    "to": "message"
+                  },
+                  "seq": 0,
+                  "sourceId": "cu1",
+                  "ts": "2026-10-01T00:00:03.500Z"
+                }
+              ]
+            }
+          },
+          "message": "do the work",
+          "source": "user",
+          "step_id": 1,
+          "timestamp": "2026-10-01T00:00:03.500Z"
+        },
+        {
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {},
+                  "kind": "assistant_text",
+                  "lift": {
+                    "index": 0,
+                    "key": "text",
+                    "to": "message"
+                  },
+                  "seq": 211,
+                  "sourceId": "ca1",
+                  "ts": "2026-10-01T00:00:04.000Z"
+                }
+              ]
+            }
+          },
+          "llm_call_count": 1,
+          "message": "the work is done",
+          "metrics": {
+            "cached_tokens": 40,
+            "completion_tokens": 9,
+            "extra": {
+              "cache_creation_input_tokens": 5
+            },
+            "prompt_tokens": 75
+          },
+          "source": "agent",
+          "step_id": 2,
+          "timestamp": "2026-10-01T00:00:04.000Z"
+        }
+      ],
+      "trajectory_id": "abc123"
+    }
+  ]
+}

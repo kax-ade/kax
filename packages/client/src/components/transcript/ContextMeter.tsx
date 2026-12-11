@@ -10,7 +10,7 @@
  * long-conversation hint appears, red from 90%.
  */
 
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useMemo } from "react";
 import { useLocale, useT } from "../../i18n/index.js";
 import { Tooltip } from "../ui/tooltip.js";

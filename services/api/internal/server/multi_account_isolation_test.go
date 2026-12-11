@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
-// TestMultiAccountRestCheckoutIsolation is the `cadre-api` half of the #203 relay REST negative
+// TestMultiAccountRestCheckoutIsolation is the `kax-api` half of the #203 relay REST negative
 // test: two distinct accounts on one relay (account A and account B) each own a workspace, project,
 // machine, and checkout. Account A's user token must not observe account B's workspaces, projects,
 // or checkouts on `GET /org`, and every direct read/write targeting account B's resources must be

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -69,7 +69,7 @@ beforeEach(() => {
   vcsStatus.mockClear();
   ignoredUnder = {};
   resetIgnoredPaths();
-  setMachinePlugins("m-1", BUNDLED_MANIFESTS.filter((manifest) => manifest.id === "cadre.git-panel").map((manifest) => ({ enabled: true, manifest })));
+  setMachinePlugins("m-1", BUNDLED_MANIFESTS.filter((manifest) => manifest.id === "kax.git-panel").map((manifest) => ({ enabled: true, manifest })));
 });
 
 describe("the turn card", () => {

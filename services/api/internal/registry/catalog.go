@@ -23,7 +23,7 @@ package registry
 // # Why `url` is a route and not a presigned URL
 //
 // §4.3 says the asset's `url` is the download route, and the reason is a lifetime mismatch: a
-// presigned GET expires (CADRE_REGISTRY_URL_TTL, five minutes by default) while a catalog response
+// presigned GET expires (KAX_REGISTRY_URL_TTL, five minutes by default) while a catalog response
 // is cacheable for longer than that and a client may hold one for longer still. So the catalog hands
 // out a *stable* address, and the deadline lives entirely inside the redirect the download route
 // answers -- which is `no-store` for exactly this reason.
@@ -50,7 +50,7 @@ type PublisherResponse struct {
 // CatalogEngines is a manifest's `engines`, carried on a catalog row so the update check can decide
 // compatibility without fetching the version document.
 type CatalogEngines struct {
-	Cadre string `json:"cadre"`
+	Kax string `json:"kax"`
 }
 
 // CatalogLatest is the newest installable release of a plugin -- the version the *Get* button acts
@@ -267,7 +267,7 @@ func (c catalog) detail(ctx context.Context, pluginID string) (CatalogDetail, er
 	for _, version := range versions {
 		detail.Versions = append(detail.Versions, CatalogVersionSummary{
 			Version:     version.Version,
-			Engines:     CatalogEngines{Cadre: version.EnginesCadre},
+			Engines:     CatalogEngines{Kax: version.EnginesKax},
 			PublishedAt: version.PublishedAt.UTC(),
 		})
 	}
@@ -381,7 +381,7 @@ func entryOf(plugin Plugin, version Version) CatalogEntry {
 func latestOf(version Version) CatalogLatest {
 	return CatalogLatest{
 		Version:     version.Version,
-		Engines:     CatalogEngines{Cadre: version.EnginesCadre},
+		Engines:     CatalogEngines{Kax: version.EnginesKax},
 		PublishedAt: version.PublishedAt.UTC(),
 	}
 }

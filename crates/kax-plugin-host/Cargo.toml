@@ -1,0 +1,38 @@
+# `kax-plugin-host` — KAX's Cordis-inspired microkernel plugin runtime.
+#
+# Owns spatiotemporal plugin composition (`ServiceGraph` + `PluginScope` LIFO disposers),
+# executable containment & SHA-256 pinning, out-of-process `NativePluginWorker` supervision over
+# `kax-plugin-ipc` v2, the middleware-guarded `ServiceBus`, built-in kernel services
+# (`kax.fs`, `kax.kv`, `kax.tools`), and declarative `kax.profile.toml` loading.
+[package]
+name = "kax-plugin-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Microkernel plugin host, spatiotemporal service graph, and IPC v2 supervisor for KAX."
+
+[dependencies]
+async-trait = { workspace = true }
+kax-plugin-ipc = { path = "../kax-plugin-ipc" }
+kax-plugin-sdk = { path = "../kax-plugin-sdk" }
+kax-process = { path = "../kax-process" }
+kax-protocol = { path = "../kax-protocol" }
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "kax-echo-plugin"
+path = "src/bin/kax-echo-plugin.rs"
+required-features = []

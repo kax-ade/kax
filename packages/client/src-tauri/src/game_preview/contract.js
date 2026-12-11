@@ -49,7 +49,7 @@
       }
     }
     const bounds = hasText ? document.body.getBoundingClientRect() : undefined;
-    const game = window.cadreGame;
+    const game = window.kaxGame;
     const result = {
       schemaVersion: 1,
       navigation: document.readyState,

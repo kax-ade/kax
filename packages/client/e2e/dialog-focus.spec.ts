@@ -122,16 +122,16 @@ test("the next Tab continues from the opener rather than the top of the app", as
 test.describe("a dialog opened from a menu item that unmounts", () => {
   test("returns focus to the menu's trigger rather than to the body", async ({ page }) => {
     await gotoScenario(page, "sidebar-default");
-    const trigger = page.getByRole("button", { name: "actions for cadre" });
+    const trigger = page.getByRole("button", { name: "actions for kax" });
     await trigger.click();
     await page.getByRole("menuitem", { name: "Add folder…" }).click();
     // By name: the project heading's hover card is a dialog too, and the pointer may rest on it.
-    await expect(page.getByRole("dialog", { name: "Add a folder to cadre" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Add a folder to kax" })).toBeVisible();
 
     await page.keyboard.press("Escape");
     const focused = await focusAfterClose(page);
 
     expect(focused.tag, `focus landed on <${focused.tag}>`).not.toBe("BODY");
-    expect(focused.label).toBe("actions for cadre");
+    expect(focused.label).toBe("actions for kax");
   });
 });

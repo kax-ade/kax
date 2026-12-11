@@ -1,27 +1,27 @@
 /**
- * Where this target keeps **the config CADRE owns**: settings, scope selection memory, user themes.
+ * Where this target keeps **the config KAX owns**: settings, scope selection memory, user themes.
  *
  * # What this unifies
  *
- * One product had four storage mechanisms for its configuration. `cadre.settings` in the webview's
+ * One product had four storage mechanisms for its configuration. `kax.settings` in the webview's
  * `localStorage` held the daemon url, the theme, the locale, the fonts, the keybindings and the
  * scope selection memory. User themes were files in `$APPCONFIG/themes`, written by the page through
- * `tauri-plugin-fs`. Credentials were in `~/.cadre/accounts`. And `~/.cadre` was already the root the
+ * `tauri-plugin-fs`. Credentials were in `~/.kax/accounts`. And `~/.kax` was already the root the
  * CLI and the daemon use — so `$APPCONFIG` was a third root, and `localStorage` was a store that is
  * not the machine at all: clearing site data, moving a webview profile, or running the packaged app
  * beside `pnpm dev` each silently lost config the user had set.
  *
  * There is one seam now, with one implementation per target. On the desktop every document is a file
- * under `~/.cadre/gui/`; in a browser tab they are `localStorage` keys, because a tab has no
- * `~/.cadre` and no Rust in the page. The split is real and permanent, which is why it is an
+ * under `~/.kax/gui/`; in a browser tab they are `localStorage` keys, because a tab has no
+ * `~/.kax` and no Rust in the page. The split is real and permanent, which is why it is an
  * interface rather than a migration in progress — the same reasoning `CredentialStore` records.
  *
  * # Credentials are deliberately *not* documents here
  *
- * `credentials.ts` shells out to the `cadre` sidecar, because the CLI and the daemon read those same
+ * `credentials.ts` shells out to the `kax` sidecar, because the CLI and the daemon read those same
  * files and a second implementation of the format would let sign-out semantics drift. Nothing outside
  * the GUI reads *these* documents, so the Tauri shell writes them directly (`src-tauri/config.rs`).
- * That difference matters in practice rather than in theory: `cadre_credentials_list` fails outright
+ * That difference matters in practice rather than in theory: `kax_credentials_list` fails outright
  * when the sidecar is missing — a checkout that has not run `cargo build`, a partial install — and a
  * forgotten theme or project selection must not be another casualty of that.
  *
@@ -63,7 +63,7 @@ export interface ConfigStore {
   /**
    * Bring pre-unification themes across from wherever this target used to keep them, once.
    *
-   * Themes were the one config the webview wrote **outside** `~/.cadre` - files in
+   * Themes were the one config the webview wrote **outside** `~/.kax` - files in
    * `$APPCONFIG/themes`, through `tauri-plugin-fs`. That plugin is gone, so without this a user who
    * had exported a theme would find it silently missing: the new reader would list an empty
    * directory and report no error at all. Raised by an independent review.
@@ -86,8 +86,8 @@ export const THEMES_PREFIX = "themes";
  * that must not regress — and a rename there would be a migration for every existing tab, bought for
  * nothing but tidiness.
  */
-const SETTINGS_KEY = "cadre.settings";
-const DOC_PREFIX = "cadre.config.";
+const SETTINGS_KEY = "kax.settings";
+const DOC_PREFIX = "kax.config.";
 
 function keyFor(name: string): string {
   return name === SETTINGS_DOC ? SETTINGS_KEY : `${DOC_PREFIX}${name}`;
@@ -177,7 +177,7 @@ export function createLocalConfigStore(): ConfigStore {
 }
 
 /**
- * The desktop target's store: `~/.cadre/gui/`, through the four `cadre_config_*` commands.
+ * The desktop target's store: `~/.kax/gui/`, through the four `kax_config_*` commands.
  *
  * The fallback is the dev path, not a safety net — `tauriPlatform` is the default target for
  * `pnpm dev`, the scenario harness and jsdom as well as for a packaged window, and in the first three
@@ -196,19 +196,19 @@ export function createTauriConfigStore(
     async read(name) {
       if (!hasTauriBridge()) return fallback.read(name);
       const invoke = await invoker();
-      const body = await invoke<string | null>("cadre_config_read", { name });
+      const body = await invoke<string | null>("kax_config_read", { name });
       return body ?? undefined;
     },
     async write(name, body) {
       if (!hasTauriBridge()) return fallback.write(name, body);
       const invoke = await invoker();
-      await invoke<void>("cadre_config_write", { name, body });
+      await invoke<void>("kax_config_write", { name, body });
     },
     async list(prefix) {
       if (!hasTauriBridge()) return fallback.list(prefix);
       const invoke = await invoker();
       // `[name, contents]` pairs, which is how a Rust `Vec<(String, String)>` serialises.
-      const pairs = await invoke<[string, string][]>("cadre_config_list", { prefix });
+      const pairs = await invoke<[string, string][]>("kax_config_list", { prefix });
       return pairs.map(([name, contents]) => ({ name, contents }));
     },
     async listNames(prefix) {
@@ -216,7 +216,7 @@ export function createTauriConfigStore(
         return fallback.listNames ? fallback.listNames(prefix) : (await fallback.list(prefix)).map(({ name }) => name);
       }
       const invoke = await invoker();
-      return invoke<string[]>("cadre_config_list_names", { prefix });
+      return invoke<string[]>("kax_config_list_names", { prefix });
     },
     async listHeads(prefix, maxBytes) {
       if (!hasTauriBridge()) {
@@ -225,18 +225,18 @@ export function createTauriConfigStore(
           : (await fallback.list(prefix)).map(({ name, contents }) => ({ name, head: sliceUtf8Head(contents, maxBytes) }));
       }
       const invoke = await invoker();
-      const pairs = await invoke<[string, string][]>("cadre_config_list_heads", { prefix, maxBytes });
+      const pairs = await invoke<[string, string][]>("kax_config_list_heads", { prefix, maxBytes });
       return pairs.map(([name, head]) => ({ name, head }));
     },
     async remove(name) {
       if (!hasTauriBridge()) return fallback.remove(name);
       const invoke = await invoker();
-      await invoke<void>("cadre_config_remove", { name });
+      await invoke<void>("kax_config_remove", { name });
     },
     async importLegacyThemes() {
       if (!hasTauriBridge()) return fallback.importLegacyThemes();
       const invoke = await invoker();
-      return invoke<number>("cadre_config_import_legacy_themes");
+      return invoke<number>("kax_config_import_legacy_themes");
     },
   };
 }

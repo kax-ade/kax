@@ -163,7 +163,7 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
         </Button></Tooltip>
       </div>
       <div className="relative min-h-0">
-        <div ref={setHost} data-testid="path-tree" className="cadre-path-tree scrollbar-monaco h-[40vh] min-h-48 overflow-y-auto overflow-x-hidden bg-background py-1" />
+        <div ref={setHost} data-testid="path-tree" className="kax-path-tree scrollbar-monaco h-[40vh] min-h-48 overflow-y-auto overflow-x-hidden bg-background py-1" />
         {loading ? <div data-scenario-loading="the path tree to load" role="status"
           className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground">
           <LoaderCircle className="size-3.5 animate-spin" />{t("project.pathPicker.listing")}

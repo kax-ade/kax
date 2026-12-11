@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -206,7 +206,7 @@ describe("SubagentHeader ask the parent", () => {
 
   it.each([
     ["dead", "collaborator", "has ended"],
-    ["occupied", "collaborator", "outside CADRE"],
+    ["occupied", "collaborator", "outside KAX"],
     ["alive", "observer", "observer"],
   ] as const)("is off with a reason when the parent is %s and the reader a %s", (state, role, reason) => {
     const { store, onOpenParent } = mountAsk(state, role);

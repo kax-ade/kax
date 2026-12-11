@@ -6,13 +6,13 @@ import { BUILD_VERSION } from "../platform/buildVersion.js";
 import { Button } from "./ui/button.js";
 
 /**
- * "This app has installed a newer `cadre`; the daemon is still running the old one."
+ * "This app has installed a newer `kax`; the daemon is still running the old one."
  *
  * # Why this state exists on purpose
  *
- * An app update replaces `cadre.exe` on disk and deliberately does **not** restart the daemon.
+ * An app update replaces `kax.exe` on disk and deliberately does **not** restart the daemon.
  * Restarting it kills every running agent session and nothing adopts them back
- * (`crates/cadre-daemon/src/durability.rs`), so the cheap half of an update is applied silently and
+ * (`crates/kax-daemon/src/durability.rs`), so the cheap half of an update is applied silently and
  * the expensive half is left here, for a moment the user picks. See
  * `docs/superpowers/specs/2026-08-29-client-auto-update-design.md` §4.
  *
@@ -30,7 +30,7 @@ import { Button } from "./ui/button.js";
  *
  * # Why it cannot fire for a remote machine
  *
- * `useLocalDaemonControls` is `cadre daemon status --json`, a loopback probe. A daemon reached over
+ * `useLocalDaemonControls` is `kax daemon status --json`, a loopback probe. A daemon reached over
  * the relay is never described by it, and a colleague's machine on a different release is normal.
  */
 export function DaemonUpdateNotice({

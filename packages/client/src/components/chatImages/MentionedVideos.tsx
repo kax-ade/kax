@@ -131,7 +131,7 @@ export function MentionedVideos({ plan, block }: { plan: VideoMentionPlan; block
   if (host === undefined || (shown.length === 0 && more.length === 0)) return null;
   const drawn = expanded ? [...shown, ...more] : shown;
   return (
-    <div ref={setAnchor} data-cadre-video-mentions="" className="not-prose mt-2 flex flex-wrap items-start gap-2">
+    <div ref={setAnchor} data-kax-video-mentions="" className="not-prose mt-2 flex flex-wrap items-start gap-2">
       {drawn.map((video) =>
         seen ? (
           <ChatVideo key={video.absolute} video={galleryVideo(host, video)} quiet />
@@ -143,7 +143,7 @@ export function MentionedVideos({ plan, block }: { plan: VideoMentionPlan; block
       {more.length > 0 && !expanded ? (
         <button
           type="button"
-          data-cadre-video-more={more.length}
+          data-kax-video-more={more.length}
           onClick={() => setExpanded(true)}
           className={cn(
             "self-center rounded-sm text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground",

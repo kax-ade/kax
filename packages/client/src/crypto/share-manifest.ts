@@ -1,9 +1,9 @@
-import { b64, signDetached, utf8ToBytes, verifyDetached } from "@cadre/crypto";
-import type { ShareManifestBody, ShareManifestEntry, ShareRole, SignedShareManifest } from "@cadre/protocol";
+import { b64, signDetached, utf8ToBytes, verifyDetached } from "@kax/crypto";
+import type { ShareManifestBody, ShareManifestEntry, ShareRole, SignedShareManifest } from "@kax/protocol";
 import type { MachinePermissions } from "../relay/permissions.js";
 
 /** Domain-separation prefix matching Go (`ShareManifestDomainPrefix`) and Rust (`SHARE_MANIFEST_DOMAIN_PREFIX`). */
-export const SHARE_MANIFEST_DOMAIN_PREFIX = "cadre-share-manifest:v1:";
+export const SHARE_MANIFEST_DOMAIN_PREFIX = "kax-share-manifest:v1:";
 
 /**
  * Canonical UTF-8 bytes signed by the machine owner's account root (`usk`).

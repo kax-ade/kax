@@ -261,7 +261,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const effort = useSessionState((s) => draft?.effort ?? (draft?.vendor === undefined ? undefined : s.effortByVendor[draft.vendor]));
   /*
     The `/` menu's two inputs. The command list is the machine's answer for this vendor and folder
-    (`commands.list`), CADRE's six until it lands; the model rows are the same list the model control
+    (`commands.list`), KAX's six until it lands; the model rows are the same list the model control
     draws, so `/model` cannot complete to an id the control would not show. See `draftCommands.ts`.
   */
   const slashCommands = useDraftCommands(controller, machineId, draft?.vendor, folder?.path);
@@ -420,7 +420,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     setBusy(true);
     setError(undefined);
     /*
-      **A CADRE command is understood before anything is spawned**, through the same parser the
+      **A KAX command is understood before anything is spawned**, through the same parser the
       session composer uses — one reading of the string, as `slashCommands.ts` insists. `/model <id>`
       changes the draft and spawns nothing; `/goal`, `/loop` spawn with no first message and ride the
       spawn as an intent; the rest is a reason on the line. A vendor command, or plain text, parses to
@@ -512,11 +512,11 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           inside it held focus.
         */}
         {/*
-          `data-cadre-composer-root` and `relative`, for the `/` menu: the typeahead finds its field by
+          `data-kax-composer-root` and `relative`, for the `/` menu: the typeahead finds its field by
           walking up to this attribute (see `composerTypeahead.ts`), and the listbox is positioned
           against it — above the card, as the session composer's is above its own root.
         */}
-        <div data-cadre-composer-root className={cn("relative w-full max-w-2xl", COMPOSER_CARD)}>
+        <div data-kax-composer-root className={cn("relative w-full max-w-2xl", COMPOSER_CARD)}>
           {planning.card}
           <div className="px-2 pt-2">
             <DraftFolderPicker
@@ -591,7 +591,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             */
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
             {...(attachments.blocker === undefined && !inFlight && !planning.locked
-              ? { "data-cadre-attach-images": "" } : {})}
+              ? { "data-kax-attach-images": "" } : {})}
             onPaste={(event) => {
               if (attachments.blocker !== undefined || inFlight || planning.locked) return;
               const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));

@@ -11,8 +11,8 @@
  * the one level such a daemon served a call at.
  */
 
-import type { MachinePluginStateMsg, PluginManifestMsg, PluginScopeMsg } from "@cadre/protocol";
-import { pluginLevelAtLeast, type PluginScopeLevelMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginManifestMsg, PluginScopeMsg } from "@kax/protocol";
+import { pluginLevelAtLeast, type PluginScopeLevelMsg } from "@kax/protocol";
 import { bundledPluginManifest } from "./pluginFrames.js";
 
 const SESSION_ONLY: PluginScopeMsg = { min: "session", max: "session" };

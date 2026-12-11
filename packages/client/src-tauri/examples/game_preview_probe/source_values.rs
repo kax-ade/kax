@@ -11,7 +11,7 @@ async fn apply(app: &tauri::AppHandle, run: &str, speed: u32) -> Result<(), Stri
     Ok(())
 }
 pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(), String> {
-    let project = std::env::var("CADRE_GAME_PROBE_PROJECT").map_err(|_| "source probe project")?;
+    let project = std::env::var("KAX_GAME_PROBE_PROJECT").map_err(|_| "source probe project")?;
     let path = std::path::Path::new(&project).join("public/data/values.json");
     let original = std::fs::read_to_string(&path).map_err(|_| "read original source")?;
     let noop = game_preview::game_preview_source_prepare(app.clone(), run.into()).await?;

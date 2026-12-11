@@ -94,7 +94,7 @@ function expectOutwardCube(json: Doc, bin: Uint8Array): void {
   }
 }
 
-describe("the cadre.3d-previewer fixture", () => {
+describe("the kax.3d-previewer fixture", () => {
   it("builds a GLB whose container describes its bytes and whose geometry is an outward-facing textured cube", () => {
     const glb = buildCubeGlb();
     const { json, bin } = unpackGlb(glb);
@@ -123,18 +123,18 @@ describe("the cadre.3d-previewer fixture", () => {
   });
 
   it("lays the models, their resources and the decoys out under the root", () => {
-    const files = threeDPreviewerFixtureFiles("C:/work/cadre");
+    const files = threeDPreviewerFixtureFiles("C:/work/kax");
     expect(Object.keys(files).sort()).toEqual([
-      "C:/work/cadre/.cadre/scene-assets/fixture.glb",
-      "C:/work/cadre/.git/objects/skip.glb",
-      "C:/work/cadre/assets/examples/01-orbital-engine.glb",
-      "C:/work/cadre/assets/examples/02-neon-bot.glb",
-      "C:/work/cadre/assets/examples/03-prismatic-bloom.glb",
-      "C:/work/cadre/assets/models/crate.glb",
-      "C:/work/cadre/assets/models/robot/robot.bin",
-      "C:/work/cadre/assets/models/robot/robot.gltf",
-      "C:/work/cadre/assets/models/robot/robot.png",
-      "C:/work/cadre/node_modules/pkg/skip.glb",
+      "C:/work/kax/.git/objects/skip.glb",
+      "C:/work/kax/.kax/scene-assets/fixture.glb",
+      "C:/work/kax/assets/examples/01-orbital-engine.glb",
+      "C:/work/kax/assets/examples/02-neon-bot.glb",
+      "C:/work/kax/assets/examples/03-prismatic-bloom.glb",
+      "C:/work/kax/assets/models/crate.glb",
+      "C:/work/kax/assets/models/robot/robot.bin",
+      "C:/work/kax/assets/models/robot/robot.gltf",
+      "C:/work/kax/assets/models/robot/robot.png",
+      "C:/work/kax/node_modules/pkg/skip.glb",
     ]);
   });
 });

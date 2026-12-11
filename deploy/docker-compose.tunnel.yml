@@ -16,7 +16,7 @@
 # Why an overlay address and not a tunnel daemon: the machine fronting this already
 # reaches it over ZeroTier, which encrypts peer-to-peer, and already proxies another
 # service the same way. A second daemon on both ends would add a failure mode and buy
-# nothing. See docs/superpowers/specs/2026-08-30-cadre-tunnel-deployment-design.md.
+# nothing. See docs/superpowers/specs/2026-08-30-kax-tunnel-deployment-design.md.
 
 services:
   caddy:
@@ -32,23 +32,23 @@ services:
     # Required, with no default: the address is this machine's own overlay IP, which no
     # committed value can know. `:?` makes compose refuse to start with a message naming the
     # variable, rather than failing later with a bind error on somebody else's address.
-    # Set it in .env, e.g. `CADRE_TUNNEL_BIND=192.0.2.10`.
+    # Set it in .env, e.g. `KAX_TUNNEL_BIND=192.0.2.10`.
     #
-    # Container side is 80, which is where CADRE_RELAY_DOMAIN=:80 makes caddy listen. A
+    # Container side is 80, which is where KAX_RELAY_DOMAIN=:80 makes caddy listen. A
     # bare port as a Caddy site address matches any Host **and disables automatic HTTPS** -
     # necessary here, because TLS terminates at the public proxy and caddy can neither
     # validate the public name nor reach an ACME challenge behind it.
-    ports: !override ["${CADRE_TUNNEL_BIND:?set CADRE_TUNNEL_BIND to this machine overlay address}:8799:80"]
+    ports: !override ["${KAX_TUNNEL_BIND:?set KAX_TUNNEL_BIND to this machine overlay address}:8799:80"]
     # Trust the public reverse proxy, and nothing else, as a source of X-Forwarded-For (#879).
     # Without it caddy replaces that proxy's header with the proxy's own address, and the two
     # hops the services trust below then resolve every client in the deployment to the proxy:
     # one rate-limit bucket for everybody. See caddy/tunnel/global.caddy.
     #
-    # Required, like CADRE_TUNNEL_BIND and for the same reason: it is the fronting host's overlay
+    # Required, like KAX_TUNNEL_BIND and for the same reason: it is the fronting host's overlay
     # address, which no committed value can know. Set it in .env, e.g.
-    # `CADRE_TUNNEL_PROXY_IP=192.0.2.20`.
+    # `KAX_TUNNEL_PROXY_IP=192.0.2.20`.
     environment:
-      CADRE_TUNNEL_PROXY_IP: ${CADRE_TUNNEL_PROXY_IP:?set CADRE_TUNNEL_PROXY_IP to the overlay address of the reverse proxy in front of this machine}
+      KAX_TUNNEL_PROXY_IP: ${KAX_TUNNEL_PROXY_IP:?set KAX_TUNNEL_PROXY_IP to the overlay address of the reverse proxy in front of this machine}
     # Appended to the base file's mounts, which is what compose does with a sequence.
     volumes:
       - ./caddy/tunnel/global.caddy:/etc/caddy/global.d/tunnel.caddy:ro
@@ -69,14 +69,14 @@ services:
   # Getting it wrong is not cosmetic: `false` makes ClientIP return the socket peer, which
   # behind a proxy is caddy's container address for every request on earth. One user
   # tripping a rate limit would lock out all of them.
-  cadre-api:
+  kax-api:
     environment:
       TRUST_PROXY: "2"
 
-  cadre-relay:
+  kax-relay:
     environment:
       TRUST_PROXY: "2"
 
-  cadre-registry:
+  kax-registry:
     environment:
       TRUST_PROXY: "2"

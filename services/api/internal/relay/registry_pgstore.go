@@ -21,7 +21,7 @@ import (
 // # Quoted identifiers, `public` written out
 //
 // Same rule as PostgresStore, and here it is doubly load-bearing: the Writer pool's `search_path`
-// is `cadre-api`'s own schema and deliberately does not contain `public`, so an unqualified
+// is `kax-api`'s own schema and deliberately does not contain `public`, so an unqualified
 // `"Session"` would not resolve at all.
 type PostgresRegistryStore struct {
 	writer RegistryWriter
@@ -384,7 +384,7 @@ func readFence(ctx context.Context, tx *sql.Tx, machineID string) (MachineFence,
 //
 // `ON CONFLICT DO UPDATE` rather than an UPDATE, because the fence row is created lazily: a machine
 // enrolled before the F2 split has none until its first claim, and once identity moved to
-// `cadre-api` this service can no longer assume anything created it on the relay's behalf.
+// `kax-api` this service can no longer assume anything created it on the relay's behalf.
 func writeFenceClaim(ctx context.Context, tx *sql.Tx, input FenceClaimInput) (MachineFence, error) {
 	return scanFence(input.MachineID, tx.QueryRowContext(ctx,
 		`INSERT INTO public."MachineFence" ("machineId", "fenceEpoch", "fenceWriterId", "fenceClaimedAt")

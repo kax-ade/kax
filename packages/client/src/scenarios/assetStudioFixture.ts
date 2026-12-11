@@ -8,7 +8,7 @@ export { ASSET_STUDIO_FIXTURE_PROJECT_ID, ASSET_STUDIO_FIXTURE_PROJECT_NAME } fr
  *
  * `pluginPane.ts` grants a real, sandboxed `<iframe src="/asset-studio.html">` the moment a
  * machine's roster says the plugin is enabled, and the document inside it is the *product* entry
- * point: `entry.tsx` waits for the handshake, builds a `CadreStudioApi` and renders `StudioApp`.
+ * point: `entry.tsx` waits for the handshake, builds a `KaxStudioApi` and renders `StudioApp`.
  * Everything that frame then asks for goes out over the bridge and lands on
  * `plugins/hostRuntime.ts`'s seam -- which the scenario page has never installed, so every call
  * fails and the studio renders its error strip instead of a project. A scenario that could show
@@ -19,7 +19,7 @@ export { ASSET_STUDIO_FIXTURE_PROJECT_ID, ASSET_STUDIO_FIXTURE_PROJECT_NAME } fr
  * Nothing here is a second implementation of the bridge, the allowlist, the write gate or the
  * payload shapes. The only thing replaced is what a daemon would have answered.
  *
- * What CADRE's scenario needs is the *open* path -- readiness, the project list, the project, its
+ * What KAX's scenario needs is the *open* path -- readiness, the project list, the project, its
  * previews -- plus the two writes the studio performs on its own without a user touching anything
  * (`createProject` when the list is empty and `saveCanvas` when stored data is normalized). Those are implemented; every other method
  * answers with a protocol-valid `NOT_IMPLEMENTED` error payload, which is a shape the studio
@@ -47,7 +47,7 @@ import type {
   AssetStudioProject,
   AssetStudioProjectSummary,
   AssetVersion,
-} from "@cadre/asset-studio-plugin/browser";
+} from "@kax/asset-studio-plugin/browser";
 
 /**
  * The instant every timestamp on the base project is measured from.
@@ -240,7 +240,7 @@ export interface AssetStudioFixtureHandle {
 declare global {
   interface Window {
     /** Published by {@link installAssetStudioFixture}; absent in every scenario that does not. */
-    __cadreAssetStudioFixture?: AssetStudioFixtureHandle;
+    __kaxAssetStudioFixture?: AssetStudioFixtureHandle;
   }
 }
 
@@ -406,7 +406,7 @@ export function installAssetStudioFixture(): () => void {
   const uninstall = setPluginHostRuntime(withStudioWorkspace(runtime));
   const unregister = registerAssetStudioBridge();
 
-  window.__cadreAssetStudioFixture = Object.freeze({
+  window.__kaxAssetStudioFixture = Object.freeze({
     get calls(): readonly string[] {
       return [...calls];
     },
@@ -429,7 +429,7 @@ export function installAssetStudioFixture(): () => void {
       unregister();
       // Nothing to revoke: every preview URL lives in the plugin frame's own document, and that
       // document's destruction reclaims it. See `plugins/assetStudio/api.ts`.
-      if (window.__cadreAssetStudioFixture !== undefined) delete window.__cadreAssetStudioFixture;
+      if (window.__kaxAssetStudioFixture !== undefined) delete window.__kaxAssetStudioFixture;
       installed = undefined;
     },
   };

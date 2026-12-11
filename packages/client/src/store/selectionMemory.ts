@@ -1,4 +1,4 @@
-import type { SelectionMemoryState } from "@cadre/protocol";
+import type { SelectionMemoryState } from "@kax/protocol";
 import type { ActiveScope, ContextId } from "./context.js";
 
 /**
@@ -32,7 +32,7 @@ export interface SelectionMemory {
 }
 
 /**
- * The caps, and they are not decoration: this rides in the `cadre.settings` blob beside the theme
+ * The caps, and they are not decoration: this rides in the `kax.settings` blob beside the theme
  * and the keybindings, and every directory ever inferred from a session cwd mints a `cwd:` project
  * key. Uncapped, the one value in `localStorage` that grows without bound is the one nothing ever
  * prunes.

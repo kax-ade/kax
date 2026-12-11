@@ -7,8 +7,8 @@ import { EventKind } from "./event-kind.js";
  *
  * A client can see the *end* of a conversation and nothing else. The reachable history is
  * capped three times over: the tailer's first read takes the last 1 MiB / 500 lines
- * (`crates/cadre-adapter/src/mirror/tail.rs`), the replay ring holds 1000 events / 4 MiB and
- * evicts from the front (`crates/cadre-daemon/src/session.rs`), and `session.attach` carries
+ * (`crates/kax-adapter/src/mirror/tail.rs`), the replay ring holds 1000 events / 4 MiB and
+ * evicts from the front (`crates/kax-daemon/src/session.rs`), and `session.attach` carries
  * only `fromSeq` — no limit and no direction. So on an 11,335-line transcript a reader sees
  * roughly the last 500 lines, scrolls up, and stops. The other 95% is unreachable by any
  * client, and no field in the protocol could ask for it. This command is that field.
@@ -56,7 +56,7 @@ export const HISTORY_MAX_BYTES_DEFAULT = 1024 * 1024;
  * The secondary cap, and the one that binds on a transcript of many small records: 1 MiB of a
  * chat-heavy file is thousands of lines, and the reader asked for a page rather than a book.
  * The most recent lines win, exactly as `DEFAULT_BACKFILL_LINES` chooses them in
- * `crates/cadre-adapter/src/mirror/tail.rs`.
+ * `crates/kax-adapter/src/mirror/tail.rs`.
  */
 export const HISTORY_MAX_LINES_MAX = 5000;
 export const HISTORY_MAX_LINES_DEFAULT = 500;
@@ -176,18 +176,18 @@ export const SessionHistoryResult = z.object({
    * A window with transcript below it opens **mid-conversation**, so what precedes it is not
    * loaded and the client renders a marker saying so. A separate `seam` boolean shipped beside
    * this one in #479 and was removed the day after: the daemon computed both from the same
-   * expression (`start > floor` in `crates/cadre-adapter/src/history.rs`), so the pair
+   * expression (`start > floor` in `crates/kax-adapter/src/history.rs`), so the pair
    * advertised a `!hasMore && seam` state the system could never deliver, and the seam bar
    * could never appear on a fully-paged session. Two candidate divergences were checked and
    * neither exists — Codex's always-read line 0 is *contiguous* with the tail once the floor is
    * reached, because the floor **is** the byte after line 0; and a forked session's transcript
-   * is written whole by `crates/cadre-archive/src/fork.rs` before the fork spawns, so its first
+   * is written whole by `crates/kax-archive/src/fork.rs` before the fork spawns, so its first
    * byte is the conversation's first message.
    *
    * The marker this drives is honest about a real defect rather than only about missing
    * scrollback: Claude's thread reconstruction prunes a rewind's abandoned branch exactly when
    * the winning sibling is *inside* the window. A fork whose winner lies above the seam yields
-   * the loser (`crates/cadre-adapter/src/claude_tail/mod.rs`). Corpus exposure is small —
+   * the loser (`crates/kax-adapter/src/claude_tail/mod.rs`). Corpus exposure is small —
    * abandoned drafts are ~1.3% of records — and the objection it answers is not "some history
    * is missing" but "the UI cannot tell a truncation from a short session".
    */

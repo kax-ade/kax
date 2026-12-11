@@ -97,7 +97,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     // Logged unconditionally. In a packaged Tauri build there is no devtools window open when this
     // happens, so the console line is what a user can be asked to copy - and the component stack is
     // the only part of it that says *where*.
-    console.error(`[cadre] render failed in ${this.props.label ?? "the app"}:`, error, info.componentStack);
+    console.error(`[kax] render failed in ${this.props.label ?? "the app"}:`, error, info.componentStack);
     this.props.onError?.(error, info);
   }
 
@@ -171,11 +171,11 @@ export function installGlobalErrorReporting(
   if (INSTALLED.has(target)) return () => {};
   INSTALLED.add(target);
   const onRejection = (event: Event): void => {
-    log("[cadre] unhandled promise rejection:", (event as PromiseRejectionEvent).reason);
+    log("[kax] unhandled promise rejection:", (event as PromiseRejectionEvent).reason);
   };
   const onError = (event: Event): void => {
     const detail = (event as ErrorEvent).error ?? (event as ErrorEvent).message;
-    log("[cadre] uncaught error:", detail);
+    log("[kax] uncaught error:", detail);
   };
   target.addEventListener("unhandledrejection", onRejection);
   target.addEventListener("error", onError);

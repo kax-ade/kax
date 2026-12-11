@@ -42,7 +42,7 @@ function session(id: string): BuddyEditor {
 }
 
 function file(path: string, extra: Partial<BuddyEditor> = {}): BuddyEditor {
-  return { key: `file:${path}`, resource: `cadre://machine${path}`, ...extra };
+  return { key: `file:${path}`, resource: `kax://machine${path}`, ...extra };
 }
 
 /** The previewer's empty state: a reference, marked, and with no resource (`previewColumn.ts`). */
@@ -171,9 +171,9 @@ describe("planBuddyLayout", () => {
   it("reads references left to right, and a scrambled layout converges in one plan", () => {
     const arranged = snapshot([session("s-1")], [file("/a.ts"), file("/b.ts"), file("/c.ts")]);
     expect(planBuddyLayout(arranged, "s-1").reference.map((editor) => editor.resource)).toEqual([
-      "cadre://machine/a.ts",
-      "cadre://machine/b.ts",
-      "cadre://machine/c.ts",
+      "kax://machine/a.ts",
+      "kax://machine/b.ts",
+      "kax://machine/c.ts",
     ]);
 
     /**
@@ -329,9 +329,9 @@ describe("directBuddyOpens", () => {
     const service = new FakeEditorService();
     directBuddyOpens(service, direction(split));
 
-    service.openEditor({ resource: "cadre://machine/b.ts" });
+    service.openEditor({ resource: "kax://machine/b.ts" });
 
-    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }, undefined, "id-of-g1"]]);
+    expect(service.calls).toEqual([[{ resource: "kax://machine/b.ts" }, undefined, "id-of-g1"]]);
   });
 
   it("opens a session into the left group", () => {
@@ -348,7 +348,7 @@ describe("directBuddyOpens", () => {
     const deps = direction(snapshot([session("s-1")]));
     directBuddyOpens(service, deps);
 
-    service.openEditor({ resource: "cadre://machine/a.ts" });
+    service.openEditor({ resource: "kax://machine/a.ts" });
 
     expect(deps.splits).toBe(1);
     expect(service.calls[0]?.[2]).toBe("id-of-g-split");
@@ -363,17 +363,17 @@ describe("directBuddyOpens", () => {
     const service = new FakeEditorService();
     directBuddyOpens(service, direction(split));
 
-    service.openEditor({ resource: "cadre://machine/b.ts" }, -2);
+    service.openEditor({ resource: "kax://machine/b.ts" }, -2);
     service.openEditor({ typeId: "text" }, { pinned: true }, -2);
     // An `IEditorGroup` in the same position, which is the other half of VS Code's
     // own `isPreferredGroup` and the half no call site in this app exercises.
     const group = { id: 7, openEditor: () => {} };
-    service.openEditor({ resource: "cadre://machine/c.ts" }, group);
+    service.openEditor({ resource: "kax://machine/c.ts" }, group);
 
     expect(service.calls).toEqual([
-      [{ resource: "cadre://machine/b.ts" }, -2],
+      [{ resource: "kax://machine/b.ts" }, -2],
       [{ typeId: "text" }, { pinned: true }, -2],
-      [{ resource: "cadre://machine/c.ts" }, group],
+      [{ resource: "kax://machine/c.ts" }, group],
     ]);
   });
 
@@ -381,9 +381,9 @@ describe("directBuddyOpens", () => {
     const service = new FakeEditorService();
     directBuddyOpens(service, direction(split, { enforcing: () => false }));
 
-    service.openEditor({ resource: "cadre://machine/b.ts" });
+    service.openEditor({ resource: "kax://machine/b.ts" });
 
-    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+    expect(service.calls).toEqual([[{ resource: "kax://machine/b.ts" }]]);
   });
 
   /** §5's rule applied to the fast path: a flash is a far better failure than no editor. */
@@ -400,8 +400,8 @@ describe("directBuddyOpens", () => {
       }),
     );
 
-    expect(service.openEditor({ resource: "cadre://machine/b.ts" })).toBe("opened");
-    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+    expect(service.openEditor({ resource: "kax://machine/b.ts" })).toBe("opened");
+    expect(service.calls).toEqual([[{ resource: "kax://machine/b.ts" }]]);
     expect(report).toHaveBeenCalledWith(BUDDY_UNDIRECTED, expect.any(Error));
   });
 
@@ -420,8 +420,8 @@ describe("directBuddyOpens", () => {
     undirect();
 
     expect(Object.hasOwn(service, "openEditor")).toBe(false);
-    service.openEditor({ resource: "cadre://machine/b.ts" });
-    expect(service.calls).toEqual([[{ resource: "cadre://machine/b.ts" }]]);
+    service.openEditor({ resource: "kax://machine/b.ts" });
+    expect(service.calls).toEqual([[{ resource: "kax://machine/b.ts" }]]);
   });
 
   it("restores an own property that was there before it", () => {
@@ -804,16 +804,16 @@ describe("createBuddyLayout", () => {
     await handle.settled();
     // The second file is the one on screen in the reference group.
     expect(workbench.layout()).toEqual([["session:s-1"], ["file:/a.ts", "file:/b.ts"]]);
-    workbench.existing.add("cadre://machine/a.ts");
-    workbench.existing.add("cadre://machine/b.ts");
+    workbench.existing.add("kax://machine/a.ts");
+    workbench.existing.add("kax://machine/b.ts");
 
     setActiveSession("s-2");
     workbench.open(session("s-2"));
     await handle.settled();
 
     expect(memory.entries.get("s-1")).toEqual({
-      resources: ["cadre://machine/a.ts", "cadre://machine/b.ts"],
-      active: "cadre://machine/b.ts",
+      resources: ["kax://machine/a.ts", "kax://machine/b.ts"],
+      active: "kax://machine/b.ts",
     });
     // s-2 has nothing remembered, so it gets the full width.
     expect(workbench.layout()).toEqual([["session:s-2"]]);
@@ -823,15 +823,15 @@ describe("createBuddyLayout", () => {
     await handle.settled();
 
     expect(workbench.opened).toEqual([
-      { resource: "cadre://machine/a.ts", active: false },
-      { resource: "cadre://machine/b.ts", active: true },
+      { resource: "kax://machine/a.ts", active: false },
+      { resource: "kax://machine/b.ts", active: true },
     ]);
     // Reopened, so the keys are the ones `openReference` minted rather than the
     // originals - the identity that survives a switch is the *resource*, which is
     // exactly what §2.2 promises and all it promises.
     expect(workbench.layout()).toEqual([
       ["session:s-1"],
-      ["file:cadre://machine/a.ts", "file:cadre://machine/b.ts"],
+      ["file:kax://machine/a.ts", "file:kax://machine/b.ts"],
     ]);
     handle.dispose();
   });
@@ -840,9 +840,9 @@ describe("createBuddyLayout", () => {
   it("drops a remembered resource that no longer exists, quietly", async () => {
     const workbench = new FakeWorkbench();
     const memory = memoryStore({
-      "s-1": { resources: ["cadre://machine/gone.ts", "cadre://machine/a.ts"], active: "cadre://machine/gone.ts" },
+      "s-1": { resources: ["kax://machine/gone.ts", "kax://machine/a.ts"], active: "kax://machine/gone.ts" },
     });
-    workbench.existing.add("cadre://machine/a.ts");
+    workbench.existing.add("kax://machine/a.ts");
     const report = vi.fn();
     const swaps: BuddySwapReport[] = [];
     workbench.open(session("s-0"));
@@ -858,11 +858,11 @@ describe("createBuddyLayout", () => {
     workbench.open(session("s-1"));
     await handle.settled();
 
-    expect(workbench.opened).toEqual([{ resource: "cadre://machine/a.ts", active: false }]);
+    expect(workbench.opened).toEqual([{ resource: "kax://machine/a.ts", active: false }]);
     expect(report).not.toHaveBeenCalled();
-    expect(swaps.at(-1)?.missing).toEqual(["cadre://machine/gone.ts"]);
+    expect(swaps.at(-1)?.missing).toEqual(["kax://machine/gone.ts"]);
     // Forgotten, so the next switch does not stat it again.
-    expect(memory.entries.get("s-1")?.resources).toEqual(["cadre://machine/a.ts"]);
+    expect(memory.entries.get("s-1")?.resources).toEqual(["kax://machine/a.ts"]);
     handle.dispose();
   });
 
@@ -885,11 +885,11 @@ describe("createBuddyLayout", () => {
     await handle.settled();
 
     expect(memory.entries.get("s-1")?.resources).toEqual([
-      "cadre://machine/b.ts",
-      "cadre://machine/c.ts",
-      "cadre://machine/d.ts",
+      "kax://machine/b.ts",
+      "kax://machine/c.ts",
+      "kax://machine/d.ts",
     ]);
-    expect(swaps[0]?.dropped).toEqual(["cadre://machine/a.ts"]);
+    expect(swaps[0]?.dropped).toEqual(["kax://machine/a.ts"]);
     handle.dispose();
   });
 
@@ -920,8 +920,8 @@ describe("createBuddyLayout", () => {
    */
   it("carries an empty previewer into the next session and closes it when files return", async () => {
     const workbench = new FakeWorkbench();
-    const memory = memoryStore({ "s-2": { resources: ["cadre://machine/a.ts"] } });
-    workbench.existing.add("cadre://machine/a.ts");
+    const memory = memoryStore({ "s-2": { resources: ["kax://machine/a.ts"] } });
+    workbench.existing.add("kax://machine/a.ts");
     workbench.open(session("s-1"));
     const { handle, setActiveSession } = start(workbench, { activeSessionId: "s-1", memory });
     await handle.settled();
@@ -934,7 +934,7 @@ describe("createBuddyLayout", () => {
     await handle.settled();
 
     expect(memory.entries.get("s-1")).toEqual({ resources: [] });
-    expect(workbench.layout()).toEqual([["session:s-2"], ["file:cadre://machine/a.ts"]]);
+    expect(workbench.layout()).toEqual([["session:s-2"], ["file:kax://machine/a.ts"]]);
   });
 
   /**
@@ -1012,8 +1012,8 @@ describe("createBuddyLayout", () => {
    */
   it("stops mid-swap when disposed, and touches nothing afterwards", async () => {
     const workbench = new FakeWorkbench();
-    const memory = memoryStore({ "s-2": { resources: ["cadre://machine/a.ts"] } });
-    workbench.existing.add("cadre://machine/a.ts");
+    const memory = memoryStore({ "s-2": { resources: ["kax://machine/a.ts"] } });
+    workbench.existing.add("kax://machine/a.ts");
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -1090,7 +1090,7 @@ describe("createBuddyLayout", () => {
     // it. `directBuddyOpens` deliberately lets a caller-named group through, so the split really
     // does happen - it just cannot survive the next pass.
     workbench.addReferenceGroup();
-    workbench.open({ key: "preview:/notes.md", resource: "cadre://machine/notes.md" }, 2);
+    workbench.open({ key: "preview:/notes.md", resource: "kax://machine/notes.md" }, 2);
     await handle.settled();
 
     // Two groups, and the pair stacked as tabs in the right-hand one: not a split.

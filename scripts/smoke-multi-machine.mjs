@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
-const usage = `node scripts/smoke-multi-machine.mjs --url <relay> --cadre <binary>
+const usage = `node scripts/smoke-multi-machine.mjs --url <relay> --kax <binary>
   --machine <id-a> --session <session-a> --machine <id-b> --session <session-b>
   [--account <id>] [--watch-account <id>] [--write]
 
@@ -92,7 +92,7 @@ function watch(binary, args, sessionId, clientMsgId) {
 
 async function main() {
   const { values: v } = parseArgs({ options: {
-    help: { type: "boolean" }, cadre: { type: "string", default: "cadre" },
+    help: { type: "boolean" }, kax: { type: "string", default: "kax" },
     url: { type: "string" }, account: { type: "string" }, "watch-account": { type: "string" },
     machine: { type: "string", multiple: true }, session: { type: "string", multiple: true },
     write: { type: "boolean" },
@@ -104,7 +104,7 @@ async function main() {
   const relay = (account) => ["--url", v.url, ...(account ? ["--account", account] : [])];
   const sender = relay(v.account);
   const reader = relay(v["watch-account"] ?? v.account);
-  const { value: roster, ms: rosterMs } = await timed(() => call(v.cadre, ["ps", "--json", ...sender]));
+  const { value: roster, ms: rosterMs } = await timed(() => call(v.kax, ["ps", "--json", ...sender]));
   console.log(`Roster: ${rosterMs} ms`);
 
   // Finish read-only checks for both machines before either session gets a message.
@@ -113,7 +113,7 @@ async function main() {
     const machine = roster.machines.find((m) => m.machineId === machineId);
     assert(machine?.online && machine.answered, `${machineId} did not answer the roster`);
     assert(machine.sessions.some((s) => s.sessionId === sessionId), `${sessionId} was not listed on ${machineId}`);
-    const { value: history, ms } = await timed(() => call(v.cadre, ["session", "history", sessionId, "--machine", machineId, ...reader]));
+    const { value: history, ms } = await timed(() => call(v.kax, ["session", "history", sessionId, "--machine", machineId, ...reader]));
     assert.equal(history.type, "session.history.result");
     assert.equal(history.sessionId, sessionId);
     assert.equal(history.machineId, machineId);
@@ -126,8 +126,8 @@ async function main() {
     const sessionId = v.session[i];
     const target = [sessionId, "--machine", machineId];
     const id = randomUUID();
-    const text = `CADRE collaboration smoke test (${id}); reply OK without using tools.`;
-    const open = (from) => watch(v.cadre, ["session", "watch", ...target, ...reader, "--from-seq", String(from)], sessionId, id);
+    const text = `KAX collaboration smoke test (${id}); reply OK without using tools.`;
+    const open = (from) => watch(v.kax, ["session", "watch", ...target, ...reader, "--from-seq", String(from)], sessionId, id);
     const live = open(0);
     let fromSeq;
     let seen;
@@ -135,7 +135,7 @@ async function main() {
       const { value: attached, ms: attachMs } = await timed(() => live.attached());
       ({ fromSeq } = attached);
       const [{ value: receipt, ms: sendMs }, { value: seenLive, ms: liveMs }] = await Promise.all([
-        timed(() => call(v.cadre, ["session", "send", ...target, ...sender, "--text", text, "--client-msg-id", id])),
+        timed(() => call(v.kax, ["session", "send", ...target, ...sender, "--text", text, "--client-msg-id", id])),
         timed(() => live.message()),
       ]);
       assert.equal(receipt.type, "session.inputAccepted");

@@ -1,14 +1,14 @@
 # Releasing
 
-How a build of the desktop app and the `cadre` CLI reaches users, and how to take one back.
+How a build of the desktop app and the `kax` CLI reaches users, and how to take one back.
 Read it end to end before your first release. Every step here moves something that
 already-installed clients poll.
 
 ## The shape of it
 
-- **Source:** this repository (`DASHUIBOJI/gear-cadre`, private). Nothing here builds a release.
+- **Source:** this repository (`kax-ade/kax`, private). Nothing here builds a release.
 - **Pipeline and distribution:**
-  [`DASHUIBOJI/gear-cadre-releases`](https://github.com/DASHUIBOJI/gear-cadre-releases) is private
+  [`kax-ade/kax-releases`](https://github.com/kax-ade/kax-releases) is private
   and holds no application source. Its release workflow, `.github/workflows/release.yml`, checks this repository
   out over a read-only token (`SOURCE_READ_TOKEN`). It builds three legs:
 
@@ -27,11 +27,11 @@ already-installed clients poll.
   - `latest` is a rolling alias. It exists because the feed URL is compiled into shipped clients
     and so can never move.
 - **Two feeds, both updated every time.** Which one a client polls is fixed at build time by
-  `CADRE_UPDATE_FEED_URL`:
-  - `https://cadre-release.tc-imba.com/latest.json` is the EdgeOne mirror, from the
-    `CADRE_DOWNLOAD_SITE_BASE` repository variable. Builds since that variable was set poll it.
+  `KAX_UPDATE_FEED_URL`:
+  - `https://kax-release.tc-imba.com/latest.json` is the EdgeOne mirror, from the
+    `KAX_DOWNLOAD_SITE_BASE` repository variable. Builds since that variable was set poll it.
   - Older builds poll the original
-    `https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json`
+    `https://github.com/kax-ade/kax-releases/releases/download/latest/latest.json`
     URL. The alias is maintained in the renamed release repository. An unauthenticated
     updater cannot fetch it while the repository is private.
 
@@ -87,14 +87,14 @@ Every later alpha build bumps the patch in the three version files and is tag-re
 
 A separate `latest-alpha.json` feed (option b) is to be designed before anything is called
 "beta". That lets a stable line and testers stop sharing one feed. It needs a second
-`CADRE_UPDATE_FEED_URL` compiled into the alpha builds, which is why it has to be decided
+`KAX_UPDATE_FEED_URL` compiled into the alpha builds, which is why it has to be decided
 **before** the first build that would need it ships.
 
 ## Source tags: mapping a build back to a commit
 
 Every published version has a tag `v<version>` in **this** repository at the commit it was built
-from. `cadre --version` prints that commit too, as
-`cadre 0.3.0 (commit 1a2b3c4d, protocol 0.1.0, macos native)`. Builds from before #742's change,
+from. `kax --version` prints that commit too, as
+`kax 0.3.0 (commit 1a2b3c4d, protocol 0.1.0, macos native)`. Builds from before #742's change,
 which includes 0.2.16, print no commit. The desktop app shows it under Settings → About.
 
 - **Tag releases** make the tag first: you push `v<version>` here, then dispatch with it.
@@ -104,7 +104,7 @@ which includes 0.2.16, print no commit. The desktop app shows it under Settings 
   `Checking out the ref` step and tag it:
 
   ```sh
-  git tag -a v0.2.16 7f36cdafb2a4d6957691197c6b55690d04d72edc -m "CADRE 0.2.16"
+  git tag -a v0.2.16 7f36cdafb2a4d6957691197c6b55690d04d72edc -m "KAX 0.2.16"
   git push origin v0.2.16
   ```
 
@@ -132,7 +132,7 @@ In this order. Each step depends on the one before it.
 
    A patch dispatch needs no bump, but its entry must name the version the run will produce:
    `<major>.<minor>.<next run number>`. Read the last number with
-   `gh run list -R DASHUIBOJI/gear-cadre-releases --workflow release.yml --limit 1 --json number`
+   `gh run list -R kax-ade/kax-releases --workflow release.yml --limit 1 --json number`
    and add one. Check the entry before dispatching:
 
    ```sh
@@ -156,7 +156,7 @@ In this order. Each step depends on the one before it.
    was cancelled by a later push, or that died on a runner, is not a green one. Re-run it with
    `gh run rerun <id> --failed`, or pick a later commit whose run is green.
 4. **Give the commit a ref.** For a tag release this is the tag:
-   `git tag -a v0.3.0 <sha> -m "CADRE 0.3.0 — Alpha" && git push origin v0.3.0`. For a dispatch it
+   `git tag -a v0.3.0 <sha> -m "KAX 0.3.0 — Alpha" && git push origin v0.3.0`. For a dispatch it
    is a scratch branch, `git push origin <sha>:refs/heads/release-candidate`, which you delete
    afterwards. `gh workflow run` needs a branch or tag, not a SHA.
 5. **Run the manual gates on that ref.** Each can be dispatched:
@@ -177,17 +177,17 @@ In this order. Each step depends on the one before it.
    directory, so it did not touch a real install:
 
    ```sh
-   CADRE_CONFIG_DIR=/tmp/smoke-cadre <app>/Contents/MacOS/cadre-desktop
+   KAX_CONFIG_DIR=/tmp/smoke-kax <app>/Contents/MacOS/kax-desktop
    ```
 
-   Seed `/tmp/smoke-cadre/gui/settings.json` with
+   Seed `/tmp/smoke-kax/gui/settings.json` with
    `{"daemonUrl":"ws://127.0.0.1:7979"}` so it cannot collide with a daemon already on 7878.
    Check the port is free first (`lsof -nP -iTCP:7979 -sTCP:LISTEN`), because other sessions'
    test daemons use 7979 too.
 
-   **Stop the smoke daemon by its pid when the `cadre` under test predates #994's fix.** Before it,
+   **Stop the smoke daemon by its pid when the `kax` under test predates #994's fix.** Before it,
    `stop --state-dir` found the daemon by port and defaulted to 7878 whatever `--state-dir` said;
-   for 0.2.17 that stopped another session's daemon, and it had to be restarted by hand. A `cadre`
+   for 0.2.17 that stopped another session's daemon, and it had to be restarted by hand. A `kax`
    with the fix stops the daemon the state directory's `daemon.lock` records, on the port it
    records, and stops nothing when that daemon is not running.
 
@@ -195,16 +195,16 @@ In this order. Each step depends on the one before it.
 
 ```sh
 # a tag release (the alpha's mode): the tag from step 4
-gh workflow run release.yml -R DASHUIBOJI/gear-cadre-releases -f source-ref=v0.3.0 -f runners=hosted
+gh workflow run release.yml -R kax-ade/kax-releases -f source-ref=v0.3.0 -f runners=hosted
 
 # a patch dispatch on the current line: the full SHA, never `main`
-gh workflow run release.yml -R DASHUIBOJI/gear-cadre-releases -f source-ref=<full sha> -f runners=hosted
+gh workflow run release.yml -R kax-ade/kax-releases -f source-ref=<full sha> -f runners=hosted
 ```
 
 **Pass `runners=hosted`.** The input defaults to `self-hosted`. A job whose labels match no
 runner queues for up to 24 hours. Releases from 0.2.15 onward ran on hosted runners.
 
-Watch it with `gh run watch -R DASHUIBOJI/gear-cadre-releases <run id>`. It takes about 20 minutes.
+Watch it with `gh run watch -R kax-ade/kax-releases <run id>`. It takes about 20 minutes.
 
 ### Release notes
 
@@ -218,8 +218,8 @@ same text to both releases by hand:
 
 ```sh
 node packages/client/scripts/changelog-cli.mjs notes <version> > notes.md
-gh release edit v<version> -R DASHUIBOJI/gear-cadre-releases --notes-file notes.md
-gh release edit latest     -R DASHUIBOJI/gear-cadre-releases --notes-file notes.md
+gh release edit v<version> -R kax-ade/kax-releases --notes-file notes.md
+gh release edit latest     -R kax-ade/kax-releases --notes-file notes.md
 ```
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
@@ -227,7 +227,7 @@ older builds.
 
 ### After: verify
 
-1. **Artefacts.** `gh release view v<version> -R DASHUIBOJI/gear-cadre-releases` lists these, each
+1. **Artefacts.** `gh release view v<version> -R kax-ade/kax-releases` lists these, each
    with its `.sig` where the updater uses it:
    - `*_x64-setup.exe`;
    - `*_aarch64.dmg`;
@@ -240,14 +240,14 @@ older builds.
 2. **Both feeds advertise the version, for all three platforms:**
 
    ```sh
-   curl -fsSL https://cadre-release.tc-imba.com/latest.json \
+   curl -fsSL https://kax-release.tc-imba.com/latest.json \
      | jq '{version, platforms: (.platforms | keys)}'
-   gh release download latest -R DASHUIBOJI/gear-cadre-releases -p latest.json -O - \
+   gh release download latest -R kax-ade/kax-releases -p latest.json -O - \
      | jq '{version, platforms: (.platforms | keys)}'
    ```
 
 3. **Tag the source** if it was a dispatch (above), and delete the `release-candidate` branch.
-4. **Download page**: <https://cadre-release.tc-imba.com/> names the new version.
+4. **Download page**: <https://kax-release.tc-imba.com/> names the new version.
 5. **Raise the relay floor if this release carries a pending one.** Check
    [Pending floor raises](#pending-floor-raises) below. If this release is the version a pending
    raise waits for, do that raise now, once steps 1 and 2 show both feeds serving it. Then remove
@@ -258,7 +258,7 @@ older builds.
 The relay's `GET /version` returns `apiVersion` and `minClientVersion`. Both are hand-bumped
 constants in `services/api/internal/server/version.go`. There is no environment override, so a
 change reaches a relay only when it is **rebuilt and redeployed**. The hosted relay
-(`cadre.tc-imba.com`) is deployed by hand: nothing in this repository pushes images or deploys it.
+(`kax.tc-imba.com`) is deployed by hand: nothing in this repository pushes images or deploys it.
 
 What the floor does and does not do:
 
@@ -291,8 +291,8 @@ The last raise, 0.3.0 for domain-separated key-binding proofs and the daemon ide
 removed the pre-0.3.0 client fallbacks (bare-nonce retry in `withKeyBindingProof` /
 `run_device_login`, and legacy boot-nonce matching in `judgeIdentity` / `verify_daemon_identity`).
 Before that, 0.2.18 for device-key proof (#871, #903) moved in-tree after the 0.2.18 release, and
-the hosted relay was redeployed from that tree with `CADRE_API_REQUIRE_KEY_PROOF=true` in the same
-deploy (recorded on #748). Operators can now also enable `CADRE_API_REQUIRE_ENROLL_PROOF=true`
+the hosted relay was redeployed from that tree with `KAX_API_REQUIRE_KEY_PROOF=true` in the same
+deploy (recorded on #748). Operators can now also enable `KAX_API_REQUIRE_ENROLL_PROOF=true`
 once their deployed fleet is on 0.3.0+. The switch and the floor move together, never the switch
 alone. Otherwise older desktop builds get a failed sign-in instead of an "update" message.
 
@@ -314,11 +314,11 @@ redeployed** from a `main` that has the change. Like the relay, it is deployed b
 
 Each deployed registry advertises its embedded manifest schema capabilities at
 `GET /registry/v1/schema` (`sha256`, `contributionKinds`, and `permissions`). Before authenticating
-or uploading an archive, `cadre plugin publish` checks that endpoint and refuses early — naming the
+or uploading an archive, `kax plugin publish` checks that endpoint and refuses early — naming the
 unsupported contribution kind(s) or permission(s) and instructing a registry redeploy — whenever the
 target registry predates what the archive declares. Older registries that do not serve
 `/registry/v1/schema` fall through to the upload, where the refusal surfaces at publish time as
-`manifest is invalid at /contributions/0/kind: ...` (as happened with `cadre.git-panel@0.1.0` on
+`manifest is invalid at /contributions/0/kind: ...` (as happened with `kax.git-panel@0.1.0` on
 2026-10-01).
 
 ### Daemon-side roster filtering and legacy release order
@@ -364,11 +364,11 @@ previous version's assets and a manifest whose URLs point at them:
 
 ```sh
 prev=0.2.15
-gh release download v$prev -R DASHUIBOJI/gear-cadre-releases -p latest.json -D rollback
+gh release download v$prev -R kax-ade/kax-releases -p latest.json -D rollback
 # the archive's manifest points at /download/v$prev/, which is fine for a rollback: those assets exist forever
-gh release upload latest -R DASHUIBOJI/gear-cadre-releases --clobber rollback/latest.json
+gh release upload latest -R kax-ade/kax-releases --clobber rollback/latest.json
 # GitHub's "Latest" badge and the /releases/latest redirect still name the bad build until this runs
-gh release edit v$prev -R DASHUIBOJI/gear-cadre-releases --latest
+gh release edit v$prev -R kax-ade/kax-releases --latest
 ```
 
 That makes the alias's `latest.json` advertise the previous version, with URLs into its own
@@ -380,13 +380,13 @@ archive. Four things it leaves alone:
   own mirrored copies;
 - the EdgeOne feed below.
 
-**EdgeOne feed and download page** (`cadre-release.tc-imba.com`). This site is a static deploy made
+**EdgeOne feed and download page** (`kax-release.tc-imba.com`). This site is a static deploy made
 by the release run's `mirror` job, and only that job holds `EDGEONE_API_TOKEN`. Its `latest.json`
 may point at **EdgeOne-hosted copies** of the bad build, which only a redeploy removes. Either:
 
 - **re-run the `mirror` job of the previous version's release run**:
-  `gh run rerun <run id> -R DASHUIBOJI/gear-cadre-releases --job <mirror job id>`, with the job id
-  from `gh run view <run id> -R DASHUIBOJI/gear-cadre-releases --json jobs`. This works while that
+  `gh run rerun <run id> -R kax-ade/kax-releases --job <mirror job id>`, with the job id
+  from `gh run view <run id> -R kax-ade/kax-releases --json jobs`. This works while that
   run's `download-site-edgeone` artefact is retained (7 days); or
 - rebuild the site from the archive with `packages/client/scripts/build-download-site.mjs`, and
   deploy it with the EdgeOne CLI and the token.
@@ -420,13 +420,13 @@ re-uploading the current version's manifest. Record the outcome here.
 ## The updater signing key
 
 `TAURI_SIGNING_PRIVATE_KEY` signs every update. Every installed client trusts its public half,
-which is compiled in from `CADRE_UPDATE_PUBKEY`. **It is the most powerful secret in the
+which is compiled in from `KAX_UPDATE_PUBKEY`. **It is the most powerful secret in the
 project.** Whoever holds it can push arbitrary code to every install through the feed.
 
 - **What it is.** A minisign key, id `36106FA1025CF866`, generated 2026-08-30. It has no
   passphrase, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is deliberately unset. A passphrase would
   sit beside the key in the same secret store and protect nothing.
-- **Where it lives.** A repository secret in `gear-cadre-releases`. Only the `build` legs read it,
+- **Where it lives.** A repository secret in `kax-releases`. Only the `build` legs read it,
   and those run with `contents: read`. **Anyone with write access to that repository can dispatch
   a release, and so can get this key to sign.** Keep that set as small as the set of people you
   would trust with the key itself.
@@ -444,8 +444,8 @@ project.** Whoever holds it can push arbitrary code to every install through the
   here. Never paste the key into an issue, a log, a chat or this file.
 - **Rotation, planned before it is needed.** A client learns a new public key only through an
   update signed by the old one. So:
-  1. generate a new pair (`pnpm --filter @cadre/client tauri signer generate`);
-  2. ship one release, signed with the **old** key, whose compiled-in `CADRE_UPDATE_PUBKEY` is
+  1. generate a new pair (`pnpm --filter @kax/client tauri signer generate`);
+  2. ship one release, signed with the **old** key, whose compiled-in `KAX_UPDATE_PUBKEY` is
      the **new** public key;
   3. give clients time to take it;
   4. switch the `TAURI_SIGNING_PRIVATE_KEY` secret to the new private key.
@@ -463,19 +463,19 @@ project.** Whoever holds it can push arbitrary code to every install through the
 
 ## Secrets and settings this depends on
 
-All of these are in `gear-cadre-releases`, never in this repository:
+All of these are in `kax-releases`, never in this repository:
 
 | name | kind | what it is |
 | --- | --- | --- |
 | `SOURCE_READ_TOKEN` | secret | fine-grained PAT, `Contents: Read` on this repository only |
 | `TAURI_SIGNING_PRIVATE_KEY` | secret | the updater key, above |
-| `CADRE_UPDATE_PUBKEY` | secret | its public half; kept out of `tauri.conf.json` so forks get an inert updater |
+| `KAX_UPDATE_PUBKEY` | secret | its public half; kept out of `tauri.conf.json` so forks get an inert updater |
 | `EDGEONE_API_TOKEN` | secret, optional | EdgeOne Pages deploy; the mirror skips itself without it |
-| `CADRE_DOWNLOAD_SITE_BASE` | variable | `https://cadre-release.tc-imba.com`, compiled in as the feed |
-| `CADRE_DOWNLOAD_SITE_PROJECT` | variable, optional | EdgeOne project name, default `gear-cadre` |
+| `KAX_DOWNLOAD_SITE_BASE` | variable | `https://kax-release.tc-imba.com`, compiled in as the feed |
+| `KAX_DOWNLOAD_SITE_PROJECT` | variable, optional | EdgeOne project name, default `kax` |
 
 **The official relay URL is not one of them, and should not become one.** The relay the app
-offers at first run is compiled in from `CADRE_OFFICIAL_RELAY_URL`, whose one home is
+offers at first run is compiled in from `KAX_OFFICIAL_RELAY_URL`, whose one home is
 [`packages/client/distribution.env`](../packages/client/distribution.env) in this repository
 (#748). `installer.yml` loads that file; `release.yml` still sets its own literal and does not
 check the file out, so until it is changed to load it the same way, switching the relay's

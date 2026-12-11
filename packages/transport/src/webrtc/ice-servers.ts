@@ -1,4 +1,4 @@
-import type { IceServer } from "@cadre/protocol";
+import type { IceServer } from "@kax/protocol";
 
 // Pure, and deliberately free of `node-datachannel`: importing this must not load the native
 // binding. That binding keeps its JS classes in process-global statics bound to whichever

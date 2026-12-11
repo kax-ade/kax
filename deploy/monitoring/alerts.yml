@@ -2,11 +2,11 @@
 # page when users are affected *now*; warn for what will affect them if nobody looks.
 # The runbook for every alert is docs/runbooks/incident.md.
 groups:
-  - name: cadre
+  - name: kax
     rules:
       # A service stopped answering scrapes: crashed, restarting, or its metrics listener is off.
-      - alert: CadreServiceDown
-        expr: up{job=~"cadre-api|cadre-relay|cadre-registry"} == 0
+      - alert: KaxServiceDown
+        expr: up{job=~"kax-api|kax-relay|kax-registry"} == 0
         for: 2m
         labels: { severity: page }
         annotations:
@@ -14,8 +14,8 @@ groups:
           runbook: docs/runbooks/incident.md#1-first-five-minutes
 
       # A dependency stopped answering its probe from inside the service.
-      - alert: CadreDependencyDown
-        expr: cadre_dependency_up == 0
+      - alert: KaxDependencyDown
+        expr: kax_dependency_up == 0
         for: 1m
         labels: { severity: page }
         annotations:
@@ -25,50 +25,50 @@ groups:
       # Probes are excluded from both sides (a 503 from /ready is the dependency alert's job, and
       # healthcheck traffic would otherwise be most of the denominator at alpha volumes), and a
       # traffic floor stops two 500s in a quiet window from paging.
-      - alert: CadreHighErrorRate
+      - alert: KaxHighErrorRate
         expr: |
           (
-            sum by (job) (rate(cadre_http_requests_total{code=~"5..", route!~"/health|/ready"}[5m]))
-              / sum by (job) (rate(cadre_http_requests_total{route!~"/health|/ready"}[5m]))
+            sum by (job) (rate(kax_http_requests_total{code=~"5..", route!~"/health|/ready"}[5m]))
+              / sum by (job) (rate(kax_http_requests_total{route!~"/health|/ready"}[5m]))
           ) > 0.05
-          and sum by (job) (rate(cadre_http_requests_total{route!~"/health|/ready"}[5m])) > 0.1
+          and sum by (job) (rate(kax_http_requests_total{route!~"/health|/ready"}[5m])) > 0.1
         for: 5m
         labels: { severity: page }
         annotations:
           summary: "{{ $labels.job }}: more than 5% of requests are failing with 5xx"
           runbook: docs/runbooks/incident.md#2-finding-what-went-wrong
 
-      - alert: CadreSlowRequests
+      - alert: KaxSlowRequests
         expr: |
           histogram_quantile(0.95,
-            sum by (job, le) (rate(cadre_http_request_duration_seconds_bucket[5m]))) > 1
+            sum by (job, le) (rate(kax_http_request_duration_seconds_bucket[5m]))) > 1
         for: 10m
         labels: { severity: warn }
         annotations:
           summary: "{{ $labels.job }}: p95 request latency above 1s for 10 minutes"
 
-      - alert: CadreDatabasePoolExhausted
+      - alert: KaxDatabasePoolExhausted
         expr: |
-          cadre_db_pool_connections{state="in_use"}
-            >= on (job, instance, pool) cadre_db_pool_connections{state="max_open"}
-          and on (job, instance, pool) cadre_db_pool_connections{state="max_open"} > 0
+          kax_db_pool_connections{state="in_use"}
+            >= on (job, instance, pool) kax_db_pool_connections{state="max_open"}
+          and on (job, instance, pool) kax_db_pool_connections{state="max_open"} > 0
         for: 5m
         labels: { severity: warn }
         annotations:
           summary: "{{ $labels.job }}: the {{ $labels.pool }} database pool has been full for 5 minutes"
 
       # The relay's dominant steady-state database cost (internal/relay/visibility.go).
-      - alert: CadreVisibilitySweepSlow
+      - alert: KaxVisibilitySweepSlow
         expr: |
-          histogram_quantile(0.95, sum by (le) (rate(cadre_relay_visibility_sweep_seconds_bucket[15m]))) > 10
+          histogram_quantile(0.95, sum by (le) (rate(kax_relay_visibility_sweep_seconds_bucket[15m]))) > 10
         for: 15m
         labels: { severity: warn }
         annotations:
           summary: "The relay's visibility sweep p95 is above 10s"
 
       # Sustained credential failures: a client stuck on a revoked token, or somebody guessing.
-      - alert: CadreAuthFailureSpike
-        expr: sum by (job, surface) (rate(cadre_auth_failures_total[10m])) > 1
+      - alert: KaxAuthFailureSpike
+        expr: sum by (job, surface) (rate(kax_auth_failures_total[10m])) > 1
         for: 10m
         labels: { severity: warn }
         annotations:

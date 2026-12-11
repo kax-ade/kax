@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
+import { PluginManifest, type MachinePluginStateMsg } from "@kax/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { SessionState } from "../store/store.js";
 

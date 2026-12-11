@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // SizeWeight is one entry of the frame-size mix: frames whose `ciphertext` is Bytes long, drawn
@@ -23,7 +23,7 @@ type SizeWeight struct {
 // reported. There is no production traffic to sample yet. The shape is what the daemon's traffic
 // looks like from reading it: most frames are streaming agent events (a token delta, a status
 // change -- hundreds of bytes once sealed and base64'd), a quarter are larger tool outputs, and a
-// few are bulk -- a file read or a diff, which cadre-fs chunks at 1 MiB but which is usually far
+// few are bulk -- a file read or a diff, which kax-fs chunks at 1 MiB but which is usually far
 // smaller.
 var DefaultSizes = []SizeWeight{{Bytes: 512, Weight: 70}, {Bytes: 4096, Weight: 25}, {Bytes: 65536, Weight: 5}}
 

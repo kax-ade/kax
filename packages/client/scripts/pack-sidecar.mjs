@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
  * The whole of packaging's payload half, now that the engine packer it used to sit beside is gone:
- * build `crates/`'s `cadre` binary and put it where Tauri's `bundle.externalBin` expects a sidecar.
+ * build `crates/`'s `kax` binary and put it where Tauri's `bundle.externalBin` expects a sidecar.
  *
  *   src-tauri/
  *     binaries/
- *       cadre-x86_64-pc-windows-msvc.exe   # what `externalBin: ["binaries/cadre"]` demands
+ *       kax-x86_64-pc-windows-msvc.exe   # what `externalBin: ["binaries/kax"]` demands
  *
  * Tauri requires the `-$TARGET_TRIPLE` suffix on disk and strips it again when it installs, so the
- * binary lands beside the app executable as plain `cadre[.exe]` — exactly where `resolve_native_cli`
+ * binary lands beside the app executable as plain `kax[.exe]` — exactly where `resolve_native_cli`
  * in `src-tauri/src/paths.rs` looks first. The two halves of that contract are cross-checked by
  * `paths.rs`'s `external_bin_*` tests; this script is only the copy.
  *
@@ -49,28 +49,28 @@ const REPO_ROOT = resolve(PACKAGE_DIR, "..", "..");
 const CRATES_MANIFEST = join(REPO_ROOT, "crates", "Cargo.toml");
 const PLUGINS_MANIFEST = join(REPO_ROOT, "plugins", "Cargo.toml");
 
-/** The cargo package that owns the `cadre` binary (`[[bin]] name = "cadre"`). */
-const CLI_PACKAGE = "cadre-cli";
+/** The cargo package that owns the `kax` binary (`[[bin]] name = "kax"`). */
+const CLI_PACKAGE = "kax-cli";
 
-/** The first-party native Rust agent-provider plugins bundled beside `cadre`. */
+/** The first-party native Rust agent-provider plugins bundled beside `kax`. */
 const NATIVE_PROVIDER_PLUGINS = [
   {
-    id: "cadre.claude",
+    id: "kax.claude",
     vendor: "claude",
-    cargoPackage: "cadre-provider-claude",
-    bin: "cadre-provider-claude",
+    cargoPackage: "kax-provider-claude",
+    bin: "kax-provider-claude",
   },
   {
-    id: "cadre.codex",
+    id: "kax.codex",
     vendor: "codex",
-    cargoPackage: "cadre-provider-codex",
-    bin: "cadre-provider-codex",
+    cargoPackage: "kax-provider-codex",
+    bin: "kax-provider-codex",
   },
   {
-    id: "cadre.gemini",
+    id: "kax.gemini",
     vendor: "gemini",
-    cargoPackage: "cadre-acp",
-    bin: "cadre-provider-gemini",
+    cargoPackage: "kax-acp",
+    bin: "kax-provider-gemini",
   },
 ];
 
@@ -116,13 +116,13 @@ async function sidecarStem() {
   if (!Array.isArray(declared) || declared.length === 0) {
     throw new Error(
       "src-tauri/tauri.conf.json declares no `bundle.externalBin`, so an installer would ship no "
-        + "`cadre` binary at all. Expected an entry like \"binaries/cadre\".",
+        + "`kax` binary at all. Expected an entry like \"binaries/kax\".",
     );
   }
-  const named = declared.filter((entry) => entry.split(/[\\/]/).pop() === "cadre");
+  const named = declared.filter((entry) => entry.split(/[\\/]/).pop() === "kax");
   if (named.length !== 1) {
     throw new Error(
-      `expected exactly one \`bundle.externalBin\` entry named \`cadre\`, found ${JSON.stringify(declared)}`,
+      `expected exactly one \`bundle.externalBin\` entry named \`kax\`, found ${JSON.stringify(declared)}`,
     );
   }
   return named[0];
@@ -190,7 +190,7 @@ function builtWorkspaceBinary(name, triple, cross, manifestPath = CRATES_MANIFES
 }
 
 function builtBinary(triple, cross) {
-  return builtWorkspaceBinary("cadre", triple, cross);
+  return builtWorkspaceBinary("kax", triple, cross);
 }
 
 // Packaging always requires the core set, even for a local, non-official installer. Development
@@ -225,7 +225,7 @@ await mkdir(dirname(target), { recursive: true });
 await copyFile(source, target);
 const { size } = await stat(target);
 process.stdout.write(
-  `sidecar packaged: cadre (${profile}, ${triple}, ${(size / 1024 / 1024).toFixed(1)} MiB)\n`
+  `sidecar packaged: kax (${profile}, ${triple}, ${(size / 1024 / 1024).toFixed(1)} MiB)\n`
     + `  from ${source}\n`
     + `  to   ${target}\n`,
 );
@@ -234,7 +234,7 @@ process.stdout.write(
 // The plugin packages: every `plugins/<dir>/dist/` that `scripts/build-plugin-packages.mjs` built
 // (manifest, icon, `frame/`, and `service/` with its real `node_modules` where there is one),
 // copied whole into `plugin-bundles/<id>/`. `tauri.conf.json` bundles that one directory
-// (`bundle.resources`); the app hands it to the daemon as `CADRE_PLUGIN_ROOT`, which reads each
+// (`bundle.resources`); the app hands it to the daemon as `KAX_PLUGIN_ROOT`, which reads each
 // package's `manifest.json`. The daemon never runs a checkout's copy from an installed app.
 //
 // The packages are **copied, not built, here**: `build-plugin-packages.mjs` owns the layout and
@@ -248,7 +248,7 @@ process.stdout.write(
 //
 // **No Node runtime is packaged.** It used to be a second `externalBin`, ~30 MiB per platform
 // fetched from nodejs.org here. The daemon now finds Node on the machine it runs on, or the person
-// chooses or downloads one from Settings › Connection (`crates/cadred/src/node_runtime.rs`) --
+// chooses or downloads one from Settings › Connection (`crates/kaxd/src/node_runtime.rs`) --
 // which is where the download moved to, digest-checked, for the machine that actually needs it.
 // ---------------------------------------------------------------------------------------------
 
@@ -309,7 +309,7 @@ process.stdout.write(`sandbox runtime packaged\n  to   ${join(TAURI_DIR, "sandbo
 // ---------------------------------------------------------------------------------------------
 // The Claude host: `packages/claude-host` bundled into `claude-host/host.mjs`, its own resource
 // directory rather than a `plugin-bundles/` entry. **Built by default** — the owner approved shipping
-// the Agent SDK it inlines (#1366) — and skipped only for `CADRE_BUNDLE_CLAUDE_HOST=0`; see
+// the Agent SDK it inlines (#1366) — and skipped only for `KAX_BUNDLE_CLAUDE_HOST=0`; see
 // `scripts/bundle-claude-host.mjs`. A failed bundle fails this script and so the build. On an
 // opt-out the directory is removed, so a host bundled by an earlier run is not left looking like
 // this build's output.

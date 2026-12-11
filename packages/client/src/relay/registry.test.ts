@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import type { MachineInfo, RegistryEvent } from "@cadre/protocol";
-import { RelayCredentialRefusedError } from "@cadre/transport/client";
+import type { MachineInfo, RegistryEvent } from "@kax/protocol";
+import { RelayCredentialRefusedError } from "@kax/transport/client";
 import { createRelayRegistry, type RelayRegistryOptions } from "./registry.js";
 
 const identity = { userId: "u-1", publicKey: "pk", secretKey: "A".repeat(88) };
@@ -602,7 +602,7 @@ describe("relay registry client", () => {
 
   describe("shared RelayCredentials", () => {
     it("reuses one bearer token across registry start and org tree fetch, and invalidates on 401", async () => {
-      const { RelayCredentials } = await import("@cadre/transport/client");
+      const { RelayCredentials } = await import("@kax/transport/client");
       const { fetchOrgTree } = await import("./org.js");
       let mints = 0;
       const exp = Math.floor(Date.now() / 1000) + 3600;

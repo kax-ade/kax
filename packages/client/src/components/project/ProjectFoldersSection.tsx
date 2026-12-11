@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { WorkspaceRole } from "@cadre/protocol";
+import type { WorkspaceRole } from "@kax/protocol";
 import { FolderMinus, FolderPlus, Folder, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";

@@ -28,7 +28,7 @@ import { cadenceKey, isControllable, isTerminal, type LoopRow } from "./automati
 import { FOCUS_RING } from "../ui/focus.js";
 import { Tooltip } from "../ui/tooltip.js";
 
-/** The three ways a reader may change a loop. `cadre` owns it or these do nothing. */
+/** The three ways a reader may change a loop. `kax` owns it or these do nothing. */
 export interface LoopHandlers {
   onPause: () => void;
   onResume: () => void;
@@ -118,7 +118,7 @@ export function LoopFacts({ row }: { row: LoopRow }) {
  * The pause/resume and stop buttons, for the **section's title row**.
  *
  * Renders nothing for a loop this client may not control: `isControllable` gates on `source` being
- * `cadre`, and a terminal loop is a summary rather than a control surface — a mirrored session's
+ * `kax`, and a terminal loop is a summary rather than a control surface — a mirrored session's
  * vendor loop gets no buttons, because offering one that cannot work is worse than offering none.
  */
 export function LoopControls({ row, onPause, onResume, onStop }: { row: LoopRow } & LoopHandlers) {

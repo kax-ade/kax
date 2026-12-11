@@ -44,7 +44,7 @@ export interface TranscriptNormalizeOptions {
  * labelled "human".
  *
  * The absence is the truth, and it is a fact a client can act on: an unattributed
- * turn in a conversation CADRE is not executing, on the machine the GUI runs on, was typed by
+ * turn in a conversation KAX is not executing, on the machine the GUI runs on, was typed by
  * the person reading it, and one mirrored from another machine was not. Neither
  * conclusion is available once an identity has been made up.
  *
@@ -104,7 +104,7 @@ function warnOnce(scope: string, type: string): void {
   const id = `${scope} ${type}`;
   if (warned.has(id)) return;
   warned.add(id);
-  console.warn(`[cadre/adapter] ${scope}: unrecognized transcript record type ${JSON.stringify(type)} (dropped)`);
+  console.warn(`[kax/adapter] ${scope}: unrecognized transcript record type ${JSON.stringify(type)} (dropped)`);
 }
 
 /**
@@ -129,7 +129,7 @@ function warnOnce(scope: string, type: string): void {
  * instant. An offset form names a real instant and is kept as that instant; the reader's own zone is
  * applied in the UI, by the UI (#447).
  *
- * The twin of `vendor_timestamp` in `crates/cadre-adapter/src/mirror/transcript.rs`. Two copies
+ * The twin of `vendor_timestamp` in `crates/kax-adapter/src/mirror/transcript.rs`. Two copies
  * because there is no Rust in a plain browser tab, which is the same reason this whole package
  * exists; they are pinned to each other by the shapes named above, and both suites name the same
  * cases so a drift shows up as a failure rather than as a conversation that reads differently in

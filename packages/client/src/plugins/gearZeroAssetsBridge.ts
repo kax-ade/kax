@@ -1,5 +1,5 @@
-import { EDITOR_ID, METHODS, PLUGIN_ID } from "@cadre/gear-zero-assets-plugin/contract";
-import { isPbrEnvironment } from "@cadre/3d-previewer-plugin/contract";
+import { EDITOR_ID, METHODS, PLUGIN_ID } from "@kax/gear-zero-assets-plugin/contract";
+import { isPbrEnvironment } from "@kax/3d-previewer-plugin/contract";
 import { DownloadToken } from "./assetStudioContract.js";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
@@ -25,7 +25,7 @@ export function registerGearZeroAssetsBridge(options: Options): () => void {
         if (method === "host.appearance") return { dark: document.documentElement.classList.contains("dark"), hasProject: options.workspaceFor(identity) !== undefined, hasSession: !!identity.sessionId };
         if (method === "host.environment") {
           if (!isPbrEnvironment(params.name)) throw new Error("Invalid lighting environment.");
-          const { PBR_ENV_ASSET_URLS } = await import("@cadre/3d-previewer-plugin/assets");
+          const { PBR_ENV_ASSET_URLS } = await import("@kax/3d-previewer-plugin/assets");
           const response = await fetch(PBR_ENV_ASSET_URLS[params.name]);
           if (!response.ok) throw new Error("Unable to load the built-in lighting environment.");
           return pluginBridgeBinaryResult(new Uint8Array(await response.arrayBuffer()), { mime: "image/vnd.radiance" });

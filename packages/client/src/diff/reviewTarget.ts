@@ -16,7 +16,7 @@ export interface CommandDetails {
  * bring into view.
  *
  * Kept outside the tab's identity on purpose. A session has **one** Review tab
- * (`cadre-review:/<sessionId>`), the way Codex has one, and every way into it - the turn card's
+ * (`kax-review:/<sessionId>`), the way Codex has one, and every way into it - the turn card's
  * Review button, a file row, a tool row's "Open diff" - retargets that tab rather than opening
  * another. So the tab's resource names only the session, and this map carries the rest.
  */

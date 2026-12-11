@@ -25,16 +25,16 @@ test.describe.serial("links in a Chinese reply", () => {
     // The `\.tools` folder survived, so the image was found and drawn.
     await expect(page.locator("[data-chat-image=ready]")).toHaveCount(1);
 
-    await expect(page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/art/walk_loop.gif"]')).toHaveText(
+    await expect(page.locator('[data-kax-file-link="C:/work/kax/games/rust-town/art/walk_loop.gif"]')).toHaveText(
       "games\\rust-town\\art\\walk_loop.gif",
     );
-    await expect(page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]')).toHaveText(
+    await expect(page.locator('[data-kax-file-link="C:/work/kax/games/rust-town/README.md"]')).toHaveText(
       "games/rust-town/README.md",
     );
 
     // The deleted image says where it was looked for.
     await expect(page.locator("[data-chat-image=error] [data-chat-image-path]")).toHaveText(
-      "C:/work/cadre/.tools/archive/old-shot.png",
+      "C:/work/kax/.tools/archive/old-shot.png",
     );
 
     await page.screenshot({ path: "screenshots/session-cjk-links-top.png", animations: "disabled" });
@@ -44,12 +44,12 @@ test.describe.serial("links in a Chinese reply", () => {
     await gotoScenario(page, "buddy-image-link");
     await expect(page.locator(".editor-group-container")).toHaveCount(1);
 
-    const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/art/walk_loop.gif"]');
+    const link = page.locator('[data-kax-file-link="C:/work/kax/games/rust-town/art/walk_loop.gif"]');
     await expect(link).toHaveCount(1);
     await link.click();
 
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
-    const pane = page.locator("[data-cadre-image-pane]");
+    const pane = page.locator("[data-kax-image-pane]");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("[data-image-pane-img]")).toBeVisible();
     await expect(page.locator(".tabs-container .tab", { hasText: "walk_loop.gif" })).toHaveCount(1);

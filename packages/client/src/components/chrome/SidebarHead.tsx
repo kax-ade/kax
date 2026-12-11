@@ -2,11 +2,11 @@ import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import { useWindowChrome } from "../../platform/windowChrome.js";
 import { ChatListToggle } from "./ChatListToggle.js";
 import { DragSpacer } from "./DragSpacer.js";
-import { GearCadreLogo } from "./GearCadreLogo.js";
+import { KaxLogo } from "./KaxLogo.js";
 import { LeftControlsHost } from "./LeftControlsHost.js";
 
 /**
- * The chat list's first row: the Gear Cadre lockup and, outside macOS, the sidebar toggle and any
+ * The chat list's first row: the Kax lockup and, outside macOS, the sidebar toggle and any
  * left-hand window controls. The lockup moves the window, since it sits inside a drag spacer and
  * takes no pointer events.
  *
@@ -25,7 +25,7 @@ export function SidebarHead({ hideWindowControls = false }: { hideWindowControls
       {hideWindowControls ? null : <LeftControlsHost />}
       {chrome.native ? null : <ChatListToggle placement="sidebar" className={drawnLeft ? "ml-1 self-center" : "ml-2 self-center"} />}
       <DragSpacer className="pl-2">
-        <GearCadreLogo height={20} className="shrink-0" />
+        <KaxLogo height={20} className="shrink-0" />
       </DragSpacer>
     </div>
   );

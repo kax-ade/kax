@@ -1,6 +1,6 @@
 import { spotFixtureCapture } from "./spotEvidenceFixture.js";
 import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
-import type {BuildStatus,Run} from "@cadre/game-preview-plugin/contract";
+import type {BuildStatus,Run} from "@kax/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
@@ -28,7 +28,7 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
   const runtime:PluginHostRuntime={
     canWrite:(...scope)=>previous?.canWrite(...scope)??true,
     async call(identity,method,params){
-      if(identity.pluginId!=="cadre.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
+      if(identity.pluginId!=="kax.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
       calls.push({method,params});const input=params as Record<string,unknown>;
       if(method==="build.prepare")return {ok:true,value:{token:buildId,project:"/games/puzzle-garden",expiresInSeconds:60,plan:{command:"npm run build",script:`node build.mjs ${"--fixture-check ".repeat(120)}END OF FIXTURE BUILD SCRIPT`,executable:"/usr/local/bin/npm",directory:input.directory,entry:input.entry,fingerprint:"a".repeat(64)}}};
       if(method==="build.poll")return {ok:true,value:{build:build(buildReady)}};
@@ -47,7 +47,7 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
       const run=runs.get(input.runId as string);if(!run)return {ok:false,error:{code:"MISSING",message:"Unknown fixture run"}};
       if(method==="run.stop")run.state="stopped";
       if(method.startsWith("phone.")){
-        if(method==="phone.start")phones.set(run.id,{state:"running",url:"http://192.168.1.2:1234/"+"a".repeat(32)+"/__cadre_phone/",qrSvg:'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="white"/><text x="12" y="120">Explicit fixture QR</text></svg>',expiresAt:Math.floor(Date.now()/1000)+1800,measurement:"browser-reported; unverified device identity; no heat or battery measurement",phones:[{state:"connected",sample:{id:"00000000-0000-4000-8000-000000000001",sequence:1,elapsedMs:2000,frames:118,slowFrames:1,maxFrameMs:55,visible:true,closed:false,width:390,height:844,userAgent:"Explicit phone fixture",errors:["<img src=x onerror=alert(1)>"]}}]});
+        if(method==="phone.start")phones.set(run.id,{state:"running",url:"http://192.168.1.2:1234/"+"a".repeat(32)+"/__kax_phone/",qrSvg:'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="white"/><text x="12" y="120">Explicit fixture QR</text></svg>',expiresAt:Math.floor(Date.now()/1000)+1800,measurement:"browser-reported; unverified device identity; no heat or battery measurement",phones:[{state:"connected",sample:{id:"00000000-0000-4000-8000-000000000001",sequence:1,elapsedMs:2000,frames:118,slowFrames:1,maxFrameMs:55,visible:true,closed:false,width:390,height:844,userAgent:"Explicit phone fixture",errors:["<img src=x onerror=alert(1)>"]}}]});
         const phone=phones.get(run.id);if(method==="phone.stop"&&phone)phone.state="stopped";
         return {ok:true,value:{capture:run.capture,phone:phone?{...phone}:undefined}};
       }
@@ -90,6 +90,6 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
       return {status:"applied",descriptor:structuredClone(descriptor)};
     },
   });
-  window.__cadreGamePreviewFixture={calls,nativeCalls,completeBuild(){buildReady=true},enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+  window.__kaxGamePreviewFixture={calls,nativeCalls,completeBuild(){buildReady=true},enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
-declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];completeBuild():void;enableSourceBinding():void;changeSource():void}}}
+declare global {interface Window{__kaxGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];completeBuild():void;enableSourceBinding():void;changeSource():void}}}

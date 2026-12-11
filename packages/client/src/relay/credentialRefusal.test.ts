@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { RelayCredentialRefusedError } from "@cadre/transport/client";
+import { RelayCredentialRefusedError } from "@kax/transport/client";
 import { reportWorkbenchProblem, resetWorkbenchProblems, workbenchProblems } from "../workbench/problems.js";
 import {
   ACCOUNT_REVOKED, ACCOUNT_SUSPENDED, clearRegistryProblems, describeCredentialRefusal, reportRegistryFailure,

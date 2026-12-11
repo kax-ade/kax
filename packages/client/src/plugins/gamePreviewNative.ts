@@ -2,10 +2,10 @@ import type { PluginBridgeIdentity } from "../workbench/pluginBridge.js";
 import { samePluginScope } from "../workbench/pluginContext.js";
 import { EvidenceNativeCalls } from "../evidence/nativeCalls.js";
 import { GodotPlayFrame, type GodotNativeApi } from "./godotPlayNative.js";
-import type { Run } from "@cadre/game-preview-plugin/contract";
+import type { Run } from "@kax/game-preview-plugin/contract";
 
-export const GAME_PREVIEW_ID = "cadre.game-preview";
-export const GAME_PREVIEW_EDITOR = "cadre.game-preview.editor";
+export const GAME_PREVIEW_ID = "kax.game-preview";
+export const GAME_PREVIEW_EDITOR = "kax.game-preview.editor";
 export const gamePreviewNative: GodotNativeApi = {
   supported: () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window && /Mac/i.test(navigator.platform),
   async attach(identity) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_attach", { identity }); },

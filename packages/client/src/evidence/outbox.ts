@@ -37,7 +37,7 @@ const targetKey = (scope: EvidenceScope, sessionId: string) => JSON.stringify([e
 /** Durable intent and composer marker. No operation is automatically reinserted after a crash. */
 export class EvidenceOutbox {
   #database?: Promise<IDBDatabase>;
-  constructor(private readonly factory: IDBFactory = globalThis.indexedDB, private readonly name = "cadre.evidence-outbox.v1") {}
+  constructor(private readonly factory: IDBFactory = globalThis.indexedDB, private readonly name = "kax.evidence-outbox.v1") {}
   private open(): Promise<IDBDatabase> {
     if (!this.factory) return Promise.reject(new EvidenceError("unavailable", "Evidence draft storage is unavailable"));
     return this.#database ??= new Promise<IDBDatabase>((resolve, reject) => {

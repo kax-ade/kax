@@ -79,7 +79,7 @@ export type FsDenialReason = OpenEnum<(typeof FS_DENIAL_REASONS)[number]>;
  * `code` is the symbolic errno the mapping keys on, verbatim (`"ENOENT"`, `"EACCES"`, …), or
  * `"EUNKNOWN"` when the platform gave none.
  *
- * **A refusal is not a miss.** `denied` set means CADRE refused; `code` is then `"EACCES"` and the
+ * **A refusal is not a miss.** `denied` set means KAX refused; `code` is then `"EACCES"` and the
  * daemon touched no filesystem to decide it, so a path outside every root produces byte-identical
  * output whether or not it exists.
  */
@@ -88,7 +88,7 @@ export const FsError = z.object({
   code: z.string().min(1),
   /** Human-readable. Safe to log; for a denial it is fixed text that reveals nothing. */
   message: z.string(),
-  /** Set only for a CADRE refusal. See {@link FS_DENIAL_REASONS}. */
+  /** Set only for a KAX refusal. See {@link FS_DENIAL_REASONS}. */
   denied: FsDenialReason.optional(),
   /** The path the failure is about, echoed back so a log line stands alone. */
   path: z.string().optional(),

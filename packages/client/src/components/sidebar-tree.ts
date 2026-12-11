@@ -1,4 +1,4 @@
-import type { SessionEventMsg, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { folderName, normalizePath, sessionFolder } from "./machine-overview.js";
 import { applyMachineSessionView, lastActivityAt, type ChatListModel, type ProjectEntry } from "./session-list.js";
 import type { MachineSessionView } from "../store/machineSessionView.js";
@@ -364,7 +364,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
      * The folder roots each entry owns, resolved once per entry.
      *
      * A heading in this mode is a **checkout**, not a directory a session happened to run in. Those
-     * are different things: a session in `…/cadre/packages/client` is working in the `cadre`
+     * are different things: a session in `…/kax/packages/client` is working in the `kax`
      * checkout, and giving it a heading of its own would split one checkout into as many headings as
      * it has subdirectories somebody has ever `cd`-ed into.
      */

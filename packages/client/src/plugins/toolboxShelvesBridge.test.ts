@@ -4,7 +4,7 @@ import {emptyLibrary,type LibraryRepository} from './gameLibraryStore.js';
 import type {PluginMachineBridgeIdentity} from '../workbench/pluginBridge.js';
 const {call}=vi.hoisted(()=>({call:vi.fn()}));
 vi.mock('./hostRuntime.js',()=>({requirePluginHostRuntime:()=>({call})}));
-const identity:PluginMachineBridgeIdentity={pluginId:'cadre.game-design',contributionId:'cadre.game-design.toolbox',instanceId:'frame',machineId:'local-machine',workspacePath:'/garden',sessionId:'chat',contextId:'local'};
+const identity:PluginMachineBridgeIdentity={pluginId:'kax.game-design',contributionId:'kax.game-design.toolbox',instanceId:'frame',machineId:'local-machine',workspacePath:'/garden',sessionId:'chat',contextId:'local'};
 const id='11111111-1111-4111-8111-111111111111';
 const result={id,name:'Rain reference',kind:'image',placement:'reference',createdAt:1,parent:null};
 const actions:ToolboxShelvesActions[]=[];

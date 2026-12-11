@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { deviceSas } from "../../crypto/device-sas.js";
 import type { DeviceInfoResponse } from "../../relay/recovery.js";

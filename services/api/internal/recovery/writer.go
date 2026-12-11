@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 /*
@@ -110,7 +110,7 @@ type Session struct {
 //
 // # Why FOR UPDATE, and why the lock is taken as a projection rather than a predicate
 //
-// The generation row's share lock does **not** serialise two `cadre-api` writers against each
+// The generation row's share lock does **not** serialise two `kax-api` writers against each
 // other -- that is the point of it being a share lock, and Store.AssertWriter says so. So
 // without a lock here, two concurrent provisions of the same account both read "not
 // provisioned", both pass the 409, and the second one's `UPDATE` waits for the first and then

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair, b64 } from "@cadre/crypto";
+import { generateSigningKeyPair, b64 } from "@kax/crypto";
 import { listUsers } from "./shares.js";
 
 const identity = (() => {

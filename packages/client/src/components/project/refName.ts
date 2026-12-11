@@ -3,7 +3,7 @@ import type { MessageKey } from "../../i18n/index.js";
 /**
  * Whether a typed branch name is one git will accept — the **client's** copy of the rule (#1138).
  *
- * `cadre_vcs::git::validate_ref` is the authority and the daemon runs it before git does; this exists
+ * `kax_vcs::git::validate_ref` is the authority and the daemon runs it before git does; this exists
  * so a typo is answered under the field being typed in rather than after a round trip, and it is
  * written from git's own list of ref-name rules so the two cannot drift into disagreeing about, say,
  * a space or a `..`. The whole rule is offline: every clause below is decided by the characters
@@ -22,7 +22,7 @@ import type { MessageKey } from "../../i18n/index.js";
  * - no `..`, no `@{`, and no `/` at the start or end, no `//`;
  * - no component starting with `.`, and none ending with `.` or `.lock` — which covers the whole
  *   name's own trailing `.`/`.lock` as its last component;
- * - a leading `-` is refused by CADRE as well as by git, because git reads it as an option wherever
+ * - a leading `-` is refused by KAX as well as by git, because git reads it as an option wherever
  *   it sits (`--upload-pack=…` is a command to run).
  */
 export function refNameProblem(ref: string): MessageKey | undefined {

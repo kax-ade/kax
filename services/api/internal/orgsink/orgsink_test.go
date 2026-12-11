@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/server"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/server"
 )
 
 // recordingBus is an OrgBus that keeps what was published, in order.
@@ -173,7 +173,7 @@ func TestASinkWithNoCarrierDropsAndSaysSoInItsStatus(t *testing.T) {
 	}
 }
 
-// A nil publisher is a nil sink is a no-op, so cmd/cadre-api can wire one unconditionally.
+// A nil publisher is a nil sink is a no-op, so cmd/kax-api can wire one unconditionally.
 func TestANilSinkIsSafeToCall(t *testing.T) {
 	var sink *Sink
 	sink.Org(context.Background(), server.OrgEvent{Change: "member.changed"}, []string{"u1"})
@@ -207,7 +207,7 @@ func TestAFailingCarrierIsReportedFailing(t *testing.T) {
 	t.Fatalf("a carrier that refused every publish reports %+v", sink.Health())
 }
 
-// The sink is what cadre-api actually wires, so the compiler is made to prove it fits both seams.
+// The sink is what kax-api actually wires, so the compiler is made to prove it fits both seams.
 var (
 	_ server.OrgEventSink = (*Sink)(nil)
 	_ server.OnlineUsers  = (*relay.RedisCluster)(nil)

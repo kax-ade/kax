@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { createSessionStore } from "./store.js";
 import { SNAPSHOT_VERSION, type RelaySnapshot } from "./relaySnapshot.js";
 
@@ -32,7 +32,7 @@ const session: SessionSummary = {
   state: "alive",
 };
 
-const project = { projectId: "p-1", machineId: "m-1", name: "cadre", path: "/repo" } as unknown as ProjectInfo;
+const project = { projectId: "p-1", machineId: "m-1", name: "kax", path: "/repo" } as unknown as ProjectInfo;
 
 const snapshot = (patch: Partial<RelaySnapshot> = {}): RelaySnapshot => ({
   version: SNAPSHOT_VERSION,
@@ -64,7 +64,7 @@ describe("seeding a relay context from its snapshot", () => {
     expect(state.snapshotTakenAt).toBe(5_000);
     // The sessions and projects come with it, so the sidebar has rows rather than an empty pane.
     expect(state.sessions.get("s-1")?.name).toBe("cached conversation");
-    expect(state.projects.get("p-1")?.name).toBe("cadre");
+    expect(state.projects.get("p-1")?.name).toBe("kax");
   });
 
   /**
@@ -117,7 +117,7 @@ describe("seeding a relay context from its snapshot", () => {
     store.getState().seedRelaySnapshot(SERVER.serverId, snapshot({ takenAt: 4_000 }));
     const state = store.getState();
     expect(state.sessions.get("s-1")?.name).toBe("cached conversation");
-    expect(state.projects.get("p-1")?.name).toBe("cadre");
+    expect(state.projects.get("p-1")?.name).toBe("kax");
     expect(state.snapshotTakenAt).toBe(4_000);
     // And the live row it merged around kept its liveness and stayed out of the seeded set.
     expect(state.machines.get("m-1")?.online).toBe(true);

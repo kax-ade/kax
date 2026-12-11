@@ -1,9 +1,9 @@
 //! Authenticated local-daemon access shared by native preview surfaces.
 //! Credentials and native surface addresses stay in this process.
-use cadre_protocol::generated::{
+use kax_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, PluginCall, PluginContextRef,
 };
-use cadre_transport::{Subscription, TransportClient, TransportClientOptions};
+use kax_transport::{Subscription, TransportClient, TransportClientOptions};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -22,14 +22,14 @@ pub(crate) enum NativeService {
 impl NativeService {
     fn plugin_id(self) -> &'static str {
         match self {
-            Self::GodotPlay => "cadre.godot-play",
-            Self::GamePreview => "cadre.game-preview",
+            Self::GodotPlay => "kax.godot-play",
+            Self::GamePreview => "kax.game-preview",
         }
     }
     fn contribution_id(self) -> &'static str {
         match self {
-            Self::GodotPlay => "cadre.godot-play.service",
-            Self::GamePreview => "cadre.game-preview.service",
+            Self::GodotPlay => "kax.godot-play.service",
+            Self::GamePreview => "kax.game-preview.service",
         }
     }
     fn hello_name(self) -> &'static str {
@@ -40,8 +40,8 @@ impl NativeService {
     }
     fn user_id(self) -> &'static str {
         match self {
-            Self::GodotPlay => "cadre-godot-native",
-            Self::GamePreview => "cadre-game-preview-native",
+            Self::GodotPlay => "kax-godot-native",
+            Self::GamePreview => "kax-game-preview-native",
         }
     }
 }
@@ -52,12 +52,12 @@ pub struct Identity {
     pub machine_id: String,
     #[serde(
         default,
-        deserialize_with = "cadre_protocol::serde_support::optional_non_null"
+        deserialize_with = "kax_protocol::serde_support::optional_non_null"
     )]
     pub session_id: Option<String>,
     #[serde(
         default,
-        deserialize_with = "cadre_protocol::serde_support::optional_non_null"
+        deserialize_with = "kax_protocol::serde_support::optional_non_null"
     )]
     pub workspace_path: Option<String>,
     pub instance_id: String,
@@ -150,7 +150,7 @@ impl Local {
             // The pre-auth answer from a current daemon is redacted (#995 §1); only the
             // authenticated one carries the nonce compared below.
             DaemonEvent::DaemonInfoResult(info)
-                if info.nonce != cadre_protocol::DAEMON_INFO_REDACTED =>
+                if info.nonce != kax_protocol::DAEMON_INFO_REDACTED =>
             {
                 if let Some(tx) = info_tx.lock().unwrap().take() {
                     let _ = tx.send(info.clone());
@@ -182,11 +182,11 @@ impl Local {
         // The token only once the listener proved it is the daemon the lock names (#995 §1).
         // Something else may hold the port; it gets neither the token nor the game.
         let url = format!("ws://127.0.0.1:{}", lock.port);
-        let credentials = cadre_transport::LoopbackCredentials {
+        let credentials = kax_transport::LoopbackCredentials {
             token: lock.token,
             boot_nonce: Some(lock.nonce.clone()),
         };
-        if let Err(err) = cadre_transport::present_loopback_token(
+        if let Err(err) = kax_transport::present_loopback_token(
             &transport,
             &url,
             &credentials,
@@ -194,11 +194,11 @@ impl Local {
                 r#type: ClientHello::TYPE.into(),
                 name: service.hello_name().into(),
                 user_id: service.user_id().into(),
-                protocol_version: Some(cadre_transport::PROTOCOL_VERSION.into()),
+                protocol_version: Some(kax_transport::PROTOCOL_VERSION.into()),
                 supported_contribution_kinds: None,
                 token: None,
             },
-            cadre_transport::IDENTITY_TIMEOUT_MS,
+            kax_transport::IDENTITY_TIMEOUT_MS,
         )
         .await
         {

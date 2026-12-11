@@ -1,4 +1,4 @@
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 /** Recognize control envelopes even when an old daemon truncated their derived title. */
 export function isCodexInternalContext(text: string): boolean {

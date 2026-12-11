@@ -5,7 +5,7 @@ import type {
   ClientCommandMsg,
   DaemonEventMsg,
   PluginCallMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { ASSET_MAX_IMAGE_BYTES, ASSET_STUDIO_DOWNLOAD_CHUNK, type DownloadTokenMsg } from "./assetStudioContract.js";
 import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.js";
 import {
@@ -36,8 +36,8 @@ const ASSET_TRANSFER_CHUNK_BYTES = 256 * 1024;
 const IDENTITY: PluginIdentity = {
   machineId: "machine-1",
   sessionId: "session-1",
-  pluginId: "cadre.asset-studio",
-  contributionId: "cadre.asset-studio.service",
+  pluginId: "kax.asset-studio",
+  contributionId: "kax.asset-studio.service",
   instanceId: "tab-7",
 };
 
@@ -285,7 +285,7 @@ function writeResult(command: { requestId: string; machineId: string; path: stri
 }
 
 describe("AssetStudioTransfers upload", () => {
-  it("stages the bytes under .cadre/asset-studio, then calls importPath with that path", async () => {
+  it("stages the bytes under .kax/asset-studio, then calls importPath with that path", async () => {
     const { fake, client, transfers } = setup();
     const bytes = pattern(64);
 
@@ -293,7 +293,7 @@ describe("AssetStudioTransfers upload", () => {
 
     const write = await writeCommand(fake);
     expect(write.path.split("/").at(-1)).toMatch(UUID);
-    expect(write.path).toMatch(/^\/workspace\/game\/\.cadre\/asset-studio\/\.import-tmp\//);
+    expect(write.path).toMatch(/^\/workspace\/game\/\.kax\/asset-studio\/\.import-tmp\//);
     expect(write.path).not.toContain("hero.png"); // the picked name never becomes part of the path
     expect((write as { bytes?: number }).bytes).toBe(bytes.byteLength);
     // Reassembled from the frames alone - the property the daemon's buffer depends on.
@@ -313,8 +313,8 @@ describe("AssetStudioTransfers upload", () => {
       return found;
     });
     expect(command).toMatchObject({
-      pluginId: "cadre.asset-studio",
-      contributionId: "cadre.asset-studio.service",
+      pluginId: "kax.asset-studio",
+      contributionId: "kax.asset-studio.service",
       instanceId: "tab-7",
       method: "importPath",
       params: { projectId: "p1", path: write.path, label: "hero.png" },
@@ -333,7 +333,7 @@ describe("AssetStudioTransfers upload", () => {
     const pending = transfers.upload(IDENTITY, { projectId: "p1", fileName: "hero.png" }, pattern(8));
     const write = await writeCommand(fake);
 
-    expect(write.path).toMatch(/^C:\\work\\game\\\.cadre\\asset-studio\\\.import-tmp\\/);
+    expect(write.path).toMatch(/^C:\\work\\game\\\.kax\\asset-studio\\\.import-tmp\\/);
     expect(write.path.split("\\").at(-1)).toMatch(UUID);
     fake.emit(writeResult(write, 8));
     const command = await vi.waitFor(() => {
@@ -401,7 +401,7 @@ describe("AssetStudioTransfers upload", () => {
       pluginId: command.pluginId,
       contributionId: command.contributionId,
       instanceId: command.instanceId,
-      message: "permission denied reading /Users/someone/.cadre/relay-token",
+      message: "permission denied reading /Users/someone/.kax/relay-token",
     });
 
     await expect(pending).rejects.toThrow(PLUGIN_CALL_FAILED_MESSAGE);
@@ -598,7 +598,7 @@ describe("AssetStudioTransfers download", () => {
     it("never puts the daemon's own header error in the rejection", async () => {
       const { fake, transfers } = setup();
       const pending = transfers.download(IDENTITY, tokenFor(bytes.byteLength));
-      const leaky = "permission denied reading /Users/someone/.cadre/relay-token: sk-live-abc123";
+      const leaky = "permission denied reading /Users/someone/.kax/relay-token: sk-live-abc123";
 
       fake.emitBinary(downloadFrame(requestIdOf(fake.calls()[0]!), 0, true, { error: leaky }), new Uint8Array(0));
 

@@ -30,9 +30,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	registrymigrations "github.com/AlayaGear/gear-cadre/services/api/migrations/registry"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	registrymigrations "github.com/kax-ade/kax/services/api/migrations/registry"
 )
 
 // requireDatabaseURL fails -- it does not skip -- when there is no Postgres configured. See the
@@ -76,7 +76,7 @@ func openStore(t *testing.T, name string) *storeFixture {
 	return &storeFixture{store: NewStore(database), database: database, dsn: dsn, ctx: ctx}
 }
 
-// openStoreWithIdentity is openStore plus `cadre-api`'s own migrations, which is where
+// openStoreWithIdentity is openStore plus `kax-api`'s own migrations, which is where
 // `public."User"` comes from. Only IsAdmin needs it, and it is a separate helper rather than the
 // default because bringing 23 tables up costs a second per test that does not read them.
 func openStoreWithIdentity(t *testing.T, name string) *storeFixture {
@@ -157,11 +157,11 @@ func (f *storeFixture) seedVersion(t *testing.T, pluginID, version, platform str
 func newVersionFor(pluginID, version, platform string) NewVersion {
 	digest := sha256.Sum256([]byte(pluginID + "@" + version + "/" + platform))
 	return NewVersion{
-		PluginID:     pluginID,
-		Version:      version,
-		Manifest:     json.RawMessage(fmt.Sprintf(`{"id":%q,"version":%q}`, pluginID, version)),
-		EnginesCadre: ">=0.1.0",
-		PublishedBy:  "user_seed",
+		PluginID:    pluginID,
+		Version:     version,
+		Manifest:    json.RawMessage(fmt.Sprintf(`{"id":%q,"version":%q}`, pluginID, version)),
+		EnginesKax:  ">=0.1.0",
+		PublishedBy: "user_seed",
 		Asset: NewAsset{
 			Platform:  platform,
 			ObjectKey: fmt.Sprintf("plugins/%s/%s/%s.tgz", pluginID, version, platform),
@@ -188,27 +188,27 @@ func pluginIDs(plugins []Plugin) []string {
 func TestStoreClaimPublisherRefusesADuplicateInEitherCase(t *testing.T) {
 	f := openStore(t, "registry_store_claim")
 
-	claimed, err := f.store.ClaimPublisher(f.ctx, "cadre", "user_1")
+	claimed, err := f.store.ClaimPublisher(f.ctx, "kax", "user_1")
 	if err != nil {
 		t.Fatalf("ClaimPublisher: %v", err)
 	}
-	if claimed.Name != "cadre" || claimed.OwnerUserID != "user_1" {
-		t.Errorf("claimed %+v, want name cadre owned by user_1", claimed)
+	if claimed.Name != "kax" || claimed.OwnerUserID != "user_1" {
+		t.Errorf("claimed %+v, want name kax owned by user_1", claimed)
 	}
 	if claimed.CreatedAt.IsZero() {
 		t.Error("created_at came back zero; the column has a default and is selected back")
 	}
 
-	_, err = f.store.ClaimPublisher(f.ctx, "cadre", "user_2")
+	_, err = f.store.ClaimPublisher(f.ctx, "kax", "user_2")
 	if !errors.Is(err, ErrPublisherTaken) {
 		t.Errorf("re-claiming an exact name gave %v, want ErrPublisherTaken", err)
 	}
 
-	// The case-insensitive half, which the primary key alone does not give. `Cadre` beside `cadre`
+	// The case-insensitive half, which the primary key alone does not give. `Kax` beside `kax`
 	// would be two accounts owning one namespace.
-	_, err = f.store.ClaimPublisher(f.ctx, "Cadre", "user_2")
+	_, err = f.store.ClaimPublisher(f.ctx, "Kax", "user_2")
 	if !errors.Is(err, ErrPublisherTaken) {
-		t.Errorf("claiming \"Cadre\" beside \"cadre\" gave %v, want ErrPublisherTaken", err)
+		t.Errorf("claiming \"Kax\" beside \"kax\" gave %v, want ErrPublisherTaken", err)
 	}
 	// Distinguishable in both directions: a caller branching on ErrPublisherTaken must not also
 	// match the store's other sentinel.
@@ -230,7 +230,7 @@ func TestStorePublishersOfListsTheCallersNames(t *testing.T) {
 	f := openStore(t, "registry_store_publishers_of")
 
 	for _, claim := range []struct{ name, owner string }{
-		{"cadre", "user_1"}, {"acme", "user_1"}, {"other", "user_2"},
+		{"kax", "user_1"}, {"acme", "user_1"}, {"other", "user_2"},
 	} {
 		if _, err := f.store.ClaimPublisher(f.ctx, claim.name, claim.owner); err != nil {
 			t.Fatalf("ClaimPublisher(%q): %v", claim.name, err)
@@ -245,8 +245,8 @@ func TestStorePublishersOfListsTheCallersNames(t *testing.T) {
 	for _, publisher := range mine {
 		names = append(names, publisher.Name)
 	}
-	if strings.Join(names, ",") != "acme,cadre" {
-		t.Errorf("PublishersOf(user_1) = %v, want [acme cadre] in name order", names)
+	if strings.Join(names, ",") != "acme,kax" {
+		t.Errorf("PublishersOf(user_1) = %v, want [acme kax] in name order", names)
 	}
 
 	theirs, err := f.store.PublishersOf(f.ctx, "user_2")
@@ -279,7 +279,7 @@ func TestStorePublishersOfListsTheCallersNames(t *testing.T) {
 func TestStoreUpsertPluginCreatesThenRefreshesOneRow(t *testing.T) {
 	f := openStore(t, "registry_store_upsert")
 
-	created := f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	created := f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 	if created.Description != "" || created.UnpublishedAt != nil {
 		t.Errorf("created %+v, want an empty description and a published plugin", created)
 	}
@@ -288,7 +288,7 @@ func TestStoreUpsertPluginCreatesThenRefreshesOneRow(t *testing.T) {
 		t.Errorf("plugins with a NULL description: %d, want 1", rows)
 	}
 
-	updated := f.seedPlugin(t, "cadre.demo", "cadre", "Demo Studio", "Draws things")
+	updated := f.seedPlugin(t, "kax.demo", "kax", "Demo Studio", "Draws things")
 	if updated.DisplayName != "Demo Studio" || updated.Description != "Draws things" {
 		t.Errorf("updated %+v, want the newer manifest's name and description", updated)
 	}
@@ -296,8 +296,8 @@ func TestStoreUpsertPluginCreatesThenRefreshesOneRow(t *testing.T) {
 		t.Errorf("created_at moved from %v to %v; an upsert must not re-create the row",
 			created.CreatedAt, updated.CreatedAt)
 	}
-	if updated.PublisherName != "cadre" {
-		t.Errorf("publisher_name is %q after an upsert, want cadre", updated.PublisherName)
+	if updated.PublisherName != "kax" {
+		t.Errorf("publisher_name is %q after an upsert, want kax", updated.PublisherName)
 	}
 
 	// One row, not two: the count that separates an upsert from an insert that happened to work.
@@ -311,13 +311,13 @@ func TestStoreUpsertPluginCreatesThenRefreshesOneRow(t *testing.T) {
 func TestStoreUpsertPluginRepublishesAnUnpublishedPlugin(t *testing.T) {
 	f := openStore(t, "registry_store_republish")
 
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	if _, err := f.store.Unpublish(f.ctx, "cadre.demo"); err != nil {
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	if _, err := f.store.Unpublish(f.ctx, "kax.demo"); err != nil {
 		t.Fatalf("Unpublish: %v", err)
 	}
 
-	back := f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	back := f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 	if back.UnpublishedAt != nil {
 		t.Errorf("unpublished_at is %v after a fresh publish, want NULL", back.UnpublishedAt)
 	}
@@ -335,14 +335,14 @@ func TestStoreUpsertPluginRepublishesAnUnpublishedPlugin(t *testing.T) {
 // taken from the returned struct.
 func TestStoreInsertVersionWritesTheSortKey(t *testing.T) {
 	f := openStore(t, "registry_store_sort_key")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 
-	stored := f.seedVersion(t, "cadre.demo", "1.0.10", "any")
+	stored := f.seedVersion(t, "kax.demo", "1.0.10", "any")
 	const want = "0000000001.0000000000.0000000010~"
 	if stored.VersionSort != want {
 		t.Errorf("InsertVersion returned version_sort %q, want %q", stored.VersionSort, want)
 	}
-	if key := f.storedSortKey(t, "cadre.demo", "1.0.10"); key != want {
+	if key := f.storedSortKey(t, "kax.demo", "1.0.10"); key != want {
 		t.Errorf("the stored version_sort is %q, want %q", key, want)
 	}
 	if stored.PublishedAt.IsZero() {
@@ -355,7 +355,7 @@ func TestStoreInsertVersionWritesTheSortKey(t *testing.T) {
 		t.Error("1.0.10 reads as a prerelease")
 	}
 
-	prerelease := f.seedVersion(t, "cadre.demo", "1.0.10-rc.1", "any")
+	prerelease := f.seedVersion(t, "kax.demo", "1.0.10-rc.1", "any")
 	// The example the baseline migration spells out, so the two cannot drift apart silently.
 	const wantPrerelease = "0000000001.0000000000.0000000010-1rc,00000000001"
 	if prerelease.VersionSort != wantPrerelease {
@@ -378,10 +378,10 @@ func TestStoreInsertVersionWritesTheSortKey(t *testing.T) {
 // package is published.
 func TestStoreInsertVersionRefusesASecondArchiveForOnePlatform(t *testing.T) {
 	f := openStore(t, "registry_store_immutable")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
 
-	_, err := f.store.InsertVersion(f.ctx, newVersionFor("cadre.demo", "1.0.0", "any"))
+	_, err := f.store.InsertVersion(f.ctx, newVersionFor("kax.demo", "1.0.0", "any"))
 	if !errors.Is(err, ErrVersionExists) {
 		t.Errorf("re-publishing (plugin, version, platform) gave %v, want ErrVersionExists", err)
 	}
@@ -392,7 +392,7 @@ func TestStoreInsertVersionRefusesASecondArchiveForOnePlatform(t *testing.T) {
 	// The second platform of one release: legitimate, and the reason the refusal hangs off
 	// plugin_asset rather than off plugin_version.
 	if _, err := f.store.InsertVersion(f.ctx,
-		newVersionFor("cadre.demo", "1.0.0", "linux-x64")); err != nil {
+		newVersionFor("kax.demo", "1.0.0", "linux-x64")); err != nil {
 		t.Fatalf("publishing a second platform of 1.0.0: %v", err)
 	}
 
@@ -412,7 +412,7 @@ func TestStoreInsertVersionRefusesASecondArchiveForOnePlatform(t *testing.T) {
 // would sit in the wrong place in every catalog answer, silently.
 func TestStoreInsertVersionRefusesAVersionItCannotOrder(t *testing.T) {
 	f := openStore(t, "registry_store_bad_version")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 
 	for _, bad := range []struct{ version, why string }{
 		{"1.0", "not major.minor.patch"},
@@ -428,7 +428,7 @@ func TestStoreInsertVersionRefusesAVersionItCannotOrder(t *testing.T) {
 		{"", "no version at all"},
 	} {
 		if _, err := f.store.InsertVersion(f.ctx,
-			newVersionFor("cadre.demo", bad.version, "any")); err == nil {
+			newVersionFor("kax.demo", bad.version, "any")); err == nil {
 			t.Errorf("InsertVersion accepted %q (%s)", bad.version, bad.why)
 		}
 	}
@@ -447,16 +447,16 @@ func TestStoreInsertVersionRefusesAVersionItCannotOrder(t *testing.T) {
 // ordering on the version text would too. Only a semver order gets this right.
 func TestStoreLatestVersionsPrefersTenOverNine(t *testing.T) {
 	f := openStore(t, "registry_store_latest_ten")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 
-	f.seedVersion(t, "cadre.demo", "1.0.10", "any")
-	f.seedVersion(t, "cadre.demo", "1.0.9", "any")
+	f.seedVersion(t, "kax.demo", "1.0.10", "any")
+	f.seedVersion(t, "kax.demo", "1.0.9", "any")
 
-	latest, err := f.store.LatestVersions(f.ctx, []string{"cadre.demo"})
+	latest, err := f.store.LatestVersions(f.ctx, []string{"kax.demo"})
 	if err != nil {
 		t.Fatalf("LatestVersions: %v", err)
 	}
-	if got := latest["cadre.demo"].Version; got != "1.0.10" {
+	if got := latest["kax.demo"].Version; got != "1.0.10" {
 		t.Errorf("latest is %q, want 1.0.10; %q means the ordering is lexical or by published_at",
 			got, got)
 	}
@@ -492,38 +492,38 @@ func TestStoreLatestVersionsPrefersTenOverNine(t *testing.T) {
 func TestStoreLatestVersionsSkipsYankedAndPrefersAReleaseOverAPrerelease(t *testing.T) {
 	f := openStore(t, "registry_store_latest_rules")
 
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	f.seedVersion(t, "cadre.demo", "1.1.0", "any")
-	f.seedVersion(t, "cadre.demo", "2.0.0-rc.1", "any")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	f.seedVersion(t, "kax.demo", "1.1.0", "any")
+	f.seedVersion(t, "kax.demo", "2.0.0-rc.1", "any")
 
-	f.seedPlugin(t, "cadre.beta", "cadre", "Beta", "")
-	f.seedVersion(t, "cadre.beta", "0.1.0-beta.1", "any")
+	f.seedPlugin(t, "kax.beta", "kax", "Beta", "")
+	f.seedVersion(t, "kax.beta", "0.1.0-beta.1", "any")
 
-	f.seedPlugin(t, "cadre.gone", "cadre", "Gone", "")
-	f.seedVersion(t, "cadre.gone", "1.0.0", "any")
-	if _, err := f.store.Yank(f.ctx, "cadre.gone", "1.0.0"); err != nil {
+	f.seedPlugin(t, "kax.gone", "kax", "Gone", "")
+	f.seedVersion(t, "kax.gone", "1.0.0", "any")
+	if _, err := f.store.Yank(f.ctx, "kax.gone", "1.0.0"); err != nil {
 		t.Fatalf("Yank: %v", err)
 	}
 
-	ids := []string{"cadre.demo", "cadre.beta", "cadre.gone", "cadre.missing"}
+	ids := []string{"kax.demo", "kax.beta", "kax.gone", "kax.missing"}
 	latest, err := f.store.LatestVersions(f.ctx, ids)
 	if err != nil {
 		t.Fatalf("LatestVersions: %v", err)
 	}
 
-	if got := latest["cadre.demo"].Version; got != "1.1.0" {
-		t.Errorf("latest of cadre.demo is %q, want 1.1.0: 2.0.0-rc.1 is a prerelease and a "+
+	if got := latest["kax.demo"].Version; got != "1.1.0" {
+		t.Errorf("latest of kax.demo is %q, want 1.1.0: 2.0.0-rc.1 is a prerelease and a "+
 			"release exists", got)
 	}
-	if got := latest["cadre.beta"].Version; got != "0.1.0-beta.1" {
-		t.Errorf("latest of cadre.beta is %q, want 0.1.0-beta.1: a prerelease is latest when "+
+	if got := latest["kax.beta"].Version; got != "0.1.0-beta.1" {
+		t.Errorf("latest of kax.beta is %q, want 0.1.0-beta.1: a prerelease is latest when "+
 			"there is nothing else", got)
 	}
-	if _, ok := latest["cadre.gone"]; ok {
+	if _, ok := latest["kax.gone"]; ok {
 		t.Error("a plugin whose only version is yanked has a latest version")
 	}
-	if _, ok := latest["cadre.missing"]; ok {
+	if _, ok := latest["kax.missing"]; ok {
 		t.Error("an id with no rows produced a latest version")
 	}
 	if len(latest) != 2 {
@@ -541,15 +541,15 @@ func TestStoreLatestVersionsSkipsYankedAndPrefersAReleaseOverAPrerelease(t *test
 	// Now yank the release line too, and the prerelease becomes the answer -- the fallback, and
 	// the proof that the ORDER BY prefers rather than filters.
 	for _, version := range []string{"1.0.0", "1.1.0"} {
-		if _, err := f.store.Yank(f.ctx, "cadre.demo", version); err != nil {
+		if _, err := f.store.Yank(f.ctx, "kax.demo", version); err != nil {
 			t.Fatalf("Yank(%s): %v", version, err)
 		}
 	}
-	latest, err = f.store.LatestVersions(f.ctx, []string{"cadre.demo"})
+	latest, err = f.store.LatestVersions(f.ctx, []string{"kax.demo"})
 	if err != nil {
 		t.Fatalf("LatestVersions: %v", err)
 	}
-	if got := latest["cadre.demo"].Version; got != "2.0.0-rc.1" {
+	if got := latest["kax.demo"].Version; got != "2.0.0-rc.1" {
 		t.Errorf("with both releases yanked the latest is %q, want 2.0.0-rc.1", got)
 	}
 }
@@ -562,13 +562,13 @@ func TestStoreLatestVersionsSkipsYankedAndPrefersAReleaseOverAPrerelease(t *test
 // review pass, which pointed out that the schema permits what the writer does not.
 func TestStoreAnAssetlessVersionIsNotInstallable(t *testing.T) {
 	f := openStore(t, "registry_store_assetless")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo Studio", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	f.seedPlugin(t, "cadre.empty", "cadre", "Empty Studio", "")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo Studio", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	f.seedPlugin(t, "kax.empty", "kax", "Empty Studio", "")
 
-	for _, pluginID := range []string{"cadre.demo", "cadre.empty"} {
+	for _, pluginID := range []string{"kax.demo", "kax.empty"} {
 		if _, err := f.database.Writer.ExecContext(f.ctx,
-			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_cadre,
+			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_kax,
 			   published_by)
 			 VALUES ($1, '2.0.0', '0000000002.0000000000.0000000000~', '{}'::jsonb, '*', 'user_1')`,
 			pluginID); err != nil {
@@ -576,14 +576,14 @@ func TestStoreAnAssetlessVersionIsNotInstallable(t *testing.T) {
 		}
 	}
 
-	latest, err := f.store.LatestVersions(f.ctx, []string{"cadre.demo", "cadre.empty"})
+	latest, err := f.store.LatestVersions(f.ctx, []string{"kax.demo", "kax.empty"})
 	if err != nil {
 		t.Fatalf("LatestVersions: %v", err)
 	}
-	if got := latest["cadre.demo"].Version; got != "1.0.0" {
-		t.Errorf("latest of cadre.demo is %q, want 1.0.0: 2.0.0 has no archive behind it", got)
+	if got := latest["kax.demo"].Version; got != "1.0.0" {
+		t.Errorf("latest of kax.demo is %q, want 1.0.0: 2.0.0 has no archive behind it", got)
 	}
-	if _, ok := latest["cadre.empty"]; ok {
+	if _, ok := latest["kax.empty"]; ok {
 		t.Error("a plugin whose only version has no archive has a latest version")
 	}
 
@@ -591,18 +591,18 @@ func TestStoreAnAssetlessVersionIsNotInstallable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if got := pluginIDs(page.Plugins); len(got) != 1 || got[0] != "cadre.demo" {
-		t.Errorf("Search = %v, want just [cadre.demo]", got)
+	if got := pluginIDs(page.Plugins); len(got) != 1 || got[0] != "kax.demo" {
+		t.Errorf("Search = %v, want just [kax.demo]", got)
 	}
 
 	// The version list is the other question and answers it the other way: it says what exists, so
 	// a publisher can see the row rather than wonder where it went.
-	versions, err := f.store.VersionsOf(f.ctx, "cadre.empty", false)
+	versions, err := f.store.VersionsOf(f.ctx, "kax.empty", false)
 	if err != nil {
 		t.Fatalf("VersionsOf: %v", err)
 	}
 	if len(versions) != 1 || versions[0].Version != "2.0.0" {
-		t.Errorf("VersionsOf(cadre.empty) = %v, want the assetless 2.0.0", versions)
+		t.Errorf("VersionsOf(kax.empty) = %v, want the assetless 2.0.0", versions)
 	}
 
 	if rows := f.count(t, "plugin_version", ""); rows != 3 {
@@ -617,9 +617,9 @@ func TestStoreAnAssetlessVersionIsNotInstallable(t *testing.T) {
 // can tie. The answer must still be the same one every time.
 func TestStoreLatestVersionsBreaksASortKeyTieDeterministically(t *testing.T) {
 	f := openStore(t, "registry_store_build_metadata")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0+build.1", "any")
-	f.seedVersion(t, "cadre.demo", "1.0.0+build.2", "any")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0+build.1", "any")
+	f.seedVersion(t, "kax.demo", "1.0.0+build.2", "any")
 
 	// Two rows, one key: the tie this is about.
 	var keys int
@@ -632,27 +632,27 @@ func TestStoreLatestVersionsBreaksASortKeyTieDeterministically(t *testing.T) {
 			f.count(t, "plugin_version", ""), keys)
 	}
 
-	first, err := f.store.LatestVersions(f.ctx, []string{"cadre.demo"})
+	first, err := f.store.LatestVersions(f.ctx, []string{"kax.demo"})
 	if err != nil {
 		t.Fatalf("LatestVersions: %v", err)
 	}
 	// Asserted against the tie-breaker the ORDER BY names, so the answer is reproducible rather
 	// than merely repeated: `version DESC` picks build.2.
-	if got := first["cadre.demo"].Version; got != "1.0.0+build.2" {
+	if got := first["kax.demo"].Version; got != "1.0.0+build.2" {
 		t.Errorf("latest is %q, want 1.0.0+build.2 -- the tie-breaker is `version DESC`", got)
 	}
 	for i := 0; i < 3; i++ {
-		again, err := f.store.LatestVersions(f.ctx, []string{"cadre.demo"})
+		again, err := f.store.LatestVersions(f.ctx, []string{"kax.demo"})
 		if err != nil {
 			t.Fatalf("LatestVersions: %v", err)
 		}
-		if again["cadre.demo"].Version != first["cadre.demo"].Version {
+		if again["kax.demo"].Version != first["kax.demo"].Version {
 			t.Fatalf("LatestVersions answered %q then %q for one tie",
-				first["cadre.demo"].Version, again["cadre.demo"].Version)
+				first["kax.demo"].Version, again["kax.demo"].Version)
 		}
 	}
 
-	versions, err := f.store.VersionsOf(f.ctx, "cadre.demo", false)
+	versions, err := f.store.VersionsOf(f.ctx, "kax.demo", false)
 	if err != nil {
 		t.Fatalf("VersionsOf: %v", err)
 	}
@@ -663,15 +663,15 @@ func TestStoreLatestVersionsBreaksASortKeyTieDeterministically(t *testing.T) {
 
 func TestStoreVersionsOfHidesYankedUnlessAsked(t *testing.T) {
 	f := openStore(t, "registry_store_versions_of")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	f.seedVersion(t, "cadre.demo", "1.0.10", "any")
-	f.seedVersion(t, "cadre.demo", "1.0.9", "any")
-	if _, err := f.store.Yank(f.ctx, "cadre.demo", "1.0.9"); err != nil {
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	f.seedVersion(t, "kax.demo", "1.0.10", "any")
+	f.seedVersion(t, "kax.demo", "1.0.9", "any")
+	if _, err := f.store.Yank(f.ctx, "kax.demo", "1.0.9"); err != nil {
 		t.Fatalf("Yank: %v", err)
 	}
 
-	visible, err := f.store.VersionsOf(f.ctx, "cadre.demo", false)
+	visible, err := f.store.VersionsOf(f.ctx, "kax.demo", false)
 	if err != nil {
 		t.Fatalf("VersionsOf: %v", err)
 	}
@@ -684,7 +684,7 @@ func TestStoreVersionsOfHidesYankedUnlessAsked(t *testing.T) {
 		t.Errorf("VersionsOf = %v, want [1.0.10 1.0.0] newest first", versions)
 	}
 
-	all, err := f.store.VersionsOf(f.ctx, "cadre.demo", true)
+	all, err := f.store.VersionsOf(f.ctx, "kax.demo", true)
 	if err != nil {
 		t.Fatalf("VersionsOf(includeYanked): %v", err)
 	}
@@ -700,25 +700,25 @@ func TestStoreVersionsOfHidesYankedUnlessAsked(t *testing.T) {
 func TestStoreSearchMatchesNameAndDescription(t *testing.T) {
 	f := openStore(t, "registry_store_search_match")
 
-	f.seedPlugin(t, "cadre.asset-studio", "cadre", "Asset Studio", "Draw and edit 2d art")
-	f.seedVersion(t, "cadre.asset-studio", "1.0.0", "any")
-	f.seedPlugin(t, "cadre.zero-theme", "cadre", "Zero Theme", "A dark theme for the app")
-	f.seedVersion(t, "cadre.zero-theme", "1.0.0", "any")
+	f.seedPlugin(t, "kax.asset-studio", "kax", "Asset Studio", "Draw and edit 2d art")
+	f.seedVersion(t, "kax.asset-studio", "1.0.0", "any")
+	f.seedPlugin(t, "kax.zero-theme", "kax", "Zero Theme", "A dark theme for the app")
+	f.seedVersion(t, "kax.zero-theme", "1.0.0", "any")
 	// A name outside ASCII. An `[a-z0-9]` filter would reduce this query to no terms, and a query
 	// with no terms matches *everything* -- so the search box would quietly stop filtering.
-	f.seedPlugin(t, "cadre.kanji", "cadre", "資産ビューア", "日本語の説明")
-	f.seedVersion(t, "cadre.kanji", "1.0.0", "any")
+	f.seedPlugin(t, "kax.kanji", "kax", "資産ビューア", "日本語の説明")
+	f.seedVersion(t, "kax.kanji", "1.0.0", "any")
 
 	for _, probe := range []struct {
 		q    string
 		want string
 		why  string
 	}{
-		{"studio", "cadre.asset-studio", "a whole word of the display name"},
-		{"stud", "cadre.asset-studio", "a prefix: a catalog search box is a typeahead"},
-		{"dark", "cadre.zero-theme", "a word of the description, not of the name"},
-		{"asset studio", "cadre.asset-studio", "two terms, ANDed"},
-		{"資産ビューア", "cadre.kanji", "a name outside ASCII still narrows the list"},
+		{"studio", "kax.asset-studio", "a whole word of the display name"},
+		{"stud", "kax.asset-studio", "a prefix: a catalog search box is a typeahead"},
+		{"dark", "kax.zero-theme", "a word of the description, not of the name"},
+		{"asset studio", "kax.asset-studio", "two terms, ANDed"},
+		{"資産ビューア", "kax.kanji", "a name outside ASCII still narrows the list"},
 	} {
 		page, err := f.store.Search(f.ctx, SearchQuery{Text: probe.q})
 		if err != nil {
@@ -752,33 +752,33 @@ func TestStoreSearchMatchesNameAndDescription(t *testing.T) {
 func TestStoreSearchExcludesUnpublishedAndYankedOnlyPlugins(t *testing.T) {
 	f := openStore(t, "registry_store_search_visibility")
 
-	f.seedPlugin(t, "cadre.visible", "cadre", "Visible Studio", "")
-	f.seedVersion(t, "cadre.visible", "1.0.0", "any")
+	f.seedPlugin(t, "kax.visible", "kax", "Visible Studio", "")
+	f.seedVersion(t, "kax.visible", "1.0.0", "any")
 
-	f.seedPlugin(t, "cadre.hidden", "cadre", "Hidden Studio", "")
-	f.seedVersion(t, "cadre.hidden", "1.0.0", "any")
-	if _, err := f.store.Unpublish(f.ctx, "cadre.hidden"); err != nil {
+	f.seedPlugin(t, "kax.hidden", "kax", "Hidden Studio", "")
+	f.seedVersion(t, "kax.hidden", "1.0.0", "any")
+	if _, err := f.store.Unpublish(f.ctx, "kax.hidden"); err != nil {
 		t.Fatalf("Unpublish: %v", err)
 	}
 
 	// Published, but every version yanked: the row that an EXISTS-less query would offer with
 	// nothing behind the *Get* button.
-	f.seedPlugin(t, "cadre.yanked", "cadre", "Yanked Studio", "")
-	f.seedVersion(t, "cadre.yanked", "1.0.0", "any")
-	if _, err := f.store.Yank(f.ctx, "cadre.yanked", "1.0.0"); err != nil {
+	f.seedPlugin(t, "kax.yanked", "kax", "Yanked Studio", "")
+	f.seedVersion(t, "kax.yanked", "1.0.0", "any")
+	if _, err := f.store.Yank(f.ctx, "kax.yanked", "1.0.0"); err != nil {
 		t.Fatalf("Yank: %v", err)
 	}
 
 	// A plugin with no version at all, which is not reachable through InsertVersion but is through
 	// UpsertPlugin, and would be a catalog row with no latest version.
-	f.seedPlugin(t, "cadre.empty", "cadre", "Empty Studio", "")
+	f.seedPlugin(t, "kax.empty", "kax", "Empty Studio", "")
 
 	page, err := f.store.Search(f.ctx, SearchQuery{Text: "studio"})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if got := pluginIDs(page.Plugins); len(got) != 1 || got[0] != "cadre.visible" {
-		t.Errorf("Search = %v, want just [cadre.visible]", got)
+	if got := pluginIDs(page.Plugins); len(got) != 1 || got[0] != "kax.visible" {
+		t.Errorf("Search = %v, want just [kax.visible]", got)
 	}
 
 	// Hidden, not deleted: all four rows and all three archives are still there.
@@ -793,14 +793,14 @@ func TestStoreSearchExcludesUnpublishedAndYankedOnlyPlugins(t *testing.T) {
 // The cursor is a key, not an offset, and this is the difference.
 //
 // Two rows are inserted mid-pagination: one *before* the cursor and one after. An offset would
-// report `cadre.b` twice (every subsequent offset shifts by the row inserted behind it); a keyset
-// cursor cannot, because "after cadre.b" does not depend on how many rows precede it.
+// report `kax.b` twice (every subsequent offset shifts by the row inserted behind it); a keyset
+// cursor cannot, because "after kax.b" does not depend on how many rows precede it.
 func TestStoreSearchPaginatesStablyAcrossAnInsert(t *testing.T) {
 	f := openStore(t, "registry_store_search_pagination")
 
-	original := []string{"cadre.a", "cadre.b", "cadre.c", "cadre.d", "cadre.e"}
+	original := []string{"kax.a", "kax.b", "kax.c", "kax.d", "kax.e"}
 	for _, id := range original {
-		f.seedPlugin(t, id, "cadre", "Plugin "+id, "")
+		f.seedPlugin(t, id, "kax", "Plugin "+id, "")
 		f.seedVersion(t, id, "1.0.0", "any")
 	}
 
@@ -808,21 +808,21 @@ func TestStoreSearchPaginatesStablyAcrossAnInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if got := pluginIDs(first.Plugins); strings.Join(got, ",") != "cadre.a,cadre.b" {
-		t.Fatalf("page 1 = %v, want [cadre.a cadre.b]", got)
+	if got := pluginIDs(first.Plugins); strings.Join(got, ",") != "kax.a,kax.b" {
+		t.Fatalf("page 1 = %v, want [kax.a kax.b]", got)
 	}
 	if first.NextCursor == "" {
 		t.Fatal("page 1 carries no cursor with three rows left")
 	}
 	// Opaque: not the id, and not something a client could have constructed.
-	if first.NextCursor == "cadre.b" || strings.Contains(first.NextCursor, "cadre") {
+	if first.NextCursor == "kax.b" || strings.Contains(first.NextCursor, "kax") {
 		t.Errorf("the cursor %q is the raw key; §4.3's cursor is opaque", first.NextCursor)
 	}
 
-	// The insert that breaks an offset. `cadre.aa` sorts *behind* the cursor, so an offset-based
-	// page 2 would start one row too early and repeat `cadre.b`.
-	for _, id := range []string{"cadre.aa", "cadre.bb"} {
-		f.seedPlugin(t, id, "cadre", "Plugin "+id, "")
+	// The insert that breaks an offset. `kax.aa` sorts *behind* the cursor, so an offset-based
+	// page 2 would start one row too early and repeat `kax.b`.
+	for _, id := range []string{"kax.aa", "kax.bb"} {
+		f.seedPlugin(t, id, "kax", "Plugin "+id, "")
 		f.seedVersion(t, id, "1.0.0", "any")
 	}
 
@@ -862,10 +862,10 @@ func TestStoreSearchPaginatesStablyAcrossAnInsert(t *testing.T) {
 
 func TestStoreSearchRefusesACursorItDidNotIssue(t *testing.T) {
 	f := openStore(t, "registry_store_search_cursor")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
 
-	for _, bad := range []string{"cadre.demo", "!!!not base64!!!", "AAAA"} {
+	for _, bad := range []string{"kax.demo", "!!!not base64!!!", "AAAA"} {
 		_, err := f.store.Search(f.ctx, SearchQuery{Cursor: bad})
 		if err == nil {
 			t.Errorf("Search accepted the cursor %q; a client that truncated its cursor would "+
@@ -929,22 +929,22 @@ func TestStoreSearchClampsTheLimit(t *testing.T) {
 // are zero-padded so their text order is their numeric order, which is what the cursor walks.
 func (f *storeFixture) seedManyPlugins(t *testing.T, n int) {
 	t.Helper()
-	if _, err := f.store.ClaimPublisher(f.ctx, "cadre", "user_seed"); err != nil &&
+	if _, err := f.store.ClaimPublisher(f.ctx, "kax", "user_seed"); err != nil &&
 		!errors.Is(err, ErrPublisherTaken) {
 		t.Fatalf("ClaimPublisher: %v", err)
 	}
 	for _, statement := range []string{
 		`INSERT INTO plugin (id, publisher_name, display_name)
-		 SELECT 'cadre.p' || to_char(i, 'FM000'), 'cadre', 'Plugin ' || i
+		 SELECT 'kax.p' || to_char(i, 'FM000'), 'kax', 'Plugin ' || i
 		   FROM generate_series(1, $1) AS i`,
-		`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_cadre,
+		`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_kax,
 		   published_by)
-		 SELECT 'cadre.p' || to_char(i, 'FM000'), '1.0.0',
+		 SELECT 'kax.p' || to_char(i, 'FM000'), '1.0.0',
 		        '0000000001.0000000000.0000000000~', '{}'::jsonb, '*', 'user_seed'
 		   FROM generate_series(1, $1) AS i`,
 		// md5 twice is 64 lower-case hex characters, which is what the sha256 CHECK requires.
 		`INSERT INTO plugin_asset (plugin_id, version, platform, object_key, sha256, size_bytes)
-		 SELECT 'cadre.p' || to_char(i, 'FM000'), '1.0.0', 'any',
+		 SELECT 'kax.p' || to_char(i, 'FM000'), '1.0.0', 'any',
 		        'plugins/p' || i || '/1.0.0/any.tgz',
 		        md5(i::text) || md5(i::text || 'x'), 1024
 		   FROM generate_series(1, $1) AS i`,
@@ -962,16 +962,16 @@ func (f *storeFixture) seedManyPlugins(t *testing.T, n int) {
 // The promise an existing install depends on: a yank hides a version and **deletes nothing**.
 func TestStoreYankLeavesTheAssetsInPlace(t *testing.T) {
 	f := openStore(t, "registry_store_yank")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "linux-x64")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	f.seedVersion(t, "kax.demo", "1.0.0", "linux-x64")
 
 	before := f.count(t, "plugin_asset", "")
 	if before != 2 {
 		t.Fatalf("plugin_asset holds %d rows before the yank, want 2", before)
 	}
 
-	yankedAt, err := f.store.Yank(f.ctx, "cadre.demo", "1.0.0")
+	yankedAt, err := f.store.Yank(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("Yank: %v", err)
 	}
@@ -988,14 +988,14 @@ func TestStoreYankLeavesTheAssetsInPlace(t *testing.T) {
 	}
 
 	// Still readable by exact version, which is what §4.3's download route answers from.
-	found, err := f.store.FindVersion(f.ctx, "cadre.demo", "1.0.0")
+	found, err := f.store.FindVersion(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("FindVersion after a yank: %v", err)
 	}
 	if !found.Yanked() {
 		t.Error("the version does not report itself yanked")
 	}
-	assets, err := f.store.AssetsOf(f.ctx, "cadre.demo", "1.0.0")
+	assets, err := f.store.AssetsOf(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("AssetsOf: %v", err)
 	}
@@ -1005,10 +1005,10 @@ func TestStoreYankLeavesTheAssetsInPlace(t *testing.T) {
 
 	// A second yank is refused rather than restamping: when a version was pulled is a fact about
 	// the incident, and a retried request must not rewrite it.
-	if _, err := f.store.Yank(f.ctx, "cadre.demo", "1.0.0"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.store.Yank(f.ctx, "kax.demo", "1.0.0"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a second yank gave %v, want ErrNotFound", err)
 	}
-	again, err := f.store.FindVersion(f.ctx, "cadre.demo", "1.0.0")
+	again, err := f.store.FindVersion(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("FindVersion: %v", err)
 	}
@@ -1016,25 +1016,25 @@ func TestStoreYankLeavesTheAssetsInPlace(t *testing.T) {
 		t.Errorf("yanked_at moved from %v to %v on a second yank", *found.YankedAt, *again.YankedAt)
 	}
 
-	if _, err := f.store.Yank(f.ctx, "cadre.demo", "9.9.9"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.store.Yank(f.ctx, "kax.demo", "9.9.9"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("yanking a version that does not exist gave %v, want ErrNotFound", err)
 	}
 }
 
 func TestStoreUnpublishYanksEveryVersionAndKeepsTheAssets(t *testing.T) {
 	f := openStore(t, "registry_store_unpublish")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
-	f.seedVersion(t, "cadre.demo", "1.0.0", "any")
-	f.seedVersion(t, "cadre.demo", "1.1.0", "any")
-	f.seedVersion(t, "cadre.demo", "1.2.0", "any")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
+	f.seedVersion(t, "kax.demo", "1.0.0", "any")
+	f.seedVersion(t, "kax.demo", "1.1.0", "any")
+	f.seedVersion(t, "kax.demo", "1.2.0", "any")
 
 	// One version yanked beforehand, so the unpublish has an earlier timestamp it must not move.
-	earlier, err := f.store.Yank(f.ctx, "cadre.demo", "1.0.0")
+	earlier, err := f.store.Yank(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("Yank: %v", err)
 	}
 
-	unpublishedAt, err := f.store.Unpublish(f.ctx, "cadre.demo")
+	unpublishedAt, err := f.store.Unpublish(f.ctx, "kax.demo")
 	if err != nil {
 		t.Fatalf("Unpublish: %v", err)
 	}
@@ -1057,7 +1057,7 @@ func TestStoreUnpublishYanksEveryVersionAndKeepsTheAssets(t *testing.T) {
 	}
 
 	// The pre-existing yank keeps its own timestamp.
-	first, err := f.store.FindVersion(f.ctx, "cadre.demo", "1.0.0")
+	first, err := f.store.FindVersion(f.ctx, "kax.demo", "1.0.0")
 	if err != nil {
 		t.Fatalf("FindVersion: %v", err)
 	}
@@ -1066,10 +1066,10 @@ func TestStoreUnpublishYanksEveryVersionAndKeepsTheAssets(t *testing.T) {
 			earlier, *first.YankedAt)
 	}
 
-	if _, err := f.store.Unpublish(f.ctx, "cadre.demo"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.store.Unpublish(f.ctx, "kax.demo"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a second unpublish gave %v, want ErrNotFound", err)
 	}
-	if _, err := f.store.Unpublish(f.ctx, "cadre.nothing"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.store.Unpublish(f.ctx, "kax.nothing"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unpublishing a plugin that does not exist gave %v, want ErrNotFound", err)
 	}
 }
@@ -1202,7 +1202,7 @@ func TestVersionSortOrdersLikeSemver(t *testing.T) {
 // against a comment.
 func TestVersionSortAgreesWithTheColumnCheck(t *testing.T) {
 	f := openStore(t, "registry_store_sort_check")
-	f.seedPlugin(t, "cadre.demo", "cadre", "Demo", "")
+	f.seedPlugin(t, "kax.demo", "kax", "Demo", "")
 
 	versions := []string{
 		"0.0.0", "1.0.0", "1.0.10", "1.0.0-rc.1", "1.0.0-1", "1.0.0-0a", "1.0.0-a-b", "1.0.0-a.b",
@@ -1214,9 +1214,9 @@ func TestVersionSortAgreesWithTheColumnCheck(t *testing.T) {
 			t.Fatalf("versionSort(%q): %v", version, err)
 		}
 		if _, err := f.database.Writer.ExecContext(f.ctx,
-			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_cadre,
+			`INSERT INTO plugin_version (plugin_id, version, version_sort, manifest, engines_kax,
 			   published_by)
-			 VALUES ('cadre.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, version, key); err != nil {
+			 VALUES ('kax.demo', $1, $2, '{}'::jsonb, '*', 'user_1')`, version, key); err != nil {
 			t.Errorf("the column refused versionSort(%q) = %q: %v", version, key, err)
 		}
 	}

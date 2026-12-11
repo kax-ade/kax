@@ -39,19 +39,19 @@ import {
   type NodeRuntimeResolutionMsg,
   type Vendor,
   type VendorUnavailable,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 
 /** The agents this page reports on, in the order it lists them. */
 export const SETUP_VENDORS: readonly Vendor[] = PROVIDER_IDS;
 
 /**
- * Which vendors CADRE reads any configuration of its own for.
+ * Which vendors KAX reads any configuration of its own for.
  *
- * The client half of `cadred::providers::ProvidersStore::reads_a_settings_file`, and
+ * The client half of `kaxd::providers::ProvidersStore::reads_a_settings_file`, and
  * `ProvidersSection` keeps the same table for the same reason: it is a fact about which files exist
  * rather than about a machine.
  *
- * **It is what stops a gemini-only machine being told for ever that it is not signed in.** CADRE
+ * **It is what stops a gemini-only machine being told for ever that it is not signed in.** KAX
  * reads no gemini configuration at all, so `reference` is absent there permanently — and running the
  * login command cannot change that, because there is nothing for the next read to find. Treating an
  * absent reference as "not signed in" therefore made an unreachable step: the hub never appeared and
@@ -88,7 +88,7 @@ export interface AgentStatus {
   state: "verified" | "broken" | "configured" | "no-credential" | "missing" | "unknown";
   /**
    * The daemon's own words: the resolver's sentence for a `missing` vendor, the vendor's own error
-   * for a `broken` one. **Never composed here** — a CADRE sentence in this field would throw away
+   * for a `broken` one. **Never composed here** — a KAX sentence in this field would throw away
    * the only thing that tells a person what to fix.
    */
   reason?: string;
@@ -112,9 +112,9 @@ export interface SetupInput {
    * Is the workspace **connected**? — which is what "the engine is up" means to everything else on
    * this page, and deliberately not the local process probe.
    *
-   * The probe answers `cadre daemon status`, and that needs a Tauri host to run it — so a client
+   * The probe answers `kax daemon status`, and that needs a Tauri host to run it — so a client
    * can be perfectly connected with no way to ask about the *process* (a dev daemon started with
-   * `CADRE_REQUIRE_TOKEN=0` and reached from a plain tab, say, or a machine reached over the relay).
+   * `KAX_REQUIRE_TOKEN=0` and reached from a plain tab, say, or a machine reached over the relay).
    * A step derived from the probe therefore left a healthy web client parked on "the engine is not
    * running" for ever, with no Start button either (the renderer withholds one where there is no
    * host to start anything with). Raised by an independent review.
@@ -139,7 +139,7 @@ export interface SetupInput {
    *
    * **Node is a requirement now, not a plugin detail.** The Claude driver runs the Agent SDK in a
    * Node host (`packages/claude-host`) and refuses a spawn when no Node resolves, and plugin
-   * services always needed one. CADRE does not ship Node: the daemon takes the machine's own, or
+   * services always needed one. KAX does not ship Node: the daemon takes the machine's own, or
    * downloads one into its state directory when asked. So a machine with no acceptable Node cannot
    * start a Claude chat, and this is the step that says so before a spawn does.
    */
@@ -188,7 +188,7 @@ export function agentStatus(
   if (capabilities === undefined) return { vendor, state: "unknown" };
   if (!capabilities.includes(vendor)) return { vendor, state: "unknown" };
   /*
-    A vendor CADRE reads nothing for is judged on launchability alone. See `READS_A_REFERENCE`: the
+    A vendor KAX reads nothing for is judged on launchability alone. See `READS_A_REFERENCE`: the
     provider read cannot say anything about gemini, now or ever, so waiting for it to is waiting for
     a state that does not exist. Checked before `providers === undefined`, so a gemini-only machine
     settles without a read having landed at all.
@@ -198,8 +198,8 @@ export function agentStatus(
   /*
     **A verdict outranks a reference, in both directions.**
 
-    A `pass` is the strongest thing anything in CADRE can say — a turn completed — so it settles the
-    row whatever the files say, including for a vendor CADRE reads no configuration for at all. That
+    A `pass` is the strongest thing anything in KAX can say — a turn completed — so it settles the
+    row whatever the files say, including for a vendor KAX reads no configuration for at all. That
     is the one case where the probe is not merely better evidence but the *only* evidence: gemini
     has no `reference` now or ever (see `READS_A_REFERENCE`), so before this it could be judged on
     launchability alone.
@@ -220,7 +220,7 @@ export function agentStatus(
     };
   }
   /*
-    A vendor CADRE reads nothing for is judged on launchability alone. See `READS_A_REFERENCE`: the
+    A vendor KAX reads nothing for is judged on launchability alone. See `READS_A_REFERENCE`: the
     provider read cannot say anything about gemini, so waiting for it to is waiting for a state that
     does not exist. **Checked after the probe** rather than before it — the reason it used to come
     first was that nothing else could ever answer for such a vendor, and a probe can.
@@ -229,7 +229,7 @@ export function agentStatus(
     return { vendor, state: "configured", ...(probing ? { probing } : {}) };
   }
   // **After the arms above and before this one**, which is where it was: a machine that has not
-  // answered the provider read yet has said nothing about a vendor CADRE *does* read a reference
+  // answered the provider read yet has said nothing about a vendor KAX *does* read a reference
   // for, and reporting it as signed out would be inventing a fault out of a round trip in flight.
   if (providers === undefined) return { vendor, state: "unknown" };
   return {
@@ -262,7 +262,7 @@ export function agentStatuses(
  * the daemon happened to report first.
  *
  * The vendors not chosen are still *listed*, with their state - they are a report, and hiding them
- * would leave a reader who has Codex installed wondering whether CADRE had noticed.
+ * would leave a reader who has Codex installed wondering whether KAX had noticed.
  */
 export function agentToOffer(agents: readonly AgentStatus[]): AgentStatus | undefined {
   return (
@@ -315,7 +315,7 @@ export function agentsToWarnAbout(agents: readonly AgentStatus[]): {
  * enabled controls on the page.
  *
  * A step is not `done` merely because nothing contradicts it. The engine has to be *connected*, and
- * the agent step needs one vendor the machine says it can launch and whose configuration CADRE can
+ * the agent step needs one vendor the machine says it can launch and whose configuration KAX can
  * see (or, for a vendor it reads nothing for, launchability alone). An install with nothing answered
  * yet therefore shows the engine step outstanding, which is the honest reading and the one whose
  * action -- start it -- is harmless if it turns out one was already there.

@@ -3,7 +3,7 @@ import { useT } from "../i18n/index.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { buttonVariants } from "./ui/button.js";
 
-/** Actions for a session whose writer is outside CADRE. Retry is read-only; takeover and fork open their confirmations. */
+/** Actions for a session whose writer is outside KAX. Retry is read-only; takeover and fork open their confirmations. */
 export function OccupiedComposerNotice({ line, isObserver, pending, pendingLine, forceLine, takeoverLabel, force, onRetry, onTakeover, onFork }: {
   line: string; isObserver: boolean; pending: boolean; pendingLine: string;
   forceLine?: string | undefined; takeoverLabel: string; force: boolean;

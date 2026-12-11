@@ -19,10 +19,10 @@ function runningStatus(startedBy: "app" | "cli" | "foreground" = "app", canStop 
       nonce: NONCE,
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy,
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: "0.1.0",
       nodeVersion: "v22.14.0",
       capabilities: ["claude"],
@@ -39,7 +39,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" };
+const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.kax/config.json" };
 const MACHINE_ADDED: MachineAdded = {
   machineId: "m-local",
   workspaceId: "w-1",
@@ -51,7 +51,7 @@ const MACHINE_ADDED: MachineAdded = {
 
 function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   return {
-    paths: vi.fn(async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false })),
+    paths: vi.fn(async () => ({ nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false })),
     status: vi.fn(async () => STOPPED),
     start: vi.fn(async () => runningStatus()),
     stop: vi.fn(async () => STOPPED),
@@ -326,7 +326,7 @@ describe("useLocalDaemon", () => {
 
     await act(async () => { seen.current?.revealLog(); await Promise.resolve(); });
     await flush();
-    expect(daemon.reveal).toHaveBeenCalledWith("C:/Users/dev/.cadre/logs/daemon.log");
+    expect(daemon.reveal).toHaveBeenCalledWith("C:/Users/dev/.kax/logs/daemon.log");
   });
 
   it("reveals the state directory when no daemon answered to name a log file", async () => {
@@ -336,7 +336,7 @@ describe("useLocalDaemon", () => {
 
     await act(async () => { seen.current?.revealLog(); await Promise.resolve(); });
     await flush();
-    expect(daemon.reveal).toHaveBeenCalledWith("C:/Users/dev/.cadre");
+    expect(daemon.reveal).toHaveBeenCalledWith("C:/Users/dev/.kax");
   });
 
   it("refreshes on demand for a Retry that should not wait for the next tick", async () => {

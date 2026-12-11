@@ -15,7 +15,7 @@
  * another suite's assertions, and the `afterAll` puts English back for anything sharing the worker.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 import { changeLocale } from "../i18n/index.js";
 import { createController } from "./controller.js";

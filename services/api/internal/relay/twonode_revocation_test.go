@@ -7,11 +7,11 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // Revocation across two nodes, and the point of this file is what is **not** in it.
@@ -26,7 +26,7 @@ import (
 // that was down when the bump committed enforces it on its next poll -- which the second case here
 // is exactly the shape of.
 //
-// Skips with no DATABASE_URL, and writes only to a throwaway `cadre_api_test_*` database. See
+// Skips with no DATABASE_URL, and writes only to a throwaway `kax_api_test_*` database. See
 // internal/dbtest.
 
 // twoNodeRevocation is two independent relays over one lifecycle database.
@@ -70,7 +70,7 @@ func newTwoNodeRevocation(t *testing.T, name string, count int) *twoNodeRevocati
 		if err != nil {
 			t.Fatalf("NewRevocationWatcher: %v", err)
 		}
-		// Primed before anything connects, exactly as cmd/cadre-relay primes before it listens.
+		// Primed before anything connects, exactly as cmd/kax-relay primes before it listens.
 		if err := watcher.Prime(ctx); err != nil {
 			t.Fatalf("Prime: %v", err)
 		}
@@ -80,7 +80,7 @@ func newTwoNodeRevocation(t *testing.T, name string, count int) *twoNodeRevocati
 	return cluster
 }
 
-// bump raises a principal's epoch exactly as `cadre-api` does: the counter and the outbox event in
+// bump raises a principal's epoch exactly as `kax-api` does: the counter and the outbox event in
 // one transaction.
 func (c *twoNodeRevocation) bump(t *testing.T, kind lifecycle.Kind, id string, reason lifecycle.Reason) {
 	t.Helper()

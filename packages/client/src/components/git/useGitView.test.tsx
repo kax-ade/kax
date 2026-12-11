@@ -34,7 +34,7 @@ function wrapper(controller: unknown, store: unknown) {
 }
 
 const REPO = {
-  repoName: "gear-cadre",
+  repoName: "kax",
   root: "/repo",
   branch: "main",
   isWorktree: false,
@@ -179,13 +179,13 @@ describe("useGitRemote", () => {
         type: "vcs.remote.result",
         requestId: "r",
         sessionId: "s",
-        github: { owner: "AlayaGear", repo: "gear-cadre" },
+        github: { owner: "kax-ade", repo: "kax" },
         prs: [{ number: 1063, title: "the card", url: "https://example/1063" }],
       })),
     });
     const { result } = renderHook(() => useGitRemote("s", true), { wrapper: wrapper(controller, store) });
     await waitFor(() => expect(result.current.load).toBe("ready"));
-    expect(result.current.github).toEqual({ owner: "AlayaGear", repo: "gear-cadre" });
+    expect(result.current.github).toEqual({ owner: "kax-ade", repo: "kax" });
     expect(result.current.prs?.[0]?.number).toBe(1063);
   });
 });

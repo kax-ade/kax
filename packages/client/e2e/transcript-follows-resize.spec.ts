@@ -5,7 +5,7 @@ import { gotoScenario } from "./_ready";
 declare global {
   interface Window {
     /** Installed by `session-rounds-windowed*`. See the scenario's `installStreamHook`. */
-    __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
+    __kaxStreamEvent?: (event: { kind: string; data: unknown }) => void;
   }
 }
 
@@ -91,7 +91,7 @@ test.describe("the transcript's end, after the pane grows", () => {
     // New output arrives, and the pane is still standing on the end.
     for (let i = 0; i < 4; i += 1) {
       await page.evaluate(
-        ([n]) => window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text: `grew under them ${n}. ` } }),
+        ([n]) => window.__kaxStreamEvent?.({ kind: "assistant_text", data: { text: `grew under them ${n}. ` } }),
         [i] as const,
       );
       await expect(page.getByText(`grew under them ${i}.`, { exact: false }).first()).toBeVisible({ timeout: 5_000 });

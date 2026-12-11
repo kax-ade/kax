@@ -138,7 +138,7 @@ describe("RelayOnlySwitch", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/has to be\s+replaced/i);
     expect(dialog.textContent).toMatch(/sessions keep running/i);
-    expect(dialog.textContent).toMatch(/1 message CADRE is holding after a\s+refusal is dropped/i);
+    expect(dialog.textContent).toMatch(/1 message KAX is holding after a\s+refusal is dropped/i);
   });
 
   it("writes nothing and reconnects nothing when the reconnect is declined", () => {
@@ -220,7 +220,7 @@ describe("RelayOnlySwitch", () => {
 
     fireEvent.click(toggle());
     const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toMatch(/1 message CADRE is holding/i);
+    expect(dialog.textContent).toMatch(/1 message KAX is holding/i);
     expect(dialog.textContent).not.toMatch(/2 messages/i);
   });
 

@@ -10,7 +10,7 @@
  * Pure, so the rules are testable one by one and the controller that applies them only gathers facts.
  */
 
-import type { PluginScopeLevelMsg } from "@cadre/protocol";
+import type { PluginScopeLevelMsg } from "@kax/protocol";
 import type { PluginContributionStatus } from "./pluginRegistry.js";
 
 export type PluginTabWaiting = "machine-unknown" | "machine-offline" | "roster-pending" | "session-unknown" | "document-pending";

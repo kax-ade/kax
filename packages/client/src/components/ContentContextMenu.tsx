@@ -138,10 +138,10 @@ export function ContentContextMenu() {
       const target = event.target;
       if (!(target instanceof HTMLElement) ||
         target.closest('.monaco-editor, .monaco-inputbox, .quick-input-widget, .xterm, [role="menu"], [data-native-context-menu]')) return;
-      // The editor part cancels the browser's menu on its entire container, including Cadre panes
+      // The editor part cancels the browser's menu on its entire container, including Kax panes
       // where it supplies no menu of its own. Menus that handle the event stop it before this point.
       if (event.defaultPrevented &&
-        (fieldsOnly || !target.closest("[data-cadre-session-pane], [data-image-pane]"))) return;
+        (fieldsOnly || !target.closest("[data-kax-session-pane], [data-image-pane]"))) return;
       if (event.shiftKey && event.button === 2) return;
       const field = target.closest(FIELD + ", " + EDITABLE);
       if (fieldsOnly !== Boolean(field)) return;
@@ -188,7 +188,7 @@ export function ContentContextMenu() {
         align="start"
         sideOffset={2}
         aria-label={t("common.contextMenu.label")}
-        data-cadre-file-actions={menu.fileActionsPath}
+        data-kax-file-actions={menu.fileActionsPath}
         finalFocus={(interaction) => interaction === "keyboard" && menu.returnFocus?.isConnected ? menu.returnFocus : false}
       >
         {menu.groups.map((group, index) => (
@@ -200,7 +200,7 @@ export function ContentContextMenu() {
                   key={label}
                   disabled={disabled}
                   aria-description={title}
-                  data-cadre-file-action={actionId}
+                  data-kax-file-action={actionId}
                   onClick={() => {
                     if (disabled) return;
                     try {

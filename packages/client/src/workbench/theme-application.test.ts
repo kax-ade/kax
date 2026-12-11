@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { applyWorkbenchTheme } from "./theme.js";
 
 const monaco = vi.hoisted(() => {
-  const themes = [{ settingsId: "cadre-light" }, { settingsId: "cadre-dark" }];
+  const themes = [{ settingsId: "kax-light" }, { settingsId: "kax-dark" }];
   let active = { settingsId: "__vs" };
   return {
     getColorThemes: async () => themes,
@@ -37,6 +37,6 @@ it("applies the final light request after a dark request queued during the first
 
   await expect(Promise.all([first, dark, last])).resolves.toEqual([true, true, true]);
   expect(monaco.setColorTheme.mock.calls.map(([theme]) => theme.settingsId))
-    .toEqual(["cadre-light", "cadre-dark", "cadre-light"]);
-  expect(monaco.getColorTheme().settingsId).toBe("cadre-light");
+    .toEqual(["kax-light", "kax-dark", "kax-light"]);
+  expect(monaco.getColorTheme().settingsId).toBe("kax-light");
 });

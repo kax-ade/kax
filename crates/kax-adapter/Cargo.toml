@@ -1,0 +1,79 @@
+# `kax-adapter` — `packages/adapter/src`, ported, minus the Claude SDK driver
+# (`crates/kax-claude-sdk`, deleted in #1182; the Claude driver is now `src/claude_host/`) and
+# minus `codex-sdk`, a driver that was deliberately skipped here and has since been retired on the
+# TypeScript side too (see `src/lib.rs`).
+#
+# Dependencies are few and each one earns its place. Notably **absent**:
+#
+# - `kax-transport`. The TypeScript package it ports (`packages/adapter/package.json`) depended
+#   on `@kax/protocol` and the two vendor SDKs and **not** on `@kax/transport` — nothing here
+#   speaks WebSocket, CDR1 or the daemon<->client frame. Listing it would advertise a coupling
+#   that does not exist and drag `tokio-tungstenite` into a crate whose only socket is a loopback
+#   HTTP listener. Stated rather than silently skipped, because it was asked for.
+# - `hyper`/`axum`/`warp`. `pty/approval_gate.rs` answers exactly one method on exactly one path
+#   and refuses everything else; every refusal is a *feature* (a non-200 makes the shim exit 2).
+#   A general-purpose server would add a large tree to run a request line, a header block and a
+#   `content-length` body — and its own liberal parsing is the opposite of what a fail-closed gate
+#   wants. The hand-rolled reader is ~150 lines and every refusal path has a test.
+# - `flate2`/`base64`. The TypeScript shim is a gzipped-base64 JavaScript program because it had to
+#   reach a `node -e`. This port dispatches to the daemon binary itself, so there is no program to
+#   encode; see `src/pty/approval_hook.rs`.
+# Reply-command PTYs additionally use rustix's safe waitid/killpg wrappers to keep a child
+# unreaped until its reader drains, and serialize reaping with group signals (PID reuse safety).
+[package]
+name = "kax-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "KAX's agent adapters: the PTY binding and its PreToolUse approval gate, the Claude/Codex transcript mirrors, and the codex app-server driver."
+
+[dependencies]
+kax-process = { path = "../kax-process" }
+# `EventKind` (the normalized log's own vocabulary) and `PermissionWithdrawalCause`. Restating
+# either here would fork the artifact, which is the drift `kax-protocol` exists to prevent.
+kax-protocol = { path = "../kax-protocol" }
+# The frame the Claude host speaks, and the one `kaxd` already uses to supervise a plugin Node
+# service. Reused rather than re-declared for the reason that crate's header gives: a second framing
+# for a second child is a second set of bounds (json and blob ceilings) to get right, and this one's
+# reader already checks its length prefix *before* allocating.
+kax-plugin-ipc = { path = "../kax-plugin-ipc" }
+# Transcript and quota dates keep their existing range, offsets, and wire spellings.
+time = { workspace = true, features = ["formatting", "large-dates", "macros", "parsing"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+# `Events::into_stream`, for a caller merging several sessions. One wrapper type, no runtime.
+tokio-stream = { workspace = true }
+async-trait = { workspace = true }
+# `AgentAdapter::start` hands back a stream of events; `Events` wraps a `tokio::sync::mpsc`
+# receiver, and `futures::Stream` is what a caller composing several sessions needs.
+futures = { workspace = true }
+# `mirror/human_input.rs` is a table of seven measured regexes over multi-line payloads, with
+# overlap resolution driven by match offsets. Hand-rolling `<task-notification>[\s\S]*?</…>` for
+# each is how a stripper starts eating a person's own words — the failure that file's header
+# spends three paragraphs warning about. One regex engine for one measured table is the cheap side
+# of that trade.
+regex = "1"
+# The PTY itself. `node-pty`'s Rust equivalent: it owns the ConPTY / openpty difference, the
+# `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
+# Windows ConPTY and Unix in one API.
+portable-pty = "0.9"
+# The portable transcript's media (`media.rs`): images and attached files arrive base64-encoded in
+# the vendor transcript, and are addressed in the archive bundle by their SHA-256. Both are already
+# in the workspace graph through `kax-archive` and `kax-crypto`.
+base64 = { workspace = true }
+sha2 = { workspace = true }
+# The uuid each Claude message is sent under, which the CLI echoes on that turn's `result`: the one
+# way to tell an interrupted turn's late `result` from the next turn's (#1372).
+uuid = { workspace = true }
+
+[dev-dependencies]
+# `start_paused = true` for the deadline tests: `SessionApprovals` refuses after 600 s, and a test
+# that proved it by waiting 600 s would not be run.
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["process"] }

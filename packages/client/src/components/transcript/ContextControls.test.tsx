@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionContextResultMsg } from "@cadre/protocol";
+import type { SessionContextResultMsg } from "@kax/protocol";
 import { ContextControlsContent, QUOTA_STALE_MS, quotaIsStale } from "./ContextControls.js";
 
 const result = (extra: Partial<SessionContextResultMsg> = {}): SessionContextResultMsg => ({ type: "session.context.result", sessionId: "s-1", requestId: "r-1", ok: true, canCompact: true, canReadQuota: true, ...extra });

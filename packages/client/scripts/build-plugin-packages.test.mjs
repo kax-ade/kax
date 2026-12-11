@@ -23,26 +23,26 @@ import {
 } from "./build-plugin-packages.mjs";
 
 test("desktop packaging requires every core package, even with no private submodule", () => {
-  const ids = ["cadre.git-panel", "cadre.core", "cadre.github"];
+  const ids = ["kax.git-panel", "kax.core", "kax.github"];
   const packages = ids.map((id) => ({ id }));
   assert.deepEqual(pluginPackages.requireCorePluginPackages(packages), packages);
-  assert.throws(() => pluginPackages.requireCorePluginPackages([]), /missing core plugin packages.*cadre.git-panel.*cadre.core.*cadre.github/);
+  assert.throws(() => pluginPackages.requireCorePluginPackages([]), /missing core plugin packages.*kax.git-panel.*kax.core.*kax.github/);
   for (const id of ids) {
     assert.throws(() => pluginPackages.requireCorePluginPackages(packages.filter((pkg) => pkg.id !== id)), (error) => error.message.includes(id));
   }
-  assert.throws(() => pluginPackages.requireCorePluginPackages([...packages, packages[0]]), /duplicate core plugin package.*cadre.git-panel/);
+  assert.throws(() => pluginPackages.requireCorePluginPackages([...packages, packages[0]]), /duplicate core plugin package.*kax.git-panel/);
 });
 
 test("packaging checks built identity and panel frames rather than trusting the source manifest", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-verify-"));
-  const pkg = { id: "cadre.core", dir, manifest: { id: "cadre.core", contributions: [] } };
+  const dir = mkdtempSync(join(tmpdir(), "kax-pkg-verify-"));
+  const pkg = { id: "kax.core", dir, manifest: { id: "kax.core", contributions: [] } };
   const triple = "x86_64-pc-windows-msvc";
   assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /is not built/);
   mkdirSync(join(dir, "dist", "frame"), { recursive: true });
   const path = join(dir, "dist", "manifest.json");
   writeFileSync(path, JSON.stringify({ id: "other", contributions: [] }));
   assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /different plugin id/);
-  writeFileSync(path, JSON.stringify({ id: "cadre.core", contributions: [{ kind: "panelSection", entry: "frame/summary.html" }] }));
+  writeFileSync(path, JSON.stringify({ id: "kax.core", contributions: [{ kind: "panelSection", entry: "frame/summary.html" }] }));
   assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /frame\/summary.html was not built/);
   writeFileSync(join(dir, "dist", "frame", "summary.html"), "<html/>");
   assert.equal(pluginPackages.verifyBuiltPackage(pkg, triple), join(dir, "dist"));
@@ -51,9 +51,9 @@ test("packaging checks built identity and panel frames rather than trusting the 
 test("core bundle validation runs before bundling debug and release installers", () => {
   const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
   assert.equal(config.build.beforeBundleCommand, "node scripts/check-core-plugin-bundles.mjs");
-  const root = mkdtempSync(join(tmpdir(), "cadre-core-packaged-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-core-packaged-"));
   assert.throws(() => pluginPackages.verifyCorePluginBundles(root, "x86_64-pc-windows-msvc"), /missing core plugin packages/);
-  for (const id of ["cadre.core", "cadre.git-panel", "cadre.github"]) {
+  for (const id of ["kax.core", "kax.git-panel", "kax.github"]) {
     mkdirSync(join(root, id));
     writeFileSync(join(root, id, "manifest.json"), JSON.stringify({ id, contributions: [] }));
   }
@@ -65,12 +65,12 @@ test("file-bearing contributions must declare usable entries", () => {
     for (const kind of ["editor", "widget", "panelSection", "panelView"]) {
       assert.throws(() => missingFrameOutputs({ id: "a", contributions: [{ kind, entry }] }, "."), /frame entry/);
     }
-    assert.throws(() => requiredServiceFiles({ id: "cadre.git-panel", contributions: [{ kind: "service", runtime: "node", entry }] }, "x86_64-pc-windows-msvc"), /service entry/);
+    assert.throws(() => requiredServiceFiles({ id: "kax.git-panel", contributions: [{ kind: "service", runtime: "node", entry }] }, "x86_64-pc-windows-msvc"), /service entry/);
   }
 });
 
 test("sharedModules lists the modules but not the tests, and refuses a missing or empty directory", () => {
-  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-shared-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-pkg-shared-"));
   assert.throws(() => sharedModules(join(root, "absent")), /missing or holds no modules/);
   const dir = join(root, "unreal-shared");
   mkdirSync(dir);
@@ -80,7 +80,7 @@ test("sharedModules lists the modules but not the tests, and refuses a missing o
 });
 
 test("packageIconFile probes the package root and prefers svg; a manifest never names the file", () => {
-  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-icon-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-pkg-icon-"));
   assert.equal(packageIconFile(root), undefined, "no icon at all");
   writeFileSync(join(root, "icon.png"), "");
   assert.equal(packageIconFile(root), "icon.png");
@@ -89,7 +89,7 @@ test("packageIconFile probes the package root and prefers svg; a manifest never 
 });
 
 test("listPackages finds every plugins/<dir>/manifest.json and skips directories without one", () => {
-  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-pkg-"));
   mkdirSync(join(root, "a")); writeFileSync(join(root, "a", "manifest.json"), JSON.stringify({ id: "a", contributions: [] }));
   mkdirSync(join(root, "frame-runtime")); writeFileSync(join(root, "frame-runtime", "index.ts"), "");
   mkdirSync(join(root, "leftover")); mkdirSync(join(root, "leftover", "node_modules"));
@@ -134,25 +134,25 @@ test("without rustc the host triple is inferred from node, and pnpmArchitecture 
 });
 
 test("requiredServiceFiles names the entry, the IPC helper and the target's native paths, and nothing for a package without a service entry", () => {
-  const assetStudio = { id: "cadre.asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
+  const assetStudio = { id: "kax.asset-studio", contributions: [{ kind: "service", id: "s", runtime: "native", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(assetStudio, "aarch64-apple-darwin"), [
-    "service.mjs", "cadre-ipc.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
+    "service.mjs", "kax-ipc.mjs", join("node_modules", "@img", "sharp-darwin-arm64"), join("node_modules", "saxes", "saxes.js"),
   ]);
-  const uiStudio = { id: "cadre.ui-studio", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
-  assert.ok(requiredServiceFiles(uiStudio, "x86_64-pc-windows-msvc").includes("cadre-ipc.mjs"), "every node service ships the helper");
+  const uiStudio = { id: "kax.ui-studio", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
+  assert.ok(requiredServiceFiles(uiStudio, "x86_64-pc-windows-msvc").includes("kax-ipc.mjs"), "every node service ships the helper");
   // A `daemon` service names an entry too: its compiled-in router supervises the Node child.
-  const gearZero = { id: "cadre.gear-zero-sync", contributions: [{ kind: "service", id: "s", runtime: "daemon", entry: "service/service.mjs" }] };
+  const gearZero = { id: "kax.gear-zero-sync", contributions: [{ kind: "service", id: "s", runtime: "daemon", entry: "service/service.mjs" }] };
   assert.deepEqual(requiredServiceFiles(gearZero, "aarch64-apple-darwin"), [
-    "service.mjs", "cadre-ipc.mjs", join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json"),
+    "service.mjs", "kax-ipc.mjs", join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json"),
   ]);
-  const gearZeroHelp = { ...gearZero, id: "cadre.gear-zero-help" };
+  const gearZeroHelp = { ...gearZero, id: "kax.gear-zero-help" };
   assert.deepEqual(requiredServiceFiles(gearZeroHelp, "aarch64-apple-darwin"), requiredServiceFiles(gearZero, "aarch64-apple-darwin"));
-  assert.deepEqual(requiredServiceFiles({ id: "cadre.godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
+  assert.deepEqual(requiredServiceFiles({ id: "kax.godot-play", contributions: [{ kind: "service", id: "s", runtime: "native" }] }, "x86_64-pc-windows-msvc"), []);
   assert.throws(() => requiredServiceFiles({ id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] }, "x86_64-pc-windows-msvc"), /lists no files for it/);
 });
 
 test("a package whose service step fails is left without a manifest, so nothing reads the half-built dist as a package", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-half-"));
+  const dir = mkdtempSync(join(tmpdir(), "kax-pkg-half-"));
   const manifest = { id: "stranger", contributions: [{ kind: "service", id: "s", runtime: "node", entry: "service/service.mjs" }] };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   writeFileSync(join(dir, "icon.svg"), "<svg/>");
@@ -179,7 +179,7 @@ test("missingFrameOutputs names the frame a manifest declares but the package do
     { kind: "service", id: "a.service", runtime: "node", entry: "service/service.mjs" },
     { kind: "theme", id: "a.theme" },
   ] };
-  const dist = mkdtempSync(join(tmpdir(), "cadre-pkg-frames-"));
+  const dist = mkdtempSync(join(tmpdir(), "kax-pkg-frames-"));
   mkdirSync(join(dist, "frame"), { recursive: true });
   writeFileSync(join(dist, "frame", "a.editor.html"), "<html/>");
   assert.deepEqual(missingFrameOutputs(manifest, dist), ["frame/a.widget.html"], "the theme and the service entry are not frames");
@@ -191,7 +191,7 @@ test("a package's skills and prompts are files it must carry, named by conventio
   const manifest = { id: "a", contributions: [], skills: [{ name: "art" }], prompts: [{ name: "sprite" }] };
   assert.deepEqual(agentFiles(manifest), ["skills/art", "prompts/sprite.md"]);
   assert.deepEqual(agentFiles({ id: "b", contributions: [] }), [], "a manifest with neither names none");
-  const dist = mkdtempSync(join(tmpdir(), "cadre-pkg-agent-"));
+  const dist = mkdtempSync(join(tmpdir(), "kax-pkg-agent-"));
   assert.deepEqual(missingFrameOutputs(manifest, dist), ["skills/art", "prompts/sprite.md"]);
   mkdirSync(join(dist, "skills", "art"), { recursive: true });
   mkdirSync(join(dist, "prompts"), { recursive: true });
@@ -204,7 +204,7 @@ test("the reuse check reads the built manifest, not source, so stale output is n
   // renamed a frame, say, after the last build. The built manifest is what the daemon reads, so it is
   // the one whose frames must exist: checking source would refuse a perfectly good package, and would
   // never check an entry the built manifest still names.
-  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-stale-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-pkg-stale-"));
   const dir = join(root, "a");
   mkdirSync(join(dir, "dist", "frame"), { recursive: true });
   const pluginDist = join(root, "dist-plugin");
@@ -249,7 +249,7 @@ test("a build killed mid-run leaves a dist/ with no manifest, which the reuse ch
   // build killed between frames leaves a `dist/` with content and no manifest. `listPackages` (and
   // `pack-sidecar.mjs`, and the daemon) treat that as not a package at all -- the same rule the
   // concurrency fix leans on, checked here so it cannot regress without a test noticing.
-  const root = mkdtempSync(join(tmpdir(), "cadre-pkg-crashed-"));
+  const root = mkdtempSync(join(tmpdir(), "kax-pkg-crashed-"));
   const dir = join(root, "b");
   mkdirSync(join(dir, "dist", "frame"), { recursive: true });
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id: "b", contributions: [] }));
@@ -265,7 +265,7 @@ test("a build killed mid-run leaves a dist/ with no manifest, which the reuse ch
 
 test("game design runtime boards run through the generated standalone service package", t => {
   // Node resolves module URLs through macOS /var -> /private/var; use the same canonical entry path.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cadre-runtime-package-")));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kax-runtime-package-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = new URL("../../../plugins/game-design/", import.meta.url);
   const pkg = JSON.parse(readFileSync(new URL("package.json", source)));
@@ -273,10 +273,10 @@ test("game design runtime boards run through the generated standalone service pa
     cpSync(new URL(name, source), join(dir, name), { recursive: true });
   }
   writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
-  const manifest = { id: "cadre.game-design", contributions: [{ kind: "service", runtime: "node", entry: "service/service.mjs" }] };
+  const manifest = { id: "kax.game-design", contributions: [{ kind: "service", runtime: "node", entry: "service/service.mjs" }] };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   buildPackage({ id: manifest.id, dir, manifest }, inferredHostTriple());
-  writeFileSync(join(dir, ".cadre-game.json"), JSON.stringify({ version: 1, id: "packaged", title: "Game", engine: "web", notes: "NOTES.md", references: [] }));
+  writeFileSync(join(dir, ".kax-game.json"), JSON.stringify({ version: 1, id: "packaged", title: "Game", engine: "web", notes: "NOTES.md", references: [] }));
   const result = spawnSync(process.execPath, [join(dir, "dist/service/service.mjs")], { cwd: tmpdir(), input: encodeFrame({ id: "1", op: "boards.read", workspace: dir, can_write: false, body: { params: {} } }), timeout: 5000 });
   assert.equal(result.status, 0, result.stderr?.toString());
   assert.ok(result.stdout.length >= 8, "packaged service must answer the framed read");
@@ -287,38 +287,38 @@ test("game design runtime boards run through the generated standalone service pa
 test("nativeBinaryEntries collects native binaries from both service and agentProvider contributions", () => {
   assert.deepEqual(
     pluginPackages.nativeBinaryEntries({
-      id: "cadre.claude",
+      id: "kax.claude",
       contributions: [
         {
           kind: "agentProvider",
-          id: "cadre.claude.provider",
+          id: "kax.claude.provider",
           provider: {
             drivers: [
-              { id: "claude", kind: "session", runtime: "native", entry: "bin/cadre-provider-claude" },
+              { id: "claude", kind: "session", runtime: "native", entry: "bin/kax-provider-claude" },
               { id: "claude-pty", kind: "session" },
             ],
           },
         },
-        { kind: "service", runtime: "native", entry: "bin/cadre-plugin-helper" },
+        { kind: "service", runtime: "native", entry: "bin/kax-plugin-helper" },
         { kind: "service", runtime: "node", entry: "service/service.mjs" },
       ],
     }),
-    ["bin/cadre-provider-claude", "bin/cadre-plugin-helper"],
+    ["bin/kax-provider-claude", "bin/kax-plugin-helper"],
   );
   for (const badEntry of ["bin/../evil", "bin/foo:bar", "other/bin", ""]) {
     assert.throws(
       () =>
         pluginPackages.nativeBinaryEntries({
-          id: "cadre.bad",
+          id: "kax.bad",
           contributions: [
             {
               kind: "agentProvider",
-              id: "cadre.bad.provider",
+              id: "kax.bad.provider",
               provider: { drivers: [{ id: "bad", kind: "session", runtime: "native", entry: badEntry }] },
             },
           ],
         }),
-      /cadre\.bad/,
+      /kax\.bad/,
     );
   }
 });

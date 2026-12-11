@@ -1,17 +1,17 @@
 {
-  "name": "@cadre/web",
+  "name": "@kax/web",
   "version": "0.0.0",
   "private": true,
-  "description": "The browser sign-in surface: /login, /register, /verify, the `cadre login` device-approval page at /device, and the privacy notice and beta terms at /privacy and /terms. Static files served by the gateway; it imports nothing from either Go service and talks to them over same-origin fetch.",
+  "description": "The browser sign-in surface: /login, /register, /verify, the `kax login` device-approval page at /device, and the privacy notice and beta terms at /privacy and /terms. Static files served by the gateway; it imports nothing from either Go service and talks to them over same-origin fetch.",
   "type": "module",
   "scripts": {
-    "predev": "pnpm --filter @cadre/crypto build",
+    "predev": "pnpm --filter @kax/crypto build",
     "dev": "vite",
     "build": "vite build",
-    "pretest": "pnpm --filter @cadre/crypto build",
+    "pretest": "pnpm --filter @kax/crypto build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "test:e2e": "pnpm --filter @cadre/crypto build && vite build && playwright test"
+    "test:e2e": "pnpm --filter @kax/crypto build && vite build && playwright test"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
@@ -33,7 +33,7 @@
     "vitest": "^1.6.0"
   },
   "dependencies": {
-    "@cadre/crypto": "workspace:*",
+    "@kax/crypto": "workspace:*",
     "i18next": "^27.2.9",
     "react-i18next": "^18.0.3",
     "react-markdown": "^10.1.0",

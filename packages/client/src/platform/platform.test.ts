@@ -23,7 +23,7 @@ describe("sandbox removal", () => {
   it("forwards only the uninstall verb through the native bridge", async () => {
     invoke.mockResolvedValueOnce({ code: 0, stdout: "removed", stderr: "", timedOut: false });
     await createTauriLocalDaemon().uninstallSandbox!();
-    expect(invoke).toHaveBeenCalledWith("cadre_exec", { args: ["sandbox", "uninstall"], timeoutMs: 180_000 });
+    expect(invoke).toHaveBeenCalledWith("kax_exec", { args: ["sandbox", "uninstall"], timeoutMs: 180_000 });
   });
 
   it.each([
@@ -50,7 +50,7 @@ describe("webPlatform", () => {
   });
 
   it("severs the opened page's handle back to this tab", async () => {
-    // Reverse tabnabbing: a page opened with a live `opener` can navigate CADRE's own tab.
+    // Reverse tabnabbing: a page opened with a live `opener` can navigate KAX's own tab.
     const opened = { opener: window } as unknown as Window;
     vi.spyOn(window, "open").mockReturnValue(opened);
     await webPlatform.openExternal("https://relay.test");

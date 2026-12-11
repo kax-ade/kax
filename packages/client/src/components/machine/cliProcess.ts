@@ -1,4 +1,4 @@
-import type { ProviderCliProcess, Vendor } from "@cadre/protocol";
+import type { ProviderCliProcess, Vendor } from "@kax/protocol";
 
 /** What a row in the CLI-update dialog says about one running process. */
 export interface CliProcessRow {

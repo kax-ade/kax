@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import type { RecoveryStatusResponse } from "@cadre/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import type { RecoveryStatusResponse } from "@kax/protocol";
 import { useSessionState } from "../react/context.js";
 import { deviceKindFor, enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
 import { usePlatform } from "../platform/context.js";
@@ -102,7 +102,7 @@ export function SignInDialog({
    * Overrides the build-time official relay.
    *
    * Only scenarios and tests pass it, and it exists because without it the *primary* path of
-   * this dialog is unphotographable and untestable: `CADRE_OFFICIAL_RELAY_URL` is empty in a
+   * this dialog is unphotographable and untestable: `KAX_OFFICIAL_RELAY_URL` is empty in a
    * development build and under vitest, so the screen nearly every real user meets first — the
    * official relay's own sign-in form — would never appear in a screenshot or a case.
    *
@@ -138,7 +138,7 @@ export function SignInDialog({
    *
    * A relay handed in wins over the official one: re-authenticating `relay.example.com` must not
    * offer to sign into the public server instead. The third case is every self-hosted fork and
-   * every build until a distribution sets `CADRE_OFFICIAL_RELAY_URL` — with no official relay
+   * every build until a distribution sets `KAX_OFFICIAL_RELAY_URL` — with no official relay
    * there is no official screen, so the address box *is* the front door rather than a detour
    * from it.
    *

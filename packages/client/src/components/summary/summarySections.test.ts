@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { MachinePluginStateMsg, PluginManifestMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginManifestMsg } from "@kax/protocol";
 import { PLUGIN_SECTION_ORDER, SUMMARY_SECTION_ORDER, pluginSummarySections, withPluginSections, type SummarySection } from "./summarySections.js";
 
 /** A manifest with one contribution of each kind a section test cares about. */
@@ -17,7 +17,7 @@ function manifest(contributions: unknown[]): PluginManifestMsg {
     id: "acme.notes",
     name: "Notes",
     version: "1.0.0",
-    engines: { cadre: "*" },
+    engines: { kax: "*" },
     permissions: [],
     contributions,
   } as unknown as PluginManifestMsg;

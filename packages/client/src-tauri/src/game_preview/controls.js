@@ -101,7 +101,7 @@
     return text;
   };
   try {
-    const game = window.cadreGame, controls = game?.controls;
+    const game = window.kaxGame, controls = game?.controls;
     if (game?.version !== 1 || !controls || controls.version !== 1 || typeof controls.describe !== 'function' || typeof controls.apply !== 'function') return respond({status:'unavailable',reason:'This game does not provide cooperative Live controls.'});
     const describe = controls.describe, apply = controls.apply;
     const descriptor = validate(copy(sync(describe.call(controls))));
@@ -147,4 +147,4 @@
     return respond({status:'applied',receipt,descriptor:after});
   } catch (_) { return JSON.stringify({status:'unavailable',reason:'The Live controls did not provide a valid synchronous response. No automatic retry was made; the game may have changed.'}); }
 // eslint-disable-next-line no-undef -- native policy replaces this marker with validated JSON
-})(__CADRE_CONTROL_REQUEST__)
+})(__KAX_CONTROL_REQUEST__)

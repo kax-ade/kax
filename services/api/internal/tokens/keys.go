@@ -1,4 +1,4 @@
-// Package tokens holds `cadre-api`'s Ed25519 signing key, the JWKS it publishes, and the
+// Package tokens holds `kax-api`'s Ed25519 signing key, the JWKS it publishes, and the
 // access tokens it mints (go-services-migration architecture §4.1).
 //
 // # Why no JOSE library
@@ -10,7 +10,7 @@
 // handling and the `alg: none` traps live, and where hand-rolling is how CVEs happen.
 //
 // **This paragraph used to end "the verifier here is the relay, and it already uses jose",
-// and that is no longer true.** Spec 4 gave `cadre-api` its own verifier in internal/auth,
+// and that is no longer true.** Spec 4 gave `kax-api` its own verifier in internal/auth,
 // because a service that serves an authenticated route has to identify its caller. The
 // asymmetry it described is therefore gone, and the argument had to be answered rather than
 // left standing: see internal/auth's package doc for why a hand-rolled verifier is defensible

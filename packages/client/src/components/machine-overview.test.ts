@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineInfo, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineInfo, ProjectInfo, SessionSummary } from "@kax/protocol";
 import { groupSessionsByMachine } from "./machine-overview.js";
 
 function machine(machineId: string, online: boolean, capabilities: MachineInfo["capabilities"] = []): MachineInfo {
@@ -256,14 +256,14 @@ describe("grouping when nothing is registered", () => {
     const groups = groupSessionsByMachine(
       [machine("studio", true)],
       [
-        { ...session("s-a", "studio"), cwd: "C:/Users/me/projects/cadre" },
-        { ...session("s-b", "studio"), cwd: "C:/Users/me/projects/cadre" },
+        { ...session("s-a", "studio"), cwd: "C:/Users/me/projects/kax" },
+        { ...session("s-b", "studio"), cwd: "C:/Users/me/projects/kax" },
         { ...session("s-c", "studio"), cwd: "C:/Users/me/projects/other" },
       ],
       [],
     );
 
-    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["cadre", "other"]);
+    expect(groups[0]!.projects.map((p) => p.name)).toEqual(["kax", "other"]);
     expect(groups[0]!.projects[0]!.sessions).toHaveLength(2);
     expect(groups[0]!.projects[1]!.sessions).toHaveLength(1);
   });

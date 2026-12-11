@@ -26,7 +26,7 @@
 // # Why this is a package and not a file in each caller
 //
 // It started as `internal/relay/jsonmembers.go` and moved here when `internal/server` needed the
-// same reading for `cadre-api`'s request bodies (issue #105). Copying it would have left two
+// same reading for `kax-api`'s request bodies (issue #105). Copying it would have left two
 // implementations of JavaScript's object semantics free to drift -- which is the exact failure
 // its own header argued against, one level up. `internal/relay` keeps thin wrappers over these
 // functions so its 89 call sites still read in its own vocabulary and still map a refusal onto

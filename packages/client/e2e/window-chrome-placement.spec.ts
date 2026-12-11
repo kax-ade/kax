@@ -52,7 +52,7 @@ for (const [scenario, width] of [
     expect(placed.height).toBe(40);
 
     // Nothing in the strip is under the buttons: the reserved box is exactly as wide as they are.
-    const reserved = await box(page, ".cadre-strip-controls");
+    const reserved = await box(page, ".kax-strip-controls");
     expect(Math.abs(reserved.width - placed.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(reserved.x - placed.x)).toBeLessThanOrEqual(1);
   });
@@ -92,7 +92,7 @@ test("in a browser nothing is drawn and nothing is reserved", async ({ page }) =
   await gotoScenario(page, "workbench-shell");
   await expect(page.locator("[data-window-controls]")).toHaveCount(0);
   await expect(page.locator("[data-drag-spacer]")).toHaveCount(0);
-  await expect(page.locator(".cadre-strip-spacer, .cadre-strip-controls")).toHaveCount(0);
+  await expect(page.locator(".kax-strip-spacer, .kax-strip-controls")).toHaveCount(0);
   // The head row is there on every platform (owner, 2026-10-28) - the toggle and the brand - but
   // holds no window controls and drags nothing.
   await expect(page.locator("[data-sidebar-head] [data-window-controls], [data-sidebar-head] [data-traffic-lights]")).toHaveCount(0);
@@ -100,14 +100,14 @@ test("in a browser nothing is drawn and nothing is reserved", async ({ page }) =
 });
 
 /**
- * The chat list's first row (owner, 2026-10-28): the chat-list toggle, then the Gear Cadre lockup,
+ * The chat list's first row (owner, 2026-10-28): the chat-list toggle, then the Kax lockup,
  * which is part of the drag area; the machine selector is the row under it.
  */
 test("the head row holds the toggle and the brand, above the machine selector", async ({ page }) => {
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
   const head = await box(page, "[data-sidebar-head]");
   const toggle = await box(page, "[data-session-sidebar-toggle=sidebar]");
-  const logo = await box(page, "[data-sidebar-head] svg.gear-cadre-logo");
+  const logo = await box(page, "[data-sidebar-head] svg.kax-logo");
   const selector = await box(page, "[aria-label='Switch machine']");
   expect(toggle.y).toBeGreaterThanOrEqual(head.y - 1);
   expect(toggle.y + toggle.height).toBeLessThanOrEqual(head.y + head.height + 1);

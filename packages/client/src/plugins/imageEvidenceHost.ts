@@ -1,4 +1,4 @@
-import { SpotEvidenceView } from "@cadre/game-preview-plugin/evidence";
+import { SpotEvidenceView } from "@kax/game-preview-plugin/evidence";
 import { installImageEvidenceFactory } from "../workbench/imageEvidence.js";
 import { StaticEvidenceSurface } from "../evidence/staticSurface.js";
 import { EvidenceRepository } from "../evidence/storage.js";
@@ -25,7 +25,7 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
     for (const project of state.projects?.values() ?? []) if (project.machineId === source.machineId) workspaces.push(project.path);
     const workspace = workspaces.map(normalize).filter(root => normalize(source.path) !== root && isUnderRoot(root, source.path)).sort((a, b) => b.length - a.length)[0];
     if (!workspace) return;
-    const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.image-viewer", contributionId: "cadre.image-viewer.editor", instanceId: crypto.randomUUID(), machineId: source.machineId, workspacePath: workspace, contextId: state.active.contextId };
+    const identity: PluginMachineBridgeIdentity = { pluginId: "kax.image-viewer", contributionId: "kax.image-viewer.editor", instanceId: crypto.randomUUID(), machineId: source.machineId, workspacePath: workspace, contextId: state.active.contextId };
     let initial: EvidenceScope | undefined;
     try { initial = deps.scopeFor(identity); } catch { return; }
     if (!initial || !pluginTargetWritable(state, identity)) return;
@@ -49,7 +49,7 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
     const status = host.ownerDocument.createElement("p");
     status.textContent = "Preparing image evidence...";
     host.append(status);
-    void import("@cadre/game-preview-plugin/evidence.css?inline").then(({ default: evidenceStyle }) => {
+    void import("@kax/game-preview-plugin/evidence.css?inline").then(({ default: evidenceStyle }) => {
       if (!current()) { status.remove(); return; }
       status.remove();
       style = host.ownerDocument.createElement("style"); style.textContent = evidenceStyle; host.append(style);
@@ -70,7 +70,7 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       timer = setInterval(() => { if (!current()) { surface.clear(); evidenceView.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
     }).catch(error => {
       if (disposed) return;
-      console.error("[cadre] could not load image evidence styles", error);
+      console.error("[kax] could not load image evidence styles", error);
       status.textContent = "Image evidence styles could not load.";
     });
     const dispose = () => { if (disposed) return; disposed = true; if (timer !== undefined) clearInterval(timer); status.remove(); view?.dispose(); view?.root.remove(); style?.remove(); surface.clear(); cleanups.delete(dispose); };

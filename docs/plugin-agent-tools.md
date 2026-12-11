@@ -1,8 +1,8 @@
 # Plugin tools, skills and prompts for agents
 
 A plugin can let the agent in a chat use its service, the way an MCP server gives Claude Code or
-Codex tools. You declare `tools` on your `service` contribution. CADRE serves them to each chat over
-one MCP server named `cadre`. Your plugin runs no MCP server of its own.
+Codex tools. You declare `tools` on your `service` contribution. KAX serves them to each chat over
+one MCP server named `kax`. Your plugin runs no MCP server of its own.
 
 ```json
 {
@@ -38,8 +38,8 @@ one MCP server named `cadre`. Your plugin runs no MCP server of its own.
 - **One of your service's methods.** The agent's arguments are passed to `method` as its params,
   unchanged, and the method's answer is the tool's result. So the method that serves your frame
   also serves the agent, with the same validation.
-- **Named for your plugin.** The agent sees `mcp__cadre__<plugin>__<name>`. `<plugin>` is your
-  plugin id without a `cadre.` prefix, with `.` and `-` turned into `_`. `name` is `snake_case`, at
+- **Named for your plugin.** The agent sees `mcp__kax__<plugin>__<name>`. `<plugin>` is your
+  plugin id without a `kax.` prefix, with `.` and `-` turned into `_`. `name` is `snake_case`, at
   most 32 characters, and unique in your package.
 - **Described for a model.** `description` should say what the tool does, when to use it, and what
   it does not do. The model sees `<your plugin name>: <description>`. `inputSchema` is a JSON Schema
@@ -48,12 +48,12 @@ one MCP server named `cadre`. Your plugin runs no MCP server of its own.
 ## Access, and who is asked
 
 - A `read` tool runs as soon as the agent calls it.
-- A `write` tool asks the person using CADRE first, in the chat, like any other approval. If they
+- A `write` tool asks the person using KAX first, in the chat, like any other approval. If they
   decline, the agent gets an error that says so. In the session's **bypass** mode it runs without
   asking.
 - For a `node` service the tool's `access` must match its method's, and the manifest is refused
   otherwise. A `daemon` service lists no methods, so its tools state their access; such a tool runs
-  without asking only if the router compiled into CADRE also classifies the method as a read.
+  without asking only if the router compiled into KAX also classifies the method as a read.
 
 ## What a call is allowed to do
 
@@ -68,7 +68,7 @@ way). The key is absent for a project-level call. It is an identifier for storag
 the daemon has already decided the `workspace` the call may touch.
 
 Tools are offered only in chats started by the machine's owner, because a call runs with the
-owner's authority. A chat a collaborator started over the relay sees no `cadre` tools.
+owner's authority. A chat a collaborator started over the relay sees no `kax` tools.
 
 ## Results
 
@@ -82,7 +82,7 @@ as Asset Studio's `generate_image` and `operation_status` do.
 
 ## Compatibility
 
-`tools` is optional on the existing `service` kind. A CADRE older than this feature drops the field
+`tools` is optional on the existing `service` kind. A KAX older than this feature drops the field
 and loads your plugin without tools, so you need no new `engines` range for it.
 
 ## Skills: know-how the agent picks up by itself
@@ -113,12 +113,12 @@ description: Use when the user wants 2D game art made or changed and the Sprites
 1. Call `list_projects` first and reuse a project that fits ...
 ```
 
-- CADRE hands each chat a checked copy of every enabled plugin's skills, and the agent decides when
+- KAX hands each chat a checked copy of every enabled plugin's skills, and the agent decides when
   to use one from its `description`, as it would a skill the user installed. Both Claude and Codex
-  list it as `cadre:<plugin>-<name>` (`<plugin>` is your id without `cadre.`, `.` made `-`).
+  list it as `kax:<plugin>-<name>` (`<plugin>` is your id without `kax.`, `.` made `-`).
 - **A skill is instructions, not code.** The front matter may hold only `name`, `description`,
   `license`, `compatibility` and `metadata`, and `SKILL.md` may not contain `` !` ``. Claude's
-  `hooks`, `allowed-tools` and shell lines would run commands or approve tools around CADRE, so a
+  `hooks`, `allowed-tools` and shell lines would run commands or approve tools around KAX, so a
   package carrying one is refused. Files beside `SKILL.md` are fine; the agent can read them, and
   can run a script only through its own shell tool, which asks as usual.
 - `SKILL.md` is UTF-8 with LF or CRLF line endings; the front matter opens with a `---` line and
@@ -131,7 +131,7 @@ description: Use when the user wants 2D game art made or changed and the Sprites
 ## Prompts: a workflow a person starts from the `/` menu
 
 A prompt is a message template. It appears in the chat's `/` menu as `/<plugin>:<name>`, grouped
-under your plugin's name, and CADRE sends the agent the template with what the person typed after
+under your plugin's name, and KAX sends the agent the template with what the person typed after
 the command in place of `$ARGUMENTS` (or after the template, when it has no `$ARGUMENTS`).
 
 ```json
@@ -155,13 +155,13 @@ Reuse a project that fits, generate with a transparent background, and tell me w
 
 - The file is `prompts/<name>.md`: UTF-8 text with no control characters (tabs and line breaks are
   fine), not empty, at most 32 KiB.
-- CADRE expands the prompt itself, so it works the same on every agent, Gemini included, and from
-  the `cadre` command line. The chat shows the expanded message, which is what the agent was told.
+- KAX expands the prompt itself, so it works the same on every agent, Gemini included, and from
+  the `kax` command line. The chat shows the expanded message, which is what the agent was told.
   A chat running in a terminal, and a message that also @-mentions someone, get the command as typed.
 - Prompts are offered in every chat, a collaborator's included: a prompt is only text someone chose
   to send.
 
-`skills` and `prompts` are top-level fields, so a CADRE older than them loads your plugin without
+`skills` and `prompts` are top-level fields, so a KAX older than them loads your plugin without
 them. The registry and the daemon refuse a package whose skill or prompt breaks a rule above, with
 the reason.
 

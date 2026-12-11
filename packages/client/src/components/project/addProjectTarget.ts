@@ -1,4 +1,4 @@
-import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
+import type { OrgWorkspaceNode, WorkspaceRole } from "@kax/protocol";
 import { useSessionState } from "../../react/context.js";
 
 /**

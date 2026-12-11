@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BranchPoint, SessionRewindResultMsg } from "@cadre/protocol";
+import type { BranchPoint, SessionRewindResultMsg } from "@kax/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { ForkDraft } from "../../store/forkDrafts.js";
 import { adoptConfig, createSessionStore, flushConfigWritesForTests, resetConfigLocationForTests, settingsFromDocument } from "../../store/store.js";
@@ -411,7 +411,7 @@ describe("rewind recovery UI", () => {
     await waitFor(() => expect(controller.sendInput).toHaveBeenCalled());
     expect(controller.branchSession).toHaveBeenCalledWith(expect.objectContaining({ rewindRequestId: "operation", deferInput: true }));
     expect(vi.mocked(controller.branchSession).mock.calls[0]?.[0]).not.toHaveProperty("seed");
-    expect(controller.writeFile).toHaveBeenCalledWith("m", expect.stringContaining(".cadre/attachments"), new Uint8Array([104, 101, 108, 108, 111]), { overwrite: false });
+    expect(controller.writeFile).toHaveBeenCalledWith("m", expect.stringContaining(".kax/attachments"), new Uint8Array([104, 101, 108, 108, 111]), { overwrite: false });
     expect(controller.sendInput).toHaveBeenCalledWith("target", expect.stringContaining("edited prompt"), [], undefined, recovery.prompt);
     expect(store.getState().forkDrafts["fork:rewind"]?.rewind?.inputIndex).toBe(0);
   });

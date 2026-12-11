@@ -1,0 +1,687 @@
+{
+  "agent": {
+    "model_name": "claude-opus-5-5",
+    "name": "claude-code",
+    "version": "unknown"
+  },
+  "extra": {
+    "kax": {
+      "coverage": {
+        "complete": true,
+        "omittedEvents": 0,
+        "sourceBytes": 4096
+      },
+      "evidence": [
+        {
+          "callSeq": 22,
+          "executionId": "t1",
+          "resultSeq": 40,
+          "source": "tool",
+          "succeeded": false
+        }
+      ],
+      "format": "kax.portable-transcript",
+      "producedAt": "2026-10-13T00:00:00.000Z",
+      "producer": {
+        "name": "kaxd test",
+        "reader": "kax-adapter/history.read_full"
+      },
+      "provider": "claude",
+      "revision": 1,
+      "version": 2
+    }
+  },
+  "schema_version": "ATIF-v1.7",
+  "session_id": "s-1",
+  "steps": [
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "model": "claude-opus-5-5",
+                "phase": "session_metadata",
+                "reasoningEffort": "high"
+              },
+              "kind": "status",
+              "seq": 0,
+              "sourceId": "meta",
+              "ts": "2026-10-01T00:00:00.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:status/session_metadata",
+      "source": "system",
+      "step_id": 1,
+      "timestamp": "2026-10-01T00:00:00.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "mentions": [
+                  {
+                    "kind": "file",
+                    "path": "src/a.rs"
+                  }
+                ],
+                "name": "Ada",
+                "userId": "u-1"
+              },
+              "kind": "user_message",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 10,
+              "sourceId": "u1",
+              "ts": "2026-10-01T00:00:01.000Z"
+            }
+          ]
+        }
+      },
+      "message": "fix the build",
+      "source": "user",
+      "step_id": 2,
+      "timestamp": "2026-10-01T00:00:01.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "phase": "thinking"
+              },
+              "kind": "status",
+              "lift": {
+                "key": "detail",
+                "to": "reasoning"
+              },
+              "seq": 20,
+              "sourceId": "a1",
+              "ts": "2026-10-01T00:00:02.000Z"
+            },
+            {
+              "data": {},
+              "kind": "assistant_text",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 21,
+              "sourceId": "a1",
+              "ts": "2026-10-01T00:00:02.100Z"
+            }
+          ]
+        }
+      },
+      "message": "Let me look.",
+      "model_name": "claude-opus-5-5",
+      "observation": {
+        "results": [
+          {
+            "content": "error[E0308]: mismatched types",
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "isError": true
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "key": "output",
+                      "to": "observation"
+                    },
+                    "seq": 40,
+                    "sourceId": "r1",
+                    "ts": "2026-10-01T00:00:04.000Z"
+                  }
+                ]
+              }
+            },
+            "source_call_id": "t1"
+          }
+        ]
+      },
+      "reasoning_content": "The build fails on a.rs.",
+      "reasoning_effort": "high",
+      "source": "agent",
+      "step_id": 3,
+      "timestamp": "2026-10-01T00:00:02.000Z",
+      "tool_calls": [
+        {
+          "arguments": {
+            "command": "cargo build"
+          },
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {
+                    "title": "Build"
+                  },
+                  "kind": "tool_call",
+                  "lift": {
+                    "key": "input",
+                    "to": "tool_call"
+                  },
+                  "seq": 22,
+                  "sourceId": "a1",
+                  "ts": "2026-10-01T00:00:02.200Z"
+                }
+              ]
+            }
+          },
+          "function_name": "Bash",
+          "tool_call_id": "t1"
+        }
+      ]
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "entries": [
+                  {
+                    "content": "fix a.rs",
+                    "priority": "high",
+                    "status": "in_progress"
+                  }
+                ]
+              },
+              "kind": "plan",
+              "seq": 23,
+              "sourceId": "a1",
+              "ts": "2026-10-01T00:00:02.300Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:plan",
+      "source": "system",
+      "step_id": 4,
+      "timestamp": "2026-10-01T00:00:02.300Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "input": {
+                  "command": "cargo build"
+                },
+                "requestId": "t1",
+                "tool": "Bash"
+              },
+              "kind": "permission_request",
+              "seq": 30,
+              "ts": "2026-10-01T00:00:03.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:permission_request",
+      "source": "system",
+      "step_id": 5,
+      "timestamp": "2026-10-01T00:00:03.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "decision": "allow",
+                "name": "Grace",
+                "requestId": "t1",
+                "scope": "once",
+                "userId": "u-2"
+              },
+              "kind": "approval_resolved",
+              "seq": 31,
+              "ts": "2026-10-01T00:00:03.500Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:approval_resolved",
+      "source": "system",
+      "step_id": 6,
+      "timestamp": "2026-10-01T00:00:03.500Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {},
+              "kind": "assistant_text",
+              "lift": {
+                "index": 0,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 50,
+              "sourceId": "a2",
+              "ts": "2026-10-01T00:00:05.000Z"
+            },
+            {
+              "data": {},
+              "kind": "assistant_text",
+              "lift": {
+                "index": 1,
+                "key": "text",
+                "to": "message"
+              },
+              "seq": 51,
+              "sourceId": "a2",
+              "ts": "2026-10-01T00:00:05.100Z"
+            }
+          ]
+        }
+      },
+      "message": [
+        {
+          "text": "A type mismatch.",
+          "type": "text"
+        },
+        {
+          "text": "Fixing it now.",
+          "type": "text"
+        }
+      ],
+      "model_name": "claude-opus-5-5",
+      "observation": {
+        "results": [
+          {
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "isError": false,
+                      "output": {
+                        "applied": true
+                      },
+                      "patch": [
+                        {
+                          "lines": [
+                            "-a",
+                            "+b"
+                          ],
+                          "newLines": 1,
+                          "newStart": 1,
+                          "oldLines": 1,
+                          "oldStart": 1
+                        }
+                      ]
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "to": "observation"
+                    },
+                    "seq": 60,
+                    "sourceId": "r2",
+                    "ts": "2026-10-01T00:00:06.000Z"
+                  }
+                ]
+              }
+            },
+            "source_call_id": "t2"
+          }
+        ]
+      },
+      "reasoning_effort": "high",
+      "source": "agent",
+      "step_id": 7,
+      "timestamp": "2026-10-01T00:00:05.000Z",
+      "tool_calls": [
+        {
+          "arguments": {},
+          "extra": {
+            "kax": {
+              "events": [
+                {
+                  "data": {
+                    "input": "*** Begin Patch\n*** End Patch"
+                  },
+                  "kind": "tool_call",
+                  "lift": {
+                    "to": "tool_call"
+                  },
+                  "seq": 52,
+                  "sourceId": "a2",
+                  "ts": "2026-10-01T00:00:05.200Z"
+                }
+              ]
+            }
+          },
+          "function_name": "apply_patch",
+          "tool_call_id": "t2"
+        }
+      ]
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "input": {
+                  "prompt": "a cat"
+                },
+                "name": "image_generation"
+              },
+              "kind": "tool_call",
+              "seq": 53,
+              "sourceId": "a2",
+              "ts": "2026-10-01T00:00:05.300Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:tool_call",
+      "source": "system",
+      "step_id": 8,
+      "timestamp": "2026-10-01T00:00:05.300Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "input": {
+                  "command": "again"
+                },
+                "name": "Bash",
+                "toolCallId": "t1"
+              },
+              "kind": "tool_call",
+              "seq": 54,
+              "sourceId": "a2",
+              "ts": "2026-10-01T00:00:05.400Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:tool_call",
+      "source": "system",
+      "step_id": 9,
+      "timestamp": "2026-10-01T00:00:05.400Z"
+    },
+    {
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "content": "a second result",
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "isError": false,
+                      "toolCallId": "t2"
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "key": "output",
+                      "to": "observation"
+                    },
+                    "seq": 61,
+                    "sourceId": "r2",
+                    "ts": "2026-10-01T00:00:06.100Z"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "source": "system",
+      "step_id": 10,
+      "timestamp": "2026-10-01T00:00:06.100Z"
+    },
+    {
+      "message": "",
+      "observation": {
+        "results": [
+          {
+            "content": "a result whose call was cut",
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "isError": false,
+                      "toolCallId": "t9"
+                    },
+                    "kind": "tool_result",
+                    "lift": {
+                      "key": "output",
+                      "to": "observation"
+                    },
+                    "seq": 62,
+                    "sourceId": "r3",
+                    "ts": "2026-10-01T00:00:06.200Z"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "source": "system",
+      "step_id": 11,
+      "timestamp": "2026-10-01T00:00:06.200Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "text": null
+              },
+              "kind": "assistant_text",
+              "seq": 70,
+              "ts": "2026-10-01T00:00:07.000Z"
+            },
+            {
+              "data": {},
+              "kind": "agent_thought_chunk",
+              "lift": {
+                "key": "text",
+                "to": "reasoning"
+              },
+              "seq": 71,
+              "ts": "2026-10-01T00:00:07.100Z"
+            }
+          ]
+        }
+      },
+      "message": "",
+      "model_name": "claude-opus-5-5",
+      "reasoning_content": "Reasoning after output is the next call.",
+      "reasoning_effort": "high",
+      "source": "agent",
+      "step_id": 12,
+      "timestamp": "2026-10-01T00:00:07.000Z"
+    },
+    {
+      "extra": {
+        "context_management": {
+          "boundary": "replace",
+          "type": "compaction"
+        }
+      },
+      "message": "kax:status/compact_summary",
+      "observation": {
+        "results": [
+          {
+            "content": "We fixed a type mismatch in a.rs.",
+            "extra": {
+              "kax": {
+                "events": [
+                  {
+                    "data": {
+                      "phase": "compact_summary"
+                    },
+                    "kind": "status",
+                    "lift": {
+                      "key": "detail",
+                      "to": "observation"
+                    },
+                    "seq": 80,
+                    "sourceId": "c1",
+                    "ts": "2026-10-01T00:00:08.000Z"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "source": "system",
+      "step_id": 13,
+      "timestamp": "2026-10-01T00:00:08.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "denied": "busy"
+              },
+              "kind": "error",
+              "lift": {
+                "index": 0,
+                "key": "message",
+                "to": "message"
+              },
+              "seq": 90,
+              "ts": "2026-10-01T00:00:09.000Z"
+            }
+          ]
+        }
+      },
+      "message": "rate limited",
+      "source": "system",
+      "step_id": 14,
+      "timestamp": "2026-10-01T00:00:09.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "state": "idle",
+                "stopReason": "cancelled"
+              },
+              "kind": "state_update",
+              "seq": 100,
+              "ts": "2026-10-01T00:00:10.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:state_update",
+      "source": "system",
+      "step_id": 15,
+      "timestamp": "2026-10-01T00:00:10.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "target": "prod"
+              },
+              "kind": "acme.deploy",
+              "seq": 110,
+              "ts": "2026-10-01T00:00:11.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:acme.deploy",
+      "source": "system",
+      "step_id": 16,
+      "timestamp": "2026-10-01T00:00:11.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "origin": "loop_fire"
+              },
+              "kind": "user_message",
+              "seq": 120,
+              "ts": "2026-10-01T00:00:12.000Z"
+            }
+          ]
+        }
+      },
+      "message": "",
+      "source": "user",
+      "step_id": 17,
+      "timestamp": "2026-10-01T00:00:12.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "kind": "status",
+              "seq": 130,
+              "ts": "2026-10-01T00:00:13.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:status",
+      "source": "system",
+      "step_id": 18,
+      "timestamp": "2026-10-01T00:00:13.000Z"
+    },
+    {
+      "extra": {
+        "kax": {
+          "events": [
+            {
+              "data": {
+                "number": 7,
+                "repository": "o/r",
+                "url": "https://github.com/o/r/pull/7"
+              },
+              "kind": "pr",
+              "seq": 140,
+              "ts": "2026-10-01T00:00:14.000Z"
+            }
+          ]
+        }
+      },
+      "message": "kax:pr",
+      "source": "system",
+      "step_id": 19,
+      "timestamp": "2026-10-01T00:00:14.000Z"
+    }
+  ]
+}

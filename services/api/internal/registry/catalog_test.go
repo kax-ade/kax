@@ -4,7 +4,7 @@ package registry
 //
 // # Why a shared file rather than two hand-written descriptions
 //
-// §4.3's JSON is a contract between this service and `@cadre/client`, and plan 3's Task 7 authors
+// §4.3's JSON is a contract between this service and `@kax/client`, and plan 3's Task 7 authors
 // the zod types for exactly these documents. Two descriptions of one contract drift, and the drift
 // is invisible until a catalog row renders blank in the app -- a `displayName` the Go side spells
 // `display_name`, a `sizeBytes` that became a string, an `iconUrl` that is absent rather than empty.

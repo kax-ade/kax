@@ -3,8 +3,8 @@ import {
   SelectionMemoryGetResponse,
   SelectionMemoryPutResponse,
   type SelectionMemoryPutRequest,
-} from "@cadre/protocol";
-import { relayAuthenticate, type RelayCredentials } from "@cadre/transport/client";
+} from "@kax/protocol";
+import { relayAuthenticate, type RelayCredentials } from "@kax/transport/client";
 import type { RelayUser } from "../store/store.js";
 import { reachable } from "./errors.js";
 import { RelayOrgError } from "./org.js";

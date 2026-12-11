@@ -30,7 +30,7 @@ const RESERVED_FOR_REST_PX = 60 + 2 * 6 + 360;
  * beside it changes size on both transitions, which re-lays-out every part, this one included.
  *
  * **The drag is held locally and stored once, on release.** `saveSettings` rewrites the whole
- * settings document - on desktop, a file under `~/.cadre/gui` - so storing on every pointer move
+ * settings document - on desktop, a file under `~/.kax/gui` - so storing on every pointer move
  * would be a disk write per frame. Nothing else reads the width mid-drag.
  *
  * The edge sits in the 6px gap to the column's right, overlapping a pixel either side so it is not a

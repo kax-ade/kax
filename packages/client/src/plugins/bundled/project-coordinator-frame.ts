@@ -1,1 +1,1 @@
-import "@cadre/project-coordinator-plugin/browser";
+import "@kax/project-coordinator-plugin/browser";

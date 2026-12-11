@@ -7,7 +7,7 @@ test.beforeAll(() => mkdirSync('screenshots', { recursive: true }));
 
 async function programControls(page: Page): Promise<Locator> {
   await gotoScenario(page, 'buddy-model-actions');
-  const frame = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
+  const frame = page.locator('[data-kax-plugin-pane] iframe').contentFrame();
   await expect(frame.getByTestId('3d-previewer')).toHaveAttribute('data-pbr-ready', '1');
   const programs = frame.locator('details:has(> summary:text-is("Blender program"))');
   await programs.locator('summary').click();

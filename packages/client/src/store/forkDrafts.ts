@@ -1,5 +1,5 @@
 import { z } from "../zod.js";
-import { BranchPoint, BranchSeed, RewindRecovery, SessionEvent, SessionSummary, Vendor } from "@cadre/protocol";
+import { BranchPoint, BranchSeed, RewindRecovery, SessionEvent, SessionSummary, Vendor } from "@kax/protocol";
 
 /** Forks have their own keys, so they never replace a machine's ordinary new-chat draft. */
 export const FORK_DRAFT_PREFIX = "fork:";

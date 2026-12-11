@@ -93,8 +93,8 @@ describe("PathStyle", () => {
 
 describe("inferPathStyle", () => {
   it("reads the evidence a POSIX absolute path cannot carry", () => {
-    expect(inferPathStyle("C:/work/cadre")).toBe("windows");
-    expect(inferPathStyle("c:\\work\\cadre")).toBe("windows");
+    expect(inferPathStyle("C:/work/kax")).toBe("windows");
+    expect(inferPathStyle("c:\\work\\kax")).toBe("windows");
     expect(inferPathStyle("\\\\server\\share")).toBe("windows");
     expect(inferPathStyle("//server/share")).toBe("windows");
     expect(inferPathStyle("/home/me/proj")).toBe("posix");
@@ -114,7 +114,7 @@ describe("usesWindowsPaths", () => {
   });
 
   it("falls back to the path's own shape when the machine did not say", () => {
-    expect(usesWindowsPaths(undefined, "C:/work/cadre")).toBe(true);
+    expect(usesWindowsPaths(undefined, "C:/work/kax")).toBe(true);
     expect(usesWindowsPaths(undefined, "/home/me/proj")).toBe(false);
   });
 });

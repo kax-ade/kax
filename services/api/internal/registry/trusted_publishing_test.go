@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -50,8 +50,8 @@ func oidcKeys(t *testing.T) (*rsa.PrivateKey, *rsa.PrivateKey) {
 const (
 	testKid      = "test-kid"
 	testIssuer   = "https://token.actions.githubusercontent.com"
-	testAudience = "cadre-registry"
-	testRepo     = "DASHUIBOJI/gear-cadre-plugins"
+	testAudience = "kax-registry"
+	testRepo     = "kax-ade/kax-plugins"
 	testWorkflow = ".github/workflows/plugins.yml"
 )
 
@@ -141,12 +141,12 @@ func (i *fakeIssuer) trusted(t *testing.T, mapping string) *TrustedPublishing {
 
 func TestParseTrustedPublishersReadsBothSpellings(t *testing.T) {
 	got, err := ParseTrustedPublishers(
-		"cadre=DASHUIBOJI/gear-cadre-plugins@refs/heads/main,\n acme=Acme/plugins/.github/workflows/release.yaml@refs/tags/v1")
+		"kax=kax-ade/kax-plugins@refs/heads/main,\n acme=Acme/plugins/.github/workflows/release.yaml@refs/tags/v1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []TrustedPublisher{
-		{Publisher: "cadre", Repository: "DASHUIBOJI/gear-cadre-plugins", Ref: "refs/heads/main"},
+		{Publisher: "kax", Repository: "kax-ade/kax-plugins", Ref: "refs/heads/main"},
 		{Publisher: "acme", Repository: "Acme/plugins", Ref: "refs/tags/v1", Workflow: ".github/workflows/release.yaml"},
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -159,16 +159,16 @@ func TestParseTrustedPublishersReadsBothSpellings(t *testing.T) {
 
 func TestParseTrustedPublishersRefusesAWideOrMalformedGrant(t *testing.T) {
 	for _, entry := range []string{
-		"cadre",                                         // no subject
-		"Cadre=o/r@refs/heads/main",                     // not a publisher name
-		"cadre=o/r",                                     // no ref
-		"cadre=o/r@main",                                // not a full ref
-		"cadre=o/r@refs/heads/*",                        // a wildcard
-		"cadre=o@refs/heads/main",                       // no repo
-		"cadre=../r@refs/heads/main",                    // a traversal segment
-		"cadre=o/r/scripts/x.yml@refs/heads/main",       // a workflow outside .github/workflows
-		"cadre=o/r/.github/workflows/x@refs/heads/main", // not a yaml file
-		"cadre=o/r/.github/workflows/../x.yml@refs/heads/main",
+		"kax",                                   // no subject
+		"Kax=o/r@refs/heads/main",               // not a publisher name
+		"kax=o/r",                               // no ref
+		"kax=o/r@main",                          // not a full ref
+		"kax=o/r@refs/heads/*",                  // a wildcard
+		"kax=o@refs/heads/main",                 // no repo
+		"kax=../r@refs/heads/main",              // a traversal segment
+		"kax=o/r/scripts/x.yml@refs/heads/main", // a workflow outside .github/workflows
+		"kax=o/r/.github/workflows/x@refs/heads/main", // not a yaml file
+		"kax=o/r/.github/workflows/../x.yml@refs/heads/main",
 	} {
 		if got, err := ParseTrustedPublishers(entry); err == nil {
 			t.Errorf("%q was accepted as %v", entry, got)
@@ -182,15 +182,15 @@ func TestParseTrustedPublishersRefusesAWideOrMalformedGrant(t *testing.T) {
 
 func TestTrustedPublishingVerifiesAGitHubToken(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	trusted := issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main")
+	trusted := issuer.trusted(t, "kax="+testRepo+"@refs/heads/main")
 	key, _ := oidcKeys(t)
 
 	id, err := trusted.Verify(mint(t, key, nil, issuer.claims()))
 	if err != nil {
 		t.Fatalf("a valid token was refused: %v", err)
 	}
-	if id.Actor() != "github:"+testRepo+"@refs/heads/main" || !trusted.Authorizes(id, "cadre") {
-		t.Fatalf("identity %+v (actor %q) is not authorized for cadre", id, id.Actor())
+	if id.Actor() != "github:"+testRepo+"@refs/heads/main" || !trusted.Authorizes(id, "kax") {
+		t.Fatalf("identity %+v (actor %q) is not authorized for kax", id, id.Actor())
 	}
 	if trusted.Authorizes(id, "acme") {
 		t.Error("an unmapped publisher was authorized")
@@ -199,7 +199,7 @@ func TestTrustedPublishingVerifiesAGitHubToken(t *testing.T) {
 
 func TestTrustedPublishingRefusesEveryBadToken(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	trusted := issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main")
+	trusted := issuer.trusted(t, "kax="+testRepo+"@refs/heads/main")
 	key, other := oidcKeys(t)
 	with := func(name string, value any) map[string]any {
 		c := issuer.claims()
@@ -258,8 +258,8 @@ func TestTrustedPublishingRefusesEveryBadToken(t *testing.T) {
 
 func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	anyWorkflow := issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main")
-	pinned := issuer.trusted(t, "cadre="+testRepo+"/"+testWorkflow+"@refs/heads/main")
+	anyWorkflow := issuer.trusted(t, "kax="+testRepo+"@refs/heads/main")
+	pinned := issuer.trusted(t, "kax="+testRepo+"/"+testWorkflow+"@refs/heads/main")
 	// A run started directly from `workflow`: GitHub sets both claims to the same value.
 	direct := func(repo, ref, workflow string) TrustedIdentity {
 		claim := repo + "/" + workflow
@@ -273,10 +273,10 @@ func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 		anyOK, pinnedOK bool
 	}{
 		"the plugins workflow on main":   {direct(testRepo, main, testWorkflow+"@"+main), true, true},
-		"the repository in other case":   {direct("dashuiboji/Gear-Cadre-Plugins", main, testWorkflow+"@"+main), true, true},
+		"the repository in other case":   {direct("KAX-ADE/Kax-Plugins", main, testWorkflow+"@"+main), true, true},
 		"a branch that starts with main": {direct(testRepo, "refs/heads/main-evil", testWorkflow+"@refs/heads/main-evil"), false, false},
 		"a pull request's merge ref":     {direct(testRepo, "refs/pull/7/merge", testWorkflow+"@refs/pull/7/merge"), false, false},
-		"another repository":             {direct("Mallory/gear-cadre-plugins", main, testWorkflow+"@"+main), false, false},
+		"another repository":             {direct("Mallory/kax-plugins", main, testWorkflow+"@"+main), false, false},
 		"a repository sharing a prefix":  {direct(testRepo+"-fork", main, testWorkflow+"@"+main), false, false},
 		"another workflow on main":       {direct(testRepo, main, ".github/workflows/other.yml@"+main), true, false},
 		"the workflow from another ref":  {direct(testRepo, main, testWorkflow+"@refs/heads/feature"), true, false},
@@ -292,10 +292,10 @@ func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 		"a run with no job workflow claim": {TrustedIdentity{Repository: testRepo, Ref: main, WorkflowRef: pinnedClaim}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := anyWorkflow.Authorizes(c.id, "cadre"); got != c.anyOK {
+			if got := anyWorkflow.Authorizes(c.id, "kax"); got != c.anyOK {
 				t.Errorf("repo@ref mapping: Authorizes = %v, want %v", got, c.anyOK)
 			}
-			if got := pinned.Authorizes(c.id, "cadre"); got != c.pinnedOK {
+			if got := pinned.Authorizes(c.id, "kax"); got != c.pinnedOK {
 				t.Errorf("pinned-workflow mapping: Authorizes = %v, want %v", got, c.pinnedOK)
 			}
 		})
@@ -306,7 +306,7 @@ func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 // fetch per cooldown -- and a registry must boot without GitHub, fetching on first use.
 func TestTrustedPublishingFetchesTheKeySetLazilyAndAtMostOncePerCooldown(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	trusted := issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main")
+	trusted := issuer.trusted(t, "kax="+testRepo+"@refs/heads/main")
 	if hits := issuer.hits.Load(); hits != 0 {
 		t.Fatalf("construction fetched the key set %d times; it must wait for a token", hits)
 	}
@@ -352,7 +352,7 @@ func TestTrustedPublishingRecoversFromAFailedFetchAfterTheCooldown(t *testing.T)
 			}))
 			defer server.Close()
 			issuer := &fakeIssuer{now: time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)}
-			publishers, _ := ParseTrustedPublishers("cadre=" + testRepo + "@refs/heads/main")
+			publishers, _ := ParseTrustedPublishers("kax=" + testRepo + "@refs/heads/main")
 			var reported atomic.Int32
 			trusted := NewTrustedPublishing(TrustedPublishingConfig{
 				Publishers: publishers, Audience: testAudience, JWKSURL: server.URL,
@@ -445,7 +445,7 @@ func openRoutesWithTrusted(t *testing.T, name string, trusted *TrustedPublishing
 	return f
 }
 
-func cadreArchive(t *testing.T, id, version string) []byte {
+func kaxArchive(t *testing.T, id, version string) []byte {
 	t.Helper()
 	return tarGz(t, packageFiles(t, manifestJSON(t, manifestFor(id, version, "Widgets", "A box", true))))
 }
@@ -453,14 +453,14 @@ func cadreArchive(t *testing.T, id, version string) []byte {
 func TestRoutesAMappedWorkflowPublishesAndIsRecordedAsItself(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_trusted_publish",
-		issuer.trusted(t, "cadre="+testRepo+"/"+testWorkflow+"@refs/heads/main"))
+		issuer.trusted(t, "kax="+testRepo+"/"+testWorkflow+"@refs/heads/main"))
 	f.database.Writer.SetMaxOpenConns(1)
 	f.database.Reader.SetMaxOpenConns(1)
-	f.claim(t, "cadre", "user_admin")
+	f.claim(t, "kax", "user_admin")
 	key, _ := oidcKeys(t)
 
-	got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0?platform=any",
-		mint(t, key, nil, issuer.claims()), cadreArchive(t, "cadre.widgets", "1.0.0"), "application/gzip")
+	got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/kax.widgets/versions/1.0.0?platform=any",
+		mint(t, key, nil, issuer.claims()), kaxArchive(t, "kax.widgets", "1.0.0"), "application/gzip")
 	if got.status != http.StatusCreated {
 		t.Fatalf("a mapped workflow's publish answered %d, want 201: %s", got.status, got.text())
 	}
@@ -471,7 +471,7 @@ func TestRoutesAMappedWorkflowPublishesAndIsRecordedAsItself(t *testing.T) {
 	// A person's publish is untouched by the second door.
 	f.claim(t, "acme", "user_acme")
 	person := f.do(t, http.MethodPut, RoutePrefix+"/plugins/acme.widgets/versions/1.0.0?platform=any",
-		"user:user_acme", cadreArchive(t, "acme.widgets", "1.0.0"), "application/gzip")
+		"user:user_acme", kaxArchive(t, "acme.widgets", "1.0.0"), "application/gzip")
 	if person.status != http.StatusCreated {
 		t.Errorf("a person's publish answered %d beside trusted publishing: %s", person.status, person.text())
 	}
@@ -480,16 +480,16 @@ func TestRoutesAMappedWorkflowPublishesAndIsRecordedAsItself(t *testing.T) {
 func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_erased_publisher",
-		issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
+		issuer.trusted(t, "kax="+testRepo+"@refs/heads/main"))
 	const owner = "user_owner"
-	f.claim(t, "cadre", owner)
-	f.seed(t, "cadre.widgets", "1.0.0", "Widgets", "A box", "any", owner, false)
+	f.claim(t, "kax", owner)
+	f.seed(t, "kax.widgets", "1.0.0", "Widgets", "A box", "any", owner, false)
 	f.claim(t, "acme", "user_acme")
 	f.seed(t, "acme.widgets", "1.0.0", "Widgets", "A box", "any", "user_acme", false)
 	key, _ := oidcKeys(t)
 	workflow := mint(t, key, nil, issuer.claims())
-	workflowRelease := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.1.0",
-		workflow, cadreArchive(t, "cadre.widgets", "1.1.0"), "application/gzip")
+	workflowRelease := f.do(t, http.MethodPut, RoutePrefix+"/plugins/kax.widgets/versions/1.1.0",
+		workflow, kaxArchive(t, "kax.widgets", "1.1.0"), "application/gzip")
 	if workflowRelease.status != http.StatusCreated {
 		t.Fatalf("workflow fixture publish answered %d: %s", workflowRelease.status, workflowRelease.text())
 	}
@@ -499,15 +499,15 @@ func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 	if scrubbed, err := f.store.ScrubErasedAccounts(f.ctx, 10); err != nil || scrubbed != 2 {
 		t.Fatalf("scrubbed %d rows, want the owner and human release: %v", scrubbed, err)
 	}
-	publisher, err := f.store.FindPublisher(f.ctx, "cadre")
+	publisher, err := f.store.FindPublisher(f.ctx, "kax")
 	if err != nil || publisher.OwnerUserID != erasedAccount {
 		t.Fatalf("publisher = %+v, want reserved namespace: %v", publisher, err)
 	}
-	humanVersion, err := f.store.FindVersion(f.ctx, "cadre.widgets", "1.0.0")
+	humanVersion, err := f.store.FindVersion(f.ctx, "kax.widgets", "1.0.0")
 	if err != nil || humanVersion.PublishedBy != erasedAccount {
 		t.Fatalf("human release actor = %q, want redacted: %v", humanVersion.PublishedBy, err)
 	}
-	workflowVersion, err := f.store.FindVersion(f.ctx, "cadre.widgets", "1.1.0")
+	workflowVersion, err := f.store.FindVersion(f.ctx, "kax.widgets", "1.1.0")
 	if err != nil || workflowVersion.PublishedBy != "github:"+testRepo+"@refs/heads/main" {
 		t.Fatalf("workflow release actor = %q: %v", workflowVersion.PublishedBy, err)
 	}
@@ -521,8 +521,8 @@ func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 		{"person", "user:" + owner, "3.0.0"},
 	} {
 		t.Run(candidate.name, func(t *testing.T) {
-			got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/"+candidate.version,
-				candidate.token, cadreArchive(t, "cadre.widgets", candidate.version), "application/gzip")
+			got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/kax.widgets/versions/"+candidate.version,
+				candidate.token, kaxArchive(t, "kax.widgets", candidate.version), "application/gzip")
 			if got.status != http.StatusNotFound {
 				t.Errorf("publish after erasure answered %d, want 404: %s", got.status, got.text())
 			}
@@ -531,14 +531,14 @@ func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 	if rows := f.count(t, "plugin_version", ""); rows != 3 {
 		t.Errorf("got %d releases, want the three originals", rows)
 	}
-	if got := f.get(t, downloadURL("cadre.widgets", "1.0.0", "any")); got.status != http.StatusFound {
+	if got := f.get(t, downloadURL("kax.widgets", "1.0.0", "any")); got.status != http.StatusFound {
 		t.Errorf("exact-version download answered %d, want 302: %s", got.status, got.text())
 	}
-	if _, err := f.store.ClaimPublisher(f.ctx, "cadre", "user_other"); !errors.Is(err, ErrPublisherTaken) {
+	if _, err := f.store.ClaimPublisher(f.ctx, "kax", "user_other"); !errors.Is(err, ErrPublisherTaken) {
 		t.Errorf("claiming the erased user's namespace gave %v, want ErrPublisherTaken", err)
 	}
 	f.seedAdmin(t, "user_admin", true)
-	if got := f.do(t, http.MethodDelete, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0",
+	if got := f.do(t, http.MethodDelete, RoutePrefix+"/plugins/kax.widgets/versions/1.0.0",
 		"user:user_admin", nil, ""); got.status != http.StatusOK {
 		t.Errorf("admin yank answered %d, want 200: %s", got.status, got.text())
 	}
@@ -561,13 +561,13 @@ func (r *firstRead) Read(p []byte) (int, error) {
 func TestRoutesPublishRechecksOwnerAfterUploadAdmission(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_publisher_erased_during_upload",
-		issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
+		issuer.trusted(t, "kax="+testRepo+"@refs/heads/main"))
 	const owner = "user_owner"
-	f.claim(t, "cadre", owner)
+	f.claim(t, "kax", owner)
 	key, _ := oidcKeys(t)
 	erased := false
 	body := &firstRead{
-		Reader: bytes.NewReader(cadreArchive(t, "cadre.widgets", "1.0.0")),
+		Reader: bytes.NewReader(kaxArchive(t, "kax.widgets", "1.0.0")),
 		onRead: func() {
 			if _, err := f.database.Writer.ExecContext(f.ctx, `DELETE FROM public."User" WHERE "id" = $1`, owner); err != nil {
 				t.Fatal(err)
@@ -575,7 +575,7 @@ func TestRoutesPublishRechecksOwnerAfterUploadAdmission(t *testing.T) {
 			erased = true
 		},
 	}
-	request := httptest.NewRequest(http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0", body)
+	request := httptest.NewRequest(http.MethodPut, RoutePrefix+"/plugins/kax.widgets/versions/1.0.0", body)
 	request.Header.Set("Authorization", "Bearer "+mint(t, key, nil, issuer.claims()))
 	request.Header.Set("Content-Type", "application/gzip")
 	response := httptest.NewRecorder()
@@ -591,23 +591,23 @@ func TestRoutesPublishRechecksOwnerAfterUploadAdmission(t *testing.T) {
 func TestRoutesAWorkflowIsRefusedLikeAStrangerOutsideItsGrant(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_trusted_refusals",
-		issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main,ghost="+testRepo+"@refs/heads/main"))
-	f.claim(t, "cadre", "user_admin")
+		issuer.trusted(t, "kax="+testRepo+"@refs/heads/main,ghost="+testRepo+"@refs/heads/main"))
+	f.claim(t, "kax", "user_admin")
 	f.claim(t, "acme", "user_acme")
 	key, _ := oidcKeys(t)
 	put := func(id, token string) response {
 		return f.do(t, http.MethodPut, RoutePrefix+"/plugins/"+id+"/versions/1.0.0?platform=any", token,
-			cadreArchive(t, id, "1.0.0"), "application/gzip")
+			kaxArchive(t, id, "1.0.0"), "application/gzip")
 	}
 	notYours := put("acme.widgets", "user:user_mallory")
 
 	otherRepo := issuer.claims()
-	otherRepo["repository"] = "Mallory/gear-cadre-plugins"
+	otherRepo["repository"] = "Mallory/kax-plugins"
 	otherRef := issuer.claims()
 	otherRef["ref"] = "refs/heads/main-evil"
 	for name, got := range map[string]response{
-		"another repository":                    put("cadre.widgets", mint(t, key, nil, otherRepo)),
-		"another ref":                           put("cadre.widgets", mint(t, key, nil, otherRef)),
+		"another repository":                    put("kax.widgets", mint(t, key, nil, otherRepo)),
+		"another ref":                           put("kax.widgets", mint(t, key, nil, otherRef)),
 		"a publisher it is not mapped to":       put("acme.widgets", mint(t, key, nil, issuer.claims())),
 		"a mapped publisher nobody has claimed": put("ghost.widgets", mint(t, key, nil, issuer.claims())),
 	} {
@@ -625,11 +625,11 @@ func TestRoutesAWorkflowIsRefusedLikeAStrangerOutsideItsGrant(t *testing.T) {
 
 func TestRoutesAnUnverifiableWorkflowTokenGetsTheUserGates401(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	f := openRoutesWithTrusted(t, "registry_trusted_401", issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
-	f.claim(t, "cadre", "user_admin")
+	f := openRoutesWithTrusted(t, "registry_trusted_401", issuer.trusted(t, "kax="+testRepo+"@refs/heads/main"))
+	f.claim(t, "kax", "user_admin")
 	_, other := oidcKeys(t)
-	path := RoutePrefix + "/plugins/cadre.widgets/versions/1.0.0?platform=any"
-	archive := cadreArchive(t, "cadre.widgets", "1.0.0")
+	path := RoutePrefix + "/plugins/kax.widgets/versions/1.0.0?platform=any"
+	archive := kaxArchive(t, "kax.widgets", "1.0.0")
 
 	userGate := f.do(t, http.MethodPut, path, "user:", archive, "application/gzip") // a token the user gate rejects
 	forged := f.do(t, http.MethodPut, path, mint(t, other, nil, issuer.claims()), archive, "application/gzip")
@@ -645,15 +645,15 @@ func TestRoutesAnUnverifiableWorkflowTokenGetsTheUserGates401(t *testing.T) {
 // Publish is the whole of what a workflow may do. Yank and unpublish belong to people.
 func TestRoutesAWorkflowTokenCannotYankOrUnpublish(t *testing.T) {
 	issuer := newFakeIssuer(t)
-	f := openRoutesWithTrusted(t, "registry_trusted_withdraw", issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
-	f.claim(t, "cadre", "user_admin")
-	f.seed(t, "cadre.widgets", "1.0.0", "Widgets", "A box", "any", "user_admin", true)
+	f := openRoutesWithTrusted(t, "registry_trusted_withdraw", issuer.trusted(t, "kax="+testRepo+"@refs/heads/main"))
+	f.claim(t, "kax", "user_admin")
+	f.seed(t, "kax.widgets", "1.0.0", "Widgets", "A box", "any", "user_admin", true)
 	key, _ := oidcKeys(t)
 	token := mint(t, key, nil, issuer.claims())
 
 	for name, got := range map[string]response{
-		"yank":      f.do(t, http.MethodDelete, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0", token, nil, ""),
-		"unpublish": f.do(t, http.MethodDelete, RoutePrefix+"/plugins/cadre.widgets", token, nil, ""),
+		"yank":      f.do(t, http.MethodDelete, RoutePrefix+"/plugins/kax.widgets/versions/1.0.0", token, nil, ""),
+		"unpublish": f.do(t, http.MethodDelete, RoutePrefix+"/plugins/kax.widgets", token, nil, ""),
 		"claim":     f.do(t, http.MethodPost, RoutePrefix+"/publishers", token, []byte(`{"name":"evil"}`), "application/json"),
 		"mine":      f.do(t, http.MethodGet, RoutePrefix+"/publishers/mine", token, nil, ""),
 	} {
@@ -668,14 +668,14 @@ func TestRoutesAWorkflowTokenCannotYankOrUnpublish(t *testing.T) {
 	}
 }
 
-// With no mapping configured, an RS256 token is just a token cadre-api did not sign.
+// With no mapping configured, an RS256 token is just a token kax-api did not sign.
 func TestRoutesWithoutAMappingAWorkflowTokenIsRefused(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_trusted_off", nil)
-	f.claim(t, "cadre", "user_admin")
+	f.claim(t, "kax", "user_admin")
 	key, _ := oidcKeys(t)
-	got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0?platform=any",
-		mint(t, key, nil, issuer.claims()), cadreArchive(t, "cadre.widgets", "1.0.0"), "application/gzip")
+	got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/kax.widgets/versions/1.0.0?platform=any",
+		mint(t, key, nil, issuer.claims()), kaxArchive(t, "kax.widgets", "1.0.0"), "application/gzip")
 	if got.status != http.StatusUnauthorized {
 		t.Fatalf("answered %d, want 401: %s", got.status, got.text())
 	}

@@ -56,7 +56,7 @@ const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
  * # Why the connection and not the daemon probe
  *
  * The first cut read `useLocalDaemonControls().status`, which is *the app's own probe of a local
- * process* — and that is available only where there is a Tauri host to run `cadre daemon status`.
+ * process* — and that is available only where there is a Tauri host to run `kax daemon status`.
  * Served from a plain browser against a perfectly healthy daemon the probe never settles, so the
  * rows went inert over a working connection. `plugin-real-daemon.spec.ts` caught it by clicking
  * Plugin Store for five minutes.

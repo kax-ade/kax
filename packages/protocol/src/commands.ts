@@ -198,7 +198,7 @@ export type SessionRebindMsg = z.infer<typeof SessionRebind>;
  *
  * Every adapter has implemented `interrupt()` since the contract was written and
  * `AgentOperation::Interrupt` has always dispatched to it, but until now nothing outside
- * `cadre-adapter`'s own tests could reach it: the only caller was the rebind path, which interrupts
+ * `kax-adapter`'s own tests could reach it: the only caller was the rebind path, which interrupts
  * as a *precondition* for moving the binding rather than as a thing a person asked for. So a turn
  * that had gone wrong could be waited out or the session could be stopped, and there was nothing in
  * between. This is that.
@@ -613,7 +613,7 @@ export const SessionTakeover = z.object({
    * confirmed a warning that the process is ended mid-write. On Windows that refusal is the only
    * answer a graceful stop can get - there is no polite request a console process answers - so
    * without this an occupied conversation there could never be taken over. It escalates nothing
-   * else: a refusal that is not `stopFailed` (the pid is no longer the process CADRE saw, a Codex
+   * else: a refusal that is not `stopFailed` (the pid is no longer the process KAX saw, a Codex
    * app-server running other conversations) is refused again with it set.
    */
   kill: z.boolean().default(false),
@@ -628,7 +628,7 @@ export const ClientHello = z.object({
    * Loopback capability token, from `daemon.lock`. Optional in the schema because relay-mode
    * clients never carry one (the relay stamps their identity) - but a local daemon **requires** it
    * by default (#746), and refuses every command but `daemon.info` from a connection that has not
-   * presented it. Only a daemon started with `CADRE_REQUIRE_TOKEN=0` accepts a hello without it.
+   * presented it. Only a daemon started with `KAX_REQUIRE_TOKEN=0` accepts a hello without it.
    * See DESIGN.md §10.
    */
   token: z.string().min(1).optional(),
@@ -856,7 +856,7 @@ export const ProjectAddCmd = z.object({
  * (#1382). Read-only: nothing is registered, and the answer is `project.vetFolders.result`.
  *
  * The import page lists the folders local sessions ran in, and those include the home directory,
- * temporary folders, CADRE's own install folder, Codex's dated scratch folders and folders deleted
+ * temporary folders, KAX's own install folder, Codex's dated scratch folders and folders deleted
  * since. Only the machine can tell which is which — the client knows neither the home directory nor
  * the temp directory, and cannot see whether a path still exists — so the page asks before it ticks.
  *
@@ -931,7 +931,7 @@ export const WorktreeOpenReviewCmd = z.object({ type: z.literal("worktree.openRe
 /**
  * Identify the daemon behind a local socket. Answered by the transport rather than the session
  * core, because the app asks it before it trusts the process with anything: it is how "something is
- * listening on 7878" becomes "a cadred of this version, this pid, with these logs". See the
+ * listening on 7878" becomes "a kaxd of this version, this pid, with these logs". See the
  * bundled-daemon design §7.3 for why `session.list` cannot serve instead.
  */
 export const DaemonInfoCmd = z.object({ type: z.literal("daemon.info") });
@@ -941,7 +941,7 @@ export type DaemonInfoCmdMsg = z.infer<typeof DaemonInfoCmd>;
  * Ask the daemon to prove it holds the loopback token **before** the client sends it (#995 §1).
  *
  * The client mints `nonce` (32 random bytes, base64) per connection and expects
- * `daemon.challenge.result` carrying `HMAC-SHA256(token, "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * `daemon.challenge.result` carrying `HMAC-SHA256(token, "kax-daemon-identity:v1:<port>:<nonce>")`.
  * Answered by the transport before authentication, at most once per connection, and answering it
  * authenticates nothing. A daemon that predates it drops the frame, which is how a client tells an
  * older daemon apart (see `docs/superpowers/specs/2026-10-26-daemon-identity-and-key-binding-proofs.md`).
@@ -998,7 +998,7 @@ export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
  *
  * So this exists for the two moments where paying for a process is the right trade: a person
  * pressing Refresh, and a settings page that opened onto a list the vendor's own upgrade had just
- * emptied. Everywhere else the rule in `crates/cadre-adapter/src/models.rs` still holds — nothing
+ * emptied. Everywhere else the rule in `crates/kax-adapter/src/models.rs` still holds — nothing
  * probes eagerly, and nothing probes on a critical path.
  *
  * Answered with the same `machine.models.result` a read is, so a caller needs no second round trip
@@ -1025,7 +1025,7 @@ export type MachineModelsRefreshCmdMsg = z.infer<typeof MachineModelsRefreshCmd>
  *
  * A draft is written before `session.spawn`, so there is no `session.commands` to attach to. The
  * daemon answers with exactly the merge a session of this vendor in this directory would be
- * advertised: CADRE's own commands (with `/model` refused where the adapter cannot switch in place)
+ * advertised: KAX's own commands (with `/model` refused where the adapter cannot switch in place)
  * ahead of the vendor's, read from disk because no agent is running to be asked. See
  * `docs/superpowers/specs/2026-09-08-slash-menu-everywhere-design.md` §3.4.
  *
@@ -1042,7 +1042,7 @@ export const CommandsList = z.object({
 export type CommandsListMsg = z.infer<typeof CommandsList>;
 
 /**
- * Replace the user-added model ids for one vendor in `~/.cadre/config.json`.
+ * Replace the user-added model ids for one vendor in `~/.kax/config.json`.
  *
  * **A whole-list replace rather than an add/remove pair**, for two reasons. The file is the source
  * of truth and is editable by hand, so an incremental command would have to reason about a list it
@@ -1050,7 +1050,7 @@ export type CommandsListMsg = z.infer<typeof CommandsList>;
  * a retried command must not append a second copy of the same id.
  *
  * **This command is required, not a convenience.** `config.json` is read once at daemon start
- * (`crates/cadred/src/paths.rs`), so a GUI that edited the file directly would need a daemon
+ * (`crates/kaxd/src/paths.rs`), so a GUI that edited the file directly would need a daemon
  * restart to see its own change — and a machine reached only over a relay has no filesystem the
  * editing client can touch at all.
  *
@@ -1133,7 +1133,7 @@ export const MachineModelsWriteCmd = z.object({
    * - **absent** — keep whatever the machine has stored. What an older client always sends.
    * - **`""`** — clear it, so the vendor resolves its own default again. The distinction absence
    *   cannot express, and the reason this is not `z.string().min(1)`.
-   * - **anything else** — store it verbatim, with one normalisation: `"default"` is CADRE's
+   * - **anything else** — store it verbatim, with one normalisation: `"default"` is KAX's
    *   sentinel rather than a model id, so it is stored as *no default* (see
    *   {@link MachineModelDefault}).
    *
@@ -1211,11 +1211,11 @@ export const MachineProvidersReadCmd = z.object({
 export type MachineProvidersReadCmdMsg = z.infer<typeof MachineProvidersReadCmd>;
 
 /**
- * Replace one vendor's provider configuration in **CADRE's own** `~/.cadre/config.json`.
+ * Replace one vendor's provider configuration in **KAX's own** `~/.kax/config.json`.
  *
  * **This command writes nothing a vendor owns.** Not `~/.claude/settings.json`, not
  * `~/.codex/config.toml`, not `~/.codex/auth.json`. `mode: "cli"` and `mode: "settings-file"` are
- * statements about which of the vendor's own credentials a session should use, stored on CADRE's
+ * statements about which of the vendor's own credentials a session should use, stored on KAX's
  * side; they are not instructions to go and edit that vendor's files. See {@link ProviderReference}
  * for the two measured reasons that rule exists.
  *
@@ -1309,12 +1309,12 @@ export type MachineProviderProgressSummariesWriteCmdMsg = z.infer<typeof Machine
  *
  * # Why this exists at all
  *
- * CADRE otherwise learns a machine's ids two ways and, on a proxied endpoint, both are wrong. The
+ * KAX otherwise learns a machine's ids two ways and, on a proxied endpoint, both are wrong. The
  * built-in floor is the *vendor's* published catalogue and the harvest is what the *vendor CLI*
  * advertises; neither has ever spoken to the endpoint a profile names. Measured on 2026-08-27
  * against the endpoint in this machine's `ANTHROPIC_BASE_URL`: it serves 22 models, of which the
  * only Claude ids are `claude-fable-5` and `claude-opus-5` — so four of the floor's five Claude ids
- * are not served there, and one that is served is in no catalogue CADRE ships. A profile already
+ * are not served there, and one that is served is in no catalogue KAX ships. A profile already
  * holds the base URL and the token, so it can *ask*.
  *
  * # Three properties, each of which is a rule rather than a nicety
@@ -1358,7 +1358,7 @@ export type MachineProviderModelsDiscoverCmdMsg = z.infer<typeof MachineProvider
  *
  * # Why a command and not something the daemon does at boot
  *
- * Because a turn costs money and a headless `cadre up` on a build box has nobody to spend it for. A
+ * Because a turn costs money and a headless `kax up` on a build box has nobody to spend it for. A
  * client asks; a cached verdict answers free, so the three surfaces above all asking on mount costs
  * at most one probe per vendor.
  *
@@ -1401,7 +1401,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineModelsReadCmd,
   MachineModelsRefreshCmd,
   MachineModelsWriteCmd,
-  // Additive: a daemon that predates it answers nothing, and a draft's `/` menu offers CADRE's
+  // Additive: a daemon that predates it answers nothing, and a draft's `/` menu offers KAX's
   // own commands alone — which is what the session composer did before any of this existed.
   CommandsList,
   // Additive again: a daemon that predates a configurable name answers nothing, and the client

@@ -3,8 +3,8 @@
  * so the mapping is testable without a frame or a store; `desktopPetBridge.ts` turns it into words.
  */
 
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
-import type { PetMood } from "@cadre/desktop-pet-plugin/contract";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
+import type { PetMood } from "@kax/desktop-pet-plugin/contract";
 import { permissionBarState } from "../components/permissionBar.js";
 import { sessionActivity, type ActivityVerb } from "../components/transcript/activity.js";
 import { isSubagentEvent } from "../store/subagents.js";

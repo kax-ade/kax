@@ -10,7 +10,7 @@ import { tooltipLabel } from "../test-support/tooltipLabel.js";
 import { MachineSection } from "./MachineSection.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 import type { HostGroup } from "./session-list.js";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 /**
  * The machine header, and the one property this component now exists to hold: **it is one row.**
@@ -43,7 +43,7 @@ function session(sessionId: string): SessionSummary {
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: "",
     status: "running",
     startedAt: new Date("2026-08-28T00:00:00Z").toISOString(),

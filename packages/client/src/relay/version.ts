@@ -6,7 +6,7 @@
  * the credentials.** Everything it refuses, it refuses for that reason.
  *
  * The outcomes are separate because their remedies are. "Couldn't reach it" means check the
- * address or the network; "that isn't a CADRE relay" means the address is someone else's;
+ * address or the network; "that isn't a KAX relay" means the address is someone else's;
  * "this relay needs a newer version" means update the app. A single "something went wrong"
  * is the current behaviour and is the thing being fixed.
  */
@@ -37,8 +37,8 @@ export type RelayProbe =
   | { kind: "insecure"; url: string }
   /** Nothing answered, or the answer was an outage. */
   | { kind: "unreachable"; detail: string }
-  /** Something answered and it was not a CADRE relay — including a redirect elsewhere. */
-  | { kind: "not-cadre" }
+  /** Something answered and it was not a KAX relay — including a redirect elsewhere. */
+  | { kind: "not-kax" }
   | { kind: "incompatible"; minClientVersion: string };
 
 import { withRequestTimeout } from "./timeout.js";
@@ -64,7 +64,7 @@ export interface ProbeOptions {
    *
    * Only ever set from a click on the warning this refusal produces, never as a default and
    * never inferred from the address. It suppresses the refusal and nothing else: the origin
-   * still has to answer `/version` as a CADRE relay, still may not be reached by a
+   * still has to answer `/version` as a KAX relay, still may not be reached by a
    * cross-origin redirect, and the `ok` it produces is stamped `insecure: true` rather than
    * being allowed to look like an ordinary success.
    */
@@ -180,11 +180,11 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
     return { kind: "unreachable", detail: err instanceof Error ? err.message : String(err) };
   }
 
-  // A 404 is "not a CADRE relay", not "temporarily broken": an origin old enough to lack
+  // A 404 is "not a KAX relay", not "temporarily broken": an origin old enough to lack
   // /version lacks every other route this flow needs, so telling the user to try again later
   // would send them back to the same dead end. A 5xx is the opposite -- something is there and
   // is ill -- and "try again" is the right advice for it.
-  if (response.status === 404) return { kind: "not-cadre" };
+  if (response.status === 404) return { kind: "not-kax" };
   if (!response.ok) {
     return { kind: "unreachable", detail: `the relay answered ${response.status}` };
   }
@@ -199,7 +199,7 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   const landed = response.url ? originOf(new URL(response.url)) : origin;
   const upgraded = origin.replace(/^http:/, "https:");
   if (landed !== origin && !(allowUpgrade && landed === upgraded)) {
-    return { kind: "not-cadre" };
+    return { kind: "not-kax" };
   }
 
   // Whatever route it took, the origin this function is about to bless has to be one a
@@ -221,9 +221,9 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   try {
     body = (await response.json()) as VersionBody;
   } catch {
-    return { kind: "not-cadre" };
+    return { kind: "not-kax" };
   }
-  if (body?.product !== "cadre") return { kind: "not-cadre" };
+  if (body?.product !== "kax") return { kind: "not-kax" };
 
   const apiVersion = typeof body.apiVersion === "string" ? body.apiVersion : "";
   const minClientVersion = typeof body.minClientVersion === "string" ? body.minClientVersion : "";

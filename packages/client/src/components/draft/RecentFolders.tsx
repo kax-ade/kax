@@ -55,7 +55,7 @@ export function RecentFolders({
               type="button"
               /*
                 The whole path in the label, not the basename the chip shows. Two checkouts of the same
-                repository are two chips reading `cadre`, and a screen reader would be offered the same
+                repository are two chips reading `kax`, and a screen reader would be offered the same
                 choice twice.
               */
               aria-label={t("spawn.draft.recentChipAria", { path: chip.path })}
@@ -157,8 +157,8 @@ export function recentChips(input: {
 }
 
 /**
- * Two checkouts of one repository are two chips reading `cadre`. Where labels collide, each takes
- * as many parent segments as it needs to be told apart (`work/cadre`, `scratch/cadre`); the rest
+ * Two checkouts of one repository are two chips reading `kax`. Where labels collide, each takes
+ * as many parent segments as it needs to be told apart (`work/kax`, `scratch/kax`); the rest
  * keep their basename.
  */
 function disambiguate(chips: RecentChip[]): RecentChip[] {

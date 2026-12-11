@@ -17,7 +17,7 @@
  *     explicit `id=`/`name=` in its HTML. GitHub's slugger is reproduced below: lower-case, drop
  *     punctuation except `-` and `_`, spaces become `-`, and repeats get `-1`, `-2`, ….
  *  3. **Links to this repository on github.com** that name a path on `main`
- *     (`https://github.com/DASHUIBOJI/gear-cadre/blob/main/<path>` or `/tree/main/<path>`), which are
+ *     (`https://github.com/kax-ade/kax/blob/main/<path>` or `/tree/main/<path>`), which are
  *     repo-relative links in disguise and rot the same way.
  *
  * # What it does not check
@@ -62,7 +62,7 @@ export const EXCEPTIONS = [];
 export const RESOLVE_FROM_ROOT = [".apm/instructions/"];
 
 /** Only `main`: a link to another branch names a tree this checkout does not hold. */
-const REPO_URL = /^https:\/\/github\.com\/(?:DASHUIBOJI|AlayaGear|Gear-for-games)\/gear-cadre\/(?:blob|tree)\/main\/(.+)$/;
+const REPO_URL = /^https:\/\/github\.com\/(?:kax-ade|DASHUIBOJI|AlayaGear|Gear-for-games)\/kax\/(?:blob|tree)\/main\/(.+)$/;
 
 /** GitHub's heading slug (github-slugger), close enough for ASCII and common Unicode headings. */
 export function slugify(text) {

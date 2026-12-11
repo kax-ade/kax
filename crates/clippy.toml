@@ -1,7 +1,7 @@
-# Every child process in the workspace starts through `cadre-process` (#1526). On macOS a socket
-# another thread is creating can land in any child forked at that moment; `cadre_process::command`
+# Every child process in the workspace starts through `kax-process` (#1526). On macOS a socket
+# another thread is creating can land in any child forked at that moment; `kax_process::command`
 # closes it in the child. See that crate's docs.
 disallowed-methods = [
-    { path = "std::process::Command::new", reason = "use cadre_process::command, which keeps a socket another thread is still creating out of the child on macOS (#1526)" },
-    { path = "tokio::process::Command::new", reason = "use cadre_process::tokio_command, which keeps a socket another thread is still creating out of the child on macOS (#1526)" },
+    { path = "std::process::Command::new", reason = "use kax_process::command, which keeps a socket another thread is still creating out of the child on macOS (#1526)" },
+    { path = "tokio::process::Command::new", reason = "use kax_process::tokio_command, which keeps a socket another thread is still creating out of the child on macOS (#1526)" },
 ]

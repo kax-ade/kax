@@ -21,10 +21,10 @@ import (
 // The Redis-backed cases skip -- loudly, naming the variable -- when there is nothing to talk to,
 // the same posture internal/dbtest takes for Postgres. And the same safety rule: **no test writes
 // to a key any other process could be using.** Every case gets a fresh random prefix under
-// `cadre_relay_test_`, so two runs in parallel cannot collide, the TypeScript relay's unprefixed
-// `presence:*` keys are unreachable, and the production default prefix (`cadre:go-relay:`) is
+// `kax_relay_test_`, so two runs in parallel cannot collide, the TypeScript relay's unprefixed
+// `presence:*` keys are unreachable, and the production default prefix (`kax:go-relay:`) is
 // unreachable too. Cleanup deletes exactly that prefix's keys and nothing else -- no FLUSHDB, ever,
-// which would be the moral equivalent of a test writing to the live `cadre` database.
+// which would be the moral equivalent of a test writing to the live `kax` database.
 
 // EnvTestRedisURL is the variable the two-node cases read. Deliberately the same one the service
 // reads, so a developer configures one thing -- dbtest's argument for reusing DATABASE_URL, and
@@ -36,9 +36,9 @@ const EnvTestRedisURL = EnvRedisURL
 // nobody how to run it.
 const redisSkipMessage = EnvTestRedisURL + " is not set, so the multi-node tests are skipped. " +
 	"Set it to a Redis these tests may write to; they only ever touch keys under a fresh random " +
-	"cadre_relay_test_* prefix and never issue FLUSHDB, so the TypeScript relay's presence keys " +
+	"kax_relay_test_* prefix and never issue FLUSHDB, so the TypeScript relay's presence keys " +
 	"and the Go relay's own default prefix are untouched. e.g. " +
-	`CADRE_RELAY_REDIS_URL='redis://127.0.0.1:16379/1' go test ./internal/relay/`
+	`KAX_RELAY_REDIS_URL='redis://127.0.0.1:16379/1' go test ./internal/relay/`
 
 // requireRedis returns a DSN and a prefix no other test is using, or skips.
 func requireRedis(t *testing.T) (url, prefix string) {
@@ -51,7 +51,7 @@ func requireRedis(t *testing.T) (url, prefix string) {
 	if _, err := rand.Read(suffix[:]); err != nil {
 		t.Fatalf("cannot mint a test key prefix: %v", err)
 	}
-	prefix = "cadre_relay_test_" + hex.EncodeToString(suffix[:]) + ":"
+	prefix = "kax_relay_test_" + hex.EncodeToString(suffix[:]) + ":"
 
 	options, err := redis.ParseURL(url)
 	if err != nil {

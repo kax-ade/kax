@@ -105,7 +105,7 @@ test("Godot WebGL2 framebuffer copies count only when presented on the canvas", 
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
     const returned = gl.blitFramebuffer(0, 0, 1280, 720, 0, 0, 1280, 720, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    const state = (window as any).__cadreFrame;
+    const state = (window as any).__kaxFrame;
     const offscreen = state.draws;
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, 1280, 720, 0, 0, 1280, 720, gl.COLOR_BUFFER_BIT, gl.NEAREST);

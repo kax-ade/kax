@@ -44,7 +44,7 @@ for (const width of [390, 1280]) {
 test("provider details precede choices, preserve row sizes and keep install actions out of the agent list", async ({ page }) => {
   await gotoScenario(page, "quick-setup-agent");
   const provider = page.getByTestId("provider-settings");
-  const methods = provider.getByRole("radiogroup", { name: "how CADRE finds the Codex executable" });
+  const methods = provider.getByRole("radiogroup", { name: "how KAX finds the Codex executable" });
   await expect(methods).toBeVisible();
   await expect.poll(() => methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64]);
   await expect(methods.locator('[data-configuration-choice="auto"]')).toContainText("0.147.0");

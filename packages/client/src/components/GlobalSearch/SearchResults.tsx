@@ -24,7 +24,7 @@
  */
 
 import { useMemo, useRef } from "react";
-import type { SessionSearchHitMsg, SearchRangeMsg } from "@cadre/protocol";
+import type { SessionSearchHitMsg, SearchRangeMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { groupBySession, type HitGroup } from "../../search/results.js";
 import { relativeTime } from "../session-list.js";
@@ -137,7 +137,7 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
   return (
     <ul aria-label={t("search.results.listAria")} className="flex flex-col gap-3">
       {groups.map((group: HitGroup) => (
-        <li key={group.key} data-cadre-search-group className="rounded-md border border-border">
+        <li key={group.key} data-kax-search-group className="rounded-md border border-border">
           <div className="flex items-baseline justify-between gap-2 border-b border-border px-2 py-1">
             <span className="min-w-0 flex-1 truncate text-xs font-medium">
               {group.sessionName || t("search.results.unnamedSession")}
@@ -160,7 +160,7 @@ export function SearchResults({ hits, machineName, onOpen }: SearchResultsProps)
                     ref={(node) => {
                       rows.current[at] = node;
                     }}
-                    data-cadre-search-hit
+                    data-kax-search-hit
                     // The session *and* this hit's own words: every hit in a session used to share one
                     // name, so arrowing through them announced the same thing over and over.
                     aria-label={t("search.results.openHitAria", {

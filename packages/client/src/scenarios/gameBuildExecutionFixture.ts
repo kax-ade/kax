@@ -2,7 +2,7 @@ import {registerGameBuildProofBridge} from "../plugins/gameBuildProofBridge.js";
 import {buildProofFixture,proofWorkerId} from "./gameBuildProofFixture.js";
 import { registerGameBuildExecutionBridge } from "../plugins/gameBuildExecutionBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
-import type { Run as NativeRun } from "@cadre/game-build-plugin/execution-model";
+import type { Run as NativeRun } from "@kax/game-build-plugin/execution-model";
 type Run = NativeRun & { landingRepairs?: { operationId: string; source: string; destination: string; destinationBranch: string; stage: string; thread: { worktree: string; phase: string }; result?: string }[] };
 let installed = false;
 /** Product frame and host permissions with explicit daemon reply doubles; no native build runs. */
@@ -28,12 +28,12 @@ export function installGameBuildExecutionFixture(): void {
     buildProofScope: identity => identity.machineId === "machine-studio" && (identity.contextId ?? "local") === "local"
       ? JSON.stringify(["browser-proof-double", identity.machineId, identity.workspacePath, identity.sessionId]) : undefined,
     async call(identity, method, params) {
-    if (identity.pluginId === "cadre.game-build" && method.startsWith("proof.")) {
+    if (identity.pluginId === "kax.game-build" && method.startsWith("proof.")) {
       const evidence=await proofs;
       if (method==="proof.read") return {ok:true,value:{...evidence.report,revision:run.revision}};
       if (method==="proof.frame") return {ok:true,value:evidence.frames.find(frame=>frame.frameId===(params as {frameId?:string}).frameId)};
     }
-    if (identity.pluginId !== "cadre.game-build" || !method.startsWith("run.")) return previous.call(identity, method, params);
+    if (identity.pluginId !== "kax.game-build" || !method.startsWith("run.")) return previous.call(identity, method, params);
     if (method === "run.list") return { ok: true, value: [{ id: run.id, title: run.request.title, revision: run.revision, phase: run.phase, message: run.message, workedMs: run.workedMs, totalMs: run.request.totalMs }] };
     if (method === "run.read") return { ok: true, value: structuredClone(run) };
     if ((params as { revision?: number }).revision !== run.revision) return { ok: false, error: { message: "Refresh to load the latest run" } };

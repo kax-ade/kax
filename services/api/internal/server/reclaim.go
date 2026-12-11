@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/password"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/email"
+	"github.com/kax-ade/kax/services/api/internal/password"
 )
 
 /*
@@ -165,7 +165,7 @@ func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Req
 		if !h.reclaims.start(func(ctx context.Context) {
 			h.processReclaim(ctx, accounts.NormalizeEmail(body.Email))
 		}) {
-			h.log.Warn("cadre-api: reclaim worker unavailable; request was dropped")
+			h.log.Warn("kax-api: reclaim worker unavailable; request was dropped")
 		}
 	})
 }
@@ -196,7 +196,7 @@ func (h *accountWriteHandlers) processReclaim(ctx context.Context, address strin
 		return nil
 	})
 	if err != nil {
-		h.log.Warn("cadre-api: a reclaim request could not be processed",
+		h.log.Warn("kax-api: a reclaim request could not be processed",
 			"error", strings.ReplaceAll(err.Error(), address, "<recipient>"))
 		return
 	}
@@ -213,7 +213,7 @@ func (h *accountWriteHandlers) processReclaim(ctx context.Context, address strin
 func (h *accountWriteHandlers) sendReclaim(ctx context.Context, address, rawToken string) {
 	if h.routes.Email == nil || h.routes.WebBaseURL == "" {
 		// Unreachable through a configured deployment, as in sendVerification.
-		h.log.Error("cadre-api: no mail transport is configured, so a reclaim link was not sent")
+		h.log.Error("kax-api: no mail transport is configured, so a reclaim link was not sent")
 		return
 	}
 	link := h.routes.WebBaseURL + "/reclaim#token=" + rawToken
@@ -229,7 +229,7 @@ func (h *accountWriteHandlers) sendReclaim(ctx context.Context, address, rawToke
 	}); err != nil {
 		// internal/email quotes the recipient in some errors (`RCPT TO "<addr>" refused`), and an
 		// SMTP server's reply may echo it too, so it is taken out of the text before it is logged.
-		h.log.Warn("cadre-api: a reclaim link could not be sent",
+		h.log.Warn("kax-api: a reclaim link could not be sent",
 			"error", strings.ReplaceAll(err.Error(), address, "<recipient>"))
 	}
 }

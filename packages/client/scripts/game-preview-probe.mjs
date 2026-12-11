@@ -1,4 +1,4 @@
-// Run only after building a fresh cadre CLI and the game_preview_probe example.
+// Run only after building a fresh kax CLI and the game_preview_probe example.
 // The helper's own daemon is isolated from the interactive development pair.
 import {mkdtemp, mkdir, writeFile, readFile, realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -7,24 +7,24 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import WebSocket from 'ws';
-import {PROTOCOL_VERSION,DAEMON_INFO_REDACTED} from '@cadre/protocol';
+import {PROTOCOL_VERSION,DAEMON_INFO_REDACTED} from '@kax/protocol';
 import {startDaemon} from '../src/test-support/rust-daemon.ts';
 // Match the daemon suites' ws implementation during teardown as well. Node 22's
 // built-in socket re-enters its error handler when closing a refused connection
 // after the deliberate daemon-loss check.
 globalThis.WebSocket=WebSocket;
-const binary=process.env.CADRE_TEST_BINARY;
-const probe=process.env.CADRE_GAME_PREVIEW_PROBE_BINARY;
-if(!binary||!probe)throw new Error('Provide freshly built CADRE_TEST_BINARY and CADRE_GAME_PREVIEW_PROBE_BINARY');
+const binary=process.env.KAX_TEST_BINARY;
+const probe=process.env.KAX_GAME_PREVIEW_PROBE_BINARY;
+if(!binary||!probe)throw new Error('Provide freshly built KAX_TEST_BINARY and KAX_GAME_PREVIEW_PROBE_BINARY');
 const mode=process.argv[2]??'baseline';
 if(!['baseline','daemon-loss','window-close','film-clock','film-clock-hang'].includes(mode))throw new Error('Unknown isolated native probe mode');
 // The pinned-root policy independently checks the kernel path's grant. Use
 // the canonical temp root rather than macOS's /var -> /private/var alias.
-const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));
+const base=await mkdtemp(join(await realpath(tmpdir()),'kax-native-game-'));
 const project=join(base,'project');
 await mkdir(join(project,'dist'),{recursive:true});
-await writeFile(join(project,'dist','index.html'),`<!doctype html><html><head><meta charset="utf-8"><title>Original Cadre fixture</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script>
-const guardAtFirstScript=typeof window.__cadrePreviewGuard==='function';
+await writeFile(join(project,'dist','index.html'),`<!doctype html><html><head><meta charset="utf-8"><title>Original Kax fixture</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script>
+const guardAtFirstScript=typeof window.__kaxPreviewGuard==='function';
 let count=0,navigationAttempt=false,ipcDenied=false,coreDenied=false,clockHang=false;
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 function draw(){canvas.width=innerWidth;canvas.height=innerHeight;ctx.fillStyle=count?'#00c800':'#e00000';ctx.fillRect(0,0,canvas.width,canvas.height)}
@@ -34,9 +34,9 @@ if(!invoke){ipcDenied=true;coreDenied=true}else{
  invoke('probe_secret',{}).then(()=>{ipcDenied=false},()=>{ipcDenied=true});
  invoke('plugin:window|is_fullscreen',{label:'main'}).then(()=>{coreDenied=false},()=>{coreDenied=true});
 }
-window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,guardAtFirstScript,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
-${mode.startsWith('film-clock') ? `window.cadreGame.controls={version:1,describe(){if(clockHang){while(true){}}return {simulation:{timeMs:count?1234:0,tick:count?74:0,seed:7,startId:'fixture-start',paused:count>0,faulted:false}}}};
-const originalInput=window.cadreGame.input;window.cadreGame.input=function(action){originalInput(action);if(action.kind==='reset'&&${JSON.stringify(mode)}==='film-clock-hang')clockHang=true};` : ''}
+window.kaxGame={version:1,ready:true,state:()=>({count,navigationAttempt,guardAtFirstScript,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
+${mode.startsWith('film-clock') ? `window.kaxGame.controls={version:1,describe(){if(clockHang){while(true){}}return {simulation:{timeMs:count?1234:0,tick:count?74:0,seed:7,startId:'fixture-start',paused:count>0,faulted:false}}}};
+const originalInput=window.kaxGame.input;window.kaxGame.input=function(action){originalInput(action);if(action.kind==='reset'&&${JSON.stringify(mode)}==='film-clock-hang')clockHang=true};` : ''}
 </script></body></html>`);
 const daemon=await startDaemon({stateDir:join(base,'state')});
 let socket,child;
@@ -51,14 +51,14 @@ try{
  const machineId=info.machineId;
  const send=async(command,predicate)=>{const requestId=randomUUID();socket.send(JSON.stringify({...command,requestId}));const event=await wait(value=>(predicate?.(value)??value.requestId===requestId));if(event.type==='error'||event.type==='plugin.error')throw new Error(`Isolated ${command.type} refused: ${event.code??event.message}`);return event};
  await send({type:'project.add',machineId,path:project},event=>event.type==='project.lifecycle'&&event.change==='added'&&event.project?.path===project);
- const enabled=await send({type:'machine.plugins.setEnabled',machineId,pluginId:'cadre.game-preview',enabled:true});
- if(!enabled.plugins?.some(p=>p.manifest.id==='cadre.game-preview'&&p.enabled))throw new Error('Native player plugin was not enabled');
- const identity={pluginId:'cadre.game-preview',contributionId:'cadre.game-preview.service',instanceId:'native-fixture-tab',context:{machineId,workspacePath:project}};
+ const enabled=await send({type:'machine.plugins.setEnabled',machineId,pluginId:'kax.game-preview',enabled:true});
+ if(!enabled.plugins?.some(p=>p.manifest.id==='kax.game-preview'&&p.enabled))throw new Error('Native player plugin was not enabled');
+ const identity={pluginId:'kax.game-preview',contributionId:'kax.game-preview.service',instanceId:'native-fixture-tab',context:{machineId,workspacePath:project}};
  const started=await send({type:'plugin.call',...identity,method:'run.start',params:{directory:'dist',entry:'index.html'}});
  if(JSON.stringify(started.result).includes('127.0.0.1:'))throw new Error('Public start disclosed its bearer URL');
  if(started.result?.ok!==true||!started.result.value?.run?.id)throw new Error(`Public start failed: ${JSON.stringify(started.result??started)}`);
  const runId=started.result.value.run.id;
- child=spawn(resolve(probe),[],{env:{...process.env,CADRE_CONFIG_DIR:daemon.stateDir,CADRE_GAME_PROBE_MACHINE:machineId,CADRE_GAME_PROBE_PROJECT:project,CADRE_GAME_PROBE_RUN:runId,CADRE_GAME_PROBE_MODE:mode,CADRE_GAME_PROBE_OUTPUT:join(base,'game')},stdio:['ignore','pipe','pipe']});
+ child=spawn(resolve(probe),[],{env:{...process.env,KAX_CONFIG_DIR:daemon.stateDir,KAX_GAME_PROBE_MACHINE:machineId,KAX_GAME_PROBE_PROJECT:project,KAX_GAME_PROBE_RUN:runId,KAX_GAME_PROBE_MODE:mode,KAX_GAME_PROBE_OUTPUT:join(base,'game')},stdio:['ignore','pipe','pipe']});
  let transcript='',stopped=false;
  for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{
   const value=String(chunk);transcript+=value;process.stdout.write(value);

@@ -1,6 +1,6 @@
 <!--
   Title must follow Conventional Commits, e.g.  fix(relay): stamp sender on every frame
-  Scopes: protocol cadred adapter transport crypto relay cli desktop security docs infra
+  Scopes: protocol kaxd adapter transport crypto relay cli desktop security docs infra
 -->
 
 ## What and why
@@ -28,7 +28,7 @@ $
       `cargo test --manifest-path packages/client/src-tauri/Cargo.toml --locked`
       for the Tauri shell
 - [ ] New or changed behaviour is covered by a test that **fails without this change**
-- [ ] GUI changes: screenshot attached (`pnpm --filter @cadre/client screenshots`)
+- [ ] GUI changes: screenshot attached (`pnpm --filter @kax/client screenshots`)
 
 ## Review
 

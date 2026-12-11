@@ -15,7 +15,7 @@ const scope = (identity: PluginMachineBridgeIdentity) => pluginScopeKey(identity
 const draftKey = (identity: PluginMachineBridgeIdentity, path: string, workspace: string) => JSON.stringify([scope(identity), identity.machineId, identity.sessionId, workspace, path]);
 function db(): Promise<IDBDatabase> {
   return database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('cadre.asset-studio.documents', 1);
+    const req = indexedDB.open('kax.asset-studio.documents', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('drafts');
     req.onsuccess = () => { req.result.onversionchange = () => { req.result.close(); database = undefined; }; resolve(req.result); };
     req.onerror = () => { database = undefined; reject(req.error); };
@@ -44,7 +44,7 @@ export function registerStudioWorkspaceBridge(): () => void {
     transfers.set(id, result); reserved += total; return result;
   }
   function own(id: string, identity: PluginMachineBridgeIdentity): Transfer { const item = transfers.get(id); if (!item || item.scope !== scope(identity)) throw new Error('Transfer expired.'); return item; }
-  const register = (method: string, options: Parameters<typeof registerMachinePluginBridgeMethod>[3]) => disposers.push(registerMachinePluginBridgeMethod('cadre.asset-studio', 'cadre.asset-studio.editor', method, options));
+  const register = (method: string, options: Parameters<typeof registerMachinePluginBridgeMethod>[3]) => disposers.push(registerMachinePluginBridgeMethod('kax.asset-studio', 'kax.asset-studio.editor', method, options));
   register('host.appearance', { handler: () => ({ dark: document.documentElement.classList.contains('dark') }) });
   register('host.bytes.put', { inputBytesLimit: CHUNK, retainOnReload: true, handler: async (raw, identity, context) => {
     const p = object(raw), id = `${scope(identity)}:${string(p.id)}`, bytes = context.bytes;

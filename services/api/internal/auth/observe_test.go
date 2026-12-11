@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/observe"
 )
 
 // TestAnAdmittedPrincipalReachesTheAccessLine: the gate is the one place a principal is learned,

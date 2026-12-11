@@ -58,7 +58,7 @@ export const misc = {
   diagnostics: {
     open: "Copy diagnostics",
     preface:
-      "This is what will be copied, and you can edit it. Common token shapes and paths under your home directory are masked, but masking is not perfect: read it, and remove anything you would rather not post. CADRE never sends it anywhere itself.",
+      "This is what will be copied, and you can edit it. Common token shapes and paths under your home directory are masked, but masking is not perfect: read it, and remove anything you would rather not post. KAX never sends it anywhere itself.",
     previewAria: "diagnostics bundle",
     copy: "Copy",
     refresh: "Refresh: newer details arrived",
@@ -67,10 +67,10 @@ export const misc = {
     copyFailed: "Could not copy. Select the text above and copy it yourself.",
     engineNotRunning: "not running",
     engineUnavailable: "no local engine on this platform",
-    logUnavailable: "not available: run `cadre daemon logs --lines 50` and paste its output",
+    logUnavailable: "not available: run `kax daemon logs --lines 50` and paste its output",
     logLoading: "loading...",
-    logFailed: "could not be read ({{reason}}): run `cadre daemon logs --lines 50` and paste its output",
-    engineFromBoundary: "not read here: see Settings → About, or run `cadre --version`",
+    logFailed: "could not be read ({{reason}}): run `kax daemon logs --lines 50` and paste its output",
+    engineFromBoundary: "not read here: see Settings → About, or run `kax --version`",
   },
   errorBoundary: {
     /*

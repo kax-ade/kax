@@ -38,7 +38,7 @@ test("list hidden in buddy mode: one toggle, left of the session title", async (
   await page.locator("[data-session-sidebar-toggle=sidebar]").click();
   await expect.poll(() => visibleToggles(page)).toEqual(["strip"]);
   const toggle = await page.locator("[data-session-sidebar-toggle=strip]").boundingBox();
-  const title = await page.locator(".cadre-session-titlebar [data-session-title]").boundingBox();
+  const title = await page.locator(".kax-session-titlebar [data-session-title]").boundingBox();
   expect(toggle!.x + toggle!.width).toBeLessThanOrEqual(title!.x + 1);
   expect(Math.abs((toggle!.y + toggle!.height / 2) - (title!.y + title!.height / 2))).toBeLessThanOrEqual(3);
 });
@@ -49,7 +49,7 @@ test("list hidden with a split: only the leftmost group's strip carries it", asy
   await page.locator("[data-session-sidebar-toggle=sidebar]").click();
   await expect.poll(() => visibleToggles(page)).toEqual(["strip"]);
   const leads = await page.evaluate(() =>
-    [...document.querySelectorAll<HTMLElement>(".cadre-strip-lead")].map((el) => el.getBoundingClientRect().x));
+    [...document.querySelectorAll<HTMLElement>(".kax-strip-lead")].map((el) => el.getBoundingClientRect().x));
   const groups = await page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>(".part.editor .editor-group-container")].map((el) => el.getBoundingClientRect().x));
   expect(leads).toEqual([Math.min(...groups)]);

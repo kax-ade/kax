@@ -2,7 +2,7 @@
  * The `@`-menu, driven through a real textarea.
  *
  * A plain `<textarea>` stands in for `ComposerPrimitive.Input` — carrying the same
- * `data-cadre-composer` attribute the menu finds it by — plus a keydown handler that records
+ * `data-kax-composer` attribute the menu finds it by — plus a keydown handler that records
  * whether a **submit** would have happened. That last part is the point: the composer is
  * `submitMode="enter"`, so the property this feature rests on is that Enter reaches the menu and not
  * the send path, and only a listener positioned like assistant-ui's can show that.
@@ -50,11 +50,11 @@ const PEOPLE: MentionCandidate[] = [
  */
 function Harness({ onPick, onSubmit }: { onPick: (u: PickedUser) => void; onSubmit: () => void }) {
   return (
-    // `data-cadre-composer-root` because the menu scopes its lookup to its own composer rather than
+    // `data-kax-composer-root` because the menu scopes its lookup to its own composer rather than
     // the document's first one -- which is what stops two open session panels sharing one field.
-    <div data-cadre-composer-root>
+    <div data-kax-composer-root>
       <textarea
-        data-cadre-composer=""
+        data-kax-composer=""
         aria-label="Message"
         onKeyDown={(event) => {
           if (event.key === "Enter") onSubmit();
@@ -238,8 +238,8 @@ describe("inline @-menu", () => {
     render(
       <PlatformProvider value={webPlatform}>
         <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-          <div data-cadre-composer-root>
-            <textarea data-cadre-composer="" aria-label="Message" />
+          <div data-kax-composer-root>
+            <textarea data-kax-composer="" aria-label="Message" />
             <InlineMentionMenu
               people={[{ userId: "u-r1b", name: "r1b", online: true }]}
               onPick={onPick}
@@ -265,8 +265,8 @@ describe("inline @-menu", () => {
     render(
       <PlatformProvider value={webPlatform}>
         <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-          <div data-cadre-composer-root>
-            <textarea data-cadre-composer="" aria-label="Message" />
+          <div data-kax-composer-root>
+            <textarea data-kax-composer="" aria-label="Message" />
             <InlineMentionMenu
               people={[
                 { userId: "u-bob", name: "Bob", online: true },
@@ -427,12 +427,12 @@ describe("inline @-menu", () => {
       <PlatformProvider value={webPlatform}>
         <AppProvider value={{ store, controller: {} as unknown as Controller }}>
           <>
-            <div data-cadre-composer-root>
-              <textarea data-cadre-composer="" aria-label="Left" />
+            <div data-kax-composer-root>
+              <textarea data-kax-composer="" aria-label="Left" />
               <InlineMentionMenu people={PEOPLE} onPick={pickLeft} />
             </div>
-            <div data-cadre-composer-root>
-              <textarea data-cadre-composer="" aria-label="Right" />
+            <div data-kax-composer-root>
+              <textarea data-kax-composer="" aria-label="Right" />
               <InlineMentionMenu people={PEOPLE} onPick={pickRight} />
             </div>
           </>
@@ -593,8 +593,8 @@ describe("inline @-menu", () => {
     render(
       <PlatformProvider value={webPlatform}>
         <AppProvider value={{ store, controller: {} as unknown as Controller }}>
-          <div data-cadre-composer-root>
-            <textarea data-cadre-composer="" aria-label="Message" />
+          <div data-kax-composer-root>
+            <textarea data-kax-composer="" aria-label="Message" />
             <InlineMentionMenu people={PEOPLE} onPick={vi.fn()} disabled />
           </div>
         </AppProvider>

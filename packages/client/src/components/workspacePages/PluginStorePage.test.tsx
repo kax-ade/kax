@@ -1,4 +1,4 @@
-import type { MachinePluginBrokenMsg, MachinePluginStateMsg, MachinePluginUnreadableMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@cadre/protocol";
+import type { MachinePluginBrokenMsg, MachinePluginStateMsg, MachinePluginUnreadableMsg, NodeRuntimeResolutionMsg, PluginInstalledMsg, SessionSummary } from "@kax/protocol";
 import { getMachineSettingsDialog, resetMachineSettingsDialog } from "../machine/machineSettingsDialogStore.js";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { changeLocale } from "../../i18n/index.js";
@@ -51,15 +51,15 @@ function withTauriBridge() {
 
 const PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "cadre.asset-studio",
-    engines: { cadre: "*" },
+    id: "kax.asset-studio",
+    engines: { kax: "*" },
     name: "Asset Studio",
     version: "0.2.0",
-    description: "Generate and manage game assets from within CADRE.",
+    description: "Generate and manage game assets from within KAX.",
     permissions: ["network", "storage"],
     contributions: [
-      { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
-      { kind: "service", id: "cadre.asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
+      { kind: "editor", id: "kax.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+      { kind: "service", id: "kax.asset-studio.service", name: "Asset Studio Service", scope: { min: "project", max: "session" } },
     ],
   },
   enabled: false,
@@ -114,13 +114,13 @@ const COLLIDING: MachinePluginStateMsg = {
 
 const FUTURE_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "cadre.desktop-pet",
-    engines: { cadre: "*" },
+    id: "kax.desktop-pet",
+    engines: { kax: "*" },
     name: "Desktop Pet",
     version: "0.1.0",
     description: "A future widget contribution.",
     permissions: [],
-    contributions: [{ kind: "widget", id: "cadre.desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
+    contributions: [{ kind: "widget", id: "kax.desktop-pet.widget", title: "Desktop Pet", entry: "pet.html", scope: { min: "app", max: "app" } }],
   },
   enabled: false,
 };
@@ -132,7 +132,7 @@ const SIDELOADED: MachinePluginStateMsg = {
     id: "hello-frame",
     name: "Hello Frame",
     version: "1.0.0",
-    engines: { cadre: "*" },
+    engines: { kax: "*" },
     description: "A package somebody added by hand.",
     permissions: [],
     contributions: [{ kind: "editor", id: "hello-frame.editor", title: "Hello Frame", entry: "frame/hello.html", scope: { min: "project", max: "session" } }],
@@ -148,15 +148,15 @@ const ZERO_PALETTE = {
 
 const THEME_PLUGIN: MachinePluginStateMsg = {
   manifest: {
-    id: "cadre.zero-theme",
-    engines: { cadre: "*" },
+    id: "kax.zero-theme",
+    engines: { kax: "*" },
     name: "Gear Zero Theme",
     version: "0.1.0",
     description: "Paper and ink.",
     permissions: [],
     contributions: [{
       kind: "theme",
-      id: "cadre.zero-theme.zero",
+      id: "kax.zero-theme.zero",
       name: "Gear Zero",
       radius: "12px",
       density: "comfortable",
@@ -293,7 +293,7 @@ it("does not claim the Rust Godot Play service requires Node.js", async () => {
   expect(screen.getByRole("note", { name: /Asset Studio requires Node/ })).toBeDefined();
   await userEvent.setup().click(screen.getByRole("button", { name: "Open Godot Play" }));
   expect(pluginEditor.open).toHaveBeenCalledWith(
-    expect.objectContaining({ pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
+    expect.objectContaining({ pluginId: "kax.godot-play", contributionId: "kax.godot-play.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }), "m-1", "Godot Play");
 });
 
 beforeEach(() => {
@@ -435,8 +435,8 @@ describe("PluginStorePage", () => {
       ...PLUGIN, enabled, manifest: { ...PLUGIN.manifest, id, name },
     });
     mount(seed({ plugins: [
-      plugin("cadre.asset-studio", "Official Installed", true),
-      plugin("cadre.desktop-pet", "Official Available", false),
+      plugin("kax.asset-studio", "Official Installed", true),
+      plugin("kax.desktop-pet", "Official Available", false),
       plugin("acme.installed", "Community Installed", true),
       plugin("acme.available", "Community Available", false),
     ], broken: [], unreadable: [], installing: [] }));
@@ -477,7 +477,7 @@ describe("PluginStorePage", () => {
     const install = await screen.findByRole("button", { name: "Install Asset Studio" }) as HTMLButtonElement;
 
     await user.click(install);
-    expect(write).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
+    expect(write).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
     expect(install.disabled).toBe(true);
     expect(install.getAttribute("aria-busy")).toBe("true");
     expect(screen.getByRole("status").textContent).toBe("Installing Asset Studio…");
@@ -514,7 +514,7 @@ describe("PluginStorePage", () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Uninstall Asset Studio" }));
     expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
     expect(store.getState().machines.get("m-1")?.plugins?.[0]?.enabled).toBe(true);
-    expect(store.getState().installedPlugins).not.toContain("cadre.asset-studio");
+    expect(store.getState().installedPlugins).not.toContain("kax.asset-studio");
     expect(screen.getByRole("button", { name: "Install Asset Studio" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   });
@@ -630,7 +630,7 @@ describe("PluginStorePage", () => {
     await pickOption(user, mode, "Encoded-looking");
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() =>
-      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio", { mode: "id:none" }, undefined),
+      expect(writePluginConfig).toHaveBeenCalledWith("m-1", "kax.asset-studio", { mode: "id:none" }, undefined),
     );
   });
 
@@ -663,7 +663,7 @@ describe("PluginStorePage", () => {
     await waitFor(() =>
       expect(writePluginConfig).toHaveBeenCalledWith(
         "m-1",
-        "cadre.asset-studio",
+        "kax.asset-studio",
         { provider: "retired-engine", model: "" },
         undefined,
       ),
@@ -686,7 +686,7 @@ describe("PluginStorePage", () => {
     const dialog = screen.getByRole("dialog", { name: "Asset Studio" });
 
     // Read on open, for this machine and plugin; the stored choice is what the select shows.
-    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "cadre.asset-studio"));
+    await waitFor(() => expect(readPluginConfig).toHaveBeenCalledWith("m-1", "kax.asset-studio"));
     // The rendered label, because a Radix trigger has no `.value`: what it shows is the stored
     // choice's row text, which is the fact this line was always about.
     const provider = within(dialog).getByLabelText("Image provider");
@@ -701,7 +701,7 @@ describe("PluginStorePage", () => {
     // Every non-secret field travels (so an emptied one clears); the secret travels only because it was typed.
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "cadre.asset-studio",
+      "kax.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       { apiKey: "sk-live-1" },
     ));
@@ -721,7 +721,7 @@ describe("PluginStorePage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(writePluginConfig).toHaveBeenCalledWith(
       "m-1",
-      "cadre.asset-studio",
+      "kax.asset-studio",
       { provider: "openai-compatible", model: "gpt-image-1" },
       undefined,
     ));
@@ -737,7 +737,7 @@ describe("PluginStorePage", () => {
 
     const before = store.getState().fonts;
     await user.click(within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }));
-    expect(store.getState().themeId).toBe("cadre-zero-theme-zero");
+    expect(store.getState().themeId).toBe("kax-zero-theme-zero");
     // Only the roles the theme recommends move; the display font it did not name is left alone.
     expect(store.getState().fonts).toEqual({ ...before, body: "Space Grotesk", mono: "Space Mono" });
     const applied = within(dialog).getByRole("button", { name: "Apply the Gear Zero theme" }) as HTMLButtonElement;
@@ -802,7 +802,7 @@ describe("PluginStorePage", () => {
 
     // Opened with the chat and its directory: the Store stands where the active chat stands.
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
+      expect.objectContaining({ pluginId: "kax.asset-studio", contributionId: "kax.asset-studio.editor", machineId: "m-1", workspacePath: "/work/game", sessionId: "s-1" }),
       "m-1",
       "Asset Studio",
     );
@@ -817,7 +817,7 @@ describe("PluginStorePage", () => {
     const openButton = await screen.findByRole("button", { name: "Open Gear Zero Assistant" });
     expect(openButton.textContent).toBe("Open");
     await userEvent.setup().click(openButton);
-    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "cadre.gear-zero-help.editor", machineId: "m-1" }), "m-1", "Gear Zero Assistant");
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "kax.gear-zero-help.editor", machineId: "m-1" }), "m-1", "Gear Zero Assistant");
     expect(pluginEditor.open).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: expect.any(String) }), expect.anything(), expect.anything());
   });
 
@@ -853,7 +853,7 @@ describe("PluginStorePage", () => {
     const arcade = await screen.findByRole("button", { name: "Open Gear Zero Arcade" });
     expect(arcade.textContent).toBe("Gear Zero Arcade");
     await userEvent.setup().click(arcade);
-    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "cadre.gear-zero-sync.arcade", machineId: "m-1", workspacePath: "/work/game" }), "m-1", "Gear Zero Arcade");
+    expect(pluginEditor.open).toHaveBeenCalledWith(expect.objectContaining({ contributionId: "kax.gear-zero-sync.arcade", machineId: "m-1", workspacePath: "/work/game" }), "m-1", "Gear Zero Arcade");
   });
 
   it("does not open a captured session after registration outlives the route and session", async () => {
@@ -886,7 +886,7 @@ describe("PluginStorePage", () => {
     mount(store);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
     act(() => {
-      // **Genuinely over** (#1157): dead *and* a subagent, which CADRE cannot resume on its own.
+      // **Genuinely over** (#1157): dead *and* a subagent, which KAX cannot resume on its own.
       // A dead root chat (Claude, Codex, or Antigravity) is resumable -- typing wakes it in place
       // -- so it is no longer "ended", and its plugin keeps the session anchor rather than being
       // rewritten to the project.
@@ -975,7 +975,7 @@ describe("PluginStorePage", () => {
     expect(store.getState().active.contextId).toBe(SERVER.serverId);
     expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
     expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("remote");
-    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
+    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
 
     // Two machines in reach, so the page offers the choice it used to hide -- and defaults to this
     // box, because no route and no chat named one.
@@ -990,12 +990,12 @@ describe("PluginStorePage", () => {
     mount(store, activeController);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Open Asset Studio" }));
     expect(pluginEditor.open).toHaveBeenCalledWith(
-      expect.objectContaining({ pluginId: "cadre.asset-studio", machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
+      expect.objectContaining({ pluginId: "kax.asset-studio", machineId: "m-1", sessionId: "s-1", contextId: SERVER.serverId }),
       "m-1", "Asset Studio");
     expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
     expect(store.getState().active.contextId).toBe(SERVER.serverId);
     await userEvent.setup().click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
-    expect(store.getState().installedPlugins).not.toContain("cadre.asset-studio");
+    expect(store.getState().installedPlugins).not.toContain("kax.asset-studio");
     expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
   });
 
@@ -1024,7 +1024,7 @@ describe("PluginStorePage", () => {
 
   it("does not open a remote editor disabled on its target machine", async () => {
     const store = seed({ plugins: [enabled(false)], remote: true, session: true });
-    store.getState().seedInstalledPlugins(["cadre.asset-studio"]);
+    store.getState().seedInstalledPlugins(["kax.asset-studio"]);
     localBridge.create.mockReturnValue({ load: async () => {}, dispose: vi.fn(), machineId: () => undefined, controller: controller() });
     mount(store);
     await screen.findByRole("button", { name: "View details for Asset Studio" });
@@ -1059,7 +1059,7 @@ describe("PluginStorePage", () => {
 
     // `manage` on the relay's row is what the daemon's owner-only write gate maps to.
     await userEvent.setup().click(screen.getByRole("button", { name: "Install Asset Studio" }));
-    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
+    expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
   });
 
   /**
@@ -1087,11 +1087,11 @@ describe("PluginStorePage", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Install Desktop Pet" }));
     await user.click(screen.getByRole("button", { name: "Disable Desktop Pet" }));
-    expect(store.getState().installedPlugins).toContain("cadre.desktop-pet");
-    expect(store.getState().disabledAppPlugins).toContain("cadre.desktop-pet");
+    expect(store.getState().installedPlugins).toContain("kax.desktop-pet");
+    expect(store.getState().disabledAppPlugins).toContain("kax.desktop-pet");
     await user.click(screen.getByRole("button", { name: "Enable Desktop Pet" }));
     await user.click(screen.getByRole("button", { name: "Uninstall Desktop Pet" }));
-    expect(store.getState().installedPlugins).not.toContain("cadre.desktop-pet");
+    expect(store.getState().installedPlugins).not.toContain("kax.desktop-pet");
     expect(activeController.setMachinePluginEnabled).not.toHaveBeenCalled();
   });
 
@@ -1134,7 +1134,7 @@ describe("PluginStorePage", () => {
   it("lists the directories the daemon could not load, with their reasons, above the catalogue", async () => {
     const broken: MachinePluginBrokenMsg[] = [
       { directory: "sprite-tools/0.4.0", reason: "manifest.json: contributions[0].entry must match frame/<name>.html" },
-      { directory: "legacy-pixel/1.2.0", reason: "engines.cadre \">=1.0.0\" does not admit this CADRE (0.2.0)" },
+      { directory: "legacy-pixel/1.2.0", reason: "engines.kax \">=1.0.0\" does not admit this KAX (0.2.0)" },
     ];
     mount(seed({ plugins: [enabled(true)], broken }));
 
@@ -1170,10 +1170,10 @@ describe("PluginStorePage", () => {
    */
   it("lists entries the reader could not read beside the daemon's, naming what it could and offering no Delete", async () => {
     const unreadable: MachinePluginUnreadableMsg[] = [
-      { pluginId: "cadre.git", name: "Git", reason: "unknown-contribution" },
-      { pluginId: "cadre.broken-one", reason: "malformed-manifest" },
+      { pluginId: "kax.git", name: "Git", reason: "unknown-contribution" },
+      { pluginId: "kax.broken-one", reason: "malformed-manifest" },
       { reason: "missing-file" },
-      { pluginId: "cadre.old", name: "Old", reason: "incompatible-engines" },
+      { pluginId: "kax.old", name: "Old", reason: "incompatible-engines" },
     ];
     mount(seed({ plugins: [enabled(true)], broken: [{ directory: "sprite-tools/0.4.0", reason: "manifest.json is not a plugin manifest" }], unreadable }));
 
@@ -1182,15 +1182,15 @@ describe("PluginStorePage", () => {
     // One list, two producers: the daemon's directory row and four reader-side rows.
     expect(rows).toHaveLength(5);
     // In the reader's own language -- English here -- rather than a raw enum or a key.
-    expect(within(rows[0]!).getByText("Made for a newer version of CADRE — update to read this package.")).toBeDefined();
+    expect(within(rows[0]!).getByText("Made for a newer version of KAX — update to read this package.")).toBeDefined();
     expect(within(rows[1]!).getByText("This package's manifest could not be read.")).toBeDefined();
     expect(within(rows[2]!).getByText("This package is missing a file its manifest names.")).toBeDefined();
-    expect(within(rows[3]!).getByText("This package needs a different version of CADRE.")).toBeDefined();
+    expect(within(rows[3]!).getByText("This package needs a different version of KAX.")).toBeDefined();
     // Named by what the document gave up: name first, then the id only where there is also a name;
     // and the last resort for an entry that could not say which plugin it was.
     expect(within(rows[0]!).getByText("Git")).toBeDefined();
-    expect(within(rows[0]!).getByText("cadre.git")).toBeDefined();
-    expect(within(rows[1]!).getByText("cadre.broken-one")).toBeDefined();
+    expect(within(rows[0]!).getByText("kax.git")).toBeDefined();
+    expect(within(rows[1]!).getByText("kax.broken-one")).toBeDefined();
     expect(within(rows[2]!).getByText("A plugin")).toBeDefined();
     // No Delete on any reader-side row: this page has no directory to send, and the daemon is the
     // only party that knows which one it was. The daemon's own row still has its own.
@@ -1208,9 +1208,9 @@ describe("PluginStorePage", () => {
    */
   it("reads a category it does not know -- including a prototype name -- as `other`, without crashing", async () => {
     const unreadable: MachinePluginUnreadableMsg[] = [
-      { pluginId: "cadre.a", name: "A", reason: "toString" },
-      { pluginId: "cadre.b", name: "B", reason: "__proto__" },
-      { pluginId: "cadre.c", name: "C", reason: "signature-mismatch" },
+      { pluginId: "kax.a", name: "A", reason: "toString" },
+      { pluginId: "kax.b", name: "B", reason: "__proto__" },
+      { pluginId: "kax.c", name: "C", reason: "signature-mismatch" },
     ];
     mount(seed({ plugins: [enabled(true)], unreadable }));
 
@@ -1225,14 +1225,14 @@ describe("PluginStorePage", () => {
    */
   it("draws a window of a long unreadable list and says how many it did not show", async () => {
     const unreadable: MachinePluginUnreadableMsg[] = Array.from({ length: 255 }, (_, n) => ({
-      pluginId: `cadre.future-${n}`,
+      pluginId: `kax.future-${n}`,
       name: `Future ${n}`,
       reason: "unknown-contribution",
     }));
     mount(seed({ plugins: [enabled(true)], unreadable }));
 
     const section = await screen.findByRole("region", { name: "Not loaded" });
-    expect(within(section).getAllByText("Made for a newer version of CADRE — update to read this package.")).toHaveLength(20);
+    expect(within(section).getAllByText("Made for a newer version of KAX — update to read this package.")).toHaveLength(20);
     expect(within(section).getByTestId("plugin-store-unreadable-more").textContent).toBe(
       "And 235 more entries that could not be read.",
     );
@@ -1290,7 +1290,7 @@ describe("PluginStorePage", () => {
   });
 
   it("draws a short unreadable list whole, with no count line", async () => {
-    mount(seed({ plugins: [enabled(true)], unreadable: [{ pluginId: "cadre.a", name: "A", reason: "missing-file" }] }));
+    mount(seed({ plugins: [enabled(true)], unreadable: [{ pluginId: "kax.a", name: "A", reason: "missing-file" }] }));
     const section = await screen.findByRole("region", { name: "Not loaded" });
     expect(within(section).queryByTestId("plugin-store-unreadable-more")).toBeNull();
   });
@@ -1299,7 +1299,7 @@ describe("PluginStorePage", () => {
     await changeLocale("zh-CN");
     try {
       const unreadable: MachinePluginUnreadableMsg[] = Array.from({ length: 21 }, (_, n) => ({
-        pluginId: `cadre.future-${n}`,
+        pluginId: `kax.future-${n}`,
         name: `Future ${n}`,
         reason: "unknown-contribution",
       }));
@@ -1322,15 +1322,15 @@ describe("PluginStorePage", () => {
     mount(seed({
       plugins: [enabled(true)],
       broken: [
-        { directory: "legacy/1.0.0", reason: "needs CADRE >=9.0.0 and this daemon is 0.2.19", category: "incompatible-engines" },
+        { directory: "legacy/1.0.0", reason: "needs KAX >=9.0.0 and this daemon is 0.2.19", category: "incompatible-engines" },
         { directory: "older/1.0.0", reason: "manifest.json could not be read" },
       ],
     }));
 
     const section = await screen.findByRole("region", { name: "Not loaded" });
     const [legacy, older] = within(section).getAllByRole("listitem");
-    expect(within(legacy!).getByText("This package needs a different version of CADRE.")).toBeDefined();
-    expect(within(legacy!).getByText("needs CADRE >=9.0.0 and this daemon is 0.2.19")).toBeDefined();
+    expect(within(legacy!).getByText("This package needs a different version of KAX.")).toBeDefined();
+    expect(within(legacy!).getByText("needs KAX >=9.0.0 and this daemon is 0.2.19")).toBeDefined();
     // No category, no category line: exactly the directory, the sentence and the Delete.
     expect(within(older!).queryByText(/This package/)).toBeNull();
   });
@@ -1699,9 +1699,9 @@ describe("PluginStorePage", () => {
       archive.pick.mockResolvedValue("C:\\Users\\ann\\Downloads\\asset-studio-0.3.0.tgz");
       // Enabled on the machine, so the first roster seeded it app-wide as an existing user's would.
       const store = seed({ plugins: [{ ...PLUGIN, enabled: true }], broken: [], unreadable: [], installing: [] });
-      expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]);
+      expect(store.getState().installedPlugins).toEqual(["kax.asset-studio"]);
       // ...and then the person took it off app-wide, which is the state the bug needed.
-      store.getState().setPluginInstalled("cadre.asset-studio", false);
+      store.getState().setPluginInstalled("kax.asset-studio", false);
       expect(store.getState().installedPlugins).toEqual([]);
 
       // The roster afterwards holds the *same id* -- now a sideloaded 0.3.0 shadowing the bundled
@@ -1720,7 +1720,7 @@ describe("PluginStorePage", () => {
           broken: [],
           unreadable: [],
           installing: [],
-          installed: { pluginId: "cadre.asset-studio", version: "0.3.0", replaced: "0.2.0" },
+          installed: { pluginId: "kax.asset-studio", version: "0.3.0", replaced: "0.2.0" },
         };
       });
       mount(store, controller({ installMachinePlugin: install }));
@@ -1730,7 +1730,7 @@ describe("PluginStorePage", () => {
       await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Add" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["kax.asset-studio"]));
       // And the page says so: the strip of installed plugins is what "offered" looks like here.
       expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
     });
@@ -1894,7 +1894,7 @@ describe("PluginStorePage", () => {
       await user.clear(box);
       await user.type(box, "example.com/p.tgz");
       await user.click(screen.getByRole("button", { name: "Add" }));
-      expect(screen.getByRole("alert").textContent).toBe("That is not a URL CADRE can read.");
+      expect(screen.getByRole("alert").textContent).toBe("That is not a URL KAX can read.");
       expect(install).not.toHaveBeenCalled();
     });
 
@@ -2039,8 +2039,8 @@ describe("PluginStorePage", () => {
       const user = userEvent.setup();
 
       await user.click(await screen.findByRole("button", { name: "Install Asset Studio" }));
-      expect(setEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
-      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["cadre.asset-studio"]));
+      expect(setEnabled).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
+      await waitFor(() => expect(store.getState().installedPlugins).toEqual(["kax.asset-studio"]));
 
       await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
       await waitFor(() => expect(store.getState().installedPlugins).toEqual([]));
@@ -2068,7 +2068,7 @@ describe("PluginStorePage", () => {
       publisher: "acme",
       displayName: "Sprite Tools",
       description: "Slice and pack sprite sheets.",
-      latest: { version: "1.2.0", engines: { cadre: ">=0.2.0" }, publishedAt: "2026-09-08T00:00:00Z" },
+      latest: { version: "1.2.0", engines: { kax: ">=0.2.0" }, publishedAt: "2026-09-08T00:00:00Z" },
     };
 
     const VERSION_DOC = {
@@ -2078,7 +2078,7 @@ describe("PluginStorePage", () => {
         id: "acme.sprite-tools",
         name: "Sprite Tools",
         version: "1.2.0",
-        engines: { cadre: ">=0.2.0" },
+        engines: { kax: ">=0.2.0" },
         permissions: ["network", "data:git"],
         contributions: [],
       },
@@ -2145,7 +2145,7 @@ describe("PluginStorePage", () => {
 
     it("shows each plugin once and filters the unified list by Official", async () => {
       const bundled: MachinePluginStateMsg = { ...enabled(true), installed: { ...INSTALLED_AT, source: "bundled" } };
-      const official = { ...CATALOG_ENTRY, id: "cadre.asset-studio", publisher: "cadre", displayName: "Asset Studio", latest: { ...CATALOG_ENTRY.latest, version: "9.0.0" } };
+      const official = { ...CATALOG_ENTRY, id: "kax.asset-studio", publisher: "kax", displayName: "Asset Studio", latest: { ...CATALOG_ENTRY.latest, version: "9.0.0" } };
       const store = seed({ plugins: [bundled], broken: [], unreadable: [], installing: [] });
       mountWithRegistry(store, clientOver(registryFetch({ entries: [CATALOG_ENTRY, official, official] })));
       await screen.findByText("Sprite Tools");
@@ -2470,16 +2470,16 @@ it.each(["path", "url", "registry"] as const)("keeps Disable and Uninstall for a
   mount(store, controller({ setMachinePluginEnabled: write }));
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Disable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false, undefined);
+  expect(write).toHaveBeenLastCalledWith("m-1", "kax.asset-studio", false, undefined);
   expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   expect(screen.getByRole("status").textContent).toBe("Asset Studio disabled");
   await user.click(screen.getByRole("button", { name: /Installed.*1/ }));
   expect(screen.getByRole("button", { name: "Uninstall Asset Studio" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Enable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", true, undefined);
+  expect(write).toHaveBeenLastCalledWith("m-1", "kax.asset-studio", true, undefined);
   await user.click(screen.getByRole("button", { name: "Disable Asset Studio" }));
   await user.click(screen.getByRole("button", { name: "Uninstall Asset Studio" }));
-  expect(store.getState().installedPlugins).not.toContain("cadre.asset-studio");
+  expect(store.getState().installedPlugins).not.toContain("kax.asset-studio");
   expect(write).toHaveBeenCalledTimes(3);
   expect(screen.queryByRole("button", { name: "Enable Asset Studio" })).toBeNull();
 });
@@ -2498,12 +2498,12 @@ it("offers only Disable and Enable for a bundled editor, preserving its installa
   expect(await screen.findByRole("button", { name: "Open Asset Studio" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Uninstall Asset Studio" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Disable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", false, undefined);
-  expect(store.getState().installedPlugins).toContain("cadre.asset-studio");
+  expect(write).toHaveBeenLastCalledWith("m-1", "kax.asset-studio", false, undefined);
+  expect(store.getState().installedPlugins).toContain("kax.asset-studio");
   expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Uninstall Asset Studio" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Enable Asset Studio" }));
-  expect(write).toHaveBeenLastCalledWith("m-1", "cadre.asset-studio", true, undefined);
+  expect(write).toHaveBeenLastCalledWith("m-1", "kax.asset-studio", true, undefined);
   expect(screen.getByRole("button", { name: "Disable Asset Studio" })).toBeDefined();
   expect(active.uninstallMachinePlugin).not.toHaveBeenCalled();
 });
@@ -2514,8 +2514,8 @@ it("enables a bundled plugin that is not yet installed app-wide", async () => {
   const active = mount(store);
   expect(screen.queryByRole("button", { name: "Install Asset Studio" })).toBeNull();
   await userEvent.setup().click(await screen.findByRole("button", { name: "Enable Asset Studio" }));
-  expect(active.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
-  expect(store.getState().installedPlugins).toContain("cadre.asset-studio");
+  expect(active.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
+  expect(store.getState().installedPlugins).toContain("kax.asset-studio");
 });
 
 it("offers Enable and Disable for bundled app plugins without a daemon", async () => {
@@ -2526,8 +2526,8 @@ it("offers Enable and Disable for bundled app plugins without a daemon", async (
   await user.click(await screen.findByRole("button", { name: "Enable Desktop Pet" }));
   expect(screen.queryByRole("button", { name: "Uninstall Desktop Pet" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Disable Desktop Pet" }));
-  expect(store.getState().installedPlugins).toContain("cadre.desktop-pet");
-  expect(store.getState().disabledAppPlugins).toContain("cadre.desktop-pet");
+  expect(store.getState().installedPlugins).toContain("kax.desktop-pet");
+  expect(store.getState().disabledAppPlugins).toContain("kax.desktop-pet");
   expect(screen.getByRole("button", { name: "Enable Desktop Pet" })).toBeDefined();
   expect(active.setMachinePluginEnabled).not.toHaveBeenCalled();
 });
@@ -2593,7 +2593,7 @@ it("reads and writes the machine the reader picks", async () => {
 
   // The write follows the picked machine too, not the one the page opened on.
   await user.click(screen.getByRole("button", { name: "Install Asset Studio" }));
-  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-2", "cadre.asset-studio", true, undefined);
+  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-2", "kax.asset-studio", true, undefined);
 });
 
 /**
@@ -2629,7 +2629,7 @@ it("manages this box from a shared workspace even when the relay says it is down
   // An enabled control that does nothing is the failure worth pinning: the click has to reach the
   // local connection, not stop at the relay's presence record.
   await userEvent.setup().click(install);
-  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "cadre.asset-studio", true, undefined);
+  expect(activeController.setMachinePluginEnabled).toHaveBeenCalledWith("m-1", "kax.asset-studio", true, undefined);
   // The relay's verdict still governs the one action that travels over it.
   expect(screen.queryByRole("button", { name: "Open Asset Studio" })).toBeNull();
 });

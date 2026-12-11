@@ -157,7 +157,7 @@ describe("the phone app's memory-only fallback", () => {
     store.getState().addServer(ADA);
     persistSettingsNow(store);
 
-    const persisted = localStorage.getItem("cadre.settings") ?? "";
+    const persisted = localStorage.getItem("kax.settings") ?? "";
     expect(persisted).not.toContain("sec-1");
     expect(persisted).not.toContain("rt-1");
     expect(store.getState().servers).toHaveLength(1); // still signed in, for this launch

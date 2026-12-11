@@ -12,11 +12,11 @@ export function installBlenderSaveCardsFixture() {
   const resultId='77777777-7777-4777-8777-777777777777';
   let receipt:Record<string,unknown>|undefined, generation=0;
   const calls:{method:string;params:unknown;sessionId?:string}[]=[];
-  Object.assign(window,{__cadreBlenderSaveCalls:calls,__cadreBlenderSaveSends:0});
+  Object.assign(window,{__kaxBlenderSaveCalls:calls,__kaxBlenderSaveSends:0});
   registerBlenderToolsBridge();
   const ok=(value:unknown)=>({ok:true,value});
   setPluginHostRuntime({ ...base,
-    sendInput(){ Object.assign(window,{__cadreBlenderSaveSends:Number((window as unknown as {__cadreBlenderSaveSends:number}).__cadreBlenderSaveSends)+1});return false; },
+    sendInput(){ Object.assign(window,{__kaxBlenderSaveSends:Number((window as unknown as {__kaxBlenderSaveSends:number}).__kaxBlenderSaveSends)+1});return false; },
     async call(identity,method,raw){
       if(!method.startsWith('blender.')&&!['model.read','model.replace','catalogue.import.begin','catalogue.import.chunk','catalogue.import.finish','catalogue.import.discard'].includes(method))return base.call(identity,method,raw);
       if(identity.sessionId!=='session-editor'||identity.machineId!=='machine-studio')throw new Error('Fixture requires its exact original chat and machine.');

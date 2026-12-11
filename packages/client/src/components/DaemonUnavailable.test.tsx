@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 
 describe("DaemonUnavailable", () => {
-  it("no-daemon explains the situation, shows the url and the cadre up command", () => {
+  it("no-daemon explains the situation, shows the url and the kax up command", () => {
     render(<DaemonUnavailable variant="no-daemon" url="ws://127.0.0.1:7878" onRetry={vi.fn()} />);
 
     expect(screen.getByText("No daemon reachable")).toBeDefined();
     const url = screen.getByText("ws://127.0.0.1:7878");
     expect(url.className).toMatch(/font-mono/);
-    expect(screen.getByText("cadre up")).toBeDefined();
+    expect(screen.getByText("kax up")).toBeDefined();
     expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
   });
 
@@ -26,11 +26,11 @@ describe("DaemonUnavailable", () => {
       />,
     );
 
-    expect(screen.getByText("cadre up")).toBeDefined();
+    expect(screen.getByText("kax up")).toBeDefined();
     expect(screen.queryByLabelText("open daemon settings")).toBeNull();
   });
 
-  // The contradiction this removes: `cadre up` sent the user to a terminal while a Start button
+  // The contradiction this removes: `kax up` sent the user to a terminal while a Start button
   // this app owns sat in the row underneath it.
   it("routes into settings instead of a terminal where the app can manage a daemon", () => {
     const onOpenSettings = vi.fn();
@@ -44,7 +44,7 @@ describe("DaemonUnavailable", () => {
       />,
     );
 
-    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.queryByText("kax up")).toBeNull();
     // The hint names both moves the reader has here, and leads with the fact that the app already
     // tried (design 2026-09-06 §5.1): a panel that says "start it below" without saying an
     // automatic start had failed reads as though nothing had been attempted.
@@ -70,7 +70,7 @@ describe("DaemonUnavailable", () => {
     expect(screen.getByText("Couldn't connect to the daemon")).toBeDefined();
     expect(screen.getByText("invalid url scheme")).toBeDefined();
     expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
-    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.queryByText("kax up")).toBeNull();
     expect(screen.queryByText("No daemon reachable")).toBeNull();
     expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
   });
@@ -116,9 +116,9 @@ describe("DaemonUnavailable", () => {
 
 describe("DaemonUnavailable diagnosed", () => {
   // The variant comes from connection state, which cannot tell "no daemon here" from "a daemon
-  // could not start". A port held by something else reads as the former, and `cadre up` would hit
+  // could not start". A port held by something else reads as the former, and `kax up` would hit
   // the same port.
-  it("drops the cadre up invitation once the caller has a diagnosis", () => {
+  it("drops the kax up invitation once the caller has a diagnosis", () => {
     render(
       <DaemonUnavailable
         variant="no-daemon"
@@ -129,7 +129,7 @@ describe("DaemonUnavailable diagnosed", () => {
       />,
     );
 
-    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.queryByText("kax up")).toBeNull();
     expect(screen.getByText(/in use by pid 4216/)).toBeDefined();
     // The URL still shows: a mistyped setting has to explain itself either way.
     expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
@@ -138,6 +138,6 @@ describe("DaemonUnavailable diagnosed", () => {
   it("keeps the invitation when nothing is diagnosed", () => {
     render(<DaemonUnavailable variant="no-daemon" url="ws://127.0.0.1:7878" onRetry={() => {}} />);
 
-    expect(screen.getByText("cadre up")).toBeDefined();
+    expect(screen.getByText("kax up")).toBeDefined();
   });
 });

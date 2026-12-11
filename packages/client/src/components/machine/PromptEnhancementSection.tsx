@@ -4,7 +4,7 @@
  * instruction added to the built-in one.
  *
  * Beside Providers, because it is a provider setting in all but name: it chooses a model that this
- * machine's provider sign-in pays for. Stored by **the machine's daemon** (`~/.cadre/config.json`,
+ * machine's provider sign-in pays for. Stored by **the machine's daemon** (`~/.kax/config.json`,
  * next to #733's executable choice), so it follows the machine rather than this window, and every
  * window's composer changes together when it is saved -- the daemon broadcasts the write.
  *
@@ -13,7 +13,7 @@
  * new-chat picker offers (`useAvailableModels`), plus a free-text id for anything it does not list.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { PROVIDER_IDS, providerCan, type PromptEnhancementSettingsMsg, type Vendor } from "@cadre/protocol";
+import { PROVIDER_IDS, providerCan, type PromptEnhancementSettingsMsg, type Vendor } from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";

@@ -4,13 +4,13 @@ import { setPluginHostRuntime } from './hostRuntime.js';
 import { setMachinePlugins, resetPluginRegistry } from '../workbench/pluginRegistry.js';
 const { confirm }=vi.hoisted(()=>({confirm:vi.fn(async()=>true)}));
 vi.mock('./pluginConfirm.js',()=>({confirmPluginAction:confirm,pluginEffectLabelKey:()=> 'Review retained Blender document'}));
-const identity={pluginId:'cadre.3d-previewer',contributionId:'cadre.3d-previewer.editor',instanceId:'save-card',machineId:'m',workspacePath:'/game',sessionId:'chat',contextId:'local'};
+const identity={pluginId:'kax.3d-previewer',contributionId:'kax.3d-previewer.editor',instanceId:'save-card',machineId:'m',workspacePath:'/game',sessionId:'chat',contextId:'local'};
 const digest='a'.repeat(64);
 const params={id:'11111111-1111-4111-8111-111111111111',saveId:'22222222-2222-4222-8222-222222222222',expectedGameId:'g',path:'crate.glb',expectedVersion:digest,expectedSavedVersion:digest,thing:'crate',executable:'/Applications/Blender.app/Contents/MacOS/Blender'};
 let disposeBridge:()=>void,disposeRuntime:()=>void;
 afterEach(()=>{disposeBridge?.();disposeRuntime?.();resetPluginRegistry();vi.clearAllMocks();});
 function setup(){
- setMachinePlugins('m',['cadre.3d-previewer','cadre.game-design'].map(id=>({enabled:true,manifest:{id,name:id,version:'0.8.0',engines:{cadre:'*'},permissions:[],contributions:[]}})));
+ setMachinePlugins('m',['kax.3d-previewer','kax.game-design'].map(id=>({enabled:true,manifest:{id,name:id,version:'0.8.0',engines:{kax:'*'},permissions:[],contributions:[]}})));
  const listeners=new Set<()=>void>();let writable=true;
  const call=vi.fn(async(_identity,method):Promise<unknown>=>method==='model.read'?{ok:true,value:{gameId:'g',path:'crate.glb',version:digest,things:[{id:'crate',file:'crate.glb',final:false}]}}:{ok:true,value:{}});
  disposeRuntime=setPluginHostRuntime({call,canWrite:()=>writable,currentContextId:()=> 'local',onAnchorStateChanged:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},sendInput:()=>{throw new Error('Must never send a turn');},upload:vi.fn(),download:vi.fn()});disposeBridge=registerBlenderToolsBridge();

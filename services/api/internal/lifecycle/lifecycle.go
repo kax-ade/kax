@@ -16,7 +16,7 @@
 //
 // Nineteen objects cross the ownership line, and five of them carry **no foreign key at all**:
 // `KeyGrant.machineId`, `KeyGrant.granteeUserId`, `KeyGrant.granteeDeviceId`,
-// `SessionArchive.ownerUserId`, `SessionArchive.machineId`. Once `cadre-api` owns
+// `SessionArchive.ownerUserId`, `SessionArchive.machineId`. Once `kax-api` owns
 // `User`/`Device`/`Machine` it can hard-delete a row those still reference and Postgres will
 // not object -- leaving an archive key wrapped to a device that no longer exists, which is
 // unreadable ciphertext with no error at the moment it is caused. Deletion has to become
@@ -184,7 +184,7 @@ var knownKinds = map[Kind]struct{}{
 //
 // §4.3: "The epoch covers lifecycle, not just roles. Share revocation, workspace/project
 // membership change, machine ownership transfer, machine workspace/project move, machine
-// deletion, suspension, and credential rotation all bump it. A machine deleted in `cadre-api`
+// deletion, suspension, and credential rotation all bump it. A machine deleted in `kax-api`
 // while the relay still holds its fence, socket, and archive state is exactly the case a
 // role-only signal misses."
 //
@@ -585,7 +585,7 @@ const (
 	// subject names.
 	//
 	// `resource.reaped` asserts that the hard delete happened, and this package cannot perform
-	// it: the identity rows are in `public`, which `cadre-api` must not write. So the assertion
+	// it: the identity rows are in `public`, which `kax-api` must not write. So the assertion
 	// used to be unverified -- a caller that forgot the `DELETE`, or whose `WHERE` matched
 	// nothing (a typo'd id, a row another writer had already removed, an id that never existed),
 	// committed a `resource.reaped` for a resource that is still live, and a consumer acting on
@@ -666,7 +666,7 @@ func DeletedRows(result sql.Result) (Deletion, error) {
 // deleted, and "already-reaped" is the diagnosis while "deletion-unproven" is a symptom of it.
 // The deletion check comes before the confirmers because a delete that affected nothing is a
 // fact about this caller's own statement, whereas an unconfirmed reap points at another service:
-// reporting "waiting on cadre-relay" for a caller whose `WHERE` matched no rows sends an
+// reporting "waiting on kax-relay" for a caller whose `WHERE` matched no rows sends an
 // operator to the wrong system entirely.
 //
 // The returned slice names the required confirmers that have not confirmed **this**

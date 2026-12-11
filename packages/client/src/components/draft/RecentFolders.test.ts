@@ -15,7 +15,7 @@ const GROUPS: MachineFolderGroup[] = [
     name: "Studio",
     online: true,
     folders: [
-      { path: "C:/work/cadre" },
+      { path: "C:/work/kax" },
       { path: "C:/work/notes" },
       { path: "D:/scratch/api" },
       { path: "D:/scratch/relay" },
@@ -26,13 +26,13 @@ const GROUPS: MachineFolderGroup[] = [
     machineId: "m-2",
     name: "Laptop",
     online: true,
-    folders: [{ path: "/home/me/cadre" }],
+    folders: [{ path: "/home/me/kax" }],
   },
   {
     machineId: "m-3",
     name: "Server",
     online: false,
-    folders: [{ path: "/srv/cadre" }],
+    folders: [{ path: "/srv/kax" }],
   },
   {
     machineId: "m-4",
@@ -61,7 +61,7 @@ it("keeps the order it was given, which is the sessions' own", () => {
  */
 it("drops a directory the picker does not offer", () => {
   expect(chips([
-    { machineId: "m-1", cwd: "C:/work/cadre-worktree-3" },
+    { machineId: "m-1", cwd: "C:/work/kax-worktree-3" },
     { machineId: "m-1", cwd: "C:/work/notes" },
   ])).toEqual(["C:/work/notes"]);
 });
@@ -89,7 +89,7 @@ it("drops the folder already chosen, in whatever case it was spelled", () => {
  */
 it("offers nothing for a folder on another machine, even one spelled exactly the same", () => {
   expect(chips([
-    { machineId: "m-2", cwd: "/home/me/cadre" },
+    { machineId: "m-2", cwd: "/home/me/kax" },
     /*
       `D:/scratch/api` is registered on this machine as well, so nothing about the *path* disqualifies
       this entry - only the machine does. It is the case worth pinning: the chip would be minted from
@@ -98,13 +98,13 @@ it("offers nothing for a folder on another machine, even one spelled exactly the
     */
     { machineId: "m-4", cwd: "D:/scratch/api" },
     { machineId: "m-1", cwd: "C:/work/notes" },
-  ], "C:/work/cadre")).toEqual(["C:/work/notes"]);
+  ], "C:/work/kax")).toEqual(["C:/work/notes"]);
 });
 
 /** And the machine's own group is what is read, not whichever group happens to hold the path. */
 it("offers nothing when the draft's machine has no group at all", () => {
   expect(recentChips({
-    groups: GROUPS, recent: [{ machineId: "m-9", cwd: "/home/me/cadre" }],
+    groups: GROUPS, recent: [{ machineId: "m-9", cwd: "/home/me/kax" }],
     machineId: "m-9", selected: undefined,
   })).toEqual([]);
 });
@@ -115,7 +115,7 @@ it("offers nothing when the draft's machine has no group at all", () => {
  */
 it("offers nothing on a machine that is offline", () => {
   expect(chips([
-    { machineId: "m-3", cwd: "/srv/cadre" },
+    { machineId: "m-3", cwd: "/srv/kax" },
     { machineId: "m-1", cwd: "C:/work/notes" },
   ])).toEqual(["C:/work/notes"]);
 });
@@ -137,17 +137,17 @@ describe("what a chip says", () => {
   });
 });
 
-// Two checkouts of one repository used to be two chips reading `cadre`; each takes as many parent
+// Two checkouts of one repository used to be two chips reading `kax`; each takes as many parent
 // segments as it needs to be told apart, and a label nobody shares stays a basename.
 describe("recent chip labels", () => {
   it("tells checkouts with the same basename apart", () => {
     const chips = recentChips({
-      groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: "C:/work/cadre" }, { path: "D:/scratch/cadre" }, { path: "D:/scratch/api" }] }],
-      recent: [{ machineId: "m-1", cwd: "C:/work/cadre" }, { machineId: "m-1", cwd: "D:/scratch/cadre" }, { machineId: "m-1", cwd: "D:/scratch/api" }],
+      groups: [{ machineId: "m-1", name: "Studio", online: true, folders: [{ path: "C:/work/kax" }, { path: "D:/scratch/kax" }, { path: "D:/scratch/api" }] }],
+      recent: [{ machineId: "m-1", cwd: "C:/work/kax" }, { machineId: "m-1", cwd: "D:/scratch/kax" }, { machineId: "m-1", cwd: "D:/scratch/api" }],
       machineId: "m-1",
       selected: undefined,
     });
-    expect(chips.map((chip) => chip.label)).toEqual(["work/cadre", "scratch/cadre", "api"]);
+    expect(chips.map((chip) => chip.label)).toEqual(["work/kax", "scratch/kax", "api"]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import nodeDataChannel from "node-datachannel";
-import { generateSymmetricKey, secretboxOpen, secretboxSeal } from "@cadre/crypto";
-import type { SignalMessage } from "@cadre/protocol";
+import { generateSymmetricKey, secretboxOpen, secretboxSeal } from "@kax/crypto";
+import type { SignalMessage } from "@kax/protocol";
 import { fromBinaryEnvelope, toBinaryEnvelope, type BinaryFrame } from "../binary-frame.js";
 import {
   BinaryChunkReassembler, MAX_DATACHANNEL_MESSAGE_BYTES, chunkBinaryFrame, exceedsMessageLimit,

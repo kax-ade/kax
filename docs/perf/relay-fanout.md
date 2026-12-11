@@ -36,17 +36,17 @@ alpha cohorts can generate. See [sizing](#sizing-the-alpha-relay).
 
 ```sh
 cd services/api
-go build -o /tmp/cadre-relay ./cmd/cadre-relay
-go build -o /tmp/cadre-loadgen ./cmd/cadre-loadgen
+go build -o /tmp/kax-relay ./cmd/kax-relay
+go build -o /tmp/kax-loadgen ./cmd/kax-loadgen
 
 # One run. This spawns a fresh relay on loopback, with a clean environment and a generated fixture.
-/tmp/cadre-loadgen run -relay-bin /tmp/cadre-relay -machines 500 -viewers 3 -rate 10
+/tmp/kax-loadgen run -relay-bin /tmp/kax-relay -machines 500 -viewers 3 -rate 10
 
 # Step one dimension until a run fails.
-/tmp/cadre-loadgen run -relay-bin /tmp/cadre-relay -sweep machines=250,500,1000,1500 -json out.json
+/tmp/kax-loadgen run -relay-bin /tmp/kax-relay -sweep machines=250,500,1000,1500 -json out.json
 
 # Stand in for an N-vCPU box.
-/tmp/cadre-loadgen run -relay-bin /tmp/cadre-relay -relay-gomaxprocs 2 -machines 1000
+/tmp/kax-loadgen run -relay-bin /tmp/kax-relay -relay-gomaxprocs 2 -machines 1000
 ```
 
 On the build fleet, use **Actions → Relay fan-out load → Run workflow**
@@ -105,11 +105,11 @@ and audiences are harness-only. The run would measure nothing and would still be
 |---|---|
 | Host | Apple M5 Pro Mac mini: 15 logical CPUs (`hw.perflevel0` "Super" ×5, `hw.perflevel1` "Performance" ×10), 24 GiB, macOS 27.0 |
 | Toolchain | go1.27.1, darwin/arm64 |
-| Relay | `cmd/cadre-relay` at `7f36cdaf`. This change does not touch `internal/relay` |
+| Relay | `cmd/kax-relay` at `7f36cdaf`. This change does not touch `internal/relay` |
 | Store | `relay.FixtureStore`: generated in-memory authorization, no Postgres |
 | Network | loopback (127.0.0.1); harness and relay on the same host |
-| Cluster | single node (`CADRE_RELAY_REDIS_URL` unset) |
-| Harness | `cadre-loadgen` at `b954161a` for every row below. The JSON's `history` holds runs from an earlier build, cited where named |
+| Cluster | single node (`KAX_RELAY_REDIS_URL` unset) |
+| Harness | `kax-loadgen` at `b954161a` for every row below. The JSON's `history` holds runs from an earlier build, cited where named |
 | Date | 2026-09-25 |
 
 **The host was not quiet.** Other agents were compiling Rust and running Playwright the whole time.
@@ -291,7 +291,7 @@ users**.
    estimate), but with a p99 of up to 216 ms. It also failed outright at 10,000, and it would share
    the box with Caddy and coturn. The second core is inexpensive, and it is what keeps tail
    latency in tens of milliseconds.
-2. **Give the `cadre-relay` container a 1 GiB memory limit with `GOMEMLIMIT=768MiB`** (#748's
+2. **Give the `kax-relay` container a 1 GiB memory limit with `GOMEMLIMIT=768MiB`** (#748's
    "resource limits").
    - At a sustainable load, 10,000 quiet sockets peaked at 648 MiB, which is inside it.
    - Overloaded, a 2-core relay passed 1 GiB at 8,010 sockets, because backlogs sit in memory.
@@ -302,7 +302,7 @@ users**.
    **~7,500 frames/s per node** (half the ceiling seen here) or **~5,000 sockets**. The per-IP
    socket cap in #747 is what stops a single client from consuming either.
 4. **Re-measure on the production box before trusting the multipliers**. Either run the workflow or
-   run `cadre-loadgen` on a box of the chosen type, with `-relay-gomaxprocs` set to its vCPUs.
+   run `kax-loadgen` on a box of the chosen type, with `-relay-gomaxprocs` set to its vCPUs.
 
 ## Found along the way
 

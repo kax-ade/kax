@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import type { WorkspaceTrustMode } from "@cadre/protocol";
+import type { WorkspaceTrustMode } from "@kax/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { localWorkspaceTrustPins } from "../relay/workspaceTrustPins.js";
@@ -40,10 +40,10 @@ export interface PendingLocalMachine {
  *
  * # And that really is the whole of it now
  *
- * It used to be more, because `cadred` read `bindings/` once at boot: a successful enrolment left the
+ * It used to be more, because `kaxd` read `bindings/` once at boot: a successful enrolment left the
  * machine invisible until the daemon restarted, so this hook decided whether it could take that
  * restart silently, and put a banner up when it could not. The daemon reconciles `bindings/` while it
- * runs now (`crates/cadred/src/bindings.rs`), so writing the binding *is* bringing the uplink up and
+ * runs now (`crates/kaxd/src/bindings.rs`), so writing the binding *is* bringing the uplink up and
  * there is no restart to arbitrate. `restartOwed`, `mayRestartSilently`, `restartPending`,
  * `restartNow` and `dismissRestart` are all gone with the reason for them.
  *

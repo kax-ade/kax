@@ -14,13 +14,13 @@ import { gotoScenario } from "./_ready.js";
 // below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
 test.use({ viewport: { width: 1920, height: 800 } });
 
-const FILES = "[data-cadre-review-pane] [data-review-file]";
+const FILES = "[data-kax-review-pane] [data-review-file]";
 
 test.describe.serial("turn diffs", () => {
   test("Changes switches among turns, working tree, commits, and searchable branches", async ({ page }, testInfo) => {
     await gotoScenario(page, "buddy-review-scope-menu");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const pane = page.locator("[data-cadre-review-pane]");
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const pane = page.locator("[data-kax-review-pane]");
     const picker = pane.getByRole("button", { name: "Which edits to review" });
     const item = (name: string) => page.getByRole("menuitemradio", { name, exact: true });
     const menu = async () => {
@@ -69,7 +69,7 @@ test.describe.serial("turn diffs", () => {
 
   test("View changes opens the turn's Changes tab, and a file row opens it at that file", async ({ page }, testInfo) => {
     await gotoScenario(page, "buddy-turn-edits-card-dark");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const cards = page.locator("[data-turn-edits]");
     await expect(cards).toHaveCount(2);
@@ -102,14 +102,14 @@ test.describe.serial("turn diffs", () => {
     await expect(viewChanges).toBeFocused();
     await expect(badge).toHaveCSS("opacity", "0");
     await viewChanges.click();
-    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    const pane = page.locator("[data-kax-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
     await expect(page.locator(FILES)).toHaveCount(4);
     // Beside the chat, not instead of it.
     const groups = page.locator(".part.editor > .content .editor-group-container");
     await expect(groups).toHaveCount(2);
-    await expect(groups.nth(0).locator(".cadre-session-pane[data-session-id='session-editor']")).toHaveCount(1);
+    await expect(groups.nth(0).locator(".kax-session-pane[data-session-id='session-editor']")).toHaveCount(1);
 
     // The earlier turn's card retargets the same tab, at its one file.
     await cards.nth(0).locator("[data-turn-edits-file]").first().click();
@@ -133,20 +133,20 @@ test.describe.serial("turn diffs", () => {
   test("a preview reveals its worktree badge across the title and not over the diff", async ({ page }, testInfo) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await gotoScenario(page, "buddy-turn-edits-scoped-dark");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const row = page.locator('[data-turn-edits-file$="/Sidebar.tsx"]').first();
     await row.hover();
     const title = page.locator("[data-checkout-preview]");
     const trigger = title.locator("[data-tooltip-anchor]");
     const badge = title.locator('[data-turn-edits-checkout="worktree"]');
-    const tooltip = page.getByRole("tooltip").filter({ hasText: "C:/work/cadre-sidebar" });
+    const tooltip = page.getByRole("tooltip").filter({ hasText: "C:/work/kax-sidebar" });
     await expect(trigger).toHaveCSS("opacity", "0");
     await title.hover({ position: { x: 180, y: 8 } });
     await expect(trigger).toHaveCSS("opacity", "1");
     await expect(badge).toHaveText("feat/sidebar");
     await expect(badge.locator("svg")).toBeVisible();
     await badge.getByText("feat/sidebar").hover();
-    await expect(tooltip).toHaveText("C:/work/cadre-sidebar");
+    await expect(tooltip).toHaveText("C:/work/kax-sidebar");
     await page.screenshot({ path: testInfo.outputPath("worktree-directory-tooltip.png"), animations: "disabled" });
     await page.locator("[data-tooltip-rich] [data-diff-line]").first().hover();
     await expect(trigger).toHaveCSS("opacity", "0");
@@ -155,7 +155,7 @@ test.describe.serial("turn diffs", () => {
 
   test("an edit call's Open diff opens the Review on that one call", async ({ page }) => {
     await gotoScenario(page, "buddy-tool-inline-diff-dark");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const call = page.locator("[data-tool-call]").filter({ has: page.locator("[data-tool-diff]") }).first();
     // The inline diff replaced the raw Edit JSON.
     await expect(call.locator('[data-tool-card] [aria-label="Input"]')).toHaveCount(0);
@@ -165,7 +165,7 @@ test.describe.serial("turn diffs", () => {
     expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
     await call.locator("[data-tool-open-diff]").click();
-    const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    const pane = page.locator("[data-kax-review-pane][data-session-id='session-editor']");
     await expect(pane.locator("[data-review-scope]")).toHaveText(/One tool call/);
     await expect(pane.locator("[data-review-file]")).toHaveCount(1);
   });
@@ -174,7 +174,7 @@ test.describe.serial("turn diffs", () => {
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await gotoScenario(page, "buddy-turn-edits-card-dark");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     const row = page.locator("[data-turn-edits]").nth(1).locator("[data-turn-edits-file]").first();
     await row.hover();
@@ -205,10 +205,10 @@ test.describe.serial("turn diffs", () => {
 
   test("a completed command opens its highlighted input and decoded output in the right panel", async ({ page }) => {
     await gotoScenario(page, "buddy-codex-turn-edits");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     const command = page.locator('[data-tool-call="commandExecution"]');
     await command.getByRole("button", { name: "Open command in the right panel" }).click();
-    const preview = page.locator("[data-cadre-review-pane] [data-command-preview]");
+    const preview = page.locator("[data-kax-review-pane] [data-command-preview]");
     await expect(preview.locator("[data-command-code]")).toContainText("sed -n '1,80p'");
     await expect(preview.locator('[data-command-code] [class^="mtk"]').first()).toBeVisible();
     await expect(preview.locator("[data-command-preview-output]")).toContainText("const BASE_MS");

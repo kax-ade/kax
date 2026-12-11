@@ -1,6 +1,6 @@
 import gameDesignManifest from "../../../../../plugins/game-design/manifest.json" with { type: "json" };
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. See `api.ts`. */
-import type { PluginManifestMsg } from "@cadre/protocol";
+import type { PluginManifestMsg } from "@kax/protocol";
 import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
 import coordinatorManifest from "../../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../../plugins/game-build/manifest.json" with { type: "json" };

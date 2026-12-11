@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // Everything in this file talks to Postgres. It skips cleanly with DATABASE_URL unset (see
 // internal/dbtest), and it never writes to the database that variable names -- each test gets a
-// freshly created `cadre_api_test_*` database that is dropped afterwards.
+// freshly created `kax_api_test_*` database that is dropped afterwards.
 
 const testSchema = "api"
 

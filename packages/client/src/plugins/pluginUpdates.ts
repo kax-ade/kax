@@ -12,8 +12,8 @@
  * 1. **Registry and bundled packages can be updated explicitly.** Sideloaded builds stay under
  *    their owner's control. Embedded provider plugins update with the daemon: it refuses external
  *    replacements for those IDs. Missing provenance is not evidence of an updatable package.
- * 2. **`engines.cadre` must admit the daemon**, by the daemon's own rule
- *    (`crates/cadred/src/plugins/packages.rs::engine_admits`) rather than a second one invented
+ * 2. **`engines.kax` must admit the daemon**, by the daemon's own rule
+ *    (`crates/kaxd/src/plugins/packages.rs::engine_admits`) rather than a second one invented
  *    here. Without it the Store offers an update the daemon then refuses, which reads as the update
  *    being broken rather than as it never having applied.
  * 3. **A prerelease is only an update to a prerelease.** Semver's own asymmetry: somebody running
@@ -27,10 +27,10 @@
  * release excludes this daemon while an older one would admit it therefore reports no update, and
  * that is the honest answer from one request: finding the older one means a version document per
  * row, which is a request per plugin on every Store open to surface a case that is rare and is
- * already visible (the row shows the version and says it needs a newer CADRE).
+ * already visible (the row shows the version and says it needs a newer KAX).
  */
 
-import { isBuiltinProviderPlugin, type MachinePluginStateMsg, type PluginCatalogEntryMsg } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, type MachinePluginStateMsg, type PluginCatalogEntryMsg } from "@kax/protocol";
 
 /** One installed package with a newer version in the catalog. */
 export interface PluginUpdate {
@@ -256,7 +256,7 @@ function matches(comparator: Comparator, version: Semver): boolean {
 }
 
 /**
- * Does `engines.cadre` admit this daemon?
+ * Does `engines.kax` admit this daemon?
  *
  * The **release** version is matched, `pre` cleared, which is the daemon's own rule and not a
  * relaxation invented here (`packages.rs::engine_admits`): a range is a compatibility floor, and
@@ -318,7 +318,7 @@ export function updatesFor(
     const to = entry.latest.version;
     if (compareVersions(to, from) <= 0) continue;
     if (isPrerelease(to) && !isPrerelease(from)) continue;
-    if (!enginesAdmit(entry.latest.engines.cadre, daemonVersion)) continue;
+    if (!enginesAdmit(entry.latest.engines.kax, daemonVersion)) continue;
     updates.push({ pluginId: entry.id, from, to, entry });
   }
   return updates;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { backgroundAgents } from "./waiting-agents.js";
 
 function evt(seq: number, data: unknown): SessionEventMsg {

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { readBlenderSaveFeed } from './blenderSaveFeed.js';
-const identity = { machineId:'m', sessionId:'chat', workspacePath:'/game', contextId:'local', pluginId:'cadre.3d-previewer', contributionId:'cadre.3d-previewer.editor', instanceId:'saves' };
+const identity = { machineId:'m', sessionId:'chat', workspacePath:'/game', contextId:'local', pluginId:'kax.3d-previewer', contributionId:'kax.3d-previewer.editor', instanceId:'saves' };
 const digest='a'.repeat(64);
 const row=(n:number)=>({editor:{id:'11111111-1111-4111-8111-111111111111',gameId:'g',thing:'crate',sourcePath:'crate.glb',sourceVersion:digest,savedVersion:digest,revision:n,chatId:'chat'},save:{id:`22222222-2222-4222-8222-${String(n).padStart(12,'0')}`,revision:n,version:digest,at:100,status:'waiting'},available:true});
 const ok=(value:unknown)=>({ok:true,value});

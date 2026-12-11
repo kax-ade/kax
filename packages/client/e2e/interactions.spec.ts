@@ -5,7 +5,7 @@ test("allowing a permission request records a permission decision", async ({ pag
   await gotoScenario(page, "permission-prompt");
   await page.getByRole("button", { name: "Allow" }).click();
 
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -24,7 +24,7 @@ test("submitting composer text records session input", async ({ page }) => {
   await page.getByPlaceholder(/Type a message/).fill(text);
   await page.keyboard.press("Enter");
 
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -54,7 +54,7 @@ test("dropping a file onto the composer stages it as an attachment", async ({ pa
 
   const transfer = await page.evaluateHandle(() => {
     const data = new DataTransfer();
-    data.items.add(new File(["a log line\n"], "cadred.log", { type: "text/plain" }));
+    data.items.add(new File(["a log line\n"], "kaxd.log", { type: "text/plain" }));
     return data;
   });
 
@@ -74,7 +74,7 @@ test("dropping a file onto the composer stages it as an attachment", async ({ pa
   await expect(page.locator("[data-dragging='true']")).toBeVisible();
 
   await fire("drop");
-  await expect(page.getByText("cadred.log")).toBeVisible();
+  await expect(page.getByText("kaxd.log")).toBeVisible();
   await expect(page.locator("[data-dragging='true']")).toHaveCount(0);
 });
 
@@ -97,7 +97,7 @@ test("retrying the daemon connection calls controller.connect", async ({ page })
 
   await page.getByLabel("retry daemon connection").click();
 
-  const calls = await page.evaluate(() => window.__cadreConnectCalls ?? 0);
+  const calls = await page.evaluate(() => window.__kaxConnectCalls ?? 0);
   expect(calls).toBe(1);
   // The panel is not a trap: it clears as soon as the connection leaves the error state.
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
@@ -138,9 +138,9 @@ test("Start daemon runs the engine's start and then reconnects through the contr
   // The engine was asked to start, and the running result drove exactly one reconnect (7.8: a poll
   // that merely notices a daemon must not dial on its own).
   await expect(page.getByLabel("stop daemon")).toBeVisible();
-  const calls = await page.evaluate(() => window.__cadreDaemonCalls ?? []);
+  const calls = await page.evaluate(() => window.__kaxDaemonCalls ?? []);
   expect(calls).toContain("start");
-  expect(await page.evaluate(() => window.__cadreDaemonReconnects ?? 0)).toBe(1);
+  expect(await page.evaluate(() => window.__kaxDaemonReconnects ?? 0)).toBe(1);
 });
 
 /**
@@ -151,7 +151,7 @@ test("Stop reaches the engine for a daemon this app started", async ({ page }) =
   await gotoScenario(page, "daemon-app-started");
   await page.getByLabel("stop daemon").click();
   await expect
-    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
+    .poll(async () => (await page.evaluate(() => window.__kaxDaemonCalls ?? [])).includes("stop"))
     .toBe(true);
   await expect(page.getByLabel("daemon state")).toContainText("stopped");
 });
@@ -162,7 +162,7 @@ test("Stop reaches the engine for a daemon this app started", async ({ page }) =
  * stopped from the app again, and the panel said "stop it there" about a terminal that had long since
  * closed.
  *
- * D3's adopt-never-kill rule is withdrawn: `cadre daemon stop` has always stopped any daemon whose
+ * D3's adopt-never-kill rule is withdrawn: `kax daemon stop` has always stopped any daemon whose
  * token it can read, and the app reads the same token as the same user. `foreground` is the strongest
  * case for the old rule - a terminal really is watching that one - so it is the case asserted here:
  * if Stop is offered for this, it is offered for every adopted daemon.
@@ -171,12 +171,12 @@ test("an adopted daemon can be stopped, and says where it came from", async ({ p
   await gotoScenario(page, "daemon-adopted-foreground");
 
   // The origin is still named - the note is information now, not an instruction to go elsewhere.
-  await expect(page.getByLabel("daemon origin")).toContainText("cadre up");
+  await expect(page.getByLabel("daemon origin")).toContainText("kax up");
   await expect(page.getByLabel("daemon origin")).not.toContainText("stop it there");
 
   await page.getByLabel("stop daemon").click();
   await expect
-    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
+    .poll(async () => (await page.evaluate(() => window.__kaxDaemonCalls ?? [])).includes("stop"))
     .toBe(true);
 });
 
@@ -185,8 +185,8 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
   // The panel's own probe has landed, so the counts below start from a settled state rather
   // than racing it.
   await expect(page.getByLabel("daemon failure")).toBeVisible();
-  const before = (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).length;
-  const dialsBefore = await page.evaluate(() => window.__cadreConnectCalls ?? 0);
+  const before = (await page.evaluate(() => window.__kaxDaemonCalls ?? [])).length;
+  const dialsBefore = await page.evaluate(() => window.__kaxConnectCalls ?? 0);
 
   await page.getByLabel("retry daemon connection").click();
 
@@ -194,10 +194,10 @@ test("Retry re-probes the daemon as well as re-dialling it", async ({ page }) =>
   // probe is the half that would keep working if `onRetry` stopped dialling - leaving a Retry
   // button that re-reads a status it already has and never tries the connection again.
   await expect
-    .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).slice(before))
+    .poll(async () => (await page.evaluate(() => window.__kaxDaemonCalls ?? [])).slice(before))
     .toEqual(["status"]);
   await expect
-    .poll(async () => await page.evaluate(() => window.__cadreConnectCalls ?? 0))
+    .poll(async () => await page.evaluate(() => window.__kaxConnectCalls ?? 0))
     .toBe(dialsBefore + 1);
 });
 
@@ -241,7 +241,7 @@ test("choosing a machine re-scopes the chat list and persists the selection", as
   // Persisted against the scope it was chosen in - `"local\n"` here, a context id and a workspace
   // id joined - rather than as one ungrouped key that could not say which workspace it belonged to.
   const persisted = await page.evaluate(
-    () => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory?.machines,
+    () => JSON.parse(localStorage.getItem("kax.settings") ?? "{}").selectionMemory?.machines,
   );
   expect(persisted).toEqual({ "local\n": "machine-laptop" });
 });
@@ -258,7 +258,7 @@ test("choosing a machine re-scopes the chat list and persists the selection", as
  * The claim is deliberately about the *choice of transport*, not about reaching a relay: no
  * scenario page has one to reach, the seeded roster is offline so the pool dials no machine, and
  * a test that waited on a real relay handshake would be a network test. Whether the pool can talk
- * to a relay is `@cadre/transport`'s own suite.
+ * to a relay is `@kax/transport`'s own suite.
  */
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
@@ -297,7 +297,7 @@ test("renaming a session from its row's menu sends session.rename", async ({ pag
   await input.fill("Transport race");
   await input.press("Enter");
 
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ type: "session.rename", sessionId: "chat-race", name: "Transport race" }),
@@ -320,7 +320,7 @@ test("double-clicking a session title renames it in place", async ({ page }) => 
   await input.fill("Transport race");
   await input.press("Enter");
 
-  const sent = await page.evaluate(() => window.__cadreScenario?.sent ?? []);
+  const sent = await page.evaluate(() => window.__kaxScenario?.sent ?? []);
   expect(sent).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ type: "session.rename", sessionId: "chat-race", name: "Transport race" }),

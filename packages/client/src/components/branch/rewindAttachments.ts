@@ -1,5 +1,5 @@
-import type { RewindInputMsg } from "@cadre/protocol";
-import type { PendingAttachment } from "@cadre/assistant-ui-base";
+import type { RewindInputMsg } from "@kax/protocol";
+import type { PendingAttachment } from "@kax/assistant-ui-base";
 import { createStagingAttachmentAdapter, type AttachmentStagingDeps } from "../transcript/attachmentAdapter.js";
 
 /** Called only by an explicit Send. Preview/apply/persistence never write recovered media to disk. */

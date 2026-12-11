@@ -41,12 +41,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/schema"
+	"github.com/kax-ade/kax/services/api/internal/schema"
 )
 
 // FormatName and FormatVersion identify the document. A consumer checks both.
 const (
-	FormatName    = "cadre.account-export"
+	FormatName    = "kax.account-export"
 	FormatVersion = 1
 )
 
@@ -59,7 +59,7 @@ type Exporter struct {
 	schema string
 }
 
-// New builds an exporter over `db.DB.Reader` and the schema `cadre-api` owns (where the audit log
+// New builds an exporter over `db.DB.Reader` and the schema `kax-api` owns (where the audit log
 // and the suspension table live).
 func New(reader *sql.DB, apiSchema string) *Exporter {
 	if reader == nil {

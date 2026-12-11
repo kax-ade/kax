@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {BuildStatus} from "@cadre/game-preview-plugin/contract";
+import type {BuildStatus} from "@kax/game-preview-plugin/contract";
 import {PluginBridgeSession, resetPluginBridgeMethods, type PluginBridgeCallRequest} from "../workbench/pluginBridge.js";
 import {setPluginHostRuntime, resetPluginHostRuntime, type PluginHostRuntime} from "./hostRuntime.js";
 import {registerGamePreviewBuildBridge} from "./gamePreviewBuildBridge.js";
@@ -7,7 +7,7 @@ import {registerGamePreviewFrame, resetGamePreviewFrames} from "./gamePreviewNat
 import {BUILD_CONFIRM_EFFECT, resetPluginConfirm} from "./pluginConfirm.js";
 import type {GodotNativeApi} from "./godotPlayNative.js";
 
-const identity = {pluginId:"cadre.game-preview", contributionId:"cadre.game-preview.editor", machineId:"mac", sessionId:"chat", instanceId:"tab", contextId:"local"};
+const identity = {pluginId:"kax.game-preview", contributionId:"kax.game-preview.editor", machineId:"mac", sessionId:"chat", instanceId:"tab", contextId:"local"};
 const token = "12345678-1234-4234-8234-123456789abc", runId = "22345678-1234-4234-8234-123456789abc", oldId = "32345678-1234-4234-8234-123456789abc";
 const source = {directory:"dist", entry:"index.html"};
 const capture = {revision:"a".repeat(64), ...source, files:2, bytes:120};
@@ -39,7 +39,7 @@ function fixture() {
   const frame = registerGamePreviewFrame(iframe,pane,identity)!;
   const off = registerGamePreviewBuildBridge({isLocal:()=>local,native,start,confirm});cleanups.push(off);
   const session = new PluginBridgeSession(identity,()=>writable);cleanups.push(()=>session.dispose());
-  const handle = (method:string, params:unknown = {}) => session.handle({type:"cadre-plugin-bridge.call",nonce:`build-${++nonce}`,ts:Date.now(),...identity,method,params} as PluginBridgeCallRequest);
+  const handle = (method:string, params:unknown = {}) => session.handle({type:"kax-plugin-bridge.call",nonce:`build-${++nonce}`,ts:Date.now(),...identity,method,params} as PluginBridgeCallRequest);
   return {frame,handle,call,runtime,native,start,confirm,session,setBuild:(value:BuildStatus)=>{build=value;},setQuote:(value:unknown)=>{rawQuote=value;},
     revoke(){writable=false;for(const watcher of watchers)watcher();},restore(){writable=true;for(const watcher of watchers)watcher();},remote(){local=false;},local(){local=true;},
     async playOld(){frame.bind(oldId,native,()=>true,id=>call(identity,"run.stop",{runId:id}));await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));}};
@@ -74,11 +74,11 @@ describe("explicit Game Preview builds",()=>{
   });
   it.each(["host.build.poll","host.build.cancel","host.build.finish"])("refuses plugin-supplied ownership in %s",async method=>{
     const f=fixture();
-    for(const params of [{token},{buildId:token},{replaceRunId:oldId},{command:"npm install"}])expect(await f.handle(method,params)).toMatchObject({type:"cadre-plugin-bridge.error"});
+    for(const params of [{token},{buildId:token},{replaceRunId:oldId},{command:"npm install"}])expect(await f.handle(method,params)).toMatchObject({type:"kax-plugin-bridge.error"});
     expect(f.call).not.toHaveBeenCalled();
   });
   it("refuses extra start fields, read-only callers and remote hosts before preparing",async()=>{
-    const f=fixture();expect(await f.handle("host.build",{...source,command:"evil"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    const f=fixture();expect(await f.handle("host.build",{...source,command:"evil"})).toMatchObject({type:"kax-plugin-bridge.error"});
     f.remote();await f.handle("host.build",source);f.revoke();await f.handle("host.build",source);
     expect(f.call).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();
   });
@@ -189,7 +189,7 @@ describe("explicit Game Preview builds",()=>{
     if(kind==="throw")f.start.mockRejectedValue(new Error("IPC timed out"));
     if(kind==="wrong-id")f.start.mockResolvedValue({build:{...status(),id:runId}});
     if(kind==="oversized")f.start.mockResolvedValue({build:{...status(),output:{text:"x".repeat(65_537),truncated:false}}});
-    expect(await f.handle("host.build",source)).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(await f.handle("host.build",source)).toMatchObject({type:"kax-plugin-bridge.error"});
     await f.handle("host.build.finish");expect(f.start).toHaveBeenCalledTimes(1);expect(f.native.attach).not.toHaveBeenCalled();
     expect(f.call).toHaveBeenCalledWith(identity,"build.cancel",{buildId:token});
   });

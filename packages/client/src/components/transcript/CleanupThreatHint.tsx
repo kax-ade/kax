@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ShieldAlert, X } from "lucide-react";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 

@@ -13,7 +13,7 @@ export interface GamePhoneOptions {
   scopeFor(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   supported(identity: PluginMachineBridgeIdentity): boolean;
 }
-const storageKey = (scope: EvidenceScope) => `cadre.phone-report.v1:${evidenceScopeKey(scope)}`;
+const storageKey = (scope: EvidenceScope) => `kax.phone-report.v1:${evidenceScopeKey(scope)}`;
 /** Only a fresh, explicit host confirmation starts LAN exposure. Never sends a turn. */
 export function registerGamePhoneBridge(options: GamePhoneOptions): () => void {
   const disposers = ["phone.start", "phone.poll", "phone.stop", "phone.save", "phone.last", "phone.prepare"].map(method =>

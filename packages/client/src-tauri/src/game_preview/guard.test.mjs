@@ -20,7 +20,7 @@ function page() {
   const context = vm.createContext({ console, Document: FixtureDocument, document: new FixtureDocument(), Event: FixtureEvent, addEventListener: (name, callback) => listeners.set(name, callback), performance: { now: () => milliseconds } });
   vm.runInContext('window = globalThis; window.top = window', context);
   vm.runInContext(script, context);
-  return { context, written, dispatch: name => { const event = new FixtureEvent(name, { cancelable: true }); listeners.get(name)?.(event); return event; }, tick: () => { milliseconds += 1000; }, snapshot: () => JSON.parse(vm.runInContext('window.__cadrePreviewGuard()', context)) };
+  return { context, written, dispatch: name => { const event = new FixtureEvent(name, { cancelable: true }); listeners.get(name)?.(event); return event; }, tick: () => { milliseconds += 1000; }, snapshot: () => JSON.parse(vm.runInContext('window.__kaxPreviewGuard()', context)) };
 }
 
 test('pre-script valve bounds forwarded entries, argument text and repeated errors', () => {

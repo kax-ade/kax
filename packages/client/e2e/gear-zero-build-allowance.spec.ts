@@ -6,7 +6,7 @@ for(const [theme,width]of[["light",1440],["dark",430]]as const)test(`native buil
  await page.setViewportSize({width,height:1000});
  await gotoScenario(page,`buddy-gear-zero-generation-${theme}`);
  const view=page.frameLocator('iframe[title="Asset Library"]');
- await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
+ await page.evaluate(()=>window.__kaxWorkbench!.buddySettled());
  await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();
  await view.getByLabel("Generation budget").selectOption(first);
  await expect(view.locator(".generation-panel summary")).toContainText("Build generation allowance · 0 coins remaining");
@@ -21,7 +21,7 @@ for(const [theme,width]of[["light",1440],["dark",430]]as const)test(`native buil
  await expect(dialog).toContainText("total allowance to 50");
  await expect(view.getByLabel("Generation budget")).toBeDisabled();
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts??0)).toBe(0);
- await page.screenshot({path:`/tmp/cadre-build-allowance-confirm-${theme}.png`});
+ await page.screenshot({path:`/tmp/kax-build-allowance-confirm-${theme}.png`});
  await dialog.getByRole("button",{name:"Set allowance",exact:true}).click();
  await expect(view.locator(".generation-panel")).toContainText("Limit 50 · Spent 0 · Held 0 · Remaining 50");
  await view.getByLabel("Image generation prompt").fill("Forest sprite");
@@ -40,7 +40,7 @@ for(const [theme,width]of[["light",1440],["dark",430]]as const)test(`native buil
  await expect(view.getByRole("button",{name:"Generate image · 10 coins",exact:true})).toBeDisabled();
  await expect(view.getByRole("list",{name:"Build generation requests"})).toContainText("10 coins");
  await view.getByLabel("Generation budget").scrollIntoViewIfNeeded();
- await page.screenshot({path:`/tmp/cadre-build-allowance-panel-${theme}.png`});
+ await page.screenshot({path:`/tmp/kax-build-allowance-panel-${theme}.png`});
  expect(await view.locator(".generation-panel").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts)).toBe(1);
 });

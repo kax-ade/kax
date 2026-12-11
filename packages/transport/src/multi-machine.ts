@@ -4,7 +4,7 @@ import {
   type BinaryFrameHeaderMsg,
   type ClientCommandMsg,
   type DaemonEventMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import type { BinaryFrameMessage } from "./host.js";
 import {
   RelayCredentialRefusedError,
@@ -625,8 +625,8 @@ export class MultiMachineTransport implements SessionTransport {
   /**
    * Every event, with **the machine it arrived from** beside it.
    *
-   * Parity with the Rust pool's `on_machine_event` (`crates/cadre-forwarder/src/multi_machine.rs`),
-   * which `cadre ps` has always needed for the same reason a caller needs it here: the payload's own
+   * Parity with the Rust pool's `on_machine_event` (`crates/kax-forwarder/src/multi_machine.rs`),
+   * which `kax ps` has always needed for the same reason a caller needs it here: the payload's own
    * claim about which machine it describes is not evidence, and for some events there is no claim at
    * all.
    *
@@ -962,7 +962,7 @@ export class MultiMachineTransport implements SessionTransport {
  * `SessionSummary.machineId` is whatever `session.spawn` asked with -- `ops.rs` copies
  * `command.machine_id` verbatim -- or, for a conversation the mirror discovered, the id the daemon
  * fixed at *startup*. Both are `"local"` on the ordinary onboarding path: the app is running before
- * the box is enrolled, so cadred is called `"local"` when it stamps, and the GUI says `"local"` when
+ * the box is enrolled, so kaxd is called `"local"` when it stamps, and the GUI says `"local"` when
  * it spawns from the local context. Nothing restamps either afterwards. Those sessions still reach
  * the relay -- they carry the daemon's default binding, which is picked up while it runs -- so every
  * member of the workspace was handed a machine id no roster has ever named, and

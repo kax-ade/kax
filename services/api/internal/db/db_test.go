@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 // The password used in every DSN below. Distinctive so a test can assert its absence from an
@@ -20,7 +20,7 @@ const secretPassword = "sup3rs3cr3t-pgpassword"
 // line and review caught it. A password in a log is a password in every log aggregator,
 // backup and screenshot downstream of it.
 func TestRedactErrorRemovesTheConnectionString(t *testing.T) {
-	dsn := "postgresql://cadre:" + secretPassword + "@db.internal:5432/cadre?sslmode=require"
+	dsn := "postgresql://kax:" + secretPassword + "@db.internal:5432/kax?sslmode=require"
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -28,9 +28,9 @@ func TestRedactErrorRemovesTheConnectionString(t *testing.T) {
 	}{
 		{"error quoting the whole dsn", errors.New(`cannot parse ` + dsn + `: invalid port`), dsn},
 		{"error quoting a reconstructed url and no dsn passed", errors.New(
-			`failed to connect to postgres://cadre:` + secretPassword + `@db.internal:5432/cadre`), ""},
+			`failed to connect to postgres://kax:` + secretPassword + `@db.internal:5432/kax`), ""},
 		{"dsn appearing twice", errors.New(dsn + " and again " + dsn), dsn},
-		{"userinfo without a password", errors.New(`dial postgres://cadre@db.internal:5432/cadre failed`), ""},
+		{"userinfo without a password", errors.New(`dial postgres://kax@db.internal:5432/kax failed`), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			redacted := redactError(tc.err, tc.dsn)
@@ -47,7 +47,7 @@ func TestRedactErrorRemovesTheConnectionString(t *testing.T) {
 // Redaction must not eat the diagnostic. An error that says only "[dsn redacted]" is as
 // useless as no error, and the reason this function replaces the URL rather than the message.
 func TestRedactErrorKeepsTheDiagnosis(t *testing.T) {
-	dsn := "postgresql://cadre:" + secretPassword + "@db.internal:5432/cadre"
+	dsn := "postgresql://kax:" + secretPassword + "@db.internal:5432/kax"
 	redacted := redactError(errors.New("connection refused dialing "+dsn+" after 3 attempts"), dsn)
 	message := redacted.Error()
 	for _, keep := range []string{"connection refused", "after 3 attempts"} {
@@ -63,7 +63,7 @@ func TestRedactErrorKeepsTheDiagnosis(t *testing.T) {
 // A host with no credentials in it is diagnostically useful and safe, so it is deliberately
 // kept. This pins that distinction, which is the one judgement call in redactCredentials.
 func TestRedactCredentialsKeepsACredentiallessURL(t *testing.T) {
-	message := redactCredentials("cannot reach postgres://db.internal:5432/cadre right now")
+	message := redactCredentials("cannot reach postgres://db.internal:5432/kax right now")
 	if !strings.Contains(message, "db.internal:5432") {
 		t.Errorf("a URL with no userinfo should survive, so an operator can see which host failed:\n%s", message)
 	}
@@ -72,7 +72,7 @@ func TestRedactCredentialsKeepsACredentiallessURL(t *testing.T) {
 // errors.Is/As must not reach the original error, or a caller printing the chain re-exposes
 // what redaction removed.
 func TestRedactErrorDoesNotKeepTheOriginalReachable(t *testing.T) {
-	original := errors.New("postgres://cadre:" + secretPassword + "@db.internal/cadre is unreachable")
+	original := errors.New("postgres://kax:" + secretPassword + "@db.internal/kax is unreachable")
 	redacted := redactError(original, "")
 	if errors.Is(redacted, original) {
 		t.Error("the unredacted error is still reachable through the error chain, so any " +
@@ -103,7 +103,7 @@ func TestOpenRefusesAnEmptySchema(t *testing.T) {
 func TestOpenDoesNotLeakTheDSNOnAnUnparseableURL(t *testing.T) {
 	// A port pgx will reject, so the failure happens in ParseConfig where pgx quotes the DSN.
 	_, err := Open(context.Background(), Config{
-		URL:    "postgresql://cadre:" + secretPassword + "@db.internal:notaport/cadre",
+		URL:    "postgresql://kax:" + secretPassword + "@db.internal:notaport/kax",
 		Schema: "api",
 	})
 	if err == nil {
@@ -121,7 +121,7 @@ func TestOpenFailsFastAndQuietlyOnAnUnreachableServer(t *testing.T) {
 	// Port 1 on loopback: nothing listens, and the refusal is immediate.
 	started := time.Now()
 	_, err := Open(context.Background(), Config{
-		URL:            "postgresql://cadre:" + secretPassword + "@127.0.0.1:1/cadre",
+		URL:            "postgresql://kax:" + secretPassword + "@127.0.0.1:1/kax",
 		Schema:         "api",
 		ConnectTimeout: 3 * time.Second,
 	})
@@ -167,7 +167,7 @@ func TestPingSucceedsAgainstALiveDatabase(t *testing.T) {
 	}
 }
 
-// The belt-and-braces half of the read-only guarantee (§10.1: cadre-api "deploys read-only").
+// The belt-and-braces half of the read-only guarantee (§10.1: kax-api "deploys read-only").
 // The identity repository has no write path in its code; this proves the *server* refuses one
 // as well, so a future edit that adds an INSERT cannot quietly write to a table the relay
 // still owns.
@@ -235,15 +235,15 @@ func TestWriterPoolWritesOnlyIntoTheOwnedSchema(t *testing.T) {
 func TestRedactErrorRemovesQueryParameterPasswords(t *testing.T) {
 	for _, tc := range []struct{ name, message string }{
 		{"password query param, no userinfo",
-			`failed to connect to postgresql://cadre@db.internal:5432/cadre?password=` + secretPassword},
+			`failed to connect to postgresql://kax@db.internal:5432/kax?password=` + secretPassword},
 		{"password query param among others",
-			`dial postgresql://cadre@db/cadre?sslmode=require&password=` + secretPassword + `&application_name=api failed`},
+			`dial postgresql://kax@db/kax?sslmode=require&password=` + secretPassword + `&application_name=api failed`},
 		{"uppercase parameter name",
-			`cannot connect: postgresql://cadre@db/cadre?PASSWORD=` + secretPassword},
+			`cannot connect: postgresql://kax@db/kax?PASSWORD=` + secretPassword},
 		{"sslpassword",
-			`bad key: postgresql://cadre@db/cadre?sslpassword=` + secretPassword},
+			`bad key: postgresql://kax@db/kax?sslpassword=` + secretPassword},
 		{"keyword/value dsn with no url at all",
-			`connection failed: host=db.internal user=cadre password=` + secretPassword + ` dbname=cadre`},
+			`connection failed: host=db.internal user=kax password=` + secretPassword + ` dbname=kax`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			redacted := redactError(errors.New(tc.message), "")
@@ -270,7 +270,7 @@ func TestRedactErrorTerminatesOnRepeatedKeywordParameters(t *testing.T) {
 		{"password then sslpassword",
 			`connection failed: password=` + secretPassword + ` sslpassword=` + secretPassword + `3`},
 		{"two parameters inside a url token's tail",
-			`dial postgres://db/cadre failed: password=` + secretPassword + ` password=` + secretPassword + `4`},
+			`dial postgres://db/kax failed: password=` + secretPassword + ` password=` + secretPassword + `4`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan string, 1)
@@ -300,13 +300,13 @@ func TestRedactErrorRemovesAwkwardlySpelledKeywordPasswords(t *testing.T) {
 	for _, tc := range []struct{ name, message string }{
 		{"space before the equals", `connection failed: host=db password =` + secretPassword},
 		{"space after the equals", `connection failed: host=db password= ` + secretPassword},
-		{"spaces both sides", `connection failed: host=db password = ` + secretPassword + ` dbname=cadre`},
+		{"spaces both sides", `connection failed: host=db password = ` + secretPassword + ` dbname=kax`},
 		{"tab", "connection failed: host=db password\t=\t" + secretPassword},
 		// A backslash escapes the next character, so everything after it is still the password.
 		{"escaped space in an unquoted value",
-			`connection failed: host=db password=one\ ` + secretPassword + ` dbname=cadre`},
+			`connection failed: host=db password=one\ ` + secretPassword + ` dbname=kax`},
 		{"escaped backslash then more password",
-			`connection failed: host=db password=one\\` + secretPassword + ` dbname=cadre`},
+			`connection failed: host=db password=one\\` + secretPassword + ` dbname=kax`},
 		{"spaced and quoted", `connection failed: host=db password = '` + secretPassword + ` two'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,9 +337,9 @@ func TestRedactErrorRemovesAwkwardlySpelledKeywordPasswords(t *testing.T) {
 func TestRedactErrorRemovesQuotedKeywordPasswords(t *testing.T) {
 	for _, tc := range []struct{ name, message string }{
 		{"quoted value with a space",
-			`connection failed: host=db password='` + secretPassword + ` two' dbname=cadre`},
+			`connection failed: host=db password='` + secretPassword + ` two' dbname=kax`},
 		{"quoted value containing an escaped quote",
-			`connection failed: host=db password='` + secretPassword + `\'x' dbname=cadre`},
+			`connection failed: host=db password='` + secretPassword + `\'x' dbname=kax`},
 		{"quoted value at the end of the message",
 			`connection failed: host=db password='` + secretPassword + `'`},
 	} {
@@ -367,7 +367,7 @@ func TestRedactErrorHandlesAwkwardPasswords(t *testing.T) {
 		"a/b",
 		"a%3A%2F%2Fb", // encoded "://"
 	} {
-		dsn := "postgresql://cadre:" + password + "@db.internal:5432/cadre"
+		dsn := "postgresql://kax:" + password + "@db.internal:5432/kax"
 		redacted := redactError(errors.New("failed to connect to "+dsn), "")
 		if strings.Contains(redacted.Error(), password) {
 			t.Errorf("password %q survived in:\n%s", password, redacted.Error())

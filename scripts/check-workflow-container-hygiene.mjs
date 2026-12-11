@@ -5,13 +5,13 @@
  *
  * # The failure mode it exists to end
  *
- * `services-image.yml` boots `cadre-api`, `cadre-relay` and `cadre-web` with `docker run --name`,
+ * `services-image.yml` boots `kax-api`, `kax-relay` and `kax-web` with `docker run --name`,
  * and had no teardown at all: its last step was `Logs`, which reads the containers and leaves them.
  * That was harmless for as long as `runs-on` was `ubuntu-latest`, because a GitHub-hosted runner is
  * destroyed after the job and a leftover container cannot outlive it. #298 moved the job to
  * `[self-hosted, Linux, X64, build]`, which is persistent, and the job broke on its very next run:
  *
- *     docker: Error response from daemon: Conflict. The container name "/cadre-api" is already in
+ *     docker: Error response from daemon: Conflict. The container name "/kax-api" is already in
  *     use by container "5cf6760a..."
  *
  * Every run of the workflow failed that way for a day, on both runners, until each was swept.
@@ -185,7 +185,7 @@ function stepsOf(source) {
  *
  * A folded scalar (`run: >`) is one command spread over several lines: YAML joins them with spaces
  * before the shell ever sees it. Joining here too is what stops
- * `run: >`/`docker run`/`--name cadre-web` from reading as three unrelated lines and hiding a
+ * `run: >`/`docker run`/`--name kax-web` from reading as three unrelated lines and hiding a
  * container that really is started. Literal scalars (`run: |`) keep their newlines, as the shell
  * does.
  *
@@ -244,7 +244,7 @@ function startedBy(text) {
  * A name counts only where it is **passed to** a removal: on the `docker rm` line itself, or in the
  * word list of a `for name in ...` loop, which is how the pre-flight step drives the same three
  * names through one body. Anywhere else in the step does not count — matching the whole step text
- * meant `echo "cadre-relay cadre-web"` beside a `docker rm -f cadre-api` read as removing all
+ * meant `echo "kax-relay kax-web"` beside a `docker rm -f kax-api` read as removing all
  * three.
  */
 function removesAll(text, names) {

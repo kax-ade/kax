@@ -42,7 +42,7 @@ export async function navigateForward(): Promise<void> {
  * It reconstructs an editor from its **untyped** form, which is why session tabs
  * needed a resource before this worked on them at all: `SimpleEditorInput.toUntyped()`
  * returns `undefined` without one, so the history service never even records the
- * close. `panes.tsx` gives them a `cadre-session:` identity URI and registers an
+ * close. `panes.tsx` gives them a `kax-session:` identity URI and registers an
  * exclusive editor resolver for that scheme, so a closed session tab comes back
  * as a session rather than as an unreadable text editor.
  */

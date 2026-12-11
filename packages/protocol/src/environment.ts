@@ -13,7 +13,7 @@ import { type OpenEnum, openEnum } from "./open-enum.js";
  * them (Home's environment check, `environmentChecks.ts`).
  *
  * Some issues carry a {@link ConfigEdit}: one key in one vendor file that, changed, makes the issue
- * go away. The owner decided (2026-10-22) that CADRE may make that edit, and only like this:
+ * go away. The owner decided (2026-10-22) that KAX may make that edit, and only like this:
  *
  * - the client shows the file, the key, and the value before and after, and asks;
  * - the daemon writes a timestamped backup beside the file **before** it writes the file;

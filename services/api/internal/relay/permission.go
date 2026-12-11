@@ -1,6 +1,6 @@
 package relay
 
-import "github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+import "github.com/kax-ade/kax/services/api/internal/rolelattice"
 
 // Permission is the **policy** vocabulary: what a machine's owner assigns, in either section of
 // machine settings -> Permissions.

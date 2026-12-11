@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, PluginContributionMsg, PluginInstalledMsg, PluginManifestMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginContributionMsg, PluginInstalledMsg, PluginManifestMsg } from "@kax/protocol";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { resetPluginAssetsForTest, setPluginAssetSource } from "../workbench/pluginAssets.js";
@@ -21,7 +21,7 @@ const EDITOR: PluginContributionMsg = {
 /** A valid manifest for one package, with `extra` laid over it (`icon`, `contributions`, `id`). */
 function manifestWith(extra: Partial<PluginManifestMsg>): PluginManifestMsg {
   return {
-    id: "some-plugin", name: "Some Plugin", version: "1.0.0", engines: { cadre: "*" },
+    id: "some-plugin", name: "Some Plugin", version: "1.0.0", engines: { kax: "*" },
     permissions: [], contributions: [EDITOR], ...extra,
   };
 }
@@ -109,11 +109,11 @@ describe("PluginIcon", () => {
     setPluginAssetSource({ read: () => new Promise<Uint8Array>((_, reject) => { fail = reject; }) });
     const { container } = render(<PluginIcon machineId="m" plugin={entry({}, "icon.svg")} />);
     expect(screen.getByTestId("plugin-icon-fallback")).toBeTruthy();
-    expect(container.querySelector("[data-cadre-icon]")?.getAttribute("data-cadre-icon")).toBe("pending");
+    expect(container.querySelector("[data-kax-icon]")?.getAttribute("data-kax-icon")).toBe("pending");
     fail(new Error("asset.read refused"));
     // Awaited on the settled state rather than a bare timeout: a failed read has to become
     // observably finished, or a capture waiting for artwork to stop changing waits for ever.
-    await waitFor(() => expect(container.querySelector("[data-cadre-icon]")?.getAttribute("data-cadre-icon")).toBe("failed"));
+    await waitFor(() => expect(container.querySelector("[data-kax-icon]")?.getAttribute("data-kax-icon")).toBe("failed"));
     expect(screen.getByTestId("plugin-icon-fallback")).toBeTruthy();
     expect(screen.queryByTestId("plugin-icon-image")).toBeNull();
     expect(created).not.toHaveBeenCalled();

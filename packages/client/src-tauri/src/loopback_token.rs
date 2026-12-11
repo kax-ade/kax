@@ -1,4 +1,4 @@
-//! `cadre_loopback_token` (#746): hand the webview the local daemon's capability token.
+//! `kax_loopback_token` (#746): hand the webview the local daemon's capability token.
 //!
 //! The daemon requires the token in `client.hello` by default, and the token lives in
 //! `<stateDir>/daemon.lock`, which the webview has no way to read — it has no filesystem access at
@@ -17,7 +17,7 @@
 //! recognised instead by the nonce its pre-auth `daemon.info` reports, which only the lock records.
 //!
 //! What it does not change: a script already running in the main window could call this, just as it
-//! can call `cadre_exec`. The token is a capability against *other* local users and against web
+//! can call `kax_exec`. The token is a capability against *other* local users and against web
 //! pages (which the daemon's `Origin` allowlist refuses before any hello), not against code already
 //! inside this app.
 
@@ -85,7 +85,7 @@ fn loopback_port(url: &str) -> Option<u16> {
 /// The command. `Ok(None)` when there is no lock (the daemon is not running) or the URL is not the
 /// locked daemon's; the page treats both as "dial without a token".
 #[tauri::command(async)]
-pub fn cadre_loopback_token(url: String) -> Result<Option<LoopbackCredentials>, String> {
+pub fn kax_loopback_token(url: String) -> Result<Option<LoopbackCredentials>, String> {
     let path = crate::paths::state_dir()?.join("daemon.lock");
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Ok(None);

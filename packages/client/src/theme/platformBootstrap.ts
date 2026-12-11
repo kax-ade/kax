@@ -30,7 +30,7 @@ export function bootstrapPlatformThemes(
   void platform.config
     .importLegacyThemes()
     .then((copied) => {
-      if (copied > 0) console.info(`[cadre] brought ${copied} theme(s) across from the previous location`);
+      if (copied > 0) console.info(`[kax] brought ${copied} theme(s) across from the previous location`);
     })
     // Reported, not fatal: the built-ins are already applied and a failed import costs the user's own
     // themes rather than the app.

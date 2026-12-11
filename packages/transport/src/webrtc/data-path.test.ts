@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SignalMessage } from "@cadre/protocol";
+import type { SignalMessage } from "@kax/protocol";
 import { WebRTCDataPath } from "./data-path.js";
 import type { PeerOptions, RtcDataPeer, SignalingChannel } from "./types.js";
 

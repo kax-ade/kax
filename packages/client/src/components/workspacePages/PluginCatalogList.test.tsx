@@ -1,4 +1,4 @@
-import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@kax/protocol";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -19,7 +19,7 @@ const ENTRY: PluginCatalogEntryMsg = {
   publisher: "acme",
   displayName: "Sprite Tools",
   description: "Slice and pack sprite sheets.",
-  latest: { version: "1.2.0", engines: { cadre: ">=0.2.0" }, publishedAt: "2026-09-08T00:00:00Z" },
+  latest: { version: "1.2.0", engines: { kax: ">=0.2.0" }, publishedAt: "2026-09-08T00:00:00Z" },
 };
 
 function ready(entries: readonly PluginCatalogEntryMsg[]): CatalogState {
@@ -29,7 +29,7 @@ function ready(entries: readonly PluginCatalogEntryMsg[]): CatalogState {
 /** A roster entry for a package that came from the registry at `version`. */
 function installedFromRegistry(id: string, version: string): MachinePluginStateMsg {
   return {
-    manifest: { id, name: id, version, engines: { cadre: "*" }, permissions: [], contributions: [] },
+    manifest: { id, name: id, version, engines: { kax: "*" }, permissions: [], contributions: [] },
     enabled: true,
     installed: { version, source: "registry", installedAt: "2026-09-01T00:00:00Z", platform: "any" },
   };
@@ -92,10 +92,10 @@ describe("PluginCatalogList", () => {
   /**
    * A machine across a relay advertises no daemon version, so nothing can be judged — and absence
    * must read as "no objection" rather than as an exclusion, or every remote machine's catalog
-   * would be a wall of rows saying they need a newer CADRE than the one they are going onto.
+   * would be a wall of rows saying they need a newer KAX than the one they are going onto.
    */
   it("offers every row when the daemon's version is not knowable", () => {
-    const future: PluginCatalogEntryMsg = { ...ENTRY, latest: { ...ENTRY.latest, engines: { cadre: ">=9.0.0" } } };
+    const future: PluginCatalogEntryMsg = { ...ENTRY, latest: { ...ENTRY.latest, engines: { kax: ">=9.0.0" } } };
     render(
       <PluginCatalogList
         state={ready([future])}
@@ -108,7 +108,7 @@ describe("PluginCatalogList", () => {
         onGet={vi.fn()}
       />,
     );
-    expect(screen.queryByRole("note", { name: /needs a newer version of CADRE/ })).toBeNull();
+    expect(screen.queryByRole("note", { name: /needs a newer version of KAX/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^Get Sprite Tools/ }).hasAttribute("disabled")).toBe(false);
   });
 
@@ -117,9 +117,9 @@ describe("PluginCatalogList", () => {
    * at install, so the button's only outcome would be its refusal.
    */
   it("refuses a version whose engines exclude this daemon, and says which", () => {
-    const future: PluginCatalogEntryMsg = { ...ENTRY, latest: { ...ENTRY.latest, engines: { cadre: ">=9.0.0" } } };
+    const future: PluginCatalogEntryMsg = { ...ENTRY, latest: { ...ENTRY.latest, engines: { kax: ">=9.0.0" } } };
     mount({ state: ready([future]) });
-    expect(screen.getByRole("note", { name: "Sprite Tools 1.2.0 needs a newer version of CADRE" })).toBeDefined();
+    expect(screen.getByRole("note", { name: "Sprite Tools 1.2.0 needs a newer version of KAX" })).toBeDefined();
     expect(screen.getByRole("button", { name: /^Get Sprite Tools/ }).hasAttribute("disabled")).toBe(true);
   });
 

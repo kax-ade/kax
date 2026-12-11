@@ -22,7 +22,7 @@ import type {
   VcsDiffResultMsg,
   VcsRepoSummary,
   VcsSummaryResultMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { parseUnifiedDiff, type FileChangeKind, type FileDiff, type ToolFileEdit } from "../../diff/fileEdits.js";
 
 /** The daemon's answer, as the view needs it: `undefined` when there is no repository to show. */

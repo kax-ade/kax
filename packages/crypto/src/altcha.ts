@@ -3,7 +3,7 @@
  *
  * Shared by the desktop register form (`packages/client/src/altcha/useAltcha.ts`) and the browser
  * sign-up page (`packages/web/src/altcha.ts`), which is why it lives here and is exported as its
- * own subpath, `@cadre/crypto/altcha`: it imports nothing, so the sign-in page gets the solver
+ * own subpath, `@kax/crypto/altcha`: it imports nothing, so the sign-in page gets the solver
  * without the rest of this package. It lived at `packages/client/src/altcha/solve.ts` until the web
  * page needed it too (#745).
  *

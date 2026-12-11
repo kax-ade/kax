@@ -1,154 +1,154 @@
 {
-  "cadre.remote-file-manager.editor": {
-    "plugin": "cadre.remote-file-manager",
+  "kax.remote-file-manager.editor": {
+    "plugin": "kax.remote-file-manager",
     "entry": "remote-file-manager.html"
   },
-  "cadre.game-build.editor": {
-    "plugin": "cadre.game-build",
+  "kax.game-build.editor": {
+    "plugin": "kax.game-build",
     "entry": "game-build.html",
-    "package": "@cadre/game-build-plugin"
+    "package": "@kax/game-build-plugin"
   },
-  "cadre.game-ideas.editor": {
-    "plugin": "cadre.game-ideas",
+  "kax.game-ideas.editor": {
+    "plugin": "kax.game-ideas",
     "entry": "game-ideas.html",
-    "package": "@cadre/game-ideas-plugin"
+    "package": "@kax/game-ideas-plugin"
   },
-  "cadre.game-export.editor": {
-    "plugin": "cadre.game-export",
+  "kax.game-export.editor": {
+    "plugin": "kax.game-export",
     "entry": "game-export.html",
-    "package": "@cadre/game-export-plugin"
+    "package": "@kax/game-export-plugin"
   },
-  "cadre.gear-zero-sync.arcade": {
-    "plugin": "cadre.gear-zero-sync",
+  "kax.gear-zero-sync.arcade": {
+    "plugin": "kax.gear-zero-sync",
     "entry": "gear-zero-arcade.html",
-    "package": "@cadre/gear-zero-sync-plugin"
+    "package": "@kax/gear-zero-sync-plugin"
   },
-  "cadre.tripo.editor": {
-    "plugin": "cadre.tripo",
+  "kax.tripo.editor": {
+    "plugin": "kax.tripo",
     "entry": "tripo.html",
-    "package": "@cadre/tripo-plugin"
+    "package": "@kax/tripo-plugin"
   },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
     "loader": true
   },
-  "cadre.gear-zero-assets.editor": {
-    "plugin": "cadre.gear-zero-assets",
+  "kax.gear-zero-assets.editor": {
+    "plugin": "kax.gear-zero-assets",
     "entry": "gear-zero-assets.html",
     "upstream": "pbr-render/client",
     "bootstrap": [
       "pbr-render/assets/three.js"
     ],
-    "package": "@cadre/3d-previewer-plugin"
+    "package": "@kax/3d-previewer-plugin"
   },
-  "cadre.asset-studio.editor": {
-    "plugin": "cadre.asset-studio",
+  "kax.asset-studio.editor": {
+    "plugin": "kax.asset-studio",
     "entry": "asset-studio.html",
-    "package": "@cadre/asset-studio-plugin"
+    "package": "@kax/asset-studio-plugin"
   },
-  "cadre.desktop-pet.widget": {
-    "plugin": "cadre.desktop-pet",
+  "kax.desktop-pet.widget": {
+    "plugin": "kax.desktop-pet",
     "entry": "desktop-pet.html"
   },
-  "cadre.ui-studio.editor": {
-    "plugin": "cadre.ui-studio",
+  "kax.ui-studio.editor": {
+    "plugin": "kax.ui-studio",
     "entry": "ui-studio.html",
     "upstream": "ui-studio/client",
-    "package": "@cadre/ui-studio-plugin"
+    "package": "@kax/ui-studio-plugin"
   },
-  "cadre.3d-previewer.editor": {
-    "plugin": "cadre.3d-previewer",
+  "kax.3d-previewer.editor": {
+    "plugin": "kax.3d-previewer",
     "entry": "3d-previewer.html",
     "upstream": "pbr-render/client",
     "bootstrap": [
       "pbr-render/assets/three.js"
     ],
-    "package": "@cadre/3d-previewer-plugin"
+    "package": "@kax/3d-previewer-plugin"
   },
-  "cadre.godot-play.editor": {
-    "plugin": "cadre.godot-play",
+  "kax.godot-play.editor": {
+    "plugin": "kax.godot-play",
     "entry": "godot-play.html"
   },
-  "cadre.gear-zero-sync.editor": {
-    "plugin": "cadre.gear-zero-sync",
+  "kax.gear-zero-sync.editor": {
+    "plugin": "kax.gear-zero-sync",
     "entry": "gear-zero-sync.html"
   },
-  "cadre.gear-zero-help.editor": {
-    "plugin": "cadre.gear-zero-help",
+  "kax.gear-zero-help.editor": {
+    "plugin": "kax.gear-zero-help",
     "entry": "gear-zero-help.html"
   },
-  "cadre.gear-zero-help.delivery": {
-    "plugin": "cadre.gear-zero-help",
+  "kax.gear-zero-help.delivery": {
+    "plugin": "kax.gear-zero-help",
     "entry": "gear-zero-delivery.html"
   },
-  "cadre.git-panel.summary": {
-    "plugin": "cadre.git-panel",
+  "kax.git-panel.summary": {
+    "plugin": "kax.git-panel",
     "entry": "git-panel.html",
-    "package": "@cadre/git-panel-plugin"
+    "package": "@kax/git-panel-plugin"
   },
-  "cadre.perforce.summary": {
-    "plugin": "cadre.perforce",
+  "kax.perforce.summary": {
+    "plugin": "kax.perforce",
     "entry": "perforce.html",
-    "package": "@cadre/perforce-plugin"
+    "package": "@kax/perforce-plugin"
   },
-  "cadre.core.summary": {
-    "plugin": "cadre.core",
+  "kax.core.summary": {
+    "plugin": "kax.core",
     "entry": "core.html",
-    "package": "@cadre/core-plugin"
+    "package": "@kax/core-plugin"
   },
-  "cadre.unreal-project.summary": {
-    "plugin": "cadre.unreal-project",
+  "kax.unreal-project.summary": {
+    "plugin": "kax.unreal-project",
     "entry": "unreal-project.html",
-    "package": "@cadre/unreal-project-plugin"
+    "package": "@kax/unreal-project-plugin"
   },
-  "cadre.unreal-build.summary": {
-    "plugin": "cadre.unreal-build",
+  "kax.unreal-build.summary": {
+    "plugin": "kax.unreal-build",
     "entry": "unreal-build.html",
-    "package": "@cadre/unreal-build-plugin"
+    "package": "@kax/unreal-build-plugin"
   },
-  "cadre.unreal-datatable.editor": {
-    "plugin": "cadre.unreal-datatable",
+  "kax.unreal-datatable.editor": {
+    "plugin": "kax.unreal-datatable",
     "entry": "unreal-datatable.html",
-    "package": "@cadre/unreal-datatable-plugin"
+    "package": "@kax/unreal-datatable-plugin"
   },
-  "cadre.game-library.editor": {
-    "plugin": "cadre.game-library",
+  "kax.game-library.editor": {
+    "plugin": "kax.game-library",
     "entry": "game-library.html",
-    "package": "@cadre/game-library-plugin"
+    "package": "@kax/game-library-plugin"
   },
-  "cadre.game-design.editor": {
-    "plugin": "cadre.game-design",
+  "kax.game-design.editor": {
+    "plugin": "kax.game-design",
     "entry": "game-design.html",
-    "package": "@cadre/game-design-plugin"
+    "package": "@kax/game-design-plugin"
   },
-  "cadre.game-design.assets": {
-    "plugin": "cadre.game-design",
+  "kax.game-design.assets": {
+    "plugin": "kax.game-design",
     "entry": "game-assets.html",
-    "package": "@cadre/game-design-plugin"
+    "package": "@kax/game-design-plugin"
   },
-  "cadre.game-design.toolbox": {
-    "plugin": "cadre.game-design",
+  "kax.game-design.toolbox": {
+    "plugin": "kax.game-design",
     "entry": "toolbox.html",
-    "package": "@cadre/game-design-plugin"
+    "package": "@kax/game-design-plugin"
   },
-  "cadre.game-preview.editor": {
-    "plugin": "cadre.game-preview",
+  "kax.game-preview.editor": {
+    "plugin": "kax.game-preview",
     "entry": "game-preview.html",
-    "package": "@cadre/game-preview-plugin"
+    "package": "@kax/game-preview-plugin"
   },
-  "cadre.project-coordinator.editor": {
-    "plugin": "cadre.project-coordinator",
+  "kax.project-coordinator.editor": {
+    "plugin": "kax.project-coordinator",
     "entry": "project-coordinator.html",
-    "package": "@cadre/project-coordinator-plugin"
+    "package": "@kax/project-coordinator-plugin"
   },
-  "cadre.game-build.execution-editor": {
-    "plugin": "cadre.game-build",
+  "kax.game-build.execution-editor": {
+    "plugin": "kax.game-build",
     "entry": "game-build-execution.html",
-    "package": "@cadre/game-build-plugin"
+    "package": "@kax/game-build-plugin"
   },
-  "cadre.phone-check.editor": {
-    "plugin": "cadre.phone-check",
+  "kax.phone-check.editor": {
+    "plugin": "kax.phone-check",
     "entry": "phone-check.html",
-    "package": "@cadre/phone-check-plugin"
+    "package": "@kax/phone-check-plugin"
   }
 }

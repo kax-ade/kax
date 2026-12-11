@@ -17,7 +17,7 @@ func TestLoadConfigReadsTrustedPublishing(t *testing.T) {
 	}
 
 	env := minimal()
-	env[EnvTrustedPublishers] = "cadre=DASHUIBOJI/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main"
+	env[EnvTrustedPublishers] = "kax=kax-ade/kax-plugins/.github/workflows/plugins.yml@refs/heads/main"
 	env[EnvOIDCAudience] = "https://relay.example.com"
 	on, err := LoadConfig(envMap(env))
 	if err != nil {
@@ -28,12 +28,12 @@ func TestLoadConfigReadsTrustedPublishing(t *testing.T) {
 		t.Fatalf("got %+v, audience %q", on.TrustedPublishers, on.OIDCAudience)
 	}
 	if line := on.String(); !strings.Contains(line,
-		"trusted-publishers=cadre=DASHUIBOJI/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main") {
+		"trusted-publishers=kax=kax-ade/kax-plugins/.github/workflows/plugins.yml@refs/heads/main") {
 		t.Errorf("the startup line does not name the grant: %s", line)
 	}
 
 	for name, bad := range map[string]map[string]string{
-		"a malformed grant":        {EnvTrustedPublishers: "cadre=AlayaGear/x@refs/heads/*"},
+		"a malformed grant":        {EnvTrustedPublishers: "kax=AlayaGear/x@refs/heads/*"},
 		"the user audience reused": {EnvOIDCAudience: DefaultUserAudience},
 	} {
 		t.Run(name, func(t *testing.T) {

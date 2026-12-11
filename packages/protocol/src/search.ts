@@ -12,7 +12,7 @@ import { EventKind } from "./event-kind.js";
  * is close to nothing on a fresh window and says so nowhere.
  *
  * The daemon has the rest. Every human-started session's vendor transcript is already on
- * disk under a root the mirror walks, every CADRE-started one is locatable, and both vendors'
+ * disk under a root the mirror walks, every KAX-started one is locatable, and both vendors'
  * files are already normalizable by the same code the transcript view renders from. So the
  * search runs where the history is, and the client fans one of these out per reachable
  * machine and merges the replies.
@@ -69,7 +69,7 @@ export const SEARCH_LIMIT_DEFAULT = 50;
  * The most terms one query may carry, and the longest any one of them may be.
  *
  * Bounds on the **cost of matching**, not on what a person could plausibly type. The matcher
- * (`cadre-adapter/src/search.rs`, `find_all`) is a naive O(n·m) scan over char slices, chosen
+ * (`kax-adapter/src/search.rs`, `find_all`) is a naive O(n·m) scan over char slices, chosen
  * deliberately for a human-typed word against one message — and its worst case is a needle that
  * *never matches*, because a miss walks the whole haystack. The haystack is capped at
  * `MATCH_MAX_CHARS` (65,536), so one term is bounded; the product of terms was not, and the

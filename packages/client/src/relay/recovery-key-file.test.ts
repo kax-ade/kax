@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { parseRecoveryKeyFile, RECOVERY_KEY_LABEL } from "./recovery-key-file.js";
 
 /**
  * The format's two authors have to agree, and only one of them is in this language: the Rust verb
- * writes the file (`crates/cadre-cli/src/verbs/recovery_key_verb.rs`), and this parser reads it.
+ * writes the file (`crates/kax-cli/src/verbs/recovery_key_verb.rs`), and this parser reads it.
  * The literal key line below is therefore written out here in the shape the Rust test asserts,
  * rather than generated, so a change on either side breaks one of the two suites.
  */
@@ -13,7 +13,7 @@ const PUBLIC = generateSigningKeyPair();
 
 function fileWith(key = KEY.secretKey, publicKey = PUBLIC.publicKey): string {
   return [
-    "CADRE account recovery key",
+    "KAX account recovery key",
     "==========================",
     "",
     "THIS FILE IS YOUR ACCOUNT.",
@@ -59,7 +59,7 @@ describe("parseRecoveryKeyFile", () => {
       "",
       "   \n\t",
       "hunter2",
-      "CADRE account recovery key\n\nno key line here\n",
+      "KAX account recovery key\n\nno key line here\n",
       `Recovery key:  not-a-key`,
       // A truncated key line is null, not "the prefix that was there".
       `Recovery key:  ${KEY.secretKey.slice(0, 40)}`,

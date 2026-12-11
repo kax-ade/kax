@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -187,7 +187,7 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 	}
 	seedOrgWorld(t, dsn)
 
-	seed := sha256.Sum256([]byte("cadre-api org route test seed v1"))
+	seed := sha256.Sum256([]byte("kax-api org route test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)

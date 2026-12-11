@@ -5,7 +5,7 @@ import { MachineId, RequestId } from "./primitives.js";
  * # Computer use
  *
  * Whether the agents a machine's daemon runs may see and operate that machine's screen, through
- * trycua's MIT-licensed `cua-driver` speaking MCP. CADRE ships no driver: it is found where its
+ * trycua's MIT-licensed `cua-driver` speaking MCP. KAX ships no driver: it is found where its
  * own installer puts it, or downloaded once when a person asks for that from Settings -- the shape
  * `machine.node.*` has, and for its reason: nothing here fetches anything a person did not click
  * for.

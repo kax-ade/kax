@@ -9,17 +9,17 @@ test("the real tree passes", () => {
 });
 
 test("distribution.env: one bare https origin, or empty for a fork", () => {
-  assert.deepEqual(checkDistribution("# x\nCADRE_OFFICIAL_RELAY_URL=https://relay.example.com\n"), []);
-  assert.deepEqual(checkDistribution("CADRE_OFFICIAL_RELAY_URL=\r\n"), []);
+  assert.deepEqual(checkDistribution("# x\nKAX_OFFICIAL_RELAY_URL=https://relay.example.com\n"), []);
+  assert.deepEqual(checkDistribution("KAX_OFFICIAL_RELAY_URL=\r\n"), []);
   for (const bad of [
     "",
-    "CADRE_OFFICIAL_RELAY_URL=https://a.example.com\nCADRE_OFFICIAL_RELAY_URL=https://b.example.com\n",
-    "CADRE_OFFICIAL_RELAY_URL=http://relay.example.com\n",
-    "CADRE_OFFICIAL_RELAY_URL=https://relay.example.com/\n",
-    "CADRE_OFFICIAL_RELAY_URL=https://relay.example.com/relay\n",
-    "CADRE_OFFICIAL_RELAY_URL=https://relay.example.com?x=1\n",
-    "CADRE_OFFICIAL_RELAY_URL=relay.example.com\n",
-    'CADRE_OFFICIAL_RELAY_URL="https://relay.example.com"\n',
+    "KAX_OFFICIAL_RELAY_URL=https://a.example.com\nKAX_OFFICIAL_RELAY_URL=https://b.example.com\n",
+    "KAX_OFFICIAL_RELAY_URL=http://relay.example.com\n",
+    "KAX_OFFICIAL_RELAY_URL=https://relay.example.com/\n",
+    "KAX_OFFICIAL_RELAY_URL=https://relay.example.com/relay\n",
+    "KAX_OFFICIAL_RELAY_URL=https://relay.example.com?x=1\n",
+    "KAX_OFFICIAL_RELAY_URL=relay.example.com\n",
+    'KAX_OFFICIAL_RELAY_URL="https://relay.example.com"\n',
   ]) {
     assert.notDeepEqual(checkDistribution(bad), [], `accepted ${JSON.stringify(bad)}`);
   }
@@ -27,15 +27,15 @@ test("distribution.env: one bare https origin, or empty for a fork", () => {
 
 test("a workflow may not assign the variable in any spelling", () => {
   for (const line of [
-    "          CADRE_OFFICIAL_RELAY_URL: https://relay.example.com",
-    "          CADRE_OFFICIAL_RELAY_URL: relay.example.com",
-    '          "CADRE_OFFICIAL_RELAY_URL": https://relay.example.com',
-    "          CADRE_OFFICIAL_RELAY_URL: ${{ vars.RELAY }}",
-    '          CADRE_OFFICIAL_RELAY_URL: ""',
-    "          CADRE_OFFICIAL_RELAY_URL: >-",
-    "    env: { CADRE_OFFICIAL_RELAY_URL: https://relay.example.com }",
-    '          echo "CADRE_OFFICIAL_RELAY_URL=https://x.example.com" >> "$GITHUB_ENV"',
-    "          export CADRE_OFFICIAL_RELAY_URL=https://x.example.com",
+    "          KAX_OFFICIAL_RELAY_URL: https://relay.example.com",
+    "          KAX_OFFICIAL_RELAY_URL: relay.example.com",
+    '          "KAX_OFFICIAL_RELAY_URL": https://relay.example.com',
+    "          KAX_OFFICIAL_RELAY_URL: ${{ vars.RELAY }}",
+    '          KAX_OFFICIAL_RELAY_URL: ""',
+    "          KAX_OFFICIAL_RELAY_URL: >-",
+    "    env: { KAX_OFFICIAL_RELAY_URL: https://relay.example.com }",
+    '          echo "KAX_OFFICIAL_RELAY_URL=https://x.example.com" >> "$GITHUB_ENV"',
+    "          export KAX_OFFICIAL_RELAY_URL=https://x.example.com",
   ]) {
     assert.notDeepEqual(checkWorkflow("w.yml", line), [], `missed ${JSON.stringify(line)}`);
   }
@@ -43,10 +43,10 @@ test("a workflow may not assign the variable in any spelling", () => {
 
 test("mentioning it, loading the file, or a comment is not an assignment", () => {
   for (const line of [
-    "          grep -E '^CADRE_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a \"$GITHUB_ENV\"",
-    "      # CADRE_OFFICIAL_RELAY_URL: https://old.example.com was here until #748",
-    "        run: pnpm build # CADRE_OFFICIAL_RELAY_URL=https://x.example.com",
-    "          echo \"using $CADRE_OFFICIAL_RELAY_URL\"",
+    "          grep -E '^KAX_OFFICIAL_RELAY_URL=' packages/client/distribution.env | tee -a \"$GITHUB_ENV\"",
+    "      # KAX_OFFICIAL_RELAY_URL: https://old.example.com was here until #748",
+    "        run: pnpm build # KAX_OFFICIAL_RELAY_URL=https://x.example.com",
+    "          echo \"using $KAX_OFFICIAL_RELAY_URL\"",
   ]) {
     assert.deepEqual(checkWorkflow("w.yml", line), [], `flagged ${JSON.stringify(line)}`);
   }

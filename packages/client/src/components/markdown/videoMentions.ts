@@ -19,7 +19,7 @@
  *   silent. That is the deliberate difference from an explicit embed, whose author asked for a
  *   picture and is told when there is none.
  *
- * What counts as a mention is exactly what #1399 already turned into a file link: a `cadreFilePath`
+ * What counts as a mention is exactly what #1399 already turned into a file link: a `kaxFilePath`
  * node, which `remarkFilePaths` makes from a bare path in prose (Windows spellings included), a
  * whole code span, or a relative markdown link. A **fenced block is never one** - `remarkFilePaths`
  * cannot reach into a `code` node, which has no children - so a path in a script is code, not a
@@ -33,11 +33,11 @@
 import { videoMimeType } from "./images.js";
 
 /** The element a block's video mentions become, claimed by the component map in `Markdown.tsx`. */
-export const VIDEO_MENTIONS_TAG = "cadre-video-mentions";
+export const VIDEO_MENTIONS_TAG = "kax-video-mentions";
 /** The message's whole plan, as JSON - the same on every element of one message. */
-export const VIDEO_MENTIONS_PLAN = "data-cadre-video-plan";
+export const VIDEO_MENTIONS_PLAN = "data-kax-video-plan";
 /** Which top-level block this element follows. */
-export const VIDEO_MENTIONS_BLOCK = "data-cadre-video-block";
+export const VIDEO_MENTIONS_BLOCK = "data-kax-video-block";
 
 /** Players drawn per message before the rest collapse into "N more videos". */
 export const VIDEO_MENTION_CAP = 3;
@@ -64,19 +64,19 @@ interface MdNode {
 }
 
 /**
- * The video path a `cadreFilePath`'s raw text names, or `undefined`. Injected so this file stays
+ * The video path a `kaxFilePath`'s raw text names, or `undefined`. Injected so this file stays
  * free of the path grammar, as `plugins.ts` does with its own matcher.
  */
 export type VideoPathOf = (raw: string) => string | undefined;
 
 /**
- * A `cadreFilePath` made from a link carries the link's *destination*, which is percent-encoded
+ * A `kaxFilePath` made from a link carries the link's *destination*, which is percent-encoded
  * (`[clip](out/my%20clip.mp4)`), while one made from prose or a code span carries the words. Only
  * the first is decoded - with `decodeURI`, as `chatImagePath` decodes an embed, so `%2F` stays.
  */
 function mentionText(node: MdNode): string {
-  const raw = node.data?.hProperties?.["data-cadre-path"] ?? "";
-  if (node.data?.hProperties?.["data-cadre-from"] !== "link") return raw;
+  const raw = node.data?.hProperties?.["data-kax-path"] ?? "";
+  if (node.data?.hProperties?.["data-kax-from"] !== "link") return raw;
   try {
     return decodeURI(raw);
   } catch {
@@ -108,7 +108,7 @@ function collect(
   embeds: string[],
 ): void {
   for (const child of node.children ?? []) {
-    if (child.type === "cadreFilePath") {
+    if (child.type === "kaxFilePath") {
       const path = mentions === undefined ? undefined : pathOf(mentionText(child));
       if (path !== undefined) mentions!.push(path);
       // Its children are the label - a code span, or a link's text. Nothing in there is a mention,
@@ -131,7 +131,7 @@ function collect(
 }
 
 /**
- * Append a `<cadre-video-mentions>` after every top-level block that names a video. Chat only, and
+ * Append a `<kax-video-mentions>` after every top-level block that names a video. Chat only, and
  * after `remarkFilePaths` and `remarkImageRows`, whose nodes it reads.
  */
 export const remarkVideoMentions =
@@ -154,7 +154,7 @@ export const remarkVideoMentions =
       out.push(block);
       if (!mentions.some((mention) => mention.block === index)) return;
       out.push({
-        type: "cadreVideoMentions",
+        type: "kaxVideoMentions",
         data: {
           hName: VIDEO_MENTIONS_TAG,
           hProperties: { [VIDEO_MENTIONS_PLAN]: plan, [VIDEO_MENTIONS_BLOCK]: String(index) },

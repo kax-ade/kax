@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { PluginPanelContent } from "./PluginPanelContent.js";
-import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
+import type { PluginPanelDocumentMsg } from "@kax/protocol/plugin-panel";
 import { tooltipLabel } from "../../test-support/tooltipLabel.js";
 
 describe("host-rendered plugin panels", () => {

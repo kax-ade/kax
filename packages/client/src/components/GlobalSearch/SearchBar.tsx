@@ -35,7 +35,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { SEARCH_HAS } from "@cadre/protocol";
+import { SEARCH_HAS } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import {
   removeToken,
@@ -532,12 +532,12 @@ export function SearchBar({
             input; it was a bordered box that took its outline away for a hairline ring. */}
         <Input
           ref={input}
-          data-cadre-search-input
+          data-kax-search-input
           aria-label={t("search.panel.inputAria")}
           role="combobox"
           aria-expanded={rows.length > 0}
-          aria-controls="cadre-search-suggestions"
-          aria-activedescendant={rows.length > 0 ? `cadre-search-suggestion-${highlight}` : undefined}
+          aria-controls="kax-search-suggestions"
+          aria-activedescendant={rows.length > 0 ? `kax-search-suggestion-${highlight}` : undefined}
           className="h-8 min-w-0 flex-1 px-2"
           placeholder={t("search.panel.placeholder")}
           value={value}
@@ -616,7 +616,7 @@ export function SearchBar({
 
         {rows.length > 0 ? (
           <div
-            data-cadre-search-popup
+            data-kax-search-popup
             /*
              * `bg-card` and `shadow-sm`, where every other dropdown in the app wears `bg-popover`
              * and `shadow-md`. Not an oversight, and worth the inconsistency.
@@ -640,7 +640,7 @@ export function SearchBar({
               </div>
             ) : null}
             <ul
-              id="cadre-search-suggestions"
+              id="kax-search-suggestions"
               role="listbox"
               aria-label={t(options ? "search.options.listAria" : "search.tokens.suggestionsAria")}
               className="max-h-56 overflow-y-auto text-sm"
@@ -648,7 +648,7 @@ export function SearchBar({
               {rows.map((row, index) => (
                 <li
                   key={row.kind === "option" ? row.key : `${row.insert}-${index}`}
-                  id={`cadre-search-suggestion-${index}`}
+                  id={`kax-search-suggestion-${index}`}
                   role="option"
                   aria-selected={index === highlight}
                   className={`flex cursor-pointer items-baseline justify-between gap-2 px-2 py-1 ${
@@ -694,7 +694,7 @@ export function SearchBar({
             return (
               <span
                 key={`${chip.start}-${chip.text}`}
-                data-cadre-search-chip
+                data-kax-search-chip
                 className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-2xs ${
                   problem
                     ? "bg-destructive/15 text-destructive"

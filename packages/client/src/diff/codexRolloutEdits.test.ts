@@ -1,5 +1,5 @@
-import type { SessionEventMsg } from "@cadre/protocol";
-import { normalizeCodexRollout } from "@cadre/adapter/normalize";
+import type { SessionEventMsg } from "@kax/protocol";
+import { normalizeCodexRollout } from "@kax/adapter/normalize";
 import { describe, expect, it } from "vitest";
 import { sessionEdits } from "./fileEdits.js";
 

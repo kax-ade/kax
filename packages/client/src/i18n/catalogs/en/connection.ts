@@ -39,16 +39,16 @@ export const connection = {
     // `mirrorStatus`. The on/off halves are whole sentences rather than an interpolated "on"/"off",
     // which is the only shape a language that inflects the rest of the sentence can carry.
     mirrorNextOn: "On. The next daemon will show conversations you start in your own terminal, read-only.",
-    mirrorNextOff: "Off. The next daemon will show only sessions CADRE started.",
+    mirrorNextOff: "Off. The next daemon will show only sessions KAX started.",
     mirrorForeignOn: "Saved as on. A daemon started outside this app keeps whatever it was started with until it is restarted.",
     mirrorForeignOff: "Saved as off. A daemon started outside this app keeps whatever it was started with until it is restarted.",
     mirrorPendingOn: "Saved. This daemon is not mirroring - it started before the change. Restart it to apply.",
     mirrorPendingOff: "Saved. This daemon is still mirroring; the rows it adopted go when it stops. Restart it to apply.",
     mirrorLiveOn: "On. Conversations you start in your own terminal appear here, read-only.",
-    mirrorLiveOff: "Off. Only sessions CADRE started appear here.",
+    mirrorLiveOff: "Off. Only sessions KAX started appear here.",
 
-    mirrorAria: "mirror sessions started outside CADRE",
-    mirrorLabel: "Mirror sessions started outside CADRE",
+    mirrorAria: "mirror sessions started outside KAX",
+    mirrorLabel: "Mirror sessions started outside KAX",
     mirrorStatusAria: "mirror status",
 
     // The state line. The double spaces are load-bearing column separators, not typos.
@@ -109,7 +109,7 @@ export const connection = {
     ariaLabel: "the engine on this machine is not running",
     title: "The engine on this machine isn't running",
     titleFailed: "The engine on this machine failed to start",
-    body: "Nothing can start or resume a session here until the cadre engine is running.",
+    body: "Nothing can start or resume a session here until the kax engine is running.",
     start: "Start engine",
     starting: "Starting…",
     openSettings: "Open settings",
@@ -136,7 +136,7 @@ export const connection = {
      * reason. Raised by an independent review.
      */
     title: "The engine on this machine doesn't match this app",
-    body: "This app ships cadre {{expected}}; the engine running here is {{actual}}. Restarting the engine loads the version this app ships.",
+    body: "This app ships kax {{expected}}; the engine running here is {{actual}}. Restarting the engine loads the version this app ships.",
     restart: "Restart engine",
     /**
      * `_one` / `_other` are i18next's plural suffixes, selected by the `count` we pass. Both spell
@@ -169,7 +169,7 @@ export const connection = {
    */
   appUpdate: {
     ariaLabel: "app update ready",
-    title: "CADRE {{version}} is ready to install",
+    title: "KAX {{version}} is ready to install",
     body: "Your running sessions are not affected — the engine keeps running while the app restarts.",
     install: "Install and restart",
     /**
@@ -211,7 +211,7 @@ export const connection = {
      * a broken feed that read as "no update" left people on an old build without knowing.
      */
     checkFailedAria: "update check failed",
-    checkFailed: "Could not check for updates: {{reason}}. If you are offline this is expected; CADRE tries again in an hour.",
+    checkFailed: "Could not check for updates: {{reason}}. If you are offline this is expected; KAX tries again in an hour.",
     checkFailedDismiss: "Dismiss",
   },
 
@@ -223,7 +223,7 @@ export const connection = {
   engineStarting: {
     sectionAria: "engine starting",
     title: "Starting the engine",
-    body: "CADRE runs your agents through an engine on this machine. It watches your folders, and it keeps running after you close this window - so your work carries on when the app is not open.",
+    body: "KAX runs your agents through an engine on this machine. It watches your folders, and it keeps running after you close this window - so your work carries on when the app is not open.",
   },
 
   daemonUnavailable: {
@@ -233,14 +233,14 @@ export const connection = {
     /**
      * One key for the whole sentence, with the mono-set daemon name as a `<mono>` element rather
      * than two half-sentences either side of it: where that word falls is a property of the
-     * language, and splitting it would hand a translator "CADRE drives agents through a" alone.
+     * language, and splitting it would hand a translator "KAX drives agents through a" alone.
      * Rendered through `<Trans>`, which is why this value carries markup and no other does.
      *
-     * It says what the engine *does* rather than only naming it. The old text - "CADRE drives
-     * agents through a cadred daemon on this machine" - named a process and left the reader to
+     * It says what the engine *does* rather than only naming it. The old text - "KAX drives
+     * agents through a kaxd daemon on this machine" - named a process and left the reader to
      * guess why they should want one, on the first screen a new install shows.
      */
-    noDaemonBody: "CADRE runs your agents through an engine on this machine - a <mono>cadred</mono> daemon that watches your folders and keeps running after you close this window. Nothing answered at:",
+    noDaemonBody: "KAX runs your agents through an engine on this machine - a <mono>kaxd</mono> daemon that watches your folders and keeps running after you close this window. Nothing answered at:",
     failedLead: "Tried to connect to:",
     /**
      * Says what the app *does*, never that it just tried and failed.
@@ -280,8 +280,8 @@ export const connection = {
     title: "Reconnect now to hide your address?",
     lead: "Whether peers see your address is decided when a connection is made, so this one has to be replaced. Until it is, the peers you are connected to can still see your address.",
     whatGoes: "Your sessions keep running on their machines and this window re-attaches to them. What goes is here:",
-    draftsLost_one: "1 message CADRE is holding after a refusal is dropped - copy the text out first if you want to keep it.",
-    draftsLost_other: "{{count}} messages CADRE is holding after a refusal are dropped - copy the text out first if you want to keep it.",
+    draftsLost_one: "1 message KAX is holding after a refusal is dropped - copy the text out first if you want to keep it.",
+    draftsLost_other: "{{count}} messages KAX is holding after a refusal are dropped - copy the text out first if you want to keep it.",
     pendingCommand: "A command still waiting for the daemon's answer stops being tracked here.",
     cancel: "Not now",
     confirm: "Reconnect and hide my address",

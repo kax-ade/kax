@@ -1,4 +1,4 @@
-import type { MachineInfo } from "@cadre/protocol";
+import type { MachineInfo } from "@kax/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
@@ -90,7 +90,7 @@ export function ProjectActions({ entry }: { entry: ProjectEntry }) {
         /*
          * One checkout or several is a plural, so it is `count` and two key variants rather than a
          * ternary per string. The branches do not differ by an "s": with one machine the project is
-         * the unambiguous subject and the item names *it* ("Share…", "share cadre"), with several
+         * the unambiguous subject and the item names *it* ("Share…", "share kax"), with several
          * the machine is what tells the items apart and the item names *that* ("Share Laptop…",
          * "share Laptop"). Both values go in every time; each variant uses the one it needs.
          */

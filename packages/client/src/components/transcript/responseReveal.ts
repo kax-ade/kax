@@ -1,5 +1,5 @@
 import { createContext, useLayoutEffect, useRef, useState } from "react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 
 const EMPTY = new Map<number, number>();
 export const ResponseRevealContext = createContext<ReadonlyMap<number, number>>(EMPTY);

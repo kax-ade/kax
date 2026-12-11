@@ -8,13 +8,13 @@
  * approval only exists once the model has asked for a tool, and a session with no account never
  * reaches the model. Left in `live.test.mjs` it would be skipped on every drift run, and the job
  * could then either ignore skips (and stop noticing a gate that broke) or never be green. So it lives
- * here, where nothing scheduled runs it — the same split the deleted `cadre-claude-sdk/tests/live.rs`
+ * here, where nothing scheduled runs it — the same split the deleted `kax-claude-sdk/tests/live.rs`
  * drew between its credential-free pair and `live_permission_round_trip`.
  *
  * # Running it
  *
  * ```sh
- * CADRE_CLAUDE_PATH=/path/to/claude CADRE_LIVE_TURN=1 npx vitest run test/live-account.test.mjs
+ * KAX_CLAUDE_PATH=/path/to/claude KAX_LIVE_TURN=1 npx vitest run test/live-account.test.mjs
  * ```
  *
  * It costs one cheap turn on the account the CLI is signed in to.
@@ -27,7 +27,7 @@ import { CLAUDE, nextFrom, withRealClaude } from "./live-support.mjs";
 describe("the host against an authenticated claude", () => {
   it("settles a permission through the frame the daemon would send", { timeout: 240_000 }, async (ctx) => {
     // Needs a turn, so it is opt-in: an approval only exists once a tool call has been made.
-    if (process.env.CADRE_LIVE_TURN !== "1") {
+    if (process.env.KAX_LIVE_TURN !== "1") {
       return ctx.skip();
     }
     await withRealClaude(ctx, async (host) => {
@@ -47,7 +47,7 @@ describe("the host against an authenticated claude", () => {
         satisfy it. (Raised by an independent review.)
       */
       const before = host.heads.length;
-      // Answer the way `cadre-adapter`'s session does: a JSON-RPC response on the same id.
+      // Answer the way `kax-adapter`'s session does: a JSON-RPC response on the same id.
       host.send(result(asked.id, { allow: false }));
       // The turn continues after a denial rather than wedging — the property the Rust crate's
       // `PermissionResult::Deny` semantics rest on.

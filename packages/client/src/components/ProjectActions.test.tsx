@@ -4,7 +4,7 @@ import { emptyCredentialStore } from "../store/credentials.js";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrgTree, ProjectInfo } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -58,8 +58,8 @@ function project(over: Partial<ProjectInfo> = {}): ProjectInfo {
   return {
     projectId: "p-1",
     machineId: "m-1",
-    name: "cadre",
-    path: "C:/work/cadre",
+    name: "kax",
+    path: "C:/work/kax",
     vcs: {
       kind: "git",
       refKind: "branch",
@@ -155,11 +155,11 @@ function orgTree(): OrgTree {
           {
             projectId: "org-1",
             workspaceId: "ws-1",
-            name: "cadre",
+            name: "kax",
             createdAt: "2026-06-25T00:00:00.000Z",
             checkouts: [
-              { checkoutId: "co-1", projectId: "org-1", machineId: "m-1", path: "C:/work/cadre", daemonProjectId: "p-1", createdAt: "2026-06-25T00:00:00.000Z" },
-              { checkoutId: "co-2", projectId: "org-1", machineId: "m-2", path: "D:/work/cadre", daemonProjectId: "p-2", createdAt: "2026-06-25T00:00:00.000Z" },
+              { checkoutId: "co-1", projectId: "org-1", machineId: "m-1", path: "C:/work/kax", daemonProjectId: "p-1", createdAt: "2026-06-25T00:00:00.000Z" },
+              { checkoutId: "co-2", projectId: "org-1", machineId: "m-2", path: "D:/work/kax", daemonProjectId: "p-2", createdAt: "2026-06-25T00:00:00.000Z" },
             ],
           },
         ],
@@ -177,7 +177,7 @@ function relayStore(): ReturnType<typeof createSessionStore> {
   store.getState().setOrgTree(orgTree(), SERVER_ID);
   store.getState().applyEvent({
     type: "project.list.result",
-    projects: [project(), project({ projectId: "p-2", machineId: "m-2", path: "D:/work/cadre" })],
+    projects: [project(), project({ projectId: "p-2", machineId: "m-2", path: "D:/work/kax" })],
   });
   return store;
 }
@@ -272,14 +272,14 @@ describe("new chat", () => {
     const store = relayStore();
     const org = orgTree();
     org.workspaces[0]!.projects[0]!.checkouts.push({
-      checkoutId: "co-ghost", projectId: "org-1", machineId: "m-gone", path: "C:/work/cadre",
+      checkoutId: "co-ghost", projectId: "org-1", machineId: "m-gone", path: "C:/work/kax",
       daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z",
     });
     store.getState().setOrgTree(org, SERVER_ID);
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [{
-        sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/cadre", name: "",
+        sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/kax", name: "",
         status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
       }],
     });
@@ -337,7 +337,7 @@ describe("permissions", () => {
     store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
 
-    await openProjectMenu(user, "cadre");
+    await openProjectMenu(user, "kax");
 
     // Both machines, from one heading: the items are keyed on the *project's* checkouts, not on the
     // machine in scope, so a project spanning two boxes still offers the permissions of both.
@@ -368,7 +368,7 @@ describe("permissions", () => {
     store.getState().setActiveMachineId("m-1");
     renderSidebar(store);
 
-    await openProjectMenu(user, "cadre");
+    await openProjectMenu(user, "kax");
     await user.click(screen.getByLabelText("permissions for Laptop"));
 
     expect(screen.queryByLabelText("permissions for Laptop")).toBeNull();
@@ -388,10 +388,10 @@ describe("permissions", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     renderSidebar(store);
 
-    await openProjectMenu(user, "cadre");
+    await openProjectMenu(user, "kax");
 
     // The menu is open -- its other items are there -- and holds no permissions item at all.
-    expect(screen.getByLabelText("actions for cadre").hasAttribute("data-popup-open")).toBe(true);
+    expect(screen.getByLabelText("actions for kax").hasAttribute("data-popup-open")).toBe(true);
     expect(screen.queryByLabelText(/^permissions for/)).toBeNull();
   });
 });
@@ -408,7 +408,7 @@ describe("permissions", () => {
  * The first cases are mounted **directly on the component** the card renders, which is what they
  * prove: the prompt's own behaviour - its label, its Sign in variant, its silence when healthy.
  *
- * The other half of the original first case -- the `offline` badge inside `select project cadre` --
+ * The other half of the original first case -- the `offline` badge inside `select project kax` --
  * is gone rather than moved. It asserted on a row of `ProjectSwitcher`'s *project list*, and there
  * is no project list: a project is a heading now, chosen by the tab in front of you rather than
  * picked out of a dropdown.
@@ -438,7 +438,7 @@ describe("health", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unreachable" })] });
     const { controller } = renderHealth(store);
 
-    await user.click(screen.getByLabelText("reconnect cadre"));
+    await user.click(screen.getByLabelText("reconnect kax"));
 
     expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
   });
@@ -449,10 +449,10 @@ describe("health", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project({ health: "unauthenticated" })] });
     renderHealth(store);
 
-    // Named for what it says: "Sign in" on the button, "sign in to cadre" to a screen reader - not
+    // Named for what it says: "Sign in" on the button, "sign in to kax" to a screen reader - not
     // the reconnect name over a sign-in label, which reads as a different action.
-    expect(screen.getByLabelText("sign in to cadre").textContent).toContain("Sign in");
-    expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
+    expect(screen.getByLabelText("sign in to kax").textContent).toContain("Sign in");
+    expect(screen.queryByLabelText("reconnect kax")).toBeNull();
   });
 
   it("offers nothing when every checkout is healthy", () => {
@@ -461,7 +461,7 @@ describe("health", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     renderHealth(store);
 
-    expect(screen.queryByLabelText("reconnect cadre")).toBeNull();
+    expect(screen.queryByLabelText("reconnect kax")).toBeNull();
   });
 
   /*
@@ -478,9 +478,9 @@ describe("health", () => {
     const controller = stubController();
     renderSidebar(store, controller);
 
-    await screen.findByLabelText("actions for cadre");
-    await openProjectMenu(user, "cadre");
-    await user.click(screen.getByRole("menuitem", { name: "reconnect cadre" }));
+    await screen.findByLabelText("actions for kax");
+    await openProjectMenu(user, "kax");
+    await user.click(screen.getByRole("menuitem", { name: "reconnect kax" }));
 
     expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
   });
@@ -499,10 +499,10 @@ describe("health", () => {
     const controller = stubController();
     renderSidebar(store, controller);
 
-    const trigger = await screen.findByLabelText("actions for cadre");
+    const trigger = await screen.findByLabelText("actions for kax");
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
-    const item = await screen.findByRole("menuitem", { name: "sign in to cadre" });
+    const item = await screen.findByRole("menuitem", { name: "sign in to kax" });
     for (let step = 0; step < 12 && document.activeElement !== item; step += 1) await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(item);
     await user.keyboard("{Enter}");
@@ -629,14 +629,14 @@ describe("project settings", () => {
     store.getState().setActiveMachineId("m-1");
     renderSidebarWithPages(store);
 
-    await openProjectMenu(user, "cadre");
+    await openProjectMenu(user, "kax");
     await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
 
-    expect(await screen.findByRole("dialog", { name: "Edit cadre" })).toBeDefined();
+    expect(await screen.findByRole("dialog", { name: "Edit kax" })).toBeDefined();
     expect(getWorkspaceDialog()).toMatchObject({ page: "project", entryKey: "org:org-1" });
     const nav = await screen.findByLabelText("project settings sections");
-    expect(nav.textContent).toContain("cadre");
-    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
+    expect(nav.textContent).toContain("kax");
+    expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("kax");
   });
 
   /*
@@ -666,9 +666,9 @@ describe("project settings", () => {
     });
     renderSidebarWithPages(store, { ...stubController(), renameOrgProject } as unknown as Controller);
 
-    expect(screen.getByRole("button", { name: "cadre", expanded: true })).toBeDefined();
+    expect(screen.getByRole("button", { name: "kax", expanded: true })).toBeDefined();
 
-    await openProjectMenu(user, "cadre");
+    await openProjectMenu(user, "kax");
     await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
     const field = await screen.findByLabelText("project name");
     await user.clear(field);

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import type { SignedShareManifest } from "@cadre/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import type { SignedShareManifest } from "@kax/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { verifyShareManifest } from "../../crypto/share-manifest.js";
 import { AppProvider } from "../../react/context.js";

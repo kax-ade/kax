@@ -94,12 +94,12 @@ const wrapped = (tag: string, anchored = false): RegExp =>
   new RegExp(`${anchored ? "^\\s*" : ""}<${tag}>[\\s\\S]*?<\\/${tag}>`, "g");
 
 /**
- * The reply-language reminder CADRE's daemon appends to a turn when the sender pinned a reply
+ * The reply-language reminder KAX's daemon appends to a turn when the sender pinned a reply
  * language (#1383). The vendor writes the turn it received into its transcript, so an archive opened
  * here would otherwise show the reminder under every message as though the person had typed it.
  * Anchored to the end and to the reminder's own `Reply in ` wording, so a person quoting the tag
  * elsewhere keeps their text; on a terminal binding it shares the message's line. Matches
- * `crates/cadre-adapter/src/mirror/human_input.rs`.
+ * `crates/kax-adapter/src/mirror/human_input.rs`.
  */
 const REPLY_LANGUAGE_RULE: Rule = { kind: "reply_language", re: /<reply-language>Reply in [^<]*<\/reply-language>\s*$/g };
 const SIDE_CONVERSATION_RULE: Rule = { kind: "human_side_conversation", re: wrapped("human-side-conversation") };

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createSessionStore } from "./store.js";
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { applyMachineSessionView } from "../components/session-list.js";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 describe("session pins", () => {
   beforeEach(() => localStorage.clear());

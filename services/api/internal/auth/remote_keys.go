@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // The three bounds a fetched key set needs, and the fourth the TypeScript resolver could not
@@ -23,7 +23,7 @@ import (
 //   - 30s between fetches, so a peer presenting forged `kid`s cannot turn one socket into one
 //     outbound request per token. That amplification is reachable pre-authentication, which is
 //     what makes the cooldown a security bound rather than politeness.
-//   - 300s of reuse, matching the `cache-control: public, max-age=300` cadre-api serves the
+//   - 300s of reuse, matching the `cache-control: public, max-age=300` kax-api serves the
 //     document with (internal/server.DefaultJWKSMaxAge). Client TTL and server header agree on
 //     purpose; a disagreement here is a key rotation that takes an unpredictable time to land.
 //   - 64 KiB, which the TypeScript resolver had no way to impose: it delegated the fetch to
@@ -42,7 +42,7 @@ const (
 	maxJWKSBytes        = 64 << 10
 )
 
-// RemoteKeySetOptions configures a key set fetched from cadre-api's /.well-known/jwks.json.
+// RemoteKeySetOptions configures a key set fetched from kax-api's /.well-known/jwks.json.
 //
 // Every duration is a seam for tests as much as a knob for deployments; production sets none of
 // them, so the constants above are the deployed numbers.
@@ -75,13 +75,13 @@ type RemoteKeySetOptions struct {
 	OnRefreshError func(error)
 }
 
-// RemoteKeySet is a KeySet that refreshes itself from cadre-api.
+// RemoteKeySet is a KeySet that refreshes itself from kax-api.
 //
 // # Why this exists
 //
 // The alternative -- and what this replaces -- was a one-shot container that fetched the
-// document into a volume both services mounted, which made rotating CADRE_API_SIGNING_KEY a
-// `docker compose up -d --force-recreate jwks-init cadre-relay` rather than a key change. The
+// document into a volume both services mounted, which made rotating KAX_API_SIGNING_KEY a
+// `docker compose up -d --force-recreate jwks-init kax-relay` rather than a key change. The
 // deployment glue was carrying a capability that belongs to the binary: a service that verifies
 // tokens against another service's keys should be able to notice that those keys changed.
 //
@@ -263,7 +263,7 @@ func (r *RemoteKeySet) fetch(ctx context.Context) (*KeySet, error) {
 		}
 		// Otherwise replaced rather than wrapped: `url.Error` embeds the request URL, and this
 		// error is logged. The same rule DatabaseURL follows everywhere else in this service.
-		return nil, errors.New("auth: the key set could not be fetched from cadre-api")
+		return nil, errors.New("auth: the key set could not be fetched from kax-api")
 	}
 	defer func() { _ = response.Body.Close() }()
 

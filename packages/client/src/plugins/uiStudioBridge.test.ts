@@ -13,7 +13,7 @@ import {
   UI_STUDIO_HOST_SEND_AGENT,
   UI_STUDIO_METHODS,
   UI_STUDIO_PLUGIN_ID,
-} from "@cadre/ui-studio-plugin/contract";
+} from "@kax/ui-studio-plugin/contract";
 import {
   PLUGIN_BRIDGE_GENERIC_FAILURE,
   PluginBridgeSession,
@@ -31,7 +31,7 @@ import {
   registerUiStudioBridge,
   resolvePayload,
 } from "./uiStudioBridge.js";
-import { UI_STUDIO_MAX_PAYLOAD_BYTES } from "@cadre/ui-studio-plugin/contract";
+import { UI_STUDIO_MAX_PAYLOAD_BYTES } from "@kax/ui-studio-plugin/contract";
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
 
@@ -45,7 +45,7 @@ const IDENTITY = {
 
 /**
  * What the daemon enforces, read from where it enforces it: the generic Node router
- * (`crates/cadred/src/plugins/node_service.rs`) takes UI Studio's allowlist and write set from the
+ * (`crates/kaxd/src/plugins/node_service.rs`) takes UI Studio's allowlist and write set from the
  * `methods[]` of its manifest's service contribution, so the manifest -- not a hand copy of a Rust
  * table -- is what the client's classification has to agree with.
  */
@@ -75,11 +75,11 @@ function fakeRuntime(over: Partial<PluginHostRuntime> = {}): PluginHostRuntime {
 let nonce = 0;
 
 function request(method: string, params?: unknown): PluginBridgeCallRequest {
-  return { type: "cadre-plugin-bridge.call", nonce: `n-${++nonce}`, ts: Date.now(), ...IDENTITY, method, ...(params === undefined ? {} : { params }) };
+  return { type: "kax-plugin-bridge.call", nonce: `n-${++nonce}`, ts: Date.now(), ...IDENTITY, method, ...(params === undefined ? {} : { params }) };
 }
 
 function blobFrame(blobId: string, chunk: Uint8Array, seq = 0, final = true): PluginBridgeBlobFrame {
-  return { type: "cadre-plugin-bridge.blob", nonce: `b-${++nonce}`, ts: Date.now(), ...IDENTITY, blobId, seq, final, chunk: chunk.buffer as ArrayBuffer };
+  return { type: "kax-plugin-bridge.blob", nonce: `b-${++nonce}`, ts: Date.now(), ...IDENTITY, blobId, seq, final, chunk: chunk.buffer as ArrayBuffer };
 }
 
 function decode(result: PluginBridgeCallResult): unknown {
@@ -103,7 +103,7 @@ describe("registerUiStudioBridge", () => {
     registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("scene.list", { payload: { projectId: "p1" } }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.result");
+    expect(outcome?.type).toBe("kax-plugin-bridge.result");
     expect(decode(outcome as PluginBridgeCallResult)).toEqual({ ok: true, value: { ok: true, value: { scenes: [1] } } });
     expect(runtime.call).toHaveBeenCalledWith(IDENTITY, "scene.list", { projectId: "p1" });
   });
@@ -122,12 +122,12 @@ describe("registerUiStudioBridge", () => {
     for (let offset = 0, seq = 0; offset < bytes.byteLength; offset += 256 * 1024, seq += 1) {
       const chunk = bytes.slice(offset, Math.min(offset + 256 * 1024, bytes.byteLength));
       const ack = await session.handleBlob(blobFrame("blob-1", chunk, seq, offset + chunk.byteLength === bytes.byteLength));
-      expect(ack?.type).toBe("cadre-plugin-bridge.blob.ack");
+      expect(ack?.type).toBe("kax-plugin-bridge.blob.ack");
       chunks += 1;
     }
     expect(chunks).toBeGreaterThan(1);
     const outcome = await session.handle(request("design.save", { blobId: "blob-1" }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.result");
+    expect(outcome?.type).toBe("kax-plugin-bridge.result");
     expect(runtime.call).toHaveBeenCalledWith(IDENTITY, "design.save", big);
     expect(session.stagedBytes).toBe(0);
   });
@@ -139,7 +139,7 @@ describe("registerUiStudioBridge", () => {
     registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("scene.preview", { payload: { projectId: "p1", scenePath: "res://ui/hud.tscn" } }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.result");
+    expect(outcome?.type).toBe("kax-plugin-bridge.result");
     const payload = (outcome as PluginBridgeCallResult).result as { bytes: ArrayBuffer };
     expect(payload.bytes.byteLength).toBeGreaterThan(64 * 1024);
     expect(decode(outcome as PluginBridgeCallResult)).toEqual(envelope);
@@ -161,7 +161,7 @@ describe("registerUiStudioBridge", () => {
     const session = new PluginBridgeSession(IDENTITY, () => true);
     for (const params of [{}, { payload: {}, blobId: "x" }, { payload: "text" }, { blobId: "" }, "nope"]) {
       const outcome = await session.handle(request("status", params));
-      expect(outcome?.type).toBe("cadre-plugin-bridge.error");
+      expect(outcome?.type).toBe("kax-plugin-bridge.error");
       expect((outcome as PluginBridgeCallError).message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
     }
     expect(runtime.call).not.toHaveBeenCalled();
@@ -172,7 +172,7 @@ describe("registerUiStudioBridge", () => {
     registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("design.save", { blobId: "never-staged" }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.error");
+    expect(outcome?.type).toBe("kax-plugin-bridge.error");
     expect(runtime.call).not.toHaveBeenCalled();
   });
 
@@ -182,11 +182,11 @@ describe("registerUiStudioBridge", () => {
     const session = new PluginBridgeSession(IDENTITY, () => false);
     for (const method of UI_STUDIO_METHODS) {
       const outcome = await session.handle(request(method, { payload: {} }));
-      if (UI_STUDIO_WRITE_METHODS.has(method)) expect(outcome?.type, method).toBe("cadre-plugin-bridge.error");
-      else expect(outcome?.type, method).toBe("cadre-plugin-bridge.result");
+      if (UI_STUDIO_WRITE_METHODS.has(method)) expect(outcome?.type, method).toBe("kax-plugin-bridge.error");
+      else expect(outcome?.type, method).toBe("kax-plugin-bridge.result");
     }
     const sent = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "build the HUD" }));
-    expect(sent?.type).toBe("cadre-plugin-bridge.error");
+    expect(sent?.type).toBe("kax-plugin-bridge.error");
     expect(runtime.call).toHaveBeenCalledTimes(UI_STUDIO_METHODS.length - UI_STUDIO_WRITE_METHODS.size);
   });
 
@@ -198,7 +198,7 @@ describe("registerUiStudioBridge", () => {
     expect((outcome as PluginBridgeCallResult).result).toEqual({ sent: true });
     expect(runtime.sendInput).toHaveBeenCalledWith(IDENTITY, "Implement the HUD", expect.any(AbortSignal));
     const empty = await session.handle(request(UI_STUDIO_HOST_SEND_AGENT, { text: "   " }));
-    expect(empty?.type).toBe("cadre-plugin-bridge.error");
+    expect(empty?.type).toBe("kax-plugin-bridge.error");
   });
 
   it("does not answer an endpoint the plugin does not have", async () => {
@@ -206,7 +206,7 @@ describe("registerUiStudioBridge", () => {
     registerUiStudioBridge();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("readDownload", { payload: {} }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.error");
+    expect(outcome?.type).toBe("kax-plugin-bridge.error");
     expect(runtime.call).not.toHaveBeenCalled();
   });
 
@@ -216,6 +216,6 @@ describe("registerUiStudioBridge", () => {
     dispose();
     const session = new PluginBridgeSession(IDENTITY, () => true);
     const outcome = await session.handle(request("status", { payload: {} }));
-    expect(outcome?.type).toBe("cadre-plugin-bridge.error");
+    expect(outcome?.type).toBe("kax-plugin-bridge.error");
   });
 });

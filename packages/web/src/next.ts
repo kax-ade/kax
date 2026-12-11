@@ -44,7 +44,7 @@ export function safeNextPath(raw: string | null | undefined): string {
   return raw;
 }
 
-const PENDING_NEXT_KEY = "cadre.relay.pendingNext";
+const PENDING_NEXT_KEY = "kax.relay.pendingNext";
 
 /**
  * Remember a safe in-app return path across multi-step browser flows such as

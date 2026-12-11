@@ -1,4 +1,4 @@
-import { b64, generateSigningKeyPair } from "@cadre/crypto";
+import { b64, generateSigningKeyPair } from "@kax/crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { RelayUser } from "../store/store.js";
 import {
@@ -225,7 +225,7 @@ describe("relay org REST", () => {
         body: {
           error: "folder already checked out",
           projectId: "op-holder",
-          projectName: "cadre",
+          projectName: "kax",
           checkoutId: "co-9",
         },
       }),
@@ -242,7 +242,7 @@ describe("relay org REST", () => {
     // stays, because one notice reports several different calls.
     expect(error.message).toContain("folder already checked out");
     expect(error.message).toContain("create checkout");
-    expect(error.body).toMatchObject({ projectId: "op-holder", projectName: "cadre", checkoutId: "co-9" });
+    expect(error.body).toMatchObject({ projectId: "op-holder", projectName: "kax", checkoutId: "co-9" });
   });
 
   /*

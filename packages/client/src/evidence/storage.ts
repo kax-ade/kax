@@ -34,7 +34,7 @@ function checkedBlob(value: unknown): StoredBlob | undefined {
 /** Host-internal persistence. Callers must separately enforce live authorization before/after awaits. */
 export class EvidenceRepository {
   #database: Promise<IDBDatabase> | undefined;
-  constructor(private readonly factory: IDBFactory = globalThis.indexedDB, private readonly name = "cadre.spot-evidence", private readonly quota = EVIDENCE_LIMITS.storageBytes) {
+  constructor(private readonly factory: IDBFactory = globalThis.indexedDB, private readonly name = "kax.spot-evidence", private readonly quota = EVIDENCE_LIMITS.storageBytes) {
     if (!Number.isSafeInteger(quota) || quota < 1 || quota > EVIDENCE_LIMITS.storageBytes) throw new EvidenceError("invalid", "Invalid evidence storage quota");
   }
 

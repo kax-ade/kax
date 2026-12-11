@@ -130,7 +130,7 @@ describe("Tooltip", () => {
   it("stays open when the pointer moves from the trigger onto the tooltip, then hides on leave", async () => {
     const user = setup();
     render(
-      <Tooltip label="/work/cadre/README.md" dismissOnPointerLeave>
+      <Tooltip label="/work/kax/README.md" dismissOnPointerLeave>
         <button type="button">README.md</button>
       </Tooltip>,
     );
@@ -138,7 +138,7 @@ describe("Tooltip", () => {
     await user.hover(trigger);
     await advance(TOOLTIP_SHOW_DELAY_MS + 10);
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.textContent).toBe("/work/cadre/README.md");
+    expect(tooltip.textContent).toBe("/work/kax/README.md");
 
     // Pointer leaves trigger and enters tooltip within the hide delay: stays open.
     fireEvent.pointerLeave(trigger);

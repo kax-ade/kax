@@ -112,7 +112,7 @@ var b64 = base64.RawStdEncoding
 // hundred is an OOM kill produced by nothing more privileged than a TCP connection.
 //
 // The relay does not need this because Fastify's global limiter (`max: 100` a minute) sits in
-// front of every route it serves. `cadre-api` has no limiter, and §3.2's shared origin does not
+// front of every route it serves. `kax-api` has no limiter, and §3.2's shared origin does not
 // promise one either: Caddy's rate limiting is deployment configuration, and a memory bound
 // that depends on a reverse proxy being configured a particular way is not a bound.
 //

@@ -21,7 +21,7 @@
  * for. What stands in for it is the pair of properties that downgrade depends
  * on: the old build's own state is untouched (test 1), and this build's state
  * lives in a namespace the old one never reads (VS Code's IndexedDB, not
- * `cadre.settings`). Anything beyond that would need the old bundle checked out
+ * `kax.settings`). Anything beyond that would need the old bundle checked out
  * and served, which is a release-time exercise, not a suite this repo can run.
  */
 import { test, expect } from "./_fixtures.js";
@@ -69,10 +69,10 @@ import { gotoScenario, reloadWorkbench } from "./_ready";
  */
 test.describe.configure({ mode: "default" });
 
-const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
-const SESSION_TYPE_ID = "cadre.sessionEditor";
+const SAMPLE = "C:/work/kax/packages/client/src/sample.ts";
+const SESSION_TYPE_ID = "kax.sessionEditor";
 const EDITOR_MEMENTO_KEY = "memento/workbench.parts.editor";
-const SETTINGS_KEY = "cadre.settings";
+const SETTINGS_KEY = "kax.settings";
 
 /**
  * A page on the same origin that boots **no workbench**.
@@ -156,9 +156,9 @@ async function editStoredMemento(
  */
 async function seedTwoTabs(page: Page): Promise<void> {
   await gotoScenario(page, "workbench-shell");
-  await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+  await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
-  await page.evaluate(() => window.__cadreWorkbench!.flush());
+  await page.evaluate(() => window.__kaxWorkbench!.flush());
 }
 
 /**
@@ -173,17 +173,17 @@ async function seedTwoTabs(page: Page): Promise<void> {
  */
 test("pagehide alone makes the editor part write its memento", async ({ page }) => {
   await gotoScenario(page, "workbench-shell");
-  await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+  await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
 
   // Nothing has asked the parts to save yet, so there is nothing to read: the
   // memento is written in response to `onWillSaveState`, not as tabs change.
-  expect(await page.evaluate(() => window.__cadreWorkbench!.editorMemento())).toBeUndefined();
+  expect(await page.evaluate(() => window.__kaxWorkbench!.editorMemento())).toBeUndefined();
 
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
 
   await expect
-    .poll(async () => page.evaluate(() => window.__cadreWorkbench!.editorMemento()))
+    .poll(async () => page.evaluate(() => window.__kaxWorkbench!.editorMemento()))
     .toContain("sample.ts");
 });
 
@@ -236,12 +236,12 @@ test("the retained dockLayout survives a session in the new workbench", async ({
  */
 test("a session payload from an unknown version is dropped, and the rest restores", async ({ page }) => {
   await gotoScenario(page, "workbench-shell");
-  await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+  await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
   // A session `AppShell` will **not** reopen on boot, so its absence after the
   // reload is evidence about the deserializer rather than about the shell.
-  await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-that-vanished"));
+  await page.evaluate(() => window.__kaxWorkbench!.panes.openSession("session-that-vanished"));
   await expect(page.locator(".tabs-container .tab")).toHaveCount(3);
-  await page.evaluate(() => window.__cadreWorkbench!.flush());
+  await page.evaluate(() => window.__kaxWorkbench!.flush());
 
   await editStoredMemento(page, (raw) => {
     const patch = (node: unknown): void => {
@@ -251,7 +251,7 @@ test("a session payload from an unknown version is dropped, and the rest restore
       }
       if (!node || typeof node !== "object") return;
       const record = node as Record<string, unknown>;
-      if (record.id === "cadre.sessionEditor" && typeof record.value === "string") {
+      if (record.id === "kax.sessionEditor" && typeof record.value === "string") {
         record.value = JSON.stringify({ ...JSON.parse(record.value as string), v: 99 });
       }
       Object.values(record).forEach(patch);
@@ -286,7 +286,7 @@ test("a session payload from an unknown version is dropped, and the rest restore
   // which says the same thing the two `some(...)` assertions did and survives a slow restore.
   await expect(tabStrip.filter({ hasText: "sample.ts" })).toBeVisible();
   await expect(tabStrip.filter({ hasText: "session-editor" })).toBeVisible();
-  const active = await page.evaluate(() => window.__cadreWorkbench!.activeEditor());
+  const active = await page.evaluate(() => window.__kaxWorkbench!.activeEditor());
   expect(active?.typeId === SESSION_TYPE_ID || active?.resource?.includes("sample.ts")).toBe(true);
 });
 
@@ -303,7 +303,7 @@ test("a corrupt editor memento does not stop the workbench booting", async ({ pa
   // The parts are up and the shell is usable, which is the whole requirement.
   await expect(page.locator("[data-workbench-part='editor'] .part")).toHaveCount(1);
   await expect(page.locator("[data-workbench-part='sidebar'] .part")).toHaveCount(1);
-  await expect(page.locator("[data-cadre-session-pane]")).toHaveCount(1);
+  await expect(page.locator("[data-kax-session-pane]")).toHaveCount(1);
   // And the corruption actually took effect. Without this the test would pass
   // just as happily against the *original* memento - "it booted" is true either
   // way - so assert the thing that can only be true if the restore was skipped:
@@ -312,7 +312,7 @@ test("a corrupt editor memento does not stop the workbench booting", async ({ pa
   expect(booted.filter((text) => text.includes("sample.ts")), `restored from a corrupt memento`).toEqual([]);
 
   // And it recovers: the next run persists and restores normally.
-  await page.evaluate((path) => window.__cadreWorkbench!.openFile(path), SAMPLE);
+  await page.evaluate((path) => window.__kaxWorkbench!.openFile(path), SAMPLE);
   await expect(page.locator(".tabs-container .tab")).toHaveCount(2);
   await reloadWorkbench(page);
   const tabs = await page.locator(".tabs-container .tab").allInnerTexts();
@@ -335,5 +335,5 @@ test("absent workspace storage is a cold start, not a failure", async ({ page })
   // Exactly the tab `AppShell` opens for the active session: nothing restored,
   // nothing left over.
   expect(tabs.filter((text) => text.includes("sample.ts"))).toEqual([]);
-  await expect(page.locator("[data-cadre-session-pane][data-session-id='session-editor']")).toHaveCount(1);
+  await expect(page.locator("[data-kax-session-pane][data-session-id='session-editor']")).toHaveCount(1);
 });

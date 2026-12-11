@@ -2,7 +2,7 @@
  * The Content-Security-Policy gate.
  *
  * `app.security.csp` used to be `null` - no policy at all - which is what made the
- * Rust `cadre_exec` argv allowlist the only thing standing between a webview
+ * Rust `kax_exec` argv allowlist the only thing standing between a webview
  * compromise and local execution (bundled-daemon design 12.4, risk 7 in 16).
  * This spec is what keeps the policy honest, because the webview now hosts the VS
  * Code workbench and a policy that quietly breaks the editor is worse than none:
@@ -226,7 +226,7 @@ const summarise = (v: Violation[]) =>
 test.beforeAll(() => {
   if (!existsSync(join(DIST, "scenarios.html"))) {
     throw new Error(
-      `csp.spec.ts needs the built bundle at ${DIST}. Run \`pnpm --filter @cadre/client build\` first.`,
+      `csp.spec.ts needs the built bundle at ${DIST}. Run \`pnpm --filter @kax/client build\` first.`,
     );
   }
 });
@@ -306,7 +306,7 @@ test("the Tauri build leaves the policy to Tauri's own header", () => {
 test("the web build carries the policy itself, since the relay sends no header", () => {
   const webDist = join(DIST, "web");
   if (!existsSync(join(webDist, "index.html"))) {
-    test.skip(true, "run `pnpm --filter @cadre/client build:web` to cover the web target");
+    test.skip(true, "run `pnpm --filter @kax/client build:web` to cover the web target");
     return;
   }
   for (const page of ["index.html", "scenarios.html"]) {
@@ -329,7 +329,7 @@ const SCENARIOS = [
   "markdown-transcript",
   "editor-markdown",
   // Side by side is the one composition where the preview's own local image is read through the
-  // `cadre://` provider and painted from a `data:` URL *beside* a Monaco editor - two surfaces
+  // `kax://` provider and painted from a `data:` URL *beside* a Monaco editor - two surfaces
   // under one policy, and the place a provider that handed back a `blob:` or an `http:` src would
   // first be refused.
   "editor-markdown-side-by-side",
@@ -439,7 +439,7 @@ async function serveHostilePluginDocument(): Promise<{ url: string; close(): Pro
     }).end(`<!doctype html><script>
       window.__gotBridgePort = false;
       addEventListener("message", event => {
-        if (event.data?.type === "cadre-plugin-bridge.init" && event.ports.length > 0) {
+        if (event.data?.type === "kax-plugin-bridge.init" && event.ports.length > 0) {
           window.__gotBridgePort = true;
         }
       });
@@ -482,7 +482,7 @@ async function frameViolationsOf(iframe: ReturnType<Page["locator"]>): Promise<V
  * `scripts/tauri.mjs` hands to Tauri, so this suite and the build cannot disagree). The host then
  * posts the studio's own single-file document to the loader, which runs its module scripts as
  * `blob:` imports and reports `loaded`; only then does the bridge grant the port and mark the iframe
- * `data-cadre-plugin-document="loaded"` (`workbench/pluginBridge.ts`).
+ * `data-kax-plugin-document="loaded"` (`workbench/pluginBridge.ts`).
  *
  * Why this shape, and what it proves: the frame has an opaque origin, so it can fetch nothing --
  * not this origin's chunks, not a `blob:` this page minted, and a loopback `http://` server is
@@ -516,11 +516,11 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
         await recordViolations(page);
 
         await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
-        await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+        await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
         await openAssetStudio(page);
-        await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+        await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-        const frames = page.locator("[data-cadre-plugin-pane] iframe");
+        const frames = page.locator("[data-kax-plugin-pane] iframe");
         await expect(frames).toHaveCount(1);
         await expect(frames).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
         // A srcdoc document and no URL: nothing on this origin, no loopback server, no blob. The
@@ -529,7 +529,7 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
         expect(await frames.getAttribute("srcdoc")).toContain("<script type=\"module\">");
         // The proof that the package's document *ran*: the bridge sets this only after the loader
         // has executed every module script and posted `loaded`, and never on a timeout or an error.
-        await expect(frames).toHaveAttribute("data-cadre-plugin-document", "loaded");
+        await expect(frames).toHaveAttribute("data-kax-plugin-document", "loaded");
 
         const studio = frames.contentFrame().getByTestId("asset-studio");
         await expect(studio).toBeVisible();
@@ -573,13 +573,13 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
     try {
       await recordViolations(page);
       await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
-      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
       await openAssetStudio(page);
 
-      const pane = page.locator("[data-cadre-plugin-pane]");
+      const pane = page.locator("[data-kax-plugin-pane]");
       const iframe = pane.locator("iframe");
       await expect(iframe).toHaveCount(1);
-      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loading");
+      await expect(iframe).toHaveAttribute("data-kax-plugin-document", "loading");
 
       // The pane's verdict, within the bridge's own deadline plus a margin: the document failed (the
       // loader reported the refused import) rather than timed out, but either is "never granted".
@@ -588,8 +588,8 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
       await expect(notice).toContainText(PLUGIN_BRIDGE_DOCUMENT_FAILED);
 
       // Still `loading`, not `loaded`: the bridge's dataset moves only on the loader's clean `loaded`.
-      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loading");
-      await expect(iframe).not.toHaveAttribute("data-cadre-plugin-document", "loaded");
+      await expect(iframe).toHaveAttribute("data-kax-plugin-document", "loading");
+      await expect(iframe).not.toHaveAttribute("data-kax-plugin-document", "loaded");
       // And the studio never appeared: the loader swapped the markup in, but no module ran to fill it.
       await expect(iframe.contentFrame().getByTestId("asset-studio")).toHaveCount(0);
 
@@ -611,8 +611,8 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
       await recordViolations(page);
       await gotoScenario(page, "buddy-plugin-pane", { base: server.base });
       await openAssetStudio(page);
-      const iframe = page.locator("[data-cadre-plugin-pane] iframe");
-      await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loaded");
+      const iframe = page.locator("[data-kax-plugin-pane] iframe");
+      await expect(iframe).toHaveAttribute("data-kax-plugin-document", "loaded");
       const trusted = await (await iframe.elementHandle())!.contentFrame();
       await expect(iframe.contentFrame().getByTestId("asset-studio")).toBeVisible();
 
@@ -635,9 +635,9 @@ test.describe("the Asset Studio plugin frame as a srcdoc document under the ship
   });
 });
 
-// The cadre.3d-previewer document carries three module scripts (adapter, engine, upstream client) that
+// The kax.3d-previewer document carries three module scripts (adapter, engine, upstream client) that
 // depend on running in order; the loader runs them as sequential awaited `blob:` imports.
-test("the cadre.3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
+test("the kax.3d-previewer adapter, engine and upstream client all run under the shipped policy", async ({ page }) => {
   const server = await serveDist(POLICY);
   const refusals: string[] = [];
   page.on("console", (message) => {
@@ -646,11 +646,11 @@ test("the cadre.3d-previewer adapter, engine and upstream client all run under t
   try {
     await recordViolations(page);
     await gotoScenario(page, "buddy-3d-previewer", { base: server.base });
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openPluginEditor(page, "3D Asset Studio");
-    const iframe = page.locator("[data-cadre-plugin-pane] iframe");
+    const iframe = page.locator("[data-kax-plugin-pane] iframe");
     await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
-    await expect(iframe).toHaveAttribute("data-cadre-plugin-document", "loaded");
+    await expect(iframe).toHaveAttribute("data-kax-plugin-document", "loaded");
     const viewer = iframe.contentFrame().getByTestId("3d-previewer");
     await expect(viewer).toHaveAttribute("data-pbr-ready", "1");
     await expect(viewer.locator("canvas")).toBeVisible();

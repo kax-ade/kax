@@ -1,4 +1,4 @@
-import { isUnderRoot, normalizePath } from "@cadre/protocol";
+import { isUnderRoot, normalizePath } from "@kax/protocol";
 
 export { isUnderRoot };
 

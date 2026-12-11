@@ -29,7 +29,7 @@
  * screenshot.
  */
 
-import { DATA_PART, type CadreRoundOutcome, type CadreRoundSpan } from "./convert.js";
+import { DATA_PART, type KaxRoundOutcome, type KaxRoundSpan } from "./convert.js";
 import { imagesOfParts, type TurnImage } from "./turnImages.js";
 import { SPAWN_TOOLS } from "./board.js";
 
@@ -100,7 +100,7 @@ export interface Round {
    */
   readonly toolCallIds: readonly string[];
   /**
-   * The prompt's position in the conversation's events (`CadreRoundSpan.promptIndex`), or
+   * The prompt's position in the conversation's events (`KaxRoundSpan.promptIndex`), or
    * `undefined` for a round with no prompt. The turn card's join to the session's edits: unlike the
    * tool call ids it survives the transcript window, which can cut a long round's early calls off.
    */
@@ -116,11 +116,11 @@ export interface Round {
   /**
    * How the round ended, in the daemon's own words, or `undefined` when nothing said.
    *
-   * Read off the prompt's {@link CadreRoundSpan} rather than derived here, for the reason the span
+   * Read off the prompt's {@link KaxRoundSpan} rather than derived here, for the reason the span
    * itself records: the lifecycle edge that carries it renders no row, so this module cannot see it.
    * Absent for a round still running and for any transcript with no lifecycle edges in it.
    */
-  readonly outcome: CadreRoundOutcome | undefined;
+  readonly outcome: KaxRoundOutcome | undefined;
   /** The prompt's stamp; `undefined` when the transcript carries none. */
   readonly startedAt: string | undefined;
   /** The last stamp in the round. Equal to `startedAt` for a round nothing has answered. */
@@ -281,8 +281,8 @@ const FOLD_SURVIVING_KINDS: ReadonlySet<string> = new Set([
  * one.
  *
  * **Two shapes, and mixing them up was a real defect rather than a hypothetical.** The converter emits
- * `{ type: "data-cadre-error", data }`; `fromThreadMessageLike` rewrites that to
- * `{ type: "data", name: "cadre-error", data }`, which is what a renderer actually receives. A check
+ * `{ type: "data-kax-error", data }`; `fromThreadMessageLike` rewrites that to
+ * `{ type: "data", name: "kax-error", data }`, which is what a renderer actually receives. A check
  * written against the converter's spelling therefore matched in a unit test fed converter output and
  * matched **nothing at runtime** — an `error` part folded away with the work it was supposed to
  * outlive, silently.
@@ -493,7 +493,7 @@ export interface RoundStub {
   /** The prompt's first line, capped — the dot's accessible name and its tooltip. */
   readonly prompt: string;
   /** How the round ended, from the prompt's span. `undefined` while it runs, or when nothing said. */
-  readonly outcome: CadreRoundOutcome | undefined;
+  readonly outcome: KaxRoundOutcome | undefined;
 }
 
 function roundOf(messages: readonly RoundMessageLike[]): Round {
@@ -549,7 +549,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
 
   const closingIndex = closingWorkIndex ?? lastSlotIndex;
   // Both ends come off the prompt, which is the only message in a round whose metadata survives the
-  // library's fold. See `CadreRoundSpan` in `convert.ts` - the span also covers events that render
+  // library's fold. See `KaxRoundSpan` in `convert.ts` - the span also covers events that render
   // no row at all, which is why it cannot be recovered from the messages here.
   const span = spanOf(prompt);
   return {
@@ -648,7 +648,7 @@ function alwaysVisible(part: unknown): boolean {
 }
 
 /**
- * The `CadreLogData` on a log part, read defensively.
+ * The `KaxLogData` on a log part, read defensively.
  *
  * Read rather than cast because this walks parts from two sources — the runtime's messages and the
  * converter's own output, which `dataPartName` documents — and a fixture that hand-builds a part
@@ -725,10 +725,10 @@ function tailIndexOf(parts: readonly unknown[]): number | undefined {
  * by an older client, and one non-string end must not put `NaN` through `elapsedMs` — which would
  * clamp to `0s` and so *claim* the round was instant, where saying nothing is the truth.
  */
-function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefined {
+function spanOf(prompt: RoundMessageLike | undefined): KaxRoundSpan | undefined {
   const span = prompt?.metadata?.custom?.["round"];
   if (typeof span !== "object" || span === null) return undefined;
-  const { startedAt, endedAt, outcome, durationMs } = span as Partial<CadreRoundSpan>;
+  const { startedAt, endedAt, outcome, durationMs } = span as Partial<KaxRoundSpan>;
   if (typeof startedAt !== "string" || typeof endedAt !== "string") return undefined;
   const timing = { startedAt, endedAt, ...(typeof durationMs === "number" && Number.isSafeInteger(durationMs) && durationMs >= 0 ? { durationMs } : {}) };
   /*
@@ -737,7 +737,7 @@ function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefine
     printed whatever string it found would put an untranslated wire value on the row.
 
     A value that fails the check degrades to `"unknown"` rather than to `undefined`, and the
-    distinction is the one {@link CadreRoundOutcome} documents: the round *did* report an end, so
+    distinction is the one {@link KaxRoundOutcome} documents: the round *did* report an end, so
     nothing downstream may go back to inferring one from the tool calls.
   */
   if (typeof outcome !== "string") return timing;

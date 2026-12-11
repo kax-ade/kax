@@ -7,13 +7,13 @@ test('a service failure is actionable and never claims there are no files or tha
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible();
-  await page.evaluate(() => { window.__cadre2dFixture!.scanError = 'The plugin service is missing'; window.__cadreWorkbench!.closeActiveEditor(); });
+  await page.evaluate(() => { window.__kax2dFixture!.scanError = 'The plugin service is missing'; window.__kaxWorkbench!.closeActiveEditor(); });
   await openAssetStudio(page);
   await expect(view.getByRole('alert')).toContainText('The plugin service is missing');
   await expect(view.getByText('Connecting…', {exact:true})).toHaveCount(0);
   await expect(view.getByText('Read-only workspace', {exact:true})).toHaveCount(0);
   await expect(view.getByText('No supported 2D resources in this workspace.', {exact:true})).toHaveCount(0);
-  await page.evaluate(() => { window.__cadre2dFixture!.scanError = ''; });
+  await page.evaluate(() => { window.__kax2dFixture!.scanError = ''; });
   await view.getByRole('button', {name:'Retry resource scan'}).click();
   await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible();
   await expect(view.getByRole('button', {name:'Save',exact:true})).toBeEnabled();
@@ -23,7 +23,7 @@ test('large catalogues render a bounded window and search beyond the first page'
   await gotoScenario(page, 'buddy-plugin-pane-open');
   const view = page.locator('iframe[title="2D Asset Studio"]').contentFrame();
   await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible();
-  await page.evaluate(() => { const state = window.__cadre2dFixture!, image = state.files.get('art/hero.png')!; for (let i = 0; i < 410; i++) state.files.set(`nested/assets/resource-${i}.png`, {...image}); });
+  await page.evaluate(() => { const state = window.__kax2dFixture!, image = state.files.get('art/hero.png')!; for (let i = 0; i < 410; i++) state.files.set(`nested/assets/resource-${i}.png`, {...image}); });
   await view.getByRole('button', {name:'Resources',exact:true}).click();
   await view.getByRole('button', {name:'Refresh resources'}).click();
   await expect.poll(() => view.getByRole('listbox', {name:'2D resources'}).getByRole('option').count()).toBeLessThan(40);
@@ -47,7 +47,7 @@ test('the asset list stays visible beside the editor in a narrow pane', async ({
   await view.getByRole('option', {name:/hero.png/}).click();
   await expect(view.getByRole('listbox', {name:'2D resources'})).toBeVisible();
   const longPath = 'evidence/improvement/before/assets/moonwood/characters/long-path.png';
-  await page.evaluate(path => { const state = window.__cadre2dFixture!; state.files.set(path, {...state.files.get('art/hero.png')!}); }, longPath);
+  await page.evaluate(path => { const state = window.__kax2dFixture!; state.files.set(path, {...state.files.get('art/hero.png')!}); }, longPath);
   await view.getByLabel('Search resources').fill('long-path');
   const row = view.getByRole('option', {name:/long-path.png/});
   await expect(row).toBeVisible();

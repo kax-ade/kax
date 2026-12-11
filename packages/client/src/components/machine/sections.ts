@@ -1,6 +1,6 @@
 /** Machine settings navigation. General comes first; related controls share a labelled group. */
 
-import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@cadre/protocol";
+import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@kax/protocol";
 import type { MessageKey } from "../../i18n/index.js";
 
 /** Destinations in the machine settings dialog; list preferences live in the machine switcher. */
@@ -53,7 +53,7 @@ export const PROVIDER_VENDORS: readonly Vendor[] = PROVIDER_IDS;
 
 /**
  * Product names, spelled the same in every language. Read off the provider descriptors
- * (`@cadre/protocol`'s `PROVIDERS`), which every surface that names a provider now shares.
+ * (`@kax/protocol`'s `PROVIDERS`), which every surface that names a provider now shares.
  */
 export const VENDOR_LABELS: Record<Vendor, string> = {
   claude: PROVIDERS.claude.label,
@@ -63,7 +63,7 @@ export const VENDOR_LABELS: Record<Vendor, string> = {
 
 /**
  * The agents the alpha offers but does not stand behind yet (#752): Claude and Codex are the alpha's
- * vendors, and Gemini (ACP) is drawn with an Experimental chip in the provider settings. CADRE reads
+ * vendors, and Gemini (ACP) is drawn with an Experimental chip in the provider settings. KAX reads
  * none of Gemini's configuration, so it can only ever report that Gemini launches, never who it is
  * signed in as (`setupSteps.ts` `READS_A_REFERENCE`); and the new-chat picker does not offer it at all
  * (`draftSpawn.ts` `DRAFT_VENDORS`).

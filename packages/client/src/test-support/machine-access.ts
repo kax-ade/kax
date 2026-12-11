@@ -1,4 +1,4 @@
-import type { MachineAccess, MachinePermission } from "@cadre/protocol";
+import type { MachineAccess, MachinePermission } from "@kax/protocol";
 
 /**
  * A `machineId -> permission` map as the **rows** `setMachineAccess` takes.

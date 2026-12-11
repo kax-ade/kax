@@ -14,7 +14,7 @@
  * enumerated, so this layer genuinely cannot say which it was and a caller renders it as a state
  * rather than as an error.
  */
-import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayIdentity } from "@kax/transport/client";
 import { relayFailure } from "./errors.js";
 
 export interface RelayUserInfo {

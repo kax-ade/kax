@@ -8,7 +8,7 @@ test.describe.serial("Clerk OAuth login", () => {
   let stack: Stack;
   let provider: Server;
   let issuer: string;
-  let subject = "user_cadre_e2e";
+  let subject = "user_kax_e2e";
   const codes = new Map<string, { challenge: string; redirect: string }>();
 
   test.beforeAll(async () => {
@@ -17,7 +17,7 @@ test.describe.serial("Clerk OAuth login", () => {
       res.setHeader("Content-Type", "application/json");
       if (url.pathname === "/oauth/authorize") {
         if (
-          url.searchParams.get("client_id") !== "cadre-web-e2e" ||
+          url.searchParams.get("client_id") !== "kax-web-e2e" ||
           url.searchParams.get("code_challenge_method") !== "S256"
         ) {
           res.writeHead(400).end();
@@ -49,7 +49,7 @@ test.describe.serial("Clerk OAuth login", () => {
               .digest("base64url") ||
           req.headers.authorization !==
             "Basic " +
-              Buffer.from("cadre-web-e2e:e2e-client-secret").toString("base64")
+              Buffer.from("kax-web-e2e:e2e-client-secret").toString("base64")
         ) {
           res.writeHead(401).end();
           return;
@@ -144,24 +144,24 @@ test.describe.serial("Clerk OAuth login", () => {
     expect(login.status()).toBe(403);
   });
 
-  test("a passwordless user confirms and deletes their CADRE account in the browser", async ({ page }, testInfo) => {
+  test("a passwordless user confirms and deletes their KAX account in the browser", async ({ page }, testInfo) => {
     await page.goto(stack.origin + "/account");
     await page.getByRole("link", { name: "Continue with AlayaLab account" }).click();
     await expect(page.getByRole("button", { name: "Delete account permanently" })).toBeVisible();
     await expect(page.getByLabel("Your password")).toHaveCount(0);
-    const originalToken = await page.evaluate(() => localStorage.getItem("cadre.relay.token"));
+    const originalToken = await page.evaluate(() => localStorage.getItem("kax.relay.token"));
     subject = "another_clerk_account";
     await page.getByRole("button", { name: "Confirm with AlayaLab account" }).click();
-    await expect(page.getByRole("alert")).toContainText("belongs to a different CADRE account");
+    await expect(page.getByRole("alert")).toContainText("belongs to a different KAX account");
     await page.screenshot({ path: testInfo.outputPath("clerk-account-mismatch.png"), fullPage: true });
-    expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBe(originalToken);
+    expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBe(originalToken);
     await page.getByRole("button", { name: "Delete account permanently" }).click();
     await expect(page.getByRole("alert")).toContainText("Confirm with your AlayaLab account");
-    subject = "user_cadre_e2e";
+    subject = "user_kax_e2e";
     await page.getByRole("button", { name: "Confirm with AlayaLab account" }).click();
     await page.waitForURL(stack.origin + "/account");
     await expect(page.getByRole("button", { name: "Confirm with AlayaLab account" })).toBeEnabled();
-    expect(await page.evaluate(() => localStorage.getItem("cadre.relay.token"))).toBe(originalToken);
+    expect(await page.evaluate(() => localStorage.getItem("kax.relay.token"))).toBe(originalToken);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: testInfo.outputPath("clerk-account-confirmed-mobile.png"), fullPage: true });
     await page.getByRole("button", { name: "Delete account permanently" }).click();

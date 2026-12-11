@@ -14,8 +14,8 @@ const CHAT_LIST = "chats";
 
 async function openDelegation(page: Page) {
   await gotoScenario(page, "buddy-subagents-turn-list");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-  const round = page.locator(".cadre-session-pane[data-session-id='session-editor'] [data-round]").filter({
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+  const round = page.locator(".kax-session-pane[data-session-id='session-editor'] [data-round]").filter({
     has: page.locator("[data-round-prompt]").getByText("Review the sidebar layout.", { exact: true }),
   });
   const roundToggle = round.locator("[data-round-header] button");
@@ -24,7 +24,7 @@ async function openDelegation(page: Page) {
   const groupToggle = group.locator(":scope > button");
   if (await groupToggle.getAttribute("aria-expanded") === "false") await groupToggle.click();
   await group.locator(`[data-testid='tool-subagent-open'][data-session-id='${DONE}']`).click();
-  return page.locator(`[data-cadre-subagent-pane][data-session-id='${DONE}']`);
+  return page.locator(`[data-kax-subagent-pane][data-session-id='${DONE}']`);
 }
 
 test.describe.serial("subagents open in a panel", () => {
@@ -45,7 +45,7 @@ test.describe.serial("subagents open in a panel", () => {
     const pane = await openDelegation(page);
     await expect(pane).toHaveCount(1);
     await pane.getByTestId("subagent-header-parent").click();
-    expect(await page.evaluate(() => window.__cadreWorkbench!.activeSessionId())).toBe("session-editor");
+    expect(await page.evaluate(() => window.__kaxWorkbench!.activeSessionId())).toBe("session-editor");
   });
 
   test("no subagent is a sidebar row", async ({ page }) => {

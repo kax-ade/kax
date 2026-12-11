@@ -8,7 +8,7 @@ import { pluginBridgeBinaryResult, registerPluginBridgeMethod } from "../workben
 export function installFbxIntakeFixture(calls: {method:string;params:unknown}[]): () => void {
   const disposers: (() => void)[] = [];
   for (const method of ["pbr.list","pbr.read","model.read","model.library","model.preview","model.fbx.source","model.fbx.import","model.fbx.history"]) {
-    disposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
+    disposers.push(registerPluginBridgeMethod("kax.3d-previewer","kax.3d-previewer.editor",method,{
       requiresWrite:method === "model.fbx.import",effect:method === "model.fbx.import" ? "confirm" : "read",
       ...(method === "model.fbx.import" ? {inputBytesLimit:4194304} : {}),
       async handler(raw,_identity,context) {

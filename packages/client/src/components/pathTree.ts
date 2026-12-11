@@ -9,7 +9,7 @@ export interface PathNode {
   isDir: boolean;
 }
 
-export const TREE_ROOT = "cadre:roots" as const;
+export const TREE_ROOT = "kax:roots" as const;
 
 export interface PathTreeSource {
   roots(signal: AbortSignal): Promise<PathNode[]>;

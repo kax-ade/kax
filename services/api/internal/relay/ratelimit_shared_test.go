@@ -10,7 +10,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
 )
 
 // TestTheSharedStoreReachesTheRelaysLimiter: the relay's twin of internal/server's wiring test.

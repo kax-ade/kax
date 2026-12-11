@@ -76,7 +76,7 @@ export function AboutSettings({
       appVersion: version,
       appBuild: APP_BUILD,
       engine: info
-        ? { cadreVersion: info.cadreVersion, protocolVersion: info.protocolVersion, build: info.build }
+        ? { kaxVersion: info.kaxVersion, protocolVersion: info.protocolVersion, build: info.build }
         : null,
       engineNote: daemon.available
         ? tStatic("misc.diagnostics.engineNotRunning")
@@ -102,7 +102,7 @@ export function AboutSettings({
   return (
     <div className="flex flex-col gap-3 text-sm">
       <div>
-        <div className="font-display text-lg font-semibold tracking-tight">CADRE</div>
+        <div className="font-display text-lg font-semibold tracking-tight">KAX</div>
         <div className="text-xs text-muted-foreground">
           {t("settings.about.tagline")}
         </div>

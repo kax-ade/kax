@@ -2,9 +2,9 @@ import {
   DeviceAuthPollResponse,
   DeviceAuthStartResponse,
   type DeviceKind,
-} from "@cadre/protocol";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import { withKeyBindingProof } from "@cadre/transport/client";
+} from "@kax/protocol";
+import { generateSigningKeyPair } from "@kax/crypto";
+import { withKeyBindingProof } from "@kax/transport/client";
 import type { Credentials } from "../components/signin/CredentialsStep.js";
 import { withRequestTimeout } from "./timeout.js";
 

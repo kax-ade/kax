@@ -7,7 +7,7 @@ vi.mock('../workbench/pluginBridge.js', () => ({
   pluginBridgeBinaryResult: (bytes: Uint8Array) => ({ bytes }),
 }));
 vi.mock('./hostRuntime.js', () => ({ requirePluginHostRuntime: () => ({ download }) }));
-const identity = { machineId: 'm', sessionId: 's', pluginId: 'cadre.asset-studio', contributionId: 'cadre.asset-studio.editor', instanceId: 'frame' };
+const identity = { machineId: 'm', sessionId: 's', pluginId: 'kax.asset-studio', contributionId: 'kax.asset-studio.editor', instanceId: 'frame' };
 const context = { canWrite: true, bytes: new Uint8Array([1]), registerCleanup: () => () => {} };
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); discardPluginSave(identity); vi.unstubAllGlobals(); vi.clearAllMocks(); });

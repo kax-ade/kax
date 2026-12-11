@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { Circle, CircleCheck, CircleDot, CircleHelp, CircleX, ExternalLink, FileDiff, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
-import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "@cadre/protocol/plugin-panel";
+import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "@kax/protocol/plugin-panel";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import { cn } from "../../lib/utils.js";
@@ -103,7 +103,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     const aside = <>{badge(block.badge)}{help(block.help)}{refresh(block.refresh)}</>;
     return <Section key={block.id} id={id} title={text(block.title)} flat={flat} aside={aside}>{body(block)}</Section>;
   };
-  return <div data-cadre-native-panel className="contents">{document.blocks.map((block) => block.kind === "section" ? section(block) : (
+  return <div data-kax-native-panel className="contents">{document.blocks.map((block) => block.kind === "section" ? section(block) : (
     <SectionGroup key={block.id} id={`${namespace}.groups.${block.id}`} title={text(block.title)} aside={refresh(block.refresh)}>{block.sections.map((child) => section(child, block.id, block.layout === "flat"))}</SectionGroup>
   ))}</div>;
 }

@@ -13,7 +13,7 @@ import { BusyStatus } from "./BusyStatus.js";
  * Shows **nothing** about the workspace before authentication — no name, no inviter, no member
  * count — so an invite URL leaked into logs or a link unfurler cannot reveal private workspace
  * metadata. Visitors sign in or register first (with `code` preserved across login, registration,
- * and email verification), or hand off directly to the desktop app via `cadre://join`.
+ * and email verification), or hand off directly to the desktop app via `kax://join`.
  */
 export function Join({ code, navigate }: { code: string; navigate: (path: string) => void }): JSX.Element {
   const t = useT();
@@ -38,7 +38,7 @@ export function Join({ code, navigate }: { code: string; navigate: (path: string
   const loginPath = `/login?next=${encodeURIComponent(selfPath)}`;
   const registerPath = `/register?next=${encodeURIComponent(selfPath)}`;
   const appLink = trimmed
-    ? `cadre://join?${new URLSearchParams({ code: trimmed, relay: location.origin }).toString()}`
+    ? `kax://join?${new URLSearchParams({ code: trimmed, relay: location.origin }).toString()}`
     : "";
 
   async function redeem(): Promise<void> {

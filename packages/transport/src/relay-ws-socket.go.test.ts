@@ -5,17 +5,17 @@
  * engine.io — so "the clients speak the raw protocol" is a claim about *that* server, and a suite
  * that only ever drove the TypeScript relay (or this package's own stub) could be green while the
  * cutover it authorizes takes the desktop app and the CLI offline. Everything here therefore runs
- * against a real `cadre-relay` process.
+ * against a real `kax-relay` process.
  *
  * ## How to run it
  *
  * ```sh
  * # from the repo root; needs Go on PATH and nothing else
- * GO_RELAY_CONFORMANCE=1 pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+ * GO_RELAY_CONFORMANCE=1 pnpm --filter @kax/transport exec vitest run src/relay-ws-socket.go.test.ts
  *
  * # or point it at a binary you already built, skipping the ~20s `go build`
- * GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN=/path/to/cadre-relay \
- *   pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+ * GO_RELAY_CONFORMANCE=1 KAX_GO_RELAY_BIN=/path/to/kax-relay \
+ *   pnpm --filter @kax/transport exec vitest run src/relay-ws-socket.go.test.ts
  * ```
  *
  * Without `GO_RELAY_CONFORMANCE=1` every case is skipped, so `pnpm test` is unaffected on a machine
@@ -50,16 +50,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@kax/protocol";
 import {
   createRelayWsSocket, HEARTBEAT_SESSION_ID, type RelaySocket, type RelayWebSocketLike,
 } from "./relay-ws-socket.js";
 
 const RUN = process.env["GO_RELAY_CONFORMANCE"] === "1";
 
-const ISSUER = "cadre-transport-conformance";
-const USER_AUDIENCE = "cadre-relay";
-const MACHINE_AUDIENCE = "cadre-relay-uplink";
+const ISSUER = "kax-transport-conformance";
+const USER_AUDIENCE = "kax-relay";
+const MACHINE_AUDIENCE = "kax-relay-uplink";
 const KID = "conformance-1";
 
 const OWNER = "u-owner";
@@ -85,31 +85,31 @@ type GoRelay = { origin: string; stop(): Promise<void>; log(): string };
  *
  * The environment is assembled rather than inherited, and the deletions matter for the reason
  * `packages/relay`'s harness gives at length: a development machine's `DATABASE_URL` names a live
- * database and `CADRE_RELAY_REDIS_URL` turns this into a node of somebody's cluster.
+ * database and `KAX_RELAY_REDIS_URL` turns this into a node of somebody's cluster.
  */
 const startGoRelay = async (jwksPath: string, fixturePath: string): Promise<GoRelay> => {
   // Out of `packages/` entirely: the Go module lives at `services/api`, not beside this one.
   const moduleDir = resolve(__dirname, "../../../services/api");
-  let binary = process.env["CADRE_GO_RELAY_BIN"];
+  let binary = process.env["KAX_GO_RELAY_BIN"];
   if (binary === undefined || binary.trim() === "") {
-    binary = join(mkdtempSync(join(tmpdir(), "cadre-go-relay-")), process.platform === "win32" ? "relay.exe" : "relay");
-    await promisify(execFile)("go", ["build", "-o", binary, "./cmd/cadre-relay"], { cwd: moduleDir });
+    binary = join(mkdtempSync(join(tmpdir(), "kax-go-relay-")), process.platform === "win32" ? "relay.exe" : "relay");
+    await promisify(execFile)("go", ["build", "-o", binary, "./cmd/kax-relay"], { cwd: moduleDir });
   }
   const env = { ...process.env };
   for (const key of [
-    "DATABASE_URL", "CADRE_RELAY_REDIS_URL", "CADRE_RELAY_REDIS_PREFIX", "CADRE_RELAY_NODE_ID",
+    "DATABASE_URL", "KAX_RELAY_REDIS_URL", "KAX_RELAY_REDIS_PREFIX", "KAX_RELAY_NODE_ID",
     "S3_ENDPOINT", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_BUCKET",
   ]) delete env[key];
 
   const child = spawn(binary, [], {
     env: {
       ...env,
-      CADRE_RELAY_ADDR: "127.0.0.1:0",
-      CADRE_API_ISSUER: ISSUER,
+      KAX_RELAY_ADDR: "127.0.0.1:0",
+      KAX_API_ISSUER: ISSUER,
       RELAY_TOKEN_AUDIENCE: USER_AUDIENCE,
       RELAY_UPLINK_AUDIENCE: MACHINE_AUDIENCE,
-      CADRE_API_JWKS_FILE: jwksPath,
-      CADRE_RELAY_FIXTURE: fixturePath,
+      KAX_API_JWKS_FILE: jwksPath,
+      KAX_RELAY_FIXTURE: fixturePath,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -192,7 +192,7 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
     new Promise((done) => socket.emit("room", request, done as (result: never) => void));
 
   beforeAll(async () => {
-    const directory = mkdtempSync(join(tmpdir(), "cadre-transport-go-"));
+    const directory = mkdtempSync(join(tmpdir(), "kax-transport-go-"));
     const jwksPath = join(directory, "jwks.json");
     const fixturePath = join(directory, "fixture.json");
 
@@ -214,7 +214,7 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
      */
     const machineKeys = generateKeyPairSync("ed25519");
     const machinePublicKeyDer = machineKeys.publicKey.export({ format: "jwk" }) as { x: string };
-    // The relay reads the key in `@cadre/crypto`'s alphabet: standard base64, padded. The JWK's `x`
+    // The relay reads the key in `@kax/crypto`'s alphabet: standard base64, padded. The JWK's `x`
     // is base64url, so it is re-encoded rather than passed through — the two spellings are
     // different strings and only one of them thumbprints to the claim below.
     const machineKeyRaw = Buffer.from(machinePublicKeyDer.x, "base64url");
@@ -243,7 +243,7 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
       publicKey: machinePublicKey,
       signature: signBytes(
         null,
-        Buffer.from(`cadre-relay-pop:v1:${machineId}:${nonce}`, "utf8"),
+        Buffer.from(`kax-relay-pop:v1:${machineId}:${nonce}`, "utf8"),
         machineKeys.privateKey as unknown as Parameters<typeof signBytes>[2],
       ).toString("base64"),
     });

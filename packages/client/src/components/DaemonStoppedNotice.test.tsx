@@ -17,8 +17,8 @@ function running(): DaemonStatus {
     url: URL,
     canStop: true,
     info: {
-      pid: 1, port: 7878, stateDir: "C:/Users/dev/.cadre", logFile: "C:/Users/dev/.cadre/logs/daemon.log",
-      startedBy: "app", nonce: "boot-1", cadreVersion: "0.1.0", protocolVersion: "0.1.0",
+      pid: 1, port: 7878, stateDir: "C:/Users/dev/.kax", logFile: "C:/Users/dev/.kax/logs/daemon.log",
+      startedBy: "app", nonce: "boot-1", kaxVersion: "0.1.0", protocolVersion: "0.1.0",
       nodeVersion: "none", capabilities: ["claude"],
     },
   };
@@ -116,7 +116,7 @@ describe("DaemonStoppedNotice", () => {
     const wedged: DaemonStatus = {
       state: "failed",
       url: URL,
-      error: { kind: "unresponsive", message: "the CADRE daemon on port 7878 (pid 56132) is running but not responding" },
+      error: { kind: "unresponsive", message: "the KAX daemon on port 7878 (pid 56132) is running but not responding" },
     };
 
     it("says it is not responding, offers no Start, and restarts only after a confirmation", () => {

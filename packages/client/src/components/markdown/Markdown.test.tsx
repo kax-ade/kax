@@ -108,7 +108,7 @@ describe("markdown rendering", () => {
  * without a click - see `images.ts`.
  */
 describe("markdown images", () => {
-  const DOC = "cadre://machine-studio/c:/work/cadre/docs/BUDGETS.md";
+  const DOC = "kax://machine-studio/c:/work/kax/docs/BUDGETS.md";
   const PNG = new Uint8Array([137, 80, 78, 71]);
 
   afterEach(() => {
@@ -125,7 +125,7 @@ describe("markdown images", () => {
     // the only shape that can reach the screen at all.
     expect(img.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
     expect(img.getAttribute("alt")).toBe("flow");
-    expect(loadImage).toHaveBeenCalledWith("cadre://machine-studio/c:/work/cadre/docs/img/flow.png");
+    expect(loadImage).toHaveBeenCalledWith("kax://machine-studio/c:/work/kax/docs/img/flow.png");
   });
 
   it("reads nothing from disk for a chat turn, even when a loader is available", async () => {
@@ -228,7 +228,7 @@ describe("markdown images", () => {
       "blob:https://example.test/9f2",
       "javascript:alert(1)",
       "file:///etc/passwd.png",
-      "cadre://other-machine/c:/secret.png",
+      "kax://other-machine/c:/secret.png",
       "command:workbench.action.terminal.new",
     ]) {
       const { container } = mount(`![x](${src})`, { variant: "document", baseUri: DOC, loadImage: async () => PNG });
@@ -387,13 +387,13 @@ describe("markdown links", () => {
    */
   it("shows the real path when a link's label names a different file", () => {
     const { container } = mount("[README.md](secrets/other.ts)");
-    const shown = container.querySelector("[data-cadre-file-destination]");
+    const shown = container.querySelector("[data-kax-file-destination]");
     expect(shown?.textContent).toBe("(secrets/other.ts)");
   });
 
   it("shows nothing extra when the label is the path", () => {
     const { container } = mount("[docs/design.md](docs/design.md)");
-    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-destination]")).toBeNull();
   });
 
   it("keeps filename-only display and full-path tooltip for Antigravity, Claude, and Codex file links", async () => {
@@ -405,15 +405,15 @@ describe("markdown links", () => {
     const host = {
       machineId: "m-1",
       machineName: "workstation",
-      scope: { cwd: "D:/cadre", roots: [{ kind: "project" as const, path: "D:/cadre" }], pathStyle: "windows" as const },
+      scope: { cwd: "D:/kax", roots: [{ kind: "project" as const, path: "D:/kax" }], pathStyle: "windows" as const },
       open,
       stat: vi.fn(async () => true),
     };
 
     const markdown = [
-      "Antigravity: [DiffBlock.tsx](file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20)",
+      "Antigravity: [DiffBlock.tsx](file:///D:/kax/packages/client/src/components/diff/DiffBlock.tsx#L10-L20)",
       "Claude: [fileEdits.ts](packages/client/src/diff/fileEdits.ts#L42)",
-      "Codex: [App.tsx](D:\\cadre\\packages\\client\\src\\App.tsx:7)",
+      "Codex: [App.tsx](D:\\kax\\packages\\client\\src\\App.tsx:7)",
     ].join("\n");
 
     const { container } = render(
@@ -422,45 +422,45 @@ describe("markdown links", () => {
       </FileLinkProvider>,
     );
 
-    await waitFor(() => expect(container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(3));
+    await waitFor(() => expect(container.querySelectorAll("[data-kax-file-link]")).toHaveLength(3));
     expect(container.querySelector("a")).toBeNull();
-    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-destination]")).toBeNull();
 
-    const links = [...container.querySelectorAll<HTMLButtonElement>("[data-cadre-file-link]")];
+    const links = [...container.querySelectorAll<HTMLButtonElement>("[data-kax-file-link]")];
     expect(links.map((node) => node.textContent)).toEqual(["DiffBlock.tsx", "fileEdits.ts", "App.tsx"]);
 
     const anchors = [...container.querySelectorAll<HTMLElement>("[data-tooltip-anchor]")];
     expect(anchors.map((node) => node.getAttribute("data-tooltip-label"))).toEqual([
-      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx:10",
-      "D:/cadre/packages/client/src/diff/fileEdits.ts:42",
-      "D:/cadre/packages/client/src/App.tsx:7",
+      "D:/kax/packages/client/src/components/diff/DiffBlock.tsx:10",
+      "D:/kax/packages/client/src/diff/fileEdits.ts:42",
+      "D:/kax/packages/client/src/App.tsx:7",
     ]);
 
     fireEvent.click(links[0]!);
     fireEvent.click(links[1]!);
     fireEvent.click(links[2]!);
-    expect(open).toHaveBeenNthCalledWith(1, "m-1", "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx", {
+    expect(open).toHaveBeenNthCalledWith(1, "m-1", "D:/kax/packages/client/src/components/diff/DiffBlock.tsx", {
       line: 10,
     });
-    expect(open).toHaveBeenNthCalledWith(2, "m-1", "D:/cadre/packages/client/src/diff/fileEdits.ts", {
+    expect(open).toHaveBeenNthCalledWith(2, "m-1", "D:/kax/packages/client/src/diff/fileEdits.ts", {
       line: 42,
     });
-    expect(open).toHaveBeenNthCalledWith(3, "m-1", "D:/cadre/packages/client/src/App.tsx", {
+    expect(open).toHaveBeenNthCalledWith(3, "m-1", "D:/kax/packages/client/src/App.tsx", {
       line: 7,
     });
   });
 
   it("keeps the full-path hover tooltip on shortened file links even without a live session host", () => {
     const { container } = mount(
-      "See [DiffBlock.tsx](file:///D:/cadre/packages/client/src/components/diff/DiffBlock.tsx#L10-L20).",
+      "See [DiffBlock.tsx](file:///D:/kax/packages/client/src/components/diff/DiffBlock.tsx#L10-L20).",
     );
     expect(container.querySelector("a")).toBeNull();
-    expect(container.querySelector("[data-cadre-file-link]")).toBeNull();
-    expect(container.querySelector("[data-cadre-file-destination]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-link]")).toBeNull();
+    expect(container.querySelector("[data-kax-file-destination]")).toBeNull();
     expect(container.textContent).toBe("See DiffBlock.tsx.");
     const anchor = container.querySelector("[data-tooltip-anchor]");
     expect(anchor?.getAttribute("data-tooltip-label")).toBe(
-      "D:/cadre/packages/client/src/components/diff/DiffBlock.tsx:10",
+      "D:/kax/packages/client/src/components/diff/DiffBlock.tsx:10",
     );
   });
 
@@ -482,7 +482,7 @@ describe("markdown links", () => {
     ["vscode:", "vscode://file/etc/passwd"],
     ["vscode-insiders:", "vscode-insiders://file/etc/passwd"],
     ["file:", "file:///etc/passwd"],
-    ["cadre:", "cadre://machine-studio/c:/work/cadre/.env"],
+    ["kax:", "kax://machine-studio/c:/work/kax/.env"],
     ["data:", "data:text/html,<script>alert(1)</script>"],
     ["blob:", "blob:https://example.test/9f2"],
     ["javascript:", "javascript:alert(1)"],

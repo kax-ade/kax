@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*
@@ -717,7 +717,7 @@ func orgQuorum(deviceIDs ...string) []NewOrgShare {
 // Two provisions of one account must not both succeed.
 //
 // The generation row's lock is a *share* lock and deliberately does not serialise two
-// `cadre-api` writers against each other, so nothing in Writer.Do stops both from reading "not
+// `kax-api` writers against each other, so nothing in Writer.Do stops both from reading "not
 // provisioned". Session.HasRecoveryKey's `FOR UPDATE` on the user row is what does, and this
 // test is the fence: drop the `FOR UPDATE` and the second reader returns immediately with
 // `false`, which is the state where two provisions both answer 200 and the first one's device

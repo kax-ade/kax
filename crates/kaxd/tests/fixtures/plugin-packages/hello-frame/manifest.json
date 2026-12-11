@@ -1,0 +1,26 @@
+{
+  "id": "hello-frame",
+  "name": "Hello Frame",
+  "version": "1.0.0",
+  "engines": {
+    "kax": "*"
+  },
+  "description": "The smallest real package: one editor frame and an icon. The installer's fixture.",
+  "permissions": [],
+  "icon": {
+    "glyph": "companion",
+    "tone": "amber"
+  },
+  "contributions": [
+    {
+      "kind": "editor",
+      "id": "hello-frame.editor",
+      "title": "Hello Frame",
+      "entry": "frame/hello-frame.editor.html",
+      "scope": {
+        "min": "project",
+        "max": "session"
+      }
+    }
+  ]
+}

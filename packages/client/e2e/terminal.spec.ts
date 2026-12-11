@@ -12,7 +12,7 @@ import { gotoScenario } from "./_ready";
 
 /** Commands the page handed to the transport, which is the only place a keystroke can be seen. */
 async function sent(page: Page): Promise<{ type?: string; dataB64?: string }[]> {
-  return page.evaluate(() => (window.__cadreScenario?.sent ?? []) as { type?: string; dataB64?: string }[]);
+  return page.evaluate(() => (window.__kaxScenario?.sent ?? []) as { type?: string; dataB64?: string }[]);
 }
 
 test.describe("a session running in a terminal", () => {
@@ -108,7 +108,7 @@ test.describe("a session running in a terminal", () => {
     await expect(rows).toContainText("42 passed");
 
     await page.evaluate(() => {
-      window.__cadreScenario!.emit({
+      window.__kaxScenario!.emit({
         type: "pty.snapshot",
         sessionId: "session-pty",
         cols: 80,
@@ -128,7 +128,7 @@ test.describe("a session running in a terminal", () => {
     // `workbench/panes.tsx` focuses this attribute when a tab is activated; without it, activating a
     // terminal tab and typing sends the keystrokes nowhere.
     await gotoScenario(page, "session-terminal");
-    const target = page.locator("[data-cadre-terminal]");
+    const target = page.locator("[data-kax-terminal]");
     await expect(target).toHaveCount(1);
     expect(await target.evaluate((node) => node.tagName)).toBe("TEXTAREA");
   });
@@ -246,7 +246,7 @@ test.describe("whether the terminal is working right now", () => {
   async function reportActivity(page: Page, idle: boolean): Promise<void> {
     await page.evaluate(
       ([sessionId, isIdle]) => {
-        window.__cadreScenario!.emit({ type: "pty.activity", sessionId: sessionId as string, idle: isIdle as boolean });
+        window.__kaxScenario!.emit({ type: "pty.activity", sessionId: sessionId as string, idle: isIdle as boolean });
       },
       [SESSION, idle] as const,
     );
@@ -307,7 +307,7 @@ test.describe("the chat | terminal | diff switch", () => {
    *
    * The two tests that lived here drove a consent dialog ("Run this agent in a terminal?") and its
    * size picker. Both are gone: two of the dialog's three stated consequences expired (a
-   * `PreToolUse` hook restores Allow / Deny in CADRE, and `pty.resize` retires the fixed size), and
+   * `PreToolUse` hook restores Allow / Deny in KAX, and `pty.resize` retires the fixed size), and
    * the third - a lossless restart - is information rather than a decision. What did **not** become
    * silent is the case that stops somebody else's process; `terminal-entry.spec.ts` drives that
    * against a real daemon.
@@ -325,7 +325,7 @@ test.describe("the chat | terminal | diff switch", () => {
     await expect(page.getByRole("radiogroup", { name: "terminal size" })).toHaveCount(0);
 
     const after = await page.evaluate(
-      () => (window.__cadreScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
+      () => (window.__kaxScenario?.sent ?? []) as { type?: string; acceptTier?: string; to?: Record<string, unknown> }[],
     );
     const rebind = after.find((command) => command.type === "session.rebind");
     // T1 is the client asserting the user asked for this; the daemon refuses anything costlier. No
@@ -368,7 +368,7 @@ test.describe("getting the keyboard back out of a terminal", () => {
   /** Every keystroke the page put on the wire, decoded - the only place a key reaching the PTY shows. */
   const keystrokes = async (page: Page): Promise<string[]> =>
     page.evaluate(() =>
-      ((window.__cadreScenario?.sent ?? []) as { type?: string; dataB64?: string }[])
+      ((window.__kaxScenario?.sent ?? []) as { type?: string; dataB64?: string }[])
         .filter((command) => command.type === "pty.input")
         .map((command) => atob(command.dataB64 ?? "")),
     );

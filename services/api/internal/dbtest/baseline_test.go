@@ -45,7 +45,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
-	"github.com/AlayaGear/gear-cadre/services/api/migrations"
+	"github.com/kax-ade/kax/services/api/migrations"
 )
 
 // intentionallyDropped names every table the baseline deliberately does **not** create, and why.
@@ -111,12 +111,12 @@ var addedAfterBaseline = map[string]string{
 	// one release, so this table is additive rather than a move. Prisma had no equivalent because
 	// there was exactly one wrap and exactly one passphrase kind.
 	"UserRootWrap": "migration 00013; one row per passphrase that can open a user's root key",
-	// Migration 00022. One sealed revision of an archive's portable CADRE transcript
+	// Migration 00022. One sealed revision of an archive's portable KAX transcript
 	// (`packages/protocol/src/portable-history.ts`), sealed with the same session key as the raw
 	// chunks and kept out of `ArchiveChunk` because those rows are the vendor's transcript
 	// reassembled by concatenation -- a projection among them would corrupt every reader that
 	// predates it. Prisma had no equivalent because the format did not exist.
-	"ArchiveProjection": "migration 00022; one sealed revision of an archive's portable CADRE transcript",
+	"ArchiveProjection": "migration 00022; one sealed revision of an archive's portable KAX transcript",
 	// Migration 00028 (#999 §1). Addressed workspace invitations live in their own table (never a
 	// `status` column on `WorkspaceMember`), and public workspace join requests track pending and
 	// decided requests including post-denial cooldown timestamps.
@@ -295,7 +295,7 @@ var prismaReferencePath = filepath.Join("..", "..", "migrations", "testdata", "p
 //
 // Two throwaway databases, one query set each:
 //
-//	DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
+//	DATABASE_URL='postgresql://kax:<pw>@127.0.0.1:15433/kax' \
 //	  go test -count=1 -run Baseline -v ./internal/dbtest/
 //
 // It needs no Prisma, no Node and no relay checkout -- only a Postgres this user may

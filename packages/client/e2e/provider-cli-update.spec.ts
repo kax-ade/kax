@@ -13,10 +13,10 @@ for (const width of [390, 1280]) {
     const dialog = page.getByRole("dialog", { name: "Update Claude", exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("/home/ada/.local/bin/claude update");
-    await expect(dialog).toContainText("2 CADRE chats using Claude will be stopped");
+    await expect(dialog).toContainText("2 KAX chats using Claude will be stopped");
     // Which chats the update stops, named, so the reader knows which conversation is interrupted
     // (#1371) -- a list of its own beside the process list.
-    await expect(dialog.getByRole("list", { name: "CADRE chats using Claude that will be stopped" }).getByRole("listitem")).toHaveCount(2);
+    await expect(dialog.getByRole("list", { name: "KAX chats using Claude that will be stopped" }).getByRole("listitem")).toHaveCount(2);
     const rows = dialog.getByRole("list", { name: /processes will be closed/ }).getByRole("listitem");
     await expect(rows).toHaveCount(4);
     // One line per process: the program and its release, the folder it works in, and its PID.
@@ -25,7 +25,7 @@ for (const width of [390, 1280]) {
     await expect(rows.first()).toContainText("/home/ada/src/atlas");
     await expect(rows.first()).toContainText("PID 2008");
     await expect(rows.nth(2)).toContainText("folder unknown");
-    await expect(dialog).toContainText("including ones CADRE did not start");
+    await expect(dialog).toContainText("including ones KAX did not start");
     // The row's layout, not only its text: name, folder and PID badge share one line, left to right,
     // even for the long folder (which truncates), and nothing scrolls sideways inside the list.
     const geometry = await rows.nth(1).evaluate((row) => {

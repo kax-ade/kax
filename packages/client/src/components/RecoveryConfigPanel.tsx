@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { KeyRound, RotateCcw, ShieldCheck } from "lucide-react";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { buildGuardianShares, buildOrgShares } from "../crypto/shamir.js";
 import { provisionGuardianShares, deleteGuardianShares } from "../relay/recovery-shares.js";
 import { provisionOrgRecovery, deleteOrgRecovery } from "../relay/org-recovery.js";

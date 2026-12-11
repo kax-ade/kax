@@ -5,10 +5,10 @@
  *
  * Nothing crossed this boundary before it. The host's tests drive
  * `pluginDataRegistration(...).handler` directly (`pluginDataBridge.test.ts`) and the frame
- * runtime's tests feed `CadreBridge` hand-rolled `MessagePort` stubs (`frameRuntimeBinary.test.ts`,
+ * runtime's tests feed `KaxBridge` hand-rolled `MessagePort` stubs (`frameRuntimeBinary.test.ts`,
  * `frameRuntimeIdentity.test.ts`), so each half was verified against its own idea of the contract
  * and never against the other. That is how the reference consumer shipped reading nothing:
- * `cadre.git-panel` unwraps an `{ok, value}` envelope no host path produces (P1-03 in
+ * `kax.git-panel` unwraps an `{ok, value}` envelope no host path produces (P1-03 in
  * `docs/reviews/2026-10-01-plugin-api-security-review.md`), and neither side could see it.
  *
  * # The contract, as one sentence
@@ -16,7 +16,7 @@
  * **A `plugin.data.*` call resolves to the reader's value, bare.** No wrapper, no `ok` flag, no
  * `value` field: the message on the wire is a `type`-discriminated `PluginBridgeCallResult` and
  * `frame-runtime/index.ts` resolves `result` from it directly. A refusal is not an envelope either —
- * it is a `cadre-plugin-bridge.error`, which the runtime **rejects**, so a frame tells "answered"
+ * it is a `kax-plugin-bridge.error`, which the runtime **rejects**, so a frame tells "answered"
  * from "refused" by whether its `await` threw, never by inspecting a resolved object.
  *
  * This is the shape `npm view`-style authoring docs describe and the one every other plugin reads
@@ -42,7 +42,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { CadreBridge } from "@cadre/plugin-frame-runtime";
+import { KaxBridge } from "@kax/plugin-frame-runtime";
 import {
   PluginBridgeSession,
   PLUGIN_BRIDGE_GENERIC_FAILURE,
@@ -54,14 +54,14 @@ import {
   pluginDataRegistration,
   type PluginDataDeps,
 } from "../plugins/pluginDataBridge.js";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { bundledPluginManifest, declaresDataPermission } from "./pluginFrames.js";
 import type { SessionState } from "../store/store.js";
 
 const MACHINE = "m-1";
 const SESSION = "s-1";
-const PLUGIN = "cadre.git-panel";
-const CONTRIBUTION = "cadre.git-panel.summary";
+const PLUGIN = "kax.git-panel";
+const CONTRIBUTION = "kax.git-panel.summary";
 
 const IDENTITY: PluginBridgeIdentity = {
   pluginId: PLUGIN,
@@ -137,7 +137,7 @@ function deps(over: Partial<PluginDataDeps> = {}, overState: Partial<SessionStat
 }
 
 /**
- * The three methods `cadre.git-panel`'s manifest actually reads, as that plugin names them.
+ * The three methods `kax.git-panel`'s manifest actually reads, as that plugin names them.
  *
  * Spelled as literals rather than through {@link PLUGIN_DATA_METHODS} on purpose: these strings are
  * the *other* repo's side of the contract, and a test that derives them from this repo's constants
@@ -151,7 +151,7 @@ const GIT_PANEL_READS = [
 ] as const;
 
 /**
- * Wire one `PluginBridgeSession` to one `CadreBridge` over a real channel, and resolve the bridge.
+ * Wire one `PluginBridgeSession` to one `KaxBridge` over a real channel, and resolve the bridge.
  *
  * The host half is `pluginBridge.ts`'s `grantChannel`, reduced to what the seam needs: the session
  * owns `port1`, every frame it produces goes through `postPluginBridgeOutcome` (the same helper the
@@ -160,10 +160,10 @@ const GIT_PANEL_READS = [
  * top level under jsdom, which is what `connect()` checks, so the dispatch the identity tests use
  * applies here too.
  */
-async function seam(dependencies: PluginDataDeps = deps()): Promise<{ bridge: CadreBridge; session: PluginBridgeSession }> {
+async function seam(dependencies: PluginDataDeps = deps()): Promise<{ bridge: KaxBridge; session: PluginBridgeSession }> {
   /*
     The data-permission gate (#1113) is answered the way the live host answers it: from the plugin's
-    **real** manifest, the one this build bundles. So this seam is crossed with `cadre.git-panel`'s
+    **real** manifest, the one this build bundles. So this seam is crossed with `kax.git-panel`'s
     own declared permissions rather than a stubbed `true` — if that manifest ever stopped declaring a
     `data:*` value, the panel would read nothing again, and this file would say so.
   */
@@ -182,19 +182,19 @@ async function seam(dependencies: PluginDataDeps = deps()): Promise<{ bridge: Ca
   };
   channel.port1.start();
 
-  const bridge = new CadreBridge({ label: "git-panel", callTimeoutMs: 2_000 });
+  const bridge = new KaxBridge({ label: "git-panel", callTimeoutMs: 2_000 });
   const connected = bridge.connect();
   window.dispatchEvent(new MessageEvent("message", {
     source: window.parent,
     ports: [channel.port2],
-    data: { type: "cadre-plugin-bridge.init", ...IDENTITY },
+    data: { type: "kax-plugin-bridge.init", ...IDENTITY },
   }));
   await connected;
   return { bridge, session };
 }
 
 /** One `plugin.data.*` call, made the way the panel makes it — through the frame's own runtime. */
-function read(bridge: CadreBridge, method: string, params: unknown): Promise<unknown> {
+function read(bridge: KaxBridge, method: string, params: unknown): Promise<unknown> {
   return bridge.call(method, params);
 }
 
@@ -208,7 +208,7 @@ describe("plugin.data.* across the host-frame seam", () => {
         the reader's own fields -- so a frame reads `answer.cwd` and `answer.name` directly, exactly
         as the panel's `contract.ts` types describe them.
 
-        The two negatives are the load-bearing ones. `cadre.git-panel`'s `read()`
+        The two negatives are the load-bearing ones. `kax.git-panel`'s `read()`
         (`git-panel/view.ts:45`) tests `envelope?.ok === true` and yields `{ ok: false }` for every
         reply that fails it, which is every reply this host sends -- so it draws its failure copy for
         a read that succeeded. Whoever next reaches for a status field has this case to argue with.
@@ -275,7 +275,7 @@ describe("plugin.data.* across the host-frame seam", () => {
     const { bridge, session } = await seam();
     try {
       /*
-        The whole of what the reference consumer does, end to end: `cadre.git-panel`'s three reads,
+        The whole of what the reference consumer does, end to end: `kax.git-panel`'s three reads,
         driven through its own runtime call. Two of the three are daemon-forwarded and one is
         client-sourced, and the point of driving all three here is that a frame does not have to
         know which -- both sources resolve to their reader's value and nothing else. That uniformity
@@ -306,10 +306,10 @@ describe("plugin.data.* across the host-frame seam", () => {
 });
 
 /**
- * The three surfaces the `cadre.core` pane renders — subagents, the plan and loop status — read the
- * way that pane's frame will read them: through `CadreBridge.call`, over the real channel.
+ * The three surfaces the `kax.core` pane renders — subagents, the plan and loop status — read the
+ * way that pane's frame will read them: through `KaxBridge.call`, over the real channel.
  *
- * The contract cases above establish the *shape* of the boundary with `cadre.git-panel`'s reads. The
+ * The contract cases above establish the *shape* of the boundary with `kax.git-panel`'s reads. The
  * cases here are about what the data actually says for a session with an agent running and a plan on
  * the board, because that is the answer the pane's designer needs and the one that decides whether
  * the plugin can be built at all. What each is *for* is stated with it.
@@ -435,12 +435,12 @@ describe("the three surfaces a session pane renders", () => {
       superseded. `clampHistoryPage` used to fit a page by keeping events from the head of the array,
       and the daemon returns history **oldest first** — so an over-budget page kept the older plan
       and dropped the newer one, and paging could not recover it because the daemon's cursor is the
-      window's *oldest* line (`cadre-adapter/src/history.rs`: `start = lines.first().offset`).
+      window's *oldest* line (`kax-adapter/src/history.rs`: `start = lines.first().offset`).
 
       The clamp now places the newest event of each replacement kind first and drops an earlier one
       whenever the newest did not fit, so a page that holds a plan holds the window's newest — and
       `skippedKinds` says whether a plan was among what went. Driven through a real `MessageChannel`
-      and the frame's own `CadreBridge`, the same page that used to deliver only STALE.
+      and the frame's own `KaxBridge`, the same page that used to deliver only STALE.
     */
     const stale = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `STALE ${i}`, priority: "high", status: "pending" })) };
     const current = { entries: Array.from({ length: 30 }, (_, i) => ({ content: `CURRENT ${i}`, priority: "high", status: "in_progress" })) };
@@ -489,7 +489,7 @@ describe("the three surfaces a session pane renders", () => {
   it("delivers the session's loop, folded the way the Summary card folds it (#1161)", async () => {
     /*
       **The loop-status answer.** The engine emits a `loop` event on the daemon's numbered live
-      stream only (`cadre-daemon`'s `publish_loop` -> `emit_in_stream`), never into the vendor
+      stream only (`kax-daemon`'s `publish_loop` -> `emit_in_stream`), never into the vendor
       transcript `sessions.events` pages, so the only place a client holds one is its live stream.
       `sessions.loop` folds that with `automationOf` -- the Summary card's own fold -- and answers the
       newest well-formed loop in the protocol's `LoopData` shape: `schedule` nested, as on the wire.
@@ -502,12 +502,12 @@ describe("the three surfaces a session pane renders", () => {
     } as unknown as SessionEventMsg);
     const { bridge, session } = await seam(deps({}, {
       transcripts: new Map([[SESSION, [
-        loopEvent(5, { status: "active", source: "cadre", schedule: { mode: "interval", everySeconds: 60 }, prompt: "old", fires: 0 }),
+        loopEvent(5, { status: "active", source: "kax", schedule: { mode: "interval", everySeconds: 60 }, prompt: "old", fires: 0 }),
         loopEvent(6, {
-          status: "active", source: "cadre", schedule: { mode: "interval", everySeconds: 300 }, prompt: "check the build",
+          status: "active", source: "kax", schedule: { mode: "interval", everySeconds: 300 }, prompt: "check the build",
           fires: 2, maxFires: 10, nextFireAt: "2026-09-02T10:10:00Z", lastFireAt: "2026-09-02T10:05:00Z",
         }),
-        loopEvent(7, { status: "active", source: "cadre", schedule: { mode: "interval" }, prompt: "broken", fires: 3 }),
+        loopEvent(7, { status: "active", source: "kax", schedule: { mode: "interval" }, prompt: "broken", fires: 3 }),
       ]]]),
     }));
     try {
@@ -517,7 +517,7 @@ describe("the three surfaces a session pane renders", () => {
         held: true,
         loop: {
           status: "active",
-          source: "cadre",
+          source: "kax",
           schedule: { mode: "interval", everySeconds: 300 },
           prompt: "check the build",
           fires: 2,

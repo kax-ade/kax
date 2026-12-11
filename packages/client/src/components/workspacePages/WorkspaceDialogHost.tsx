@@ -81,7 +81,7 @@ export function WorkspaceDialogHost() {
         showCloseButton={false}
         className={cn("flex flex-col gap-0 overflow-hidden p-0", dialog?.page === "settings"
           ? SETTINGS_DIALOG_SIZE : "h-[680px] max-h-[85vh] w-[960px] max-w-[92vw]")}
-        data-cadre-workspace-dialog={dialog?.page}
+        data-kax-workspace-dialog={dialog?.page}
         finalFocus={() => lastSession.current === sessionAtOpen.current}
         /*
           Search puts the caret in its own box from its own effect (`SearchPanel`), which runs before

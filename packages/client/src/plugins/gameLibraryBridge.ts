@@ -1,4 +1,4 @@
-import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, visibleGames, type Game, type Library, type GameManifestV1, type Review, type Inspection } from "@cadre/game-library-plugin/model";
+import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, visibleGames, type Game, type Library, type GameManifestV1, type Review, type Inspection } from "@kax/game-library-plugin/model";
 import type { GameLibrarySupport } from "./bundled/api.js";
 import type { FileSystem } from "../fs/types.js";
 import { IndexedLibraryRepository, type LibraryRepository, type LibraryDocument } from "./gameLibraryStore.js";
@@ -25,7 +25,7 @@ export class GameLibraryActions {
   }
   private async project(identity: PluginMachineBridgeIdentity, game: Game): Promise<GameManifestV1 | undefined> {
     try {
-      const path = join(game.path, ".cadre-game.json"), stat = await this.fs(identity).stat(path);
+      const path = join(game.path, ".kax-game.json"), stat = await this.fs(identity).stat(path);
       if (stat.isDir || stat.size > 128 * 1024) return undefined;
       const manifest = parseManifest(await this.fs(identity).readFile(path));
       if (manifest.id !== game.id) return undefined;
@@ -90,10 +90,10 @@ export class GameLibraryActions {
           selectedStarter = starter(input.starter); selectedEngine = selectedStarter.startsWith("godot") ? "godot" : "web"; dimension = selectedStarter.endsWith("3d") ? "3d" : "2d";
           path = join(inspection.path, folderName(title, newId));
           existing = { version: 1, id: newId, title, engine: selectedEngine, dimension, notes: "NOTES.md", references: [], origin: { kind: "starter", starter: selectedStarter } };
-          writes = Object.keys(starterFiles(selectedStarter, existing)).filter(name => name !== ".cadre-game.json").concat(".cadre-game.json");
+          writes = Object.keys(starterFiles(selectedStarter, existing)).filter(name => name !== ".kax-game.json").concat(".kax-game.json");
           displayed = { ...inspection, path, registrationRoot: inspection.vcs === "none" ? path : inspection.registrationRoot };
         } else {
-          manifest = await this.optional(identity, join(path, ".cadre-game.json")); assert();
+          manifest = await this.optional(identity, join(path, ".kax-game.json")); assert();
           existing = manifest === undefined ? undefined : parseManifest(manifest);
           if (existing) { gameId = existing.id; title = existing.title; selectedEngine = existing.engine; dimension = existing.dimension; }
           const held = document.library.games.find(game => game.path === path);
@@ -106,7 +106,7 @@ export class GameLibraryActions {
           if (kind === "open" && !held) throw new Error("Add this folder to your library before opening a game chat.");
           if (held && existing && held.id !== existing.id) throw new Error("This folder's game identity changed. Its files were retained; review its manifest before reopening.");
           notesExists = await this.exists(identity, join(path, "NOTES.md")); assert();
-          writes = existing ? [] : [...(!notesExists ? ["NOTES.md"] : []), ".cadre-game.json"];
+          writes = existing ? [] : [...(!notesExists ? ["NOTES.md"] : []), ".kax-game.json"];
         }
         const review: Review = { token: this.newId(), kind, path, title, engine: selectedEngine, inspection: displayed, writes, ...(dimension ? { dimension } : {}), ...(existing ? { existing } : {}), ...(selectedStarter ? { starter: selectedStarter } : {}) };
         if (this.reviews.size > 50) this.reviews.clear();
@@ -114,7 +114,7 @@ export class GameLibraryActions {
         return review;
       }
       if (!navigator.locks) throw new Error("This browser cannot coordinate game operations. Use a browser with Web Locks support.");
-      return await navigator.locks.request(`cadre.game-library:${scope}`, { ifAvailable: true }, async lock => {
+      return await navigator.locks.request(`kax.game-library:${scope}`, { ifAvailable: true }, async lock => {
         if (!lock) throw new Error("The library is being edited in another window. Reload after it finishes."); assert();
         const original = await this.repository.read(scope); assert();
         if (original.library.revision !== this.revision(input.revision)) throw new Error("The library changed. Reload before editing.");
@@ -163,7 +163,7 @@ export class GameLibraryActions {
         const latest = await this.support.inspect(identity.machineId, pending.inspectionPath); assert();
         if (inspectionKey(latest) !== pending.baseline) throw new Error("The folder inspection changed. Review it again before continuing.");
         if (review.kind !== "starter") {
-          const manifest = await this.optional(identity, join(review.path, ".cadre-game.json")); assert();
+          const manifest = await this.optional(identity, join(review.path, ".kax-game.json")); assert();
           const notes = await this.exists(identity, join(review.path, "NOTES.md")); assert();
           if (manifest !== pending.manifest || notes !== pending.notesExists) throw new Error("The planned files changed. Review this folder again.");
         }
@@ -180,7 +180,7 @@ export class GameLibraryActions {
             const saved = await this.repository.update(scope, revision, document => { document.library.operation = { id: review.token, path: review.path, status: "writing" }; }); revision = saved.library.revision; assert();
             const manifest: GameManifestV1 = review.existing ?? { version: 1, id: pending.gameId, title: review.title, engine: review.engine, notes: "NOTES.md", references: [], origin: { kind: "adopted" } };
             if (review.kind === "starter") { assert(); await this.support.createDirectory(identity.machineId, review.path, controller.signal); assert(); }
-            const files = review.starter ? starterFiles(review.starter, manifest) : { "NOTES.md": `# ${review.title}\n\nAdopted existing game. Project files and repositories were retained.\n`, ".cadre-game.json": JSON.stringify(manifest, null, 2) };
+            const files = review.starter ? starterFiles(review.starter, manifest) : { "NOTES.md": `# ${review.title}\n\nAdopted existing game. Project files and repositories were retained.\n`, ".kax-game.json": JSON.stringify(manifest, null, 2) };
             for (const name of review.writes) { assert(); await this.support.writeExclusive(identity.machineId, join(review.path, name), new TextEncoder().encode(files[name]!), controller.signal); assert(); }
           }
           assert();

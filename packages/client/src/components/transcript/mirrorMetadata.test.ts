@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { mirrorMetadata } from "./mirrorMetadata.js";
 
 const metadata = (data: unknown): SessionEventMsg => ({ type: "session.event", sessionId: "s", seq: 0,
@@ -28,7 +28,7 @@ it("uses model rebindings ahead of older metadata until the vendor reports again
   expect(mirrorMetadata([prior, binding({ model: "sonnet", permissionMode: "bypass" })])).toEqual({ model: "sonnet" });
 });
 
-it("preserves the native Codex approval policy independently of CADRE modes", () => {
+it("preserves the native Codex approval policy independently of KAX modes", () => {
   expect(mirrorMetadata([metadata({ phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" })]))
     .toEqual({ model: "gpt-5.6-sol", approvalPolicy: "never" });
 });

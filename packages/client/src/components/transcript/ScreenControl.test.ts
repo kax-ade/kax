@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { screenInUse } from "./ScreenControl.js";
 
 const evt = (seq: number, kind: string, data: Record<string, unknown>): SessionEventMsg =>
@@ -13,7 +13,7 @@ describe("screenInUse", () => {
   });
 
   it("ignores every other tool", () => {
-    expect(screenInUse([evt(1, "tool_call", { toolCallId: "c1", name: "mcp__cadre__x__y" })])).toBeUndefined();
+    expect(screenInUse([evt(1, "tool_call", { toolCallId: "c1", name: "mcp__kax__x__y" })])).toBeUndefined();
     expect(screenInUse([evt(1, "tool_call", { toolCallId: "c1", name: "Bash" })])).toBeUndefined();
   });
 

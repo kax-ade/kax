@@ -31,7 +31,7 @@
  * rather than being spelled as an absence.
  */
 
-import type { MachineProvider, Vendor } from "@cadre/protocol";
+import type { MachineProvider, Vendor } from "@kax/protocol";
 import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
 
 export interface VendorSelectable {

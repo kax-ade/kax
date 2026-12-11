@@ -68,7 +68,7 @@ export const session = {
     titleToday: "Claude may delete this transcript today — keep a copy?",
     title_one: "Claude will delete this transcript in {{days}} day — keep a copy?",
     title_other: "Claude will delete this transcript in {{days}} days — keep a copy?",
-    body: "Save a local copy in CADRE's transcript vault so this conversation stays resumable after Claude's retention sweep.",
+    body: "Save a local copy in KAX's transcript vault so this conversation stays resumable after Claude's retention sweep.",
     keepCopy: "Keep a copy",
     keeping: "Saving copy…",
     dismiss: "Dismiss",
@@ -188,7 +188,7 @@ export const session = {
      * what is going on (the one line), then - only after they click - what taking over does and
      * what it will not do (the dialog).
      *
-     * These used to be terse ("Something outside CADRE is running this session (pid 4821)") and
+     * These used to be terse ("Something outside KAX is running this session (pid 4821)") and
      * were drawn twice -- on the view bar and again above the composer -- so the reader met the same
      * clipped sentence in two places and read it as two problems. The block that replaced them said
      * the pid in its sentence and again in its caveat, which was the same fact twice in one place.
@@ -210,7 +210,7 @@ export const session = {
     occupantNamed: "{{name}}, process {{pid}}",
     occupantPid: "process {{pid}}",
     occupiedByPid:
-      "Another program outside CADRE is running this conversation right now ({{who}}), so "
+      "Another program outside KAX is running this conversation right now ({{who}}), so "
       + "it is read-only here.",
     /** The external process identity; actions are separate controls beside this notice. */
     occupiedLine:
@@ -225,7 +225,7 @@ export const session = {
      * but `composerReason` has to answer something true for the state, and "not loaded" was not it.
      */
     composerOccupied:
-      "Another program outside CADRE is running this conversation, so it is read-only here.",
+      "Another program outside KAX is running this conversation, so it is read-only here.",
     takeOverDialogTitle: "Take over this conversation?",
     /**
      * `<who>` is emphasised: the name, version and pid are what a reader checks before confirming,
@@ -242,7 +242,7 @@ export const session = {
      */
     takeOverPidCaveat:
       "Taking over asks the program to finish what it is writing and exit, then continues this "
-      + "conversation in CADRE. If it cannot be asked, or will not exit, CADRE leaves it running "
+      + "conversation in KAX. If it cannot be asked, or will not exit, KAX leaves it running "
       + "and offers to force stop it.",
     /**
      * The overlay once a graceful stop failed in a way a forced stop can end - on Windows, every
@@ -257,7 +257,7 @@ export const session = {
     forceStopCaveat:
       "Force stopping ends {{who}} immediately, without letting it finish. Anything it is in the "
       + "middle of - a reply, a tool call, a file it is writing - is cut off, and the last entry of "
-      + "this conversation may be lost. CADRE then continues the conversation here.",
+      + "this conversation may be lost. KAX then continues the conversation here.",
     forceStopCta: "Force stop",
     forceStopping: "Force stopping that process…",
     /**
@@ -265,15 +265,15 @@ export const session = {
      * is no longer the whole sentence: the reader is told what it means for them (read-only) and,
      * in the caveat, what they can do about it (close it there, then take over here).
      *
-     * "Appears to be", not "is": what CADRE has is the vendor's own writer lock with no process
-     * behind it that CADRE could name - and a lock left behind by a crash looks exactly the same.
+     * "Appears to be", not "is": what KAX has is the vendor's own writer lock with no process
+     * behind it that KAX could name - and a lock left behind by a crash looks exactly the same.
      */
     occupiedUnnamed:
-      "Another program outside CADRE appears to be running this conversation, but CADRE cannot "
+      "Another program outside KAX appears to be running this conversation, but KAX cannot "
       + "tell which one, so it is read-only here.",
     takeOverCta: "Take over",
     takeOverUnnamedCaveat:
-      "Because CADRE cannot tell which process it is, it will not stop anything for you. Close this "
+      "Because KAX cannot tell which process it is, it will not stop anything for you. Close this "
       + "conversation in that program first, then take over here.",
     holderIsYou: "You hold the keyboard",
     holderIsOther: "{{name}} holds the keyboard",
@@ -283,7 +283,7 @@ export const session = {
     agentFallback: "The agent",
     cliMissing: "This machine cannot run {{vendor}} at all, so there is nothing to attach a terminal to.",
     cliMissingDetail:
-      "CADRE found no usable {{vendor}} CLI on it - install it there, or point CADRE at the executable.",
+      "KAX found no usable {{vendor}} CLI on it - install it there, or point KAX at the executable.",
     noPtyAdapter:
       "This machine can run {{vendor}}, but not in a terminal: its daemon advertises no {{vendor}} terminal adapter - usually because node-pty failed to load there. Another machine may still offer one.",
     terminalObserverOnly: "Only a collaborator can run this in a terminal.",
@@ -367,7 +367,7 @@ export const session = {
     asking: "Asking…",
     takeKeyboard: "Take the keyboard",
     decisionSessionEnded: "Session ended - decision no longer applicable.",
-    decisionOccupied: "Something outside CADRE is running this session - it answers its own prompts.",
+    decisionOccupied: "Something outside KAX is running this session - it answers its own prompts.",
     decisionObserver: "Observer role - approvals are made by collaborators or the owner.",
     stoppingProcess: "Stopping that process…",
     takeoverUnavailableAria: "takeover unavailable",
@@ -658,9 +658,9 @@ export const session = {
      * when it last moved. `relative` is "3 hours ago"; `absolute` the local date and time.
      */
     cardStartedFrom: "Started from: {{source}}",
-    cardStartedInCadre: "Started in CADRE",
-    cardStartedInCadreBy: "Started in CADRE by {{name}}",
-    cardBranchedInCadre: "Branched in CADRE from {{title}}",
+    cardStartedInKax: "Started in KAX",
+    cardStartedInKaxBy: "Started in KAX by {{name}}",
+    cardBranchedInKax: "Branched in KAX from {{title}}",
     cardStarted: "Started {{relative}} · {{absolute}}",
     cardLastActive: "Last active {{relative}} · {{absolute}}",
     /** What started a session, by `SessionSummary.spawnSource`. */
@@ -703,7 +703,7 @@ export const session = {
   /**
    * The composer's `/` menu.
    *
-   * **CADRE's own commands are named here rather than on the wire, and that is the wire's shape
+   * **KAX's own commands are named here rather than on the wire, and that is the wire's shape
    * decision rather than an accident of where the strings ended up.** The daemon has no locale, so
    * a label it wrote would arrive in one language and stay in it; a vendor's description, by
    * contrast, is already localised by the vendor and is rendered exactly as it came.
@@ -754,7 +754,7 @@ export const session = {
       "Analyze this codebase and create or update {{file}} with concise, accurate repository architecture, build/test commands, and development conventions.",
     initPromptFocus: "Additional focus",
     /**
-     * Why a command CADRE implements cannot run here.
+     * Why a command KAX implements cannot run here.
      *
      * One sentence per {@link SlashCommandRefusal} member. An unknown reason falls back to
      * {@link unavailable}, which says the true thing a client that cannot name the reason still
@@ -766,7 +766,7 @@ export const session = {
     unavailable: "Not available in this session.",
     /** Said at the send seam, where the reader insisted on a command the menu had greyed out. */
     refusedOnSend: "/{{name}} is not available here.",
-    /** A command CADRE advertises and this build is too old to run. */
+    /** A command KAX advertises and this build is too old to run. */
     unsupported: "This app does not know /{{name}}. Update it, or run the command in the terminal.",
     needsArgument: "/{{name}} needs something after it.",
     /** `/loop <prompt>` with no period: said with an example, because the fix is one word. */
@@ -926,8 +926,8 @@ export const session = {
     deletingArchive: "Deleting…",
     forkArchive: "Fork session",
     failureNoReader:
-      "This archive is intact and retained, but CADRE has no reader for {{vendor}} transcripts here "
-      + "- and it carries no portable CADRE transcript to render instead. It is never opened through "
+      "This archive is intact and retained, but KAX has no reader for {{vendor}} transcripts here "
+      + "- and it carries no portable KAX transcript to render instead. It is never opened through "
       + "another vendor's parser; install a reader for {{vendor}} and open it again.",
     failureProjectionPartial:
       "The archive's own portable transcript was rebuilt from part of the session: the oldest "
@@ -1022,7 +1022,7 @@ export const session = {
      * A question kind this build cannot render — the wire's `kind` is an open enum, so a newer
      * agent can ask in a shape this client has never seen. Never a dropped event.
      */
-    unknownKind: "CADRE cannot show this kind of question. Answer in the notes, or skip it.",
+    unknownKind: "KAX cannot show this kind of question. Answer in the notes, or skip it.",
     send: "Send answer",
     sending: "Sending…",
     /** Deliberately not "Ignore": it tells the agent to go on without you, which is an act. */
@@ -1185,7 +1185,7 @@ export const session = {
     askParent: "Ask the parent",
     askParentAria: "Ask the parent chat to message this subagent: drafts a message in the parent's composer, not sent until you send it",
     askParentEnded: "The parent chat has ended, so there is no agent left that can message this subagent.",
-    askParentOccupied: "Another program outside CADRE is running the parent chat, so it is read-only here.",
+    askParentOccupied: "Another program outside KAX is running the parent chat, so it is read-only here.",
     askParentObserver: "You are an observer in the parent chat, so you cannot write to it. An owner can make you a collaborator.",
     /**
      * The draft itself, one whole sentence per case so each language orders its own words.
@@ -1361,7 +1361,7 @@ export const session = {
     autoWhy: "A reviewer approves the requests it judges safe. Only the rest come to you.",
     /** A mode a newer daemon reported that this build cannot name. Preserved rather than guessed. */
     unknown: "Unknown ({{mode}})",
-    unknownDetail: "This session is in a mode this version of CADRE does not know about.",
+    unknownDetail: "This session is in a mode this version of KAX does not know about.",
   },
   transcript: {
     composedByPlugin: "Reported by the plugin {{plugin}}",
@@ -1414,7 +1414,7 @@ export const session = {
      * rather than "Explorer" or "Finder", because one string serves every desktop.
      */
     fileActions: "Actions for {{name}}",
-    fileActionOpenInCadre: "Open in Cadre",
+    fileActionOpenInKax: "Open in Kax",
     fileActionReveal: "Show in folder",
     fileActionOpenDefault: "Open with default app",
     fileActionCopyPath: "Copy path",
@@ -1562,7 +1562,7 @@ export const session = {
      * discussing the same line would be discussing two different sentences. It is also what the
      * approval line one row away already does.
      *
-     * `{{who}}` is a display name the daemon resolved, never an id — see `CadreBindingChangedData`,
+     * `{{who}}` is a display name the daemon resolved, never an id — see `KaxBindingChangedData`,
      * which drops the actor rather than putting `u-1` into prose.
      */
     bindingSwitchedModelBy: "{{who}} switched the model to {{target}}",
@@ -1651,7 +1651,7 @@ export const session = {
       apiError: "API error",
       init: "Session initialized",
       thinkingTokens: "Thinking",
-      portableUnknownEvent: "An event this version of CADRE cannot display",
+      portableUnknownEvent: "An event this version of KAX cannot display",
       /**
        * **Why this chat view has no conversation in it** — and its retraction.
        *

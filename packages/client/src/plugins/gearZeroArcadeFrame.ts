@@ -1,1 +1,1 @@
-import "@cadre/gear-zero-sync-plugin/arcade";
+import "@kax/gear-zero-sync-plugin/arcade";

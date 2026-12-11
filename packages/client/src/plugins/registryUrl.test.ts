@@ -1,4 +1,4 @@
-import { DEFAULT_REGISTRY_URL } from "@cadre/protocol";
+import { DEFAULT_REGISTRY_URL } from "@kax/protocol";
 import { describe, expect, it } from "vitest";
 import { createRegistryClient } from "./registryClient.js";
 import { parseRegistryUrl } from "./registryUrl.js";
@@ -44,6 +44,6 @@ describe("parseRegistryUrl", () => {
     expect(parsed.ok).toBe(true);
     const client = createRegistryClient((parsed as { url: string }).url);
     expect(client.baseUrl).toBeDefined();
-    expect(client.catalogIconUrl("cadre.asset-studio")).toContain("/registry/v1/plugins/");
+    expect(client.catalogIconUrl("kax.asset-studio")).toContain("/registry/v1/plugins/");
   });
 });

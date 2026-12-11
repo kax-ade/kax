@@ -41,7 +41,7 @@ export const misc = {
   },
   diagnostics: {
     open: "診断情報をコピー",
-    preface: "コピーする内容を確認・編集できます。一般的なトークンの形式やホームディレクトリ配下のパスはマスクされますが、完全ではありません。内容を読み、公開したくない情報は削除してください。CADREがこの情報を送信することはありません。",
+    preface: "コピーする内容を確認・編集できます。一般的なトークンの形式やホームディレクトリ配下のパスはマスクされますが、完全ではありません。内容を読み、公開したくない情報は削除してください。KAXがこの情報を送信することはありません。",
     previewAria: "診断情報",
     copy: "コピー",
     refresh: "更新：新しい情報が届きました",
@@ -50,10 +50,10 @@ export const misc = {
     copyFailed: "コピーできませんでした。上のテキストを選択して手動でコピーしてください。",
     engineNotRunning: "停止中",
     engineUnavailable: "このプラットフォームにはローカルエンジンがありません",
-    logUnavailable: "取得できません。`cadre daemon logs --lines 50`を実行して出力を貼り付けてください",
+    logUnavailable: "取得できません。`kax daemon logs --lines 50`を実行して出力を貼り付けてください",
     logLoading: "読み込み中…",
-    logFailed: "読み取れませんでした（{{reason}}）。`cadre daemon logs --lines 50`を実行して出力を貼り付けてください",
-    engineFromBoundary: "ここでは取得できません。「設定 → このアプリについて」を確認するか、`cadre --version`を実行してください"
+    logFailed: "読み取れませんでした（{{reason}}）。`kax daemon logs --lines 50`を実行して出力を貼り付けてください",
+    engineFromBoundary: "ここでは取得できません。「設定 → このアプリについて」を確認するか、`kax --version`を実行してください"
   },
   errorBoundary: {
     defaultLabel: "アプリ",

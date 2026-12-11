@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
-import { CADRE_FALLBACK, draftIntent, draftLocalRefusal } from "./draftCommands.js";
+import { KAX_FALLBACK, draftIntent, draftLocalRefusal } from "./draftCommands.js";
 
 /** A `t` that returns the key and its options, so an assertion reads which sentence was chosen. */
 const t = ((key: string, options?: Record<string, unknown>) =>
@@ -81,9 +81,9 @@ describe("draftLocalRefusal", () => {
   });
 });
 
-describe("CADRE_FALLBACK", () => {
-  it("is CADRE's uniform command set, none refused", () => {
-    expect(CADRE_FALLBACK.map((c) => c.name)).toEqual([
+describe("KAX_FALLBACK", () => {
+  it("is KAX's uniform command set, none refused", () => {
+    expect(KAX_FALLBACK.map((c) => c.name)).toEqual([
       "goal",
       "loop",
       "model",
@@ -97,6 +97,6 @@ describe("CADRE_FALLBACK", () => {
       "review",
       "mcp",
     ]);
-    expect(CADRE_FALLBACK.every((c) => c.source === "cadre" && c.refusal === undefined)).toBe(true);
+    expect(KAX_FALLBACK.every((c) => c.source === "kax" && c.refusal === undefined)).toBe(true);
   });
 });

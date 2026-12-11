@@ -11,14 +11,14 @@ import {
 
 import { DaemonUnavailableError, FsRequestError, type DirEntry, type FileSystem } from "../fs/types.js";
 import {
-  CADRE_SCHEME,
-  CadreFileSystemProvider,
+  KAX_SCHEME,
+  KaxFileSystemProvider,
   MachineFileSystemRegistry,
   detectWindows,
-  fromCadreUri,
+  fromKaxUri,
   fromUriPath,
   toAuthority,
-  toCadreUri,
+  toKaxUri,
   toProviderError,
   toUriPath,
   type MachineResolver,
@@ -125,7 +125,7 @@ function readOnlySeam(fs: FakeFs): FileSystem {
 }
 
 const POSIX_ROOT = "/home/u/proj";
-const WIN_ROOT = "C:/work/cadre";
+const WIN_ROOT = "C:/work/kax";
 
 function posixFixture() {
   const fs = new FakeFs([POSIX_ROOT, `${POSIX_ROOT}/src`], {
@@ -134,15 +134,15 @@ function posixFixture() {
   });
   const registry = new MachineFileSystemRegistry();
   registry.register("m-1", { fs, roots: [POSIX_ROOT] });
-  const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+  const provider = new KaxFileSystemProvider({ resolve: registry.resolve, windows: false });
   return { fs, registry, provider };
 }
 
 function winFixture() {
   const fs = new FakeFs([WIN_ROOT, `${WIN_ROOT}/src`], { [`${WIN_ROOT}/src/a.ts`]: "let a = 1;\n" });
   const registry = new MachineFileSystemRegistry();
-  registry.register("m-1", { fs, roots: ["C:\\work\\cadre"] });
-  const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: true });
+  registry.register("m-1", { fs, roots: ["C:\\work\\kax"] });
+  const provider = new KaxFileSystemProvider({ resolve: registry.resolve, windows: true });
   return { fs, provider };
 }
 
@@ -166,57 +166,57 @@ const DEL = { recursive: false, useTrash: false, atomic: false as const };
 
 it("announces newly imported files only within authorized roots", async () => {
   const fs = new FakeFs([POSIX_ROOT]);
-  const provider = new CadreFileSystemProvider({resolve:()=>({fs, roots:[POSIX_ROOT]}),windows:false});
+  const provider = new KaxFileSystemProvider({resolve:()=>({fs, roots:[POSIX_ROOT]}),windows:false});
   const changes: { path:string; type:number }[] = [];
   const listener = provider.onDidChangeFile(events=>changes.push(...events.map(e=>({path:e.resource.path,type:e.type}))));
-  await provider.notifyCreated(toCadreUri("m-1", `${POSIX_ROOT}/assets/gear-zero/model.glb`));
+  await provider.notifyCreated(toKaxUri("m-1", `${POSIX_ROOT}/assets/gear-zero/model.glb`));
   expect(changes).toEqual([{path:`${POSIX_ROOT}/assets/gear-zero/model.glb`,type:FileChangeType.ADDED}]);
-  await expect(provider.notifyCreated(toCadreUri("m-1", "/outside"))).rejects.toThrow();
+  await expect(provider.notifyCreated(toKaxUri("m-1", "/outside"))).rejects.toThrow();
   expect(changes).toHaveLength(1);
   listener.dispose(); provider.dispose();
 });
 
-describe("cadre:// URI encoding", () => {
+describe("kax:// URI encoding", () => {
   it("round-trips a POSIX path", () => {
-    const uri = toCadreUri("m-1", "/home/u/proj/src/a.ts", { windows: false });
-    expect(uri.scheme).toBe(CADRE_SCHEME);
+    const uri = toKaxUri("m-1", "/home/u/proj/src/a.ts", { windows: false });
+    expect(uri.scheme).toBe(KAX_SCHEME);
     expect(uri.authority).toBe("m-1");
     expect(uri.path).toBe("/home/u/proj/src/a.ts");
-    expect(uri.toString()).toBe("cadre://m-1/home/u/proj/src/a.ts");
-    expect(fromCadreUri(uri, { windows: false })).toEqual({
+    expect(uri.toString()).toBe("kax://m-1/home/u/proj/src/a.ts");
+    expect(fromKaxUri(uri, { windows: false })).toEqual({
       machineId: "m-1",
       path: "/home/u/proj/src/a.ts",
     });
   });
 
   it("round-trips a Windows drive path with a lower-case drive in the URI", () => {
-    const uri = toCadreUri("m-1", "C:/work/cadre", { windows: true });
+    const uri = toKaxUri("m-1", "C:/work/kax", { windows: true });
     // Lower-case, because URI.toString() lower-cases a drive letter and we need
     // the string form to parse back to the same URI.
-    expect(uri.path).toBe("/c:/work/cadre");
-    expect(uri.toString()).toBe("cadre://m-1/c%3A/work/cadre");
+    expect(uri.path).toBe("/c:/work/kax");
+    expect(uri.toString()).toBe("kax://m-1/c%3A/work/kax");
     expect(URI.parse(uri.toString()).path).toBe(uri.path);
     // ...and comes back upper-cased, which is how session roots are reported.
-    expect(fromCadreUri(uri, { windows: true }).path).toBe("C:/work/cadre");
+    expect(fromKaxUri(uri, { windows: true }).path).toBe("C:/work/kax");
   });
 
   it("normalizes separators, redundant segments and drive case on the way in", () => {
-    for (const input of ["C:\\work\\cadre\\src\\a.ts", "c:/work/cadre/src/a.ts", "C:/work/./cadre//src/a.ts"]) {
-      const uri = toCadreUri("m-1", input, { windows: true });
-      expect(uri.path).toBe("/c:/work/cadre/src/a.ts");
-      expect(fromCadreUri(uri, { windows: true }).path).toBe("C:/work/cadre/src/a.ts");
+    for (const input of ["C:\\work\\kax\\src\\a.ts", "c:/work/kax/src/a.ts", "C:/work/./kax//src/a.ts"]) {
+      const uri = toKaxUri("m-1", input, { windows: true });
+      expect(uri.path).toBe("/c:/work/kax/src/a.ts");
+      expect(fromKaxUri(uri, { windows: true }).path).toBe("C:/work/kax/src/a.ts");
     }
   });
 
   it("is idempotent: path -> uri -> path -> uri", () => {
-    const once = toCadreUri("m-1", "c:/work/cadre/src/a.ts", { windows: true });
-    const back = fromCadreUri(once, { windows: true }).path;
-    expect(toCadreUri("m-1", back, { windows: true }).toString()).toBe(once.toString());
-    expect(fromCadreUri(toCadreUri("m-1", back, { windows: true }), { windows: true }).path).toBe(back);
+    const once = toKaxUri("m-1", "c:/work/kax/src/a.ts", { windows: true });
+    const back = fromKaxUri(once, { windows: true }).path;
+    expect(toKaxUri("m-1", back, { windows: true }).toString()).toBe(once.toString());
+    expect(fromKaxUri(toKaxUri("m-1", back, { windows: true }), { windows: true }).path).toBe(back);
   });
 
   it("resolves .. before it can leave the URI", () => {
-    expect(toCadreUri("m-1", "/home/u/proj/../secret", { windows: false }).path).toBe("/home/u/secret");
+    expect(toKaxUri("m-1", "/home/u/proj/../secret", { windows: false }).path).toBe("/home/u/secret");
   });
 
   it("refuses a drive-relative path instead of promoting it to absolute", () => {
@@ -226,7 +226,7 @@ describe("cadre:// URI encoding", () => {
 
   it("refuses UNC paths rather than collapsing the share host", () => {
     expect(() => toUriPath("\\\\server\\share\\x", { windows: true })).toThrow(/UNC/);
-    expect(() => toCadreUri("m-1", "//server/share/x", { windows: true })).toThrow(/UNC/);
+    expect(() => toKaxUri("m-1", "//server/share/x", { windows: true })).toThrow(/UNC/);
     expect(() => fromUriPath("//server/share/x")).toThrow(/UNC/);
     expect(() => fromUriPath("//server", { windows: true })).toThrow(/UNC/);
     expect(fromUriPath("//srv/project/file", { windows: false })).toBe("/srv/project/file");
@@ -239,17 +239,17 @@ describe("cadre:// URI encoding", () => {
   });
 
   it("lower-cases the machine id so toString/parse is exact", () => {
-    const uri = toCadreUri("M-1_Ab", "/a", { windows: false });
+    const uri = toKaxUri("M-1_Ab", "/a", { windows: false });
     expect(uri.authority).toBe("m-1_ab");
     expect(URI.parse(uri.toString()).authority).toBe(uri.authority);
   });
 
   it("round-trips machine ids and file names needing percent-encoding", () => {
-    const uri = toCadreUri("machine one", "/a/b c#d?e/é.txt", { windows: false });
+    const uri = toKaxUri("machine one", "/a/b c#d?e/é.txt", { windows: false });
     const parsed = URI.parse(uri.toString());
     expect(parsed.authority).toBe("machine one");
     expect(parsed.path).toBe("/a/b c#d?e/é.txt");
-    expect(fromCadreUri(parsed, { windows: false })).toEqual({
+    expect(fromKaxUri(parsed, { windows: false })).toEqual({
       machineId: "machine one",
       path: "/a/b c#d?e/é.txt",
     });
@@ -263,8 +263,8 @@ describe("cadre:// URI encoding", () => {
   });
 
   it("rejects URIs of another scheme or with no authority", () => {
-    expect(() => fromCadreUri(URI.parse("file:///a/b"))).toThrow(/not a cadre: URI/);
-    expect(() => fromCadreUri(URI.from({ scheme: CADRE_SCHEME, path: "/a" }))).toThrow(/no machine id/);
+    expect(() => fromKaxUri(URI.parse("file:///a/b"))).toThrow(/not a kax: URI/);
+    expect(() => fromKaxUri(URI.from({ scheme: KAX_SCHEME, path: "/a" }))).toThrow(/no machine id/);
   });
 
   it("detectWindows answers for the current platform without throwing", () => {
@@ -276,7 +276,7 @@ describe("cadre:// URI encoding", () => {
  * #33: the path rules belong to the machine that owns the path, and to nothing else.
  *
  * These run under jsdom, whose `navigator` reports no platform and a `jsdom` user agent - i.e. a
- * **posix client**. That is the half that was broken: `toUriPath("C:/work/cadre")` threw
+ * **posix client**. That is the half that was broken: `toUriPath("C:/work/kax")` threw
  * `path must be absolute`, the workbench never booted, and every session on a Windows machine was
  * unopenable from Linux or macOS. `withPlatform` then re-runs the same assertions with each
  * platform forced, because "the answer does not depend on the reader" is the actual claim.
@@ -298,10 +298,10 @@ describe("path rules come from the machine, not from the client", () => {
   it("a client of any platform addresses a Windows machine's path", () => {
     for (const platform of platforms) {
       withPlatform(platform, () => {
-        expect(toUriPath("C:/work/cadre", { windows: true })).toBe("/c:/work/cadre");
-        expect(toCadreUri("m-1", "C:/work/cadre", { windows: true }).toString())
-          .toBe("cadre://m-1/c%3A/work/cadre");
-        expect(fromUriPath("/c:/work/cadre", { windows: true })).toBe("C:/work/cadre");
+        expect(toUriPath("C:/work/kax", { windows: true })).toBe("/c:/work/kax");
+        expect(toKaxUri("m-1", "C:/work/kax", { windows: true }).toString())
+          .toBe("kax://m-1/c%3A/work/kax");
+        expect(fromUriPath("/c:/work/kax", { windows: true })).toBe("C:/work/kax");
       });
     }
   });
@@ -327,11 +327,11 @@ describe("path rules come from the machine, not from the client", () => {
   it("falls back to the path's own shape, not to the client's platform", () => {
     for (const platform of platforms) {
       withPlatform(platform, () => {
-        expect(toUriPath("C:/work/cadre")).toBe("/c:/work/cadre");
+        expect(toUriPath("C:/work/kax")).toBe("/c:/work/kax");
         expect(toUriPath("/home/me/proj")).toBe("/home/me/proj");
-        expect(fromUriPath("/c:/work/cadre")).toBe("C:/work/cadre");
+        expect(fromUriPath("/c:/work/kax")).toBe("C:/work/kax");
         expect(fromUriPath("/home/me/proj")).toBe("/home/me/proj");
-        expect(toCadreUri("m-1", "C:/work/cadre").toString()).toBe("cadre://m-1/c%3A/work/cadre");
+        expect(toKaxUri("m-1", "C:/work/kax").toString()).toBe("kax://m-1/c%3A/work/kax");
       });
     }
   });
@@ -346,14 +346,14 @@ describe("path rules come from the machine, not from the client", () => {
     const fs = new FakeFs([WIN_ROOT], { [`${WIN_ROOT}/a.ts`]: "let a = 1;\n" });
     const registry = new MachineFileSystemRegistry();
     registry.register("m-win", { fs, roots: [WIN_ROOT], windows: true });
-    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve: registry.resolve, windows: false });
 
-    const resource = toCadreUri("m-win", `${WIN_ROOT}/a.ts`, { windows: true });
+    const resource = toKaxUri("m-win", `${WIN_ROOT}/a.ts`, { windows: true });
     expect(new TextDecoder().decode(await provider.readFile(resource))).toBe("let a = 1;\n");
     // And the machine's folding is the machine's: a differently-cased path is inside the root, so
     // it reaches the seam (which then answers for the file itself) rather than being refused at the
     // boundary the way a posix machine's would be.
-    expect(await codeFrom(provider.stat(toCadreUri("m-win", "C:/WORK/cadre/a.ts", { windows: true }))))
+    expect(await codeFrom(provider.stat(toKaxUri("m-win", "C:/WORK/kax/a.ts", { windows: true }))))
       .toBe(FileSystemProviderErrorCode.FileNotFound);
   });
 
@@ -372,9 +372,9 @@ describe("path rules come from the machine, not from the client", () => {
     const registry = new MachineFileSystemRegistry();
     // No `windows` on the machine: an older daemon, or a row that has not arrived.
     registry.register("m-quiet", { fs, roots: ["/c:/repo"] });
-    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve: registry.resolve, windows: false });
 
-    const resource = toCadreUri("m-quiet", "/c:/repo/a.ts", { windows: false });
+    const resource = toKaxUri("m-quiet", "/c:/repo/a.ts", { windows: false });
     expect(new TextDecoder().decode(await provider.readFile(resource))).toBe("posix\n");
   });
 
@@ -388,9 +388,9 @@ describe("path rules come from the machine, not from the client", () => {
     const fs = new FakeFs(["/srv/root"], { "/srv/Root/secret": "s" });
     const registry = new MachineFileSystemRegistry();
     registry.register("m-posix", { fs, roots: ["/srv/root"], windows: false });
-    const provider = new CadreFileSystemProvider({ resolve: registry.resolve, windows: true });
+    const provider = new KaxFileSystemProvider({ resolve: registry.resolve, windows: true });
 
-    expect(await codeFrom(provider.stat(toCadreUri("m-posix", "/srv/Root/secret", { windows: false }))))
+    expect(await codeFrom(provider.stat(toKaxUri("m-posix", "/srv/Root/secret", { windows: false }))))
       .toBe(FileSystemProviderErrorCode.NoPermissions);
   });
 });
@@ -410,7 +410,7 @@ describe("MachineFileSystemRegistry", () => {
   });
 });
 
-describe("CadreFileSystemProvider - capabilities and watch", () => {
+describe("KaxFileSystemProvider - capabilities and watch", () => {
   it("declares FileReadWrite, and PathCaseSensitive only off Windows", () => {
     const { provider } = posixFixture();
     expect(provider.capabilities & FileSystemProviderCapabilities.FileReadWrite).toBeTruthy();
@@ -425,9 +425,9 @@ describe("CadreFileSystemProvider - capabilities and watch", () => {
   });
 });
 
-describe("CadreFileSystemProvider - reads and writes", () => {
+describe("KaxFileSystemProvider - reads and writes", () => {
   let ctx: ReturnType<typeof posixFixture>;
-  const uri = (p: string) => toCadreUri("m-1", p, { windows: false });
+  const uri = (p: string) => toKaxUri("m-1", p, { windows: false });
 
   beforeEach(() => {
     ctx = posixFixture();
@@ -478,7 +478,7 @@ describe("CadreFileSystemProvider - reads and writes", () => {
       } as unknown as FileSystem,
       roots: [POSIX_ROOT],
     });
-    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve, windows: false });
     expect(await provider.readFile(uri(`${POSIX_ROOT}/logo.png`))).toEqual(png);
   });
 
@@ -495,7 +495,7 @@ describe("CadreFileSystemProvider - reads and writes", () => {
       } as unknown as FileSystem,
       roots: [POSIX_ROOT],
     });
-    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve, windows: false });
     await expect(provider.readFile(uri(`${POSIX_ROOT}/logo.png`))).rejects.toThrow(/EILSEQ/);
   });
 
@@ -555,8 +555,8 @@ describe("CadreFileSystemProvider - reads and writes", () => {
     expect(
       await codeFrom(
         ctx.provider.rename(
-          toCadreUri("m-1", `${POSIX_ROOT}/README.md`, { windows: false }),
-          toCadreUri("m-2", `${POSIX_ROOT}/README.md`, { windows: false }),
+          toKaxUri("m-1", `${POSIX_ROOT}/README.md`, { windows: false }),
+          toKaxUri("m-2", `${POSIX_ROOT}/README.md`, { windows: false }),
           { overwrite: true },
         ),
       ),
@@ -572,10 +572,10 @@ describe("CadreFileSystemProvider - reads and writes", () => {
   });
 });
 
-describe("CadreFileSystemProvider - change events for our own writes", () => {
+describe("KaxFileSystemProvider - change events for our own writes", () => {
   let ctx: ReturnType<typeof posixFixture>;
   let seen: IFileChange[];
-  const uri = (p: string) => toCadreUri("m-1", p, { windows: false });
+  const uri = (p: string) => toKaxUri("m-1", p, { windows: false });
 
   beforeEach(() => {
     ctx = posixFixture();
@@ -628,8 +628,8 @@ describe("CadreFileSystemProvider - change events for our own writes", () => {
   });
 });
 
-describe("CadreFileSystemProvider - path safety", () => {
-  const uri = (p: string) => URI.from({ scheme: CADRE_SCHEME, authority: "m-1", path: p });
+describe("KaxFileSystemProvider - path safety", () => {
+  const uri = (p: string) => URI.from({ scheme: KAX_SCHEME, authority: "m-1", path: p });
 
   it("refuses a .. escape out of the root with NoPermissions", async () => {
     const { provider } = posixFixture();
@@ -646,13 +646,13 @@ describe("CadreFileSystemProvider - path safety", () => {
 
   it("refuses everything when a machine exposes no root", async () => {
     const resolve: MachineResolver = () => ({ fs: new FakeFs([POSIX_ROOT]), roots: [] });
-    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve, windows: false });
     expect(await codeFrom(provider.stat(uri(POSIX_ROOT)))).toBe(FileSystemProviderErrorCode.NoPermissions);
   });
 
   it("does not treat an empty root string as 'everything'", async () => {
     const resolve: MachineResolver = () => ({ fs: new FakeFs([POSIX_ROOT]), roots: [""] });
-    const provider = new CadreFileSystemProvider({ resolve, windows: false });
+    const provider = new KaxFileSystemProvider({ resolve, windows: false });
     expect(await codeFrom(provider.stat(uri(POSIX_ROOT)))).toBe(FileSystemProviderErrorCode.NoPermissions);
   });
 
@@ -664,13 +664,13 @@ describe("CadreFileSystemProvider - path safety", () => {
   });
 });
 
-describe("CadreFileSystemProvider - Windows", () => {
-  const uri = (p: string) => URI.from({ scheme: CADRE_SCHEME, authority: "m-1", path: p });
+describe("KaxFileSystemProvider - Windows", () => {
+  const uri = (p: string) => URI.from({ scheme: KAX_SCHEME, authority: "m-1", path: p });
 
   it("reads through a lower-case drive URI against an upper-case, backslashed root", async () => {
     const { provider } = winFixture();
-    expect(new TextDecoder().decode(await provider.readFile(uri("/c:/work/cadre/src/a.ts")))).toBe("let a = 1;\n");
-    expect(await provider.readdir(uri("/c:/work/cadre"))).toEqual([["src", FileType.Directory]]);
+    expect(new TextDecoder().decode(await provider.readFile(uri("/c:/work/kax/src/a.ts")))).toBe("let a = 1;\n");
+    expect(await provider.readdir(uri("/c:/work/kax"))).toEqual([["src", FileType.Directory]]);
   });
 
   it("compares the root case-insensitively on Windows and not elsewhere", async () => {
@@ -679,11 +679,11 @@ describe("CadreFileSystemProvider - Windows", () => {
     // check passes and the request reaches the seam - which answers FileNotFound
     // here only because the fake is a case-sensitive Map. (Note the real local
     // seam re-checks the root case-sensitively; see fsProvider.ts.)
-    expect(await codeFrom(provider.stat(uri("/c:/WORK/Cadre/src/a.ts")))).toBe(
+    expect(await codeFrom(provider.stat(uri("/c:/WORK/Kax/src/a.ts")))).toBe(
       FileSystemProviderErrorCode.FileNotFound,
     );
 
-    const posix = new CadreFileSystemProvider({
+    const posix = new KaxFileSystemProvider({
       resolve: () => ({ fs: new FakeFs([POSIX_ROOT]), roots: [POSIX_ROOT] }),
       windows: false,
     });
@@ -692,7 +692,7 @@ describe("CadreFileSystemProvider - Windows", () => {
 
   it("refuses a Windows .. escape", async () => {
     const { provider } = winFixture();
-    expect(await codeFrom(provider.stat(uri("/c:/work/cadre/../secrets/k.pem")))).toBe(
+    expect(await codeFrom(provider.stat(uri("/c:/work/kax/../secrets/k.pem")))).toBe(
       FileSystemProviderErrorCode.NoPermissions,
     );
   });
@@ -701,7 +701,7 @@ describe("CadreFileSystemProvider - Windows", () => {
     // A Windows client driving a Linux host must not fold case, or /srv/root/x
     // slips past a root of /srv/Root.
     const linux = new FakeFs(["/srv/Root"], { "/srv/Root/a.ts": "a" });
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       resolve: () => ({ fs: linux, roots: ["/srv/Root"], windows: false }),
       windows: true, // the UI host
     });
@@ -730,23 +730,23 @@ describe("CadreFileSystemProvider - Windows", () => {
         return fs.stat(hit);
       },
     };
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       resolve: () => ({ fs: caseInsensitive, roots: [WIN_ROOT] }),
       windows: true,
     });
-    await provider.rename(uri("/c:/work/cadre/foo.ts"), uri("/c:/work/cadre/Foo.ts"), { overwrite: false });
+    await provider.rename(uri("/c:/work/kax/foo.ts"), uri("/c:/work/kax/Foo.ts"), { overwrite: false });
     expect([...fs.files.keys()]).toContain(`${WIN_ROOT}/Foo.ts`);
   });
 
   it("passes an upper-case drive path to the seam", async () => {
     const { fs, provider } = winFixture();
-    await provider.writeFile(uri("/c:/work/cadre/x.txt"), new TextEncoder().encode("v"), WRITE);
-    expect([...fs.files.keys()]).toContain("C:/work/cadre/x.txt");
+    await provider.writeFile(uri("/c:/work/kax/x.txt"), new TextEncoder().encode("v"), WRITE);
+    expect([...fs.files.keys()]).toContain("C:/work/kax/x.txt");
   });
 });
 
-describe("CadreFileSystemProvider - routing failures", () => {
-  const uri = (auth: string, p: string) => URI.from({ scheme: CADRE_SCHEME, authority: auth, path: p });
+describe("KaxFileSystemProvider - routing failures", () => {
+  const uri = (auth: string, p: string) => URI.from({ scheme: KAX_SCHEME, authority: auth, path: p });
 
   it("maps an unknown authority to Unavailable", async () => {
     const { provider } = posixFixture();
@@ -755,13 +755,13 @@ describe("CadreFileSystemProvider - routing failures", () => {
 
   it("maps a missing authority to Unavailable instead of crashing", async () => {
     const { provider } = posixFixture();
-    expect(await codeFrom(provider.stat(URI.from({ scheme: CADRE_SCHEME, path: POSIX_ROOT })))).toBe(
+    expect(await codeFrom(provider.stat(URI.from({ scheme: KAX_SCHEME, path: POSIX_ROOT })))).toBe(
       FileSystemProviderErrorCode.Unavailable,
     );
   });
 
   it("maps an unreachable daemon (DaemonUnavailableError) to Unavailable", async () => {
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       resolve: () => {
         throw new DaemonUnavailableError('not connected to machine "m-remote"');
       },
@@ -774,7 +774,7 @@ describe("CadreFileSystemProvider - routing failures", () => {
 
   it("reports reading a directory as FileIsADirectory even when the OS says access denied", async () => {
     const fs = new FakeFs([POSIX_ROOT, `${POSIX_ROOT}/src`]);
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       resolve: () => ({
         fs: {
           ...fs,
@@ -802,7 +802,7 @@ describe("CadreFileSystemProvider - routing failures", () => {
     const a = new FakeFs([POSIX_ROOT], { [`${POSIX_ROOT}/a.txt`]: "x" });
     const b = new FakeFs(["/other"], {});
     let call = 0;
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       // A resolver whose answer changes between awaits; the second answer must
       // not be used to authorize a path against the first filesystem.
       resolve: () => (call++ === 0 ? { fs: a, roots: [POSIX_ROOT] } : { fs: b, roots: ["/other"] }),
@@ -820,7 +820,7 @@ describe("CadreFileSystemProvider - routing failures", () => {
 
   it("maps a seam with no mutation support to Unavailable", async () => {
     const fs = new FakeFs([POSIX_ROOT], { [`${POSIX_ROOT}/a.txt`]: "x" });
-    const provider = new CadreFileSystemProvider({
+    const provider = new KaxFileSystemProvider({
       resolve: () => ({ fs: readOnlySeam(fs), roots: [POSIX_ROOT] }),
       windows: false,
     });
@@ -950,7 +950,7 @@ describe("toProviderError", () => {
 // ---------------------------------------------------------------------------
 
 describe("through a real IFileService", () => {
-  const uri = (p: string) => toCadreUri("m-1", p, { windows: false });
+  const uri = (p: string) => toKaxUri("m-1", p, { windows: false });
 
   async function fileService(fixture = posixFixture()) {
     const [{ FileService }, { NullLogService }] = await Promise.all([
@@ -958,7 +958,7 @@ describe("through a real IFileService", () => {
       import("@codingame/monaco-vscode-api/vscode/vs/platform/log/common/log"),
     ]);
     const service = new FileService(new NullLogService());
-    service.registerProvider(CADRE_SCHEME, fixture.provider);
+    service.registerProvider(KAX_SCHEME, fixture.provider);
     return { service, ...fixture };
   }
 
@@ -1010,7 +1010,7 @@ describe("through a real IFileService", () => {
     const fixture = posixFixture();
     const { service } = await fileService(fixture);
     await expect(
-      service.stat(URI.from({ scheme: CADRE_SCHEME, authority: "m-9", path: POSIX_ROOT })),
+      service.stat(URI.from({ scheme: KAX_SCHEME, authority: "m-9", path: POSIX_ROOT })),
     ).rejects.toThrow(/no filesystem is registered/);
   });
 

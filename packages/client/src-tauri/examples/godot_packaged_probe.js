@@ -1,9 +1,9 @@
 // Fixed integration steps in the isolated fixture app. Compiled only with the
 // opt-in native probe feature; this never replaces a service or the frame bridge.
 (() => {
-  if (window.__cadreGodotProbe) return;
-  window.__cadreGodotProbe = true;
-  const send = (stage, details = {}) => window.webkit.messageHandlers.cadreGodotProbe.postMessage({ stage, at: Date.now(), details });
+  if (window.__kaxGodotProbe) return;
+  window.__kaxGodotProbe = true;
+  const send = (stage, details = {}) => window.webkit.messageHandlers.kaxGodotProbe.postMessage({ stage, at: Date.now(), details });
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const until = async predicate => {
     for (let n = 0; n < 120; n++) { const value = predicate(); if (value) return value; await delay(500); }
@@ -17,7 +17,7 @@
       await until(() => document.querySelector('section[aria-label="Plugins"] button[aria-label="Open Godot Play"]'));
       // Initial desktop navigation can finish after the roster first appears.
       await delay(2000);
-      const restoredSessions=[...document.querySelectorAll('[data-cadre-session-pane]')].map(pane => ({ id:pane.dataset.sessionId, kind:pane.dataset.sessionKind }));
+      const restoredSessions=[...document.querySelectorAll('[data-kax-session-pane]')].map(pane => ({ id:pane.dataset.sessionId, kind:pane.dataset.sessionKind }));
       send("restored-layout", { sessions:restoredSessions });
       if (restoredSessions.length) throw new Error("Fresh project fixture restored an unexpected session pane");
       for (let attempt=0; attempt<3; attempt++) {
@@ -34,7 +34,7 @@
       throw new Error("Project sidebar did not open the Godot frame");
     })().catch(error => send("error", { message: String(error) }));
     window.addEventListener("message", async event => {
-      if (event.data?.cadreGodotProbe !== "3d-running") return;
+      if (event.data?.kaxGodotProbe !== "3d-running") return;
       try {
       const frame = [...document.querySelectorAll("iframe")].find(frame => frame.contentWindow === event.source);
       if (!frame) return;
@@ -58,7 +58,7 @@
       await delay(700); send("tab-restored");
       await delay(500);
       send("move-resize"); await delay(1000);
-      frame.contentWindow.postMessage({ cadreGodotProbe: "next2d" }, "*");
+      frame.contentWindow.postMessage({ kaxGodotProbe: "next2d" }, "*");
       } catch (error) { send("error", { message: String(error) }); }
     });
   } else if (document.title === "Godot Play") {
@@ -73,10 +73,10 @@
       send("run-started", { stage: document.querySelector('.play-stage').getBoundingClientRect().toJSON() });
       await until(() => document.querySelector('.play-log-output')?.textContent.includes("EVIDENCE_AUTOMATED_INPUT PASS"));
       const details = { stage: document.querySelector('.play-stage').getBoundingClientRect().toJSON(), logs: document.querySelector('.play-log-output').textContent.slice(-4000) };
-      send("3d-frame", details); window.top.postMessage({ cadreGodotProbe: "3d-running", details }, "*");
+      send("3d-frame", details); window.top.postMessage({ kaxGodotProbe: "3d-running", details }, "*");
     })().catch(error => send("error", { message: String(error) }));
     window.addEventListener("message", async event => {
-      if (event.source !== window.parent || event.data?.cadreGodotProbe !== "next2d") return;
+      if (event.source !== window.parent || event.data?.kaxGodotProbe !== "next2d") return;
       try {
         document.querySelector('[data-action="stop"]').click();
         const select = document.querySelector('[aria-label="Godot 项目"]');

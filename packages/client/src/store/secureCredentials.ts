@@ -3,7 +3,7 @@ import { deriveServerId, type JoinedServer } from "./context.js";
 
 /**
  * The phone app's credential store: the iOS Keychain or the Android Keystore, behind the same
- * {@link CredentialStore} the desktop's `~/.cadre` store and the browser's `localStorage` implement.
+ * {@link CredentialStore} the desktop's `~/.kax` store and the browser's `localStorage` implement.
  *
  * # Why the phone gets its own
  *
@@ -102,10 +102,10 @@ export function createSecureCredentialStore(
       await kv.set(accountKey(server.relayUrl, server.userId), JSON.stringify(record));
     },
     /**
-     * What the desktop's sign-out does (`cadred`'s `sign_out_account`): drop the refresh token and
+     * What the desktop's sign-out does (`kaxd`'s `sign_out_account`): drop the refresh token and
      * flag the record, and **keep** the device key, the `usk` and the recovery keys. Archive grants
      * are sealed to those (#180); deleting them would lose the account's archives with no error until
-     * somebody opened a transcript. The token is revoked on the relay first, as `cadre logout` does.
+     * somebody opened a transcript. The token is revoked on the relay first, as `kax logout` does.
      */
     async signOut(relayUrl: string, userId: string): Promise<void> {
       await checkInstall();
@@ -157,7 +157,7 @@ export function createMemoryCredentialStore(
   };
 }
 
-/** `POST /auth/logout {refreshToken}`: unauthenticated, as `cadre logout` calls it. */
+/** `POST /auth/logout {refreshToken}`: unauthenticated, as `kax logout` calls it. */
 export async function revokeRefreshToken(relayUrl: string, refreshToken: string, fetchImpl: typeof fetch = fetch): Promise<void> {
   const res = await fetchImpl(`${relayUrl.replace(/\/+$/, "")}/auth/logout`, {
     method: "POST",

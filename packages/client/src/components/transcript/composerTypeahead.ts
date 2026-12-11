@@ -26,7 +26,7 @@
  *
  * # Scoped to *this* composer
  *
- * The node is found by walking up to the caller's own `[data-cadre-composer-root]` and querying
+ * The node is found by walking up to the caller's own `[data-kax-composer-root]` and querying
  * inside it — never `document.querySelector`. Buddy mode can have two session panels mounted at
  * once, and a document-wide lookup made both menus drive the *first* composer: choosing a name in
  * the right-hand chat rewrote the draft in the left-hand one. Raised by an independent review.
@@ -219,7 +219,7 @@ export function useComposerTypeahead<T, R = T>({
 
   /** This menu's own composer — never the document's first one. See the header. */
   const composer = useCallback((): HTMLTextAreaElement | null => {
-    const root = anchor.current?.closest("[data-cadre-composer-root]") ?? null;
+    const root = anchor.current?.closest("[data-kax-composer-root]") ?? null;
     return root?.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`) ?? null;
   }, []);
 
@@ -440,7 +440,7 @@ export function useComposerTypeahead<T, R = T>({
       textarea never appeared at all. The node only changes when the composer subtree is rebuilt, so
       watching for that costs nothing until it happens. Raised by an independent review.
     */
-    const root = anchor.current?.closest("[data-cadre-composer-root]") ?? null;
+    const root = anchor.current?.closest("[data-kax-composer-root]") ?? null;
     const observer = root === null ? undefined : new MutationObserver(attach);
     if (root !== null && observer !== undefined) {
       observer.observe(root, { childList: true, subtree: true });

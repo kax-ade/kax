@@ -44,6 +44,6 @@
 // Hand-rolled Prometheus text exposition (format 0.0.4) rather than client_golang, for the reason
 // go.mod gives for every dependency it does not take: counters, histograms and a text writer are a
 // few hundred lines, and the official client would add a dozen transitive modules to a binary
-// whose `require` block is five lines long. Served on a separate listener (CADRE_METRICS_ADDR)
+// whose `require` block is five lines long. Served on a separate listener (KAX_METRICS_ADDR)
 // that no proxy routes and compose does not publish; see Serve.
 package observe

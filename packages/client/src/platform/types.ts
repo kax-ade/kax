@@ -12,19 +12,19 @@ export interface Platform {
    * manage (the web build), so callers must handle its absence rather than assume a desktop host.
    *
    * Distinct from `hasLocalDaemon`, which answers "can this target talk to a local daemon at all";
-   * this answers "can it *manage* one". A contributor running `cadre up` by hand has the former
+   * this answers "can it *manage* one". A contributor running `kax up` by hand has the former
    * without the app needing the latter.
    */
   localDaemon: LocalDaemon | null;
   /**
-   * Where this target keeps relay credentials: `~/.cadre` on the desktop, `localStorage` in a browser
+   * Where this target keeps relay credentials: `~/.kax` on the desktop, `localStorage` in a browser
    * tab, which has neither a filesystem nor any Rust in the page. See {@link CredentialStore} for why
    * the split is permanent rather than a migration in progress.
    */
   credentials: CredentialStore;
   /**
-   * Where this target keeps the config CADRE owns - settings, scope selection memory, user themes.
-   * `~/.cadre/gui/` on the desktop, `localStorage` in a browser tab. See {@link ConfigStore} for what
+   * Where this target keeps the config KAX owns - settings, scope selection memory, user themes.
+   * `~/.kax/gui/` on the desktop, `localStorage` in a browser tab. See {@link ConfigStore} for what
    * this unified and why credentials are deliberately not part of it.
    */
   config: ConfigStore;

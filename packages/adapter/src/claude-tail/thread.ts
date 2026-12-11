@@ -48,7 +48,7 @@
  *
  * That two-batch case is what this shape was built for — an append-only tail of a
  * live session, watched while the human rewinds it. That reader is
- * `crates/cadre-adapter` now; the only caller left here hands over a finished file
+ * `crates/kax-adapter` now; the only caller left here hands over a finished file
  * and flushes once (`./transcript.ts`), so it never reaches a `rewound` marker.
  * The machinery is kept, and kept tested, because it is what makes the one-batch
  * case correct rather than accidental: the same rule that defers a fork decision
@@ -124,7 +124,7 @@ export class ClaudeThread {
    * The lane this transcript *is*: {@link MAIN_LANE} for a conversation, the agent's own lane for a
    * subagent's file (`<session>/subagents/agent-*.jsonl`), whose every record is flagged and whose
    * first record is a sidechain root. Decided by the first record linked, as the Rust twin does
-   * (`crates/cadre-adapter/src/claude_tail/thread.rs`): a file that is nothing but one subagent reads
+   * (`crates/kax-adapter/src/claude_tail/thread.rs`): a file that is nothing but one subagent reads
    * as that subagent's conversation, with no bracketing markers, while an inline sidechain in a main
    * transcript is still bracketed against the main lane it interrupts (#1035).
    */

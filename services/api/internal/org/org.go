@@ -1,5 +1,5 @@
 // Package org is the data layer of the workspace/project/member/checkout/auth-key/invite
-// surface: the 31 routes spec §3 moves from the TypeScript relay to `cadre-api`.
+// surface: the 31 routes spec §3 moves from the TypeScript relay to `kax-api`.
 //
 // # The shape is internal/accounts' and internal/recovery's, not a third one
 //

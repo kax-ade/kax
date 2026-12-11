@@ -36,14 +36,14 @@ function activeTabLabel(page: import("@playwright/test").Page) {
 }
 
 const activeResource = async (page: import("@playwright/test").Page) =>
-  (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource;
+  (await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.resource;
 
 test.describe("worktree status on the editor tab", () => {
   test("badges the modified file, and leaves the clean copy of the same path alone", async ({ page }) => {
-    // The scenario opens `C:/work/cadre-sidebar/packages/client/src/sample.ts` - the file the
+    // The scenario opens `C:/work/kax-sidebar/packages/client/src/sample.ts` - the file the
     // daemon reported as modified, in the worktree it belongs to.
     await gotoScenario(page, "workbench-dirty-files");
-    await expect.poll(() => activeResource(page)).toContain("cadre-sidebar");
+    await expect.poll(() => activeResource(page)).toContain("kax-sidebar");
 
     await expect(activeTabLabel(page)).toHaveClass(/monaco-decoration-itemBadge-/);
     // The colour half comes from a separate setting and a separate class, so it is worth its own
@@ -53,8 +53,8 @@ test.describe("worktree status on the editor tab", () => {
     // The primary checkout's copy of the same relative path is untouched. This is the assertion
     // that the status was resolved against its own worktree root rather than against the project -
     // the failure `worktreeFileDecorations` exists to prevent decorates this one too.
-    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/cadre/packages/client/src/sample.ts"));
-    await expect.poll(() => activeResource(page)).toContain("c%3A/work/cadre/packages/client/src/sample.ts");
+    await page.evaluate(() => window.__kaxWorkbench!.openFile("C:/work/kax/packages/client/src/sample.ts"));
+    await expect.poll(() => activeResource(page)).toContain("c%3A/work/kax/packages/client/src/sample.ts");
     await expect(activeTabLabel(page)).not.toHaveClass(/monaco-decoration-/);
   });
 });

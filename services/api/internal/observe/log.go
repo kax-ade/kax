@@ -14,9 +14,9 @@ import (
 
 // Settings is the observability configuration the services read from the environment.
 type Settings struct {
-	// Level is the minimum level logged. CADRE_LOG_LEVEL: debug, info (default), warn, error.
+	// Level is the minimum level logged. KAX_LOG_LEVEL: debug, info (default), warn, error.
 	Level slog.Level
-	// MetricsAddr is the internal listener for /metrics and /ready. CADRE_METRICS_ADDR; empty
+	// MetricsAddr is the internal listener for /metrics and /ready. KAX_METRICS_ADDR; empty
 	// serves neither there (the public /ready is unaffected). See Serve.
 	MetricsAddr string
 }
@@ -24,15 +24,15 @@ type Settings struct {
 // LoadSettings reads Settings. An unparseable value is an error rather than a default, matching
 // the configuration loaders: a typo in a log level should stop the boot, not silently log at info.
 func LoadSettings(getenv func(string) string) (Settings, error) {
-	settings := Settings{Level: slog.LevelInfo, MetricsAddr: strings.TrimSpace(getenv("CADRE_METRICS_ADDR"))}
-	if raw := strings.TrimSpace(getenv("CADRE_LOG_LEVEL")); raw != "" {
+	settings := Settings{Level: slog.LevelInfo, MetricsAddr: strings.TrimSpace(getenv("KAX_METRICS_ADDR"))}
+	if raw := strings.TrimSpace(getenv("KAX_LOG_LEVEL")); raw != "" {
 		if err := settings.Level.UnmarshalText([]byte(raw)); err != nil {
-			return Settings{}, fmt.Errorf("CADRE_LOG_LEVEL=%q is not a level (debug, info, warn, error)", raw)
+			return Settings{}, fmt.Errorf("KAX_LOG_LEVEL=%q is not a level (debug, info, warn, error)", raw)
 		}
 	}
 	if settings.MetricsAddr != "" {
 		if _, _, err := net.SplitHostPort(settings.MetricsAddr); err != nil {
-			return Settings{}, fmt.Errorf("CADRE_METRICS_ADDR=%q is not host:port (e.g. :9464)", settings.MetricsAddr)
+			return Settings{}, fmt.Errorf("KAX_METRICS_ADDR=%q is not host:port (e.g. :9464)", settings.MetricsAddr)
 		}
 	}
 	return settings, nil
@@ -75,9 +75,9 @@ func (h contextHandler) WithGroup(name string) slog.Handler {
 }
 
 // HashID is how a principal id appears in a log line: the first 12 hex digits of
-// SHA-256("cadre-principal:" + id). Recomputable by an operator who has the id --
+// SHA-256("kax-principal:" + id). Recomputable by an operator who has the id --
 //
-//	printf 'cadre-principal:%s' "$USER_ID" | sha256sum | cut -c1-12
+//	printf 'kax-principal:%s' "$USER_ID" | sha256sum | cut -c1-12
 //
 // -- and opaque to someone who has only the log. Not a secret-keyed hash on purpose: the point is
 // searchability without putting account identifiers in a log shipped to a third party, and a key
@@ -86,6 +86,6 @@ func HashID(id string) string {
 	if id == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("cadre-principal:" + id))
+	sum := sha256.Sum256([]byte("kax-principal:" + id))
 	return hex.EncodeToString(sum[:6])
 }

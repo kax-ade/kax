@@ -1,4 +1,4 @@
-// Package server is `cadre-api`'s HTTP surface: two unauthenticated routes -- liveness and the
+// Package server is `kax-api`'s HTTP surface: two unauthenticated routes -- liveness and the
 // public key set the relay verifies against -- plus, when a database is configured, the
 // read-only half of the recovery routes (§10.1). See recovery.go for that group and for the six
 // mutating routes it deliberately does not serve.
@@ -20,9 +20,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/observe"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // DependencyStatus mirrors the relay's three-valued health vocabulary (health.ts).
@@ -188,7 +188,7 @@ var ExemptPaths = []string{"/health", ReadyPath, "/version"}
 // route: 503 while a dependency is down, for callers that *route or page* rather than restart.
 //
 // Migrations are not a separate check because they cannot be pending here: this process applies
-// them before it listens (cmd/cadre-api), so a process answering at all has already migrated.
+// them before it listens (cmd/kax-api), so a process answering at all has already migrated.
 const ReadyPath = "/ready"
 
 // Ready is the readiness verdict over a health report: Postgres must not be down, and Redis must

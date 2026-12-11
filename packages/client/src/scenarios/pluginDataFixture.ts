@@ -58,7 +58,7 @@ export interface PluginDataFixtureStore {
  * `EMPTY_DATA_READERS` rejects, because a data method that resolved an empty value would reach a
  * plugin as "there is nothing here" — the one answer a data read must never invent. A scenario
  * wanting git data supplies its own readers (`answerVcs` answers the *daemon* for the built-in
- * sections); `cadre.core` reads none of them.
+ * sections); `kax.core` reads none of them.
  *
  * **`session.history` is answered, from the seeded transcript**, and it answers the **whole**
  * conversation in one page. In the app the daemon reads the vendor's transcript *file* and returns a
@@ -69,7 +69,7 @@ export interface PluginDataFixtureStore {
  * `before` and `maxBytes` are therefore ignored, deliberately and visibly: the fixture returns every
  * seeded event and `hasMore: false`, which is the shape a *short* session produces for real. A
  * scenario driving the paging path would be testing this fixture, not the product, so the one
- * consumer this exists for (`cadre.core`) reads a single page and stops.
+ * consumer this exists for (`kax.core`) reads a single page and stops.
  */
 function historyReader(store: PluginDataFixtureStore, method: string) {
   return async (sessionId: string, before: string | undefined, maxBytes: number): Promise<unknown> => {

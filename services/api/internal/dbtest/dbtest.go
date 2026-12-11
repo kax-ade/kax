@@ -7,9 +7,9 @@
 //     named in DATABASE_URL. That variable is only ever used to reach the *server* and issue
 //     `CREATE DATABASE`; the returned DSN points at a new database whose name carries a fixed
 //     prefix. This matters concretely on the development machine, where DATABASE_URL commonly
-//     points at the live `cadre` database the relay is using.
+//     points at the live `kax` database the relay is using.
 //  2. **Names are prefixed and dropped.** Every created database is named
-//     `cadre_api_test_<something>`, so a leaked one is identifiable, and it is dropped in a
+//     `kax_api_test_<something>`, so a leaked one is identifiable, and it is dropped in a
 //     Cleanup even when the test fails.
 //
 // # Skipping
@@ -39,14 +39,14 @@ const EnvDatabaseURL = "DATABASE_URL"
 
 // DatabasePrefix is the fixed prefix of every database this package creates. A database
 // without it is never created, connected to for DDL, or dropped by this package.
-const DatabasePrefix = "cadre_api_test_"
+const DatabasePrefix = "kax_api_test_"
 
 // SkipMessage explains what to set, and is written out in full because a skipped test whose
 // reason is "no DATABASE_URL" teaches nobody how to run it.
 const SkipMessage = EnvDatabaseURL + " is not set, so the Postgres-backed tests are skipped. " +
 	"Set it to a server where this user may CREATE DATABASE; the tests never write to the " +
 	"database it names, only to freshly created " + DatabasePrefix + "* ones. e.g. " +
-	`DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' go test ./...`
+	`DATABASE_URL='postgresql://kax:<pw>@127.0.0.1:15433/kax' go test ./...`
 
 // RequireDSN returns the configured DSN, or skips the test.
 func RequireDSN(t *testing.T) string {
@@ -60,7 +60,7 @@ func RequireDSN(t *testing.T) string {
 
 // EnvRequireDatabase makes RequireDSNWhereRequired fail instead of skip. The database-backed CI
 // job sets it, which is where "these tests ran" has to be a guarantee rather than a hope.
-const EnvRequireDatabase = "CADRE_REQUIRE_DATABASE"
+const EnvRequireDatabase = "KAX_REQUIRE_DATABASE"
 
 // RequireDSNWhereRequired is RequireDSN for tests whose SQL was written in the same change, where
 // a skip would read exactly like a test that was never written: with EnvRequireDatabase set it

@@ -102,7 +102,7 @@ test.describe.serial("chat images", () => {
     await tile.getByRole("button", { name: "Open in new tab" }).click();
 
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
-    const pane = page.locator("[data-cadre-image-pane]");
+    const pane = page.locator("[data-kax-image-pane]");
     await expect(pane).toHaveCount(1);
     const img = pane.locator("[data-image-pane-img]");
     await expect(img).toBeVisible();
@@ -115,6 +115,6 @@ test.describe.serial("chat images", () => {
     // A second press is a focus, not a second tab.
     await tile.hover();
     await tile.getByRole("button", { name: "Open in new tab" }).click();
-    await expect(page.locator("[data-cadre-image-pane]")).toHaveCount(1);
+    await expect(page.locator("[data-kax-image-pane]")).toHaveCount(1);
   });
 });

@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { FsEntry } from "@cadre/protocol";
+import type { FsEntry } from "@kax/protocol";
 
 export type BundledFileManager = ComponentType<{
   provider: {

@@ -1,4 +1,4 @@
-# Contributing to CADRE
+# Contributing to KAX
 
 Read [DESIGN.md](./DESIGN.md) first. It is the architecture of record: §4 names
 the components, §11 tracks the phased build plan and the gaps we have
@@ -56,16 +56,16 @@ schema source of truth. The top-level directory names the language of what ships
 
 | Directory | Language | What it is |
 | --- | --- | --- |
-| `crates/` | Rust | A 21-crate Cargo workspace with the engine, CLI, vendor drivers, transport and machine subsystems. The desktop app bundles the `cadre` binary as a sidecar. |
-| `services/api/` | Go | `cadre-api` (identity, accounts, orgs), `cadre-relay` (machine plane, presence, forwarding) and `cadre-registry` (plugin catalog and publishing). The module also contains `cadre-loadgen` for relay load tests. `deploy/` runs the services, and the module’s `package.json` exposes its build, test and vet commands through pnpm. |
-| `packages/client/` | TypeScript | The React client. Its Tauri 2 shell is a separate Rust crate at `packages/client/src-tauri` with its own lockfile and path dependencies on `cadre-protocol` and `cadre-transport`. |
+| `crates/` | Rust | A 21-crate Cargo workspace with the engine, CLI, vendor drivers, transport and machine subsystems. The desktop app bundles the `kax` binary as a sidecar. |
+| `services/api/` | Go | `kax-api` (identity, accounts, orgs), `kax-relay` (machine plane, presence, forwarding) and `kax-registry` (plugin catalog and publishing). The module also contains `kax-loadgen` for relay load tests. `deploy/` runs the services, and the module’s `package.json` exposes its build, test and vet commands through pnpm. |
+| `packages/client/` | TypeScript | The React client. Its Tauri 2 shell is a separate Rust crate at `packages/client/src-tauri` with its own lockfile and path dependencies on `kax-protocol` and `kax-transport`. |
 | `packages/web/` | TypeScript | The browser sign-in pages the relay serves: `/login`, `/register`, `/verify`, `/device`. |
 | `packages/assistant-ui-base/` | TypeScript | Base UI rendering integration for the client’s assistant-ui runtime. |
 | `packages/claude-host/` | Node.js | Supervised Claude Agent SDK host for managed Claude Code sessions. |
-| `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/cadre-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
+| `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/kax-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
 | `packages/transport/`, `packages/crypto/` | TypeScript | The client half of the wire and of the end-to-end crypto. |
-| `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/cadre-adapter`. |
-| `plugins/` | TypeScript | The official plugins, bundled with the desktop app. **A git submodule** of [DASHUIBOJI/gear-cadre-plugins](https://github.com/DASHUIBOJI/gear-cadre-plugins) (private): plugin changes are made there, and arrive here as a bump of the pinned commit. |
+| `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/kax-adapter`. |
+| `plugins/` | TypeScript | The official plugins, bundled with the desktop app. **A git submodule** of [kax-ade/kax-plugins](https://github.com/kax-ade/kax-plugins) (private): plugin changes are made there, and arrive here as a bump of the pinned commit. |
 
 **`protocol`, `transport`, `crypto` and `adapter` are permanent, despite having Rust twins.** The
 client also runs in a plain browser, where no Rust process exists in the page, so these are the
@@ -76,7 +76,7 @@ and the page has to render it after decrypting it with the viewer's own key.
 The TypeScript relay, CLI and daemon that older commits and specs describe have each been deleted
 (the relay on 2026-08-16, `packages/cli` in #174, `packages/daemon` in #202). `services/api` lived
 at `packages/api` until 2026-08-17, so a spec that says `packages/api` means `services/api`, and
-`@cadre/api` is Go, not TypeScript. [DESIGN.md §12](./DESIGN.md#12-tech-stack-summary) is the
+`@kax/api` is Go, not TypeScript. [DESIGN.md §12](./DESIGN.md#12-tech-stack-summary) is the
 record of why.
 
 `docs/superpowers/` is **dated design history**, not current documentation: see its
@@ -94,7 +94,7 @@ Three toolchains, because the repo is three languages:
   [The Go toolchain pin](#the-go-toolchain-pin).
 - **A Rust toolchain** for `crates/` (the engine and the CLI, which is what ships) and
   `packages/client/src-tauri` (the Tauri shell). The client's daemon-backed test suites drive the
-  **real `cadre` binary** out of process (`packages/client/src/test-support/rust-daemon.ts`), so
+  **real `kax` binary** out of process (`packages/client/src/test-support/rust-daemon.ts`), so
   `pnpm test` needs `cargo` on `PATH`: it builds the binary on demand, and fails loudly without it
   rather than skipping.
 
@@ -109,24 +109,24 @@ pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ### Without `plugins/`
 
 `plugins/` is a git submodule of the private
-[DASHUIBOJI/gear-cadre-plugins](https://github.com/DASHUIBOJI/gear-cadre-plugins), so an outside
+[kax-ade/kax-plugins](https://github.com/kax-ade/kax-plugins), so an outside
 contributor's clone has an empty `plugins/` (#740). That is supported. Install, build and the test
 suites run without it, and the bundled plugins are left out, each with a line that starts
-`[cadre] plugins/ is not checked out` and names `git submodule update --init plugins`:
+`[kax] plugins/ is not checked out` and names `git submodule update --init plugins`:
 
 - the client typechecks without the plugin-dependent files, and the frontend build includes no bundled plugin frames
   and no scenario harness;
 - vitest skips the plugin-dependent test files (it prints how many), and cases about the bundled
   plugins themselves are reported as skipped;
 - the Playwright e2e suite does not run at all, since every spec drives the plugin-built harness;
-- `cadred` builds without the 3D Previewer's scene helper, and its plugin-reading tests return
+- `kaxd` builds without the 3D Previewer's scene helper, and its plugin-reading tests return
   early and report `ok` having checked nothing. A `cargo:warning` on every such build says so;
   `cargo test -- --nocapture` shows a `SKIPPED <test> … nothing was checked` line per test;
 - `pnpm check:third-party-notices` is skipped, and regenerating the file is refused.
 
 Desktop packaging requires the complete core set, including local installers. Core, Git and GitHub
 must be present in `plugin-bundles/`; Claude, Codex and Gemini are packaged beside them as native
-Rust agent-provider plugins (`cadre.{claude,codex,gemini}` with their `bin/cadre-provider-*` worker
+Rust agent-provider plugins (`kax.{claude,codex,gemini}` with their `bin/kax-provider-*` worker
 executables, while the daemon retains their embedded manifests as a fallback). The
 packer refuses a missing core package, and the Tauri release build independently checks the resource
 mapping, manifests and declared core files. Debug installers also validate the core bundle before
@@ -134,17 +134,17 @@ bundling, while ordinary debug development and tests can use empty resource plac
 A checkout without the private submodule can develop
 and test the frontend, but cannot package a desktop installer.
 
-A skip is not a pass, so CI never takes this path. **`CADRE_REQUIRE_PLUGINS=1`** makes a missing
+A skip is not a pass, so CI never takes this path. **`KAX_REQUIRE_PLUGINS=1`** makes a missing
 `plugins/` fail every one of those steps instead. Every workflow that fetches the submodule sets
 it, and `pnpm check:env-gates` fails if no workflow does (it checks for an assignment, not one per
 workflow). Independently of the variable, a `plugins/` holding packages but no plugin manifest is
 refused as partly checked out; a populated checkout missing a core package is refused by the plugin
 builder and desktop packer. An **official build** — one
-with `CADRE_UPDATE_FEED_URL` set, as in #1401 — requires the plugins the same way. Maintainers
+with `KAX_UPDATE_FEED_URL` set, as in #1401 — requires the plugins the same way. Maintainers
 should fetch the submodule; set the variable locally too if you want the old refusal back.
 
 **A checkout installed before October 2026 needs one clean reinstall.** The Claude Agent SDK lists
-its own ~217 MB native `claude` as a per-platform optional dependency. CADRE never runs it (the
+its own ~217 MB native `claude` as a per-platform optional dependency. KAX never runs it (the
 host always passes the machine's own `claude`), so `pnpm-workspace.yaml` now tells pnpm not to
 install those packages. An ordinary `pnpm install` on an older checkout says "Already up to date"
 and leaves the old directory in place, and
@@ -165,16 +165,16 @@ cd services/api
 # side reads a .env file, so this is an environment variable you export rather than
 # a file you create. A `services/api/.env` would be a file that looks configured
 # and is never read.
-export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
+export DATABASE_URL="postgresql://kax:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
 go test -p 1 -count=1 ./...
 ```
 
 Two rules, both learned the hard way:
 
-- **Point it at a throwaway database, never `cadre`.** That is the dev stack's
+- **Point it at a throwaway database, never `kax`.** That is the dev stack's
   live database, and it holds your account, workspace and machine auth keys. The
   suites do not use the database you name for anything but `CREATE DATABASE`
-  — each one makes and drops its own `cadre_api_test_*` — which is why the
+  — each one makes and drops its own `kax_api_test_*` — which is why the
   DSN above ends in `postgres`.
 - **Pass `-p 1`.** Parallel packages exhaust Windows' ephemeral ports and the
   suite fails with a misleading `connectex: Only one usage of each socket address`
@@ -183,15 +183,15 @@ Two rules, both learned the hard way:
 
 One TypeScript suite is opt-in the same way, and for the same reason: it needs a
 **Go relay**, not a database. `packages/transport/src/relay-ws-socket.go.test.ts` drives
-the client the desktop app and the browser ship against a real `cadre-relay`, and it is
+the client the desktop app and the browser ship against a real `kax-relay`, and it is
 gated so that `pnpm test` still passes with no Go toolchain:
 
 ```sh
-GO_RELAY_CONFORMANCE=1 pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+GO_RELAY_CONFORMANCE=1 pnpm --filter @kax/transport exec vitest run src/relay-ws-socket.go.test.ts
 
 # or reuse a relay you already built, skipping the ~20s `go build`
-GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN=/path/to/cadre-relay \
-  pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+GO_RELAY_CONFORMANCE=1 KAX_GO_RELAY_BIN=/path/to/kax-relay \
+  pnpm --filter @kax/transport exec vitest run src/relay-ws-socket.go.test.ts
 ```
 
 The `node` job in `ci.yml` runs it in the **Relay wire conformance (TS client vs Go relay)**
@@ -210,20 +210,20 @@ helper — are outside it. The script's header states this in full; a green run 
 the ordinary way cannot skip in silence*, not *this repo has no unsatisfied gates*.
 
 The browser sign-in pages (`packages/web`) have a Playwright suite that drives a **real
-`cadre-api`**, because the question it answers -- does registration from a browser complete
+`kax-api`**, because the question it answers -- does registration from a browser complete
 against a relay with `ALTCHA_HMAC_KEY` set? (#745) -- is one a stubbed `fetch` cannot answer. It
 needs the same throwaway Postgres as above, Go on `PATH`, and a Playwright Chromium. It is not
 part of `pnpm test`, and it **fails** rather than skips without `DATABASE_URL`:
 
 ```sh
-export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
-pnpm --filter @cadre/web test:e2e
+export DATABASE_URL="postgresql://kax:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
+pnpm --filter @kax/web test:e2e
 
-# or reuse a cadre-api you built from this tree, skipping the `go build`
-CADRE_API_BIN=/path/to/cadre-api pnpm --filter @cadre/web test:e2e
+# or reuse a kax-api you built from this tree, skipping the `go build`
+KAX_API_BIN=/path/to/kax-api pnpm --filter @kax/web test:e2e
 ```
 
-It creates and drops its own `cadre_web_e2e_*` database, as the Go suites do. CI runs it in
+It creates and drops its own `kax_web_e2e_*` database, as the Go suites do. CI runs it in
 the `web sign-in e2e (playwright)` job, which provides the Postgres service; the full
 `client e2e (playwright)` suite runs its Chromium project across three shards on nightly runs and
 manual `workflow_dispatch` runs. The client roster timing job runs by itself after all three
@@ -262,11 +262,11 @@ cargo test --manifest-path packages/client/src-tauri/Cargo.toml --locked
 merging so CI reflects the current tip of `main`.
 
 The desktop GUI renders in a Tauri webview, so you cannot eyeball it directly.
-To see a change, run `pnpm --filter @cadre/client screenshots` and open the PNGs
-in `packages/client/screenshots/`; to test it, `pnpm --filter @cadre/client
+To see a change, run `pnpm --filter @kax/client screenshots` and open the PNGs
+in `packages/client/screenshots/`; to test it, `pnpm --filter @kax/client
 test:e2e`. Full guide: [docs/gui-dev-framework.md](./docs/gui-dev-framework.md).
 
-**Build before you trust a test.** The client loads `@cadre/protocol` from
+**Build before you trust a test.** The client loads `@kax/protocol` from
 `dist`, so a stale build makes the app behave like older code and can make a
 verification pass report green for the wrong reason.
 
@@ -280,9 +280,9 @@ minimal subset. Skip only the e2e run when your change cannot reach the GUI.
 | Rust workspace | `cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast` |
 | Every TypeScript package, plus Go | `pnpm test` |
 | Go alone | `cd services/api && go test ./...` |
-| Playwright e2e (the slow one) | `pnpm --filter @cadre/client test:e2e` |
+| Playwright e2e (the slow one) | `pnpm --filter @kax/client test:e2e` |
 | Repo checks: links, scrub, notices | `pnpm test:scripts && pnpm check:doc-links && pnpm check:public-scrub` |
-| ATIF goldens against Harbor's validator (needs `pip install harbor==0.24.0`; set `CADRE_ATIF_PYTHON` to that Python) | `pnpm check:atif-harbor` |
+| ATIF goldens against Harbor's validator (needs `pip install harbor==0.24.0`; set `KAX_ATIF_PYTHON` to that Python) | `pnpm check:atif-harbor` |
 | Lint, TypeScript (ESLint) | `pnpm lint` |
 | Lint, Go (`gofmt` + `staticcheck`) | `pnpm lint:go` |
 | Lint, Rust (`rustfmt` + `clippy -D warnings`) | `pnpm lint:rust` |
@@ -312,25 +312,25 @@ Run the local lint command on the relevant platform to check Tauri shell code wi
 
 Two things about the Rust suite that are worth knowing before you read its output:
 
-- **It is red by default.** The live-relay tests in `crates/cadre-relay-client/tests/live_relay.rs`
-  and `crates/cadre-forwarder/tests/live_relay.rs` fail hard when `CADRE_GO_RELAY_BIN` is unset, by
+- **It is red by default.** The live-relay tests in `crates/kax-relay-client/tests/live_relay.rs`
+  and `crates/kax-forwarder/tests/live_relay.rs` fail hard when `KAX_GO_RELAY_BIN` is unset, by
   design, because a suite that silently skips is worse than one that shouts. Either build the
-  relay (`cd services/api && go build -o /tmp/cadre-relay ./cmd/cadre-relay`) and point the
-  variable at it, or set `CADRE_LIVE_RELAY=skip` to opt out on purpose. Those failures are not your
+  relay (`cd services/api && go build -o /tmp/kax-relay ./cmd/kax-relay`) and point the
+  variable at it, or set `KAX_LIVE_RELAY=skip` to opt out on purpose. Those failures are not your
   change breaking something. With `skip` they report `ok` while checking nothing, so it is for a
   local inner loop only; no CI job sets it.
-- **The build dominates, not the tests.** Editing `cadre-protocol` rebuilds most of the workspace
+- **The build dominates, not the tests.** Editing `kax-protocol` rebuilds most of the workspace
   before a single test runs. If an inner loop feels slow, it is the compiler, and `-p <crate>` is
   what helps.
 
-### Skipping the client's `cargo build`: `CADRE_TEST_BINARY`
+### Skipping the client's `cargo build`: `KAX_TEST_BINARY`
 
-The client's daemon-backed suites build `cadre` before they run, and that build is a large share
-of the suite's wall clock. Point `CADRE_TEST_BINARY` at a binary you already built, **but only
+The client's daemon-backed suites build `kax` before they run, and that build is a large share
+of the suite's wall clock. Point `KAX_TEST_BINARY` at a binary you already built, **but only
 when that binary was built from the `crates/` tree as it stands now**:
 
 ```sh
-CADRE_TEST_BINARY=$(pwd)/crates/target/debug/cadre pnpm --filter @cadre/client test
+KAX_TEST_BINARY=$(pwd)/crates/target/debug/kax pnpm --filter @kax/client test
 ```
 
 **Recency is the rule, not authorship.** "I did not edit `crates/`" proves nothing: pulling `main`
@@ -339,16 +339,16 @@ engine's failures read as broken product code. Check with a comparison rather th
 timestamp. This prints a path if the binary is stale, and nothing if it is safe to reuse:
 
 ```sh
-find crates -name '*.rs' -newer crates/target/debug/cadre -not -path '*/target*' -print -quit
+find crates -name '*.rs' -newer crates/target/debug/kax -not -path '*/target*' -print -quit
 ```
 
-On Windows the binary is `cadre.exe`. There, a running engine locks it, and the on-demand rebuild
+On Windows the binary is `kax.exe`. There, a running engine locks it, and the on-demand rebuild
 fails with `failed to remove file … Access is denied. (os error 5)`. That is often another
 checkout's engine, so do not kill it on reflex. Build into another target directory instead:
 
 ```sh
-(cd crates && cargo build -p cadre-cli --target-dir target-unlocked)
-CADRE_TEST_BINARY=$(pwd)/crates/target-unlocked/debug/cadre.exe pnpm --filter @cadre/client test:e2e
+(cd crates && cargo build -p kax-cli --target-dir target-unlocked)
+KAX_TEST_BINARY=$(pwd)/crates/target-unlocked/debug/kax.exe pnpm --filter @kax/client test:e2e
 ```
 
 ### Writing e2e specs
@@ -381,21 +381,21 @@ directory name — and the Rust port shares its scope with the TypeScript it rep
 | Directory | Component / commit scope | What it is |
 | --- | --- | --- |
 | `packages/protocol/` | `protocol` | Shared message schema, authored in Zod (DESIGN.md §8) |
-| `crates/` | *per crate* | **The machine side.** Takes the scope of the component the crate implements — `cadred`/`cadre-daemon` → `cadred`, `cadre-protocol` → `protocol`, `cadre-transport` → `transport`, and so on. Not a scope of its own |
+| `crates/` | *per crate* | **The machine side.** Takes the scope of the component the crate implements — `kaxd`/`kax-daemon` → `kaxd`, `kax-protocol` → `protocol`, `kax-transport` → `transport`, and so on. Not a scope of its own |
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |
-| `services/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
+| `services/api/` | `api`, `relay` | **Go.** `kax-api` (identity, accounts, org) and `kax-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
 | `packages/web/` | `web` | Browser sign-in pages: `/login`, `/register`, `/verify`, `/device` |
-| `crates/cadre-cli/` | `cli` | `cadre` CLI (§4.5) — Rust; the TypeScript one is retired |
+| `crates/kax-cli/` | `cli` | `kax` CLI (§4.5) — Rust; the TypeScript one is retired |
 | `packages/client/` | **`desktop`** | Tauri GUI (§4.4) |
 | — | `security` | Auth, keys, roles, audit (§10) |
 | — | `docs` | DESIGN.md, specs, guides |
 | — | `infra` | CI, `deploy/`, tooling |
 
 Work inside `crates/` takes the scope of the component it implements, matching what is already
-in the history: `feat(cadred): port the shell subsystem` for the daemon crates,
-`fix(protocol): degrade an unknown enum in the generated Rust` for `cadre-protocol`. Say in the
+in the history: `feat(kaxd): port the shell subsystem` for the daemon crates,
+`fix(protocol): degrade an unknown enum in the generated Rust` for `kax-protocol`. Say in the
 body which side you touched when it is not obvious from the diff.
 
 ## Commits
@@ -476,10 +476,10 @@ separate.
 ready for the user to see — a feature or fix built, a review round applied — restart the dev
 client and dev daemon from the worktree that holds it, so the running app *is* the change. Do not
 stop at screenshots or offer to do it; do it, then say which branch the pair now runs. Before
-stopping the daemon, check its live sessions against **that** daemon (`cadre daemon status
+stopping the daemon, check its live sessions against **that** daemon (`kax daemon status
 --state-dir <its state dir> --json`, `activeSessions`): stopping it ends every running chat, so
 with any live — or if the check fails or the count cannot be read — ask first. The worktree needs its own
-`crates/target/debug/cadre` (`cargo build -p cadre-cli` in its `crates/`), because the dev client
+`crates/target/debug/kax` (`cargo build -p kax-cli` in its `crates/`), because the dev client
 runs the engine from its own checkout.
 
 ### Rebuild plugin packages for the dev daemon
@@ -495,8 +495,8 @@ node packages/client/scripts/build-plugin-packages.mjs
 
 The dev daemon reads each plugin's `plugins/<dir>/dist/` package. If the Plugin Store lists it
 under **Not loaded**, check that this worktree has the built manifest and the files it declares.
-`pnpm --filter @cadre/client tauri dev` runs the package builder for you. A packaged desktop app
-sets `CADRE_PLUGIN_ROOT` to its bundled resources. See the
+`pnpm --filter @kax/client tauri dev` runs the package builder for you. A packaged desktop app
+sets `KAX_PLUGIN_ROOT` to its bundled resources. See the
 [plugin frame build and test guidance](docs/gui-dev-framework.md#plugin-frames).
 
 ### The CI fleet
@@ -508,20 +508,20 @@ and the separate `installer.yml` workflow require the repository variable
 `main` push completes while the newest push waits in its group. New PR runs cancel older runs
 for that PR. Closing a PR starts a run in that PR's group whose build jobs are skipped.
 
-For installers already published, dispatch [Packaged Smoke](https://github.com/DASHUIBOJI/gear-cadre-releases/actions/workflows/packaged-smoke.yml)
+For installers already published, dispatch [Packaged Smoke](https://github.com/kax-ade/kax-releases/actions/workflows/packaged-smoke.yml)
 in the releases repository with the release tag. Its GitHub-hosted Windows x64, Linux x64, and
 macOS arm64 jobs verify the asset digest and exercise startup with the bundled daemon.
 
 ### The Go toolchain pin
 
 The `toolchain` line in `services/api/go.mod` pins Go for CI. When it changes, including a
-patch bump, update the matching `golang:` build image in `deploy/cadre-api.Dockerfile`,
-`deploy/cadre-relay.Dockerfile` and `deploy/cadre-registry.Dockerfile`.
+patch bump, update the matching `golang:` build image in `deploy/kax-api.Dockerfile`,
+`deploy/kax-relay.Dockerfile` and `deploy/kax-registry.Dockerfile`.
 
 ### Versions
 
-CADRE ships **one** product version — currently the `0.2.x` alpha line. This
-page deliberately does not restate the exact number; `cadre --version` and the
+KAX ships **one** product version — currently the `0.2.x` alpha line. This
+page deliberately does not restate the exact number; `kax --version` and the
 table below say where it lives.
 
 #### Where it is declared
@@ -532,11 +532,11 @@ Three files, because three toolchains read them and none can read another's.
 | --- | --- |
 | `packages/client/src-tauri/tauri.conf.json` → `version` | the Tauri bundler (installer + `.exe` metadata) and `getVersion()` in the webview |
 | `packages/client/src-tauri/Cargo.toml` → `[package] version` | `cargo`; also Tauri's fallback if the config ever loses its `version` |
-| `crates/Cargo.toml` → `[workspace.package] version` | every Rust crate via `version.workspace = true`, and so `CADRE_VERSION` → `cadre --version` and `daemon.info` |
+| `crates/Cargo.toml` → `[workspace.package] version` | every Rust crate via `version.workspace = true`, and so `KAX_VERSION` → `kax --version` and `daemon.info` |
 
 The third row was a gap until #179. `packages/cli/src/version.ts` used to be the
 declaration the shipped CLI reported; deleting that package left the Rust
-workspace's unset `0.0.0` as what `cadre --version` printed, which made every
+workspace's unset `0.0.0` as what `kax --version` printed, which made every
 bug report quote the same non-build. It now carries the product version like the
 other two, and the drift test in `packages/client/src-tauri/src/paths.rs` — the
 only code that can read both workspaces — fails if any of the three disagree.
@@ -547,7 +547,7 @@ to bump there.
 
 The ten private first-party `package.json` files at the root, in top-level `packages/*`,
 and in `services/api` stay at `0.0.0`. Shipped product version reporting uses
-`CADRE_VERSION`. Use it for new code that displays the product version.
+`KAX_VERSION`. Use it for new code that displays the product version.
 
 **`crates/` needs no per-crate bump**: the workspace pins the version once in
 `[workspace.package]` and every crate inherits it with `version.workspace = true`, which is why
@@ -562,7 +562,7 @@ its own rules (DESIGN.md §8); changing it refuses connections between peers.
 1. Edit the three files above to the same value.
 2. Run the gates that read them:
    ```sh
-   pnpm --filter @cadre/client test      # the vite define, and Settings -> About
+   pnpm --filter @kax/client test      # the vite define, and Settings -> About
    cd packages/client/src-tauri && cargo test   # the drift + MSI-shape guard
    ```
    The drift guard reads `crates/Cargo.toml` through `include_str!`, so it is that one
@@ -589,16 +589,16 @@ the fields at `255.255.65535`, which the same test enforces.
 
 #### Reading it back
 
-- `cadre --version` → `cadre <version> (commit <short sha>, protocol <version>, <os> native)` — the commit is the source revision the build was made from (absent for a build outside a git checkout); the last
+- `kax --version` → `kax <version> (commit <short sha>, protocol <version>, <os> native)` — the commit is the source revision the build was made from (absent for a build outside a git checkout); the last
   field names the platform the binary was built for; there is no Node under it
 - Desktop app → **Settings → About**
-- A running daemon → `cadre daemon status`, or the **Local daemon** block in
+- A running daemon → `kax daemon status`, or the **Local daemon** block in
   Settings → Connection
 
 ### Releases
 
 GitHub users with repository access can download releases from the private
-[DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/releases)
+[kax-ade/kax-releases](https://github.com/kax-ade/kax-releases/releases)
 repository. Maintainers start its release workflow by hand with the source ref to build. It builds the Windows
 `.exe`, the Apple-silicon `.dmg` and the x86_64 `.AppImage` (the latter inside an `ubuntu:22.04`
 container, which is what holds the glibc floor at 2.35). It publishes each build under **two**
@@ -610,11 +610,11 @@ is compiled into clients that have already shipped.
   an update. Users verify a download against the SHA-256 digest GitHub shows for each asset;
   [docs/install.md](./docs/install.md#2-check-the-sha-256-checksum) explains how.
 - **The updater is switched off in every other build.** A build made without
-  `CADRE_UPDATE_FEED_URL` and `CADRE_UPDATE_PUBKEY`, which means any local build, contacts nothing.
+  `KAX_UPDATE_FEED_URL` and `KAX_UPDATE_PUBKEY`, which means any local build, contacts nothing.
 - **`.github/workflows/installer.yml`** is a manual Windows workflow. It builds and installs the
   NSIS package, measures it, and verifies the installed CLI’s version and JSON daemon status.
   Run it from the Actions tab before cutting a release. The packaged GUI suite is a separate
-  local command, `pnpm --filter @cadre/client test:packaged`.
+  local command, `pnpm --filter @kax/client test:packaged`.
 
 **Every release needs a [CHANGELOG.md](./CHANGELOG.md) entry first**, headed exactly
 `## [x.y.z] — YYYY-MM-DD`. The release workflow refuses to publish a version without one, and fills
@@ -628,7 +628,7 @@ Bump the version first, as [Versions](#versions) describes. The design of the up
 
 ### The project board
 
-[CADRE Development](https://github.com/orgs/AlayaGear/projects/1) is the
+[Kax Development](https://github.com/orgs/kax-ade/projects) is the
 single view of what is in flight.
 
 **Ownership is soft.** `Component` routes and filters; it does not reserve work.

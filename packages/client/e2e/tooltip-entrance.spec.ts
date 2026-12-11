@@ -73,7 +73,7 @@ async function firstFrame(page: Page, label: string): Promise<FirstFrame> {
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await gotoScenario(page, "buddy-session-only");
-  await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+  await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 });
 
 test("a rail label eases out to the right of its button, not down from the top", async ({ page }) => {

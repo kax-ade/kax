@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { SessionSearchHitMsg } from "@cadre/protocol";
+import type { SessionSearchHitMsg } from "@kax/protocol";
 import type { MachineCoverage } from "./searchClient.js";
 import { computeFacets, groupBySession, sortHits, summarizeCoverage } from "./results.js";
 
@@ -95,8 +95,8 @@ describe("groupBySession", () => {
   });
 
   it("carries the denormalized session name and cwd onto the card", () => {
-    const [group] = groupBySession([hit({ sessionName: "deploy the relay", cwd: "/srv/cadre" })]);
-    expect(group).toMatchObject({ sessionName: "deploy the relay", cwd: "/srv/cadre" });
+    const [group] = groupBySession([hit({ sessionName: "deploy the relay", cwd: "/srv/kax" })]);
+    expect(group).toMatchObject({ sessionName: "deploy the relay", cwd: "/srv/kax" });
   });
 });
 

@@ -10,7 +10,7 @@
  * `attach`).
  */
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@kax/protocol";
 import type { Engine, EngineStatus } from "../engine/engine.js";
 import { createController } from "./controller.js";
 import { createSessionStore, type SessionState } from "./store.js";
@@ -715,7 +715,7 @@ describe("controller command delivery", () => {
   it("reports the project and worktree commands that have no session to render on", async () => {
     const { store, engine, controller, problems } = await dead();
 
-    controller.addProject("m-1", "/work/cadre");
+    controller.addProject("m-1", "/work/kax");
     controller.mergeWorktree("wt-1");
     // **`removeWorktree` is awaited now** (#1138), so its non-delivery is its own promise's rejection
     // rather than a notice: a caller with a confirmation dialog open has somewhere to show it, and a
@@ -742,7 +742,7 @@ describe("controller command delivery", () => {
     controller.grantRole("s-1", "u-9", "owner");
     controller.acquireTurn("s-1");
     controller.releaseTurn("s-1");
-    controller.addProject("m-1", "/work/cadre");
+    controller.addProject("m-1", "/work/kax");
     void controller.removeWorktree("wt-1");
     controller.mergeWorktree("wt-1");
 

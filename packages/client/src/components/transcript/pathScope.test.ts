@@ -8,17 +8,17 @@ import {
 } from "./pathScope.js";
 
 const POSIX: ScopeContext = {
-  cwd: "/work/cadre",
+  cwd: "/work/kax",
   roots: [
-    { kind: "project", path: "/work/cadre" },
-    { kind: "worktree", path: "/home/me/.cadre/worktrees/feat-a" },
+    { kind: "project", path: "/work/kax" },
+    { kind: "worktree", path: "/home/me/.kax/worktrees/feat-a" },
   ],
   pathStyle: "posix",
 };
 
 describe("resolveFilePath", () => {
   it("joins a relative path onto the session cwd", () => {
-    expect(resolveFilePath({ path: "src/App.tsx" }, POSIX)).toBe("/work/cadre/src/App.tsx");
+    expect(resolveFilePath({ path: "src/App.tsx" }, POSIX)).toBe("/work/kax/src/App.tsx");
   });
 
   it("leaves an absolute path alone, normalized", () => {
@@ -27,7 +27,7 @@ describe("resolveFilePath", () => {
   });
 
   it("resolves parent navigation within the filesystem root", () => {
-    expect(resolveFilePath({ path: "../cadre/src/App.tsx" }, POSIX)).toBe("/work/cadre/src/App.tsx");
+    expect(resolveFilePath({ path: "../kax/src/App.tsx" }, POSIX)).toBe("/work/kax/src/App.tsx");
     expect(resolveFilePath({ path: "../shared/a.ts" }, POSIX)).toBe("/work/shared/a.ts");
     expect(resolveFilePath({ path: "C://work/.." }, POSIX)).toBe("C:/");
     expect(resolveFilePath({ path: "/c:/../etc/hosts" }, POSIX)).toBe("/etc/hosts");
@@ -66,23 +66,23 @@ describe("resolveCandidates", () => {
   it("tries the cwd first, then every root, and de-duplicates", () => {
     // `POSIX.cwd` is also `POSIX.roots[0].path`, so the worktree is the only additional candidate.
     expect(resolveCandidates({ path: "src/App.tsx" }, POSIX)).toEqual([
-      "/work/cadre/src/App.tsx",
-      "/home/me/.cadre/worktrees/feat-a/src/App.tsx",
+      "/work/kax/src/App.tsx",
+      "/home/me/.kax/worktrees/feat-a/src/App.tsx",
     ]);
   });
 
   it("drops only the candidates that climb above their filesystem root", () => {
-    // From /work/cadre, two parent segments reach /, while a third would climb above it.
+    // From /work/kax, two parent segments reach /, while a third would climb above it.
     const context: ScopeContext = {
-      cwd: "/work/cadre",
-      roots: [{ kind: "worktree", path: "/home/me/.cadre/worktrees/feat-a" }],
+      cwd: "/work/kax",
+      roots: [{ kind: "worktree", path: "/home/me/.kax/worktrees/feat-a" }],
     };
     expect(resolveCandidates({ path: "../../../etc/hosts" }, context)).toEqual([
       "/home/me/etc/hosts",
     ]);
     expect(resolveCandidates({ path: "../../etc/hosts" }, context)).toEqual([
       "/etc/hosts",
-      "/home/me/.cadre/etc/hosts",
+      "/home/me/.kax/etc/hosts",
     ]);
   });
 
@@ -99,36 +99,36 @@ describe("resolveCandidates", () => {
    */
   it("resolves a home-relative path against the machine's home", () => {
     const withHome: ScopeContext = { ...POSIX, home: "/home/me" };
-    expect(resolveCandidates({ path: "~/.cadre/config.json" }, withHome)).toEqual([
-      "/home/me/.cadre/config.json",
+    expect(resolveCandidates({ path: "~/.kax/config.json" }, withHome)).toEqual([
+      "/home/me/.kax/config.json",
     ]);
     // A windows spelling of the same thing.
-    expect(resolveCandidates({ path: "~\\.cadre\\config.json" }, { ...withHome, home: "C:/Users/me" }))
-      .toEqual(["C:/Users/me/.cadre/config.json"]);
+    expect(resolveCandidates({ path: "~\\.kax\\config.json" }, { ...withHome, home: "C:/Users/me" }))
+      .toEqual(["C:/Users/me/.kax/config.json"]);
   });
 
   it("offers nothing for a home-relative path when the home is not known yet", () => {
-    expect(resolveCandidates({ path: "~/.cadre/config.json" }, POSIX)).toEqual([]);
-    expect(resolveCandidates({ path: "~/.cadre/config.json" }, { ...POSIX, home: "" })).toEqual([]);
+    expect(resolveCandidates({ path: "~/.kax/config.json" }, POSIX)).toEqual([]);
+    expect(resolveCandidates({ path: "~/.kax/config.json" }, { ...POSIX, home: "" })).toEqual([]);
   });
 });
 
 describe("classifyPath", () => {
   it("calls a file under the cwd `cwd`", () => {
-    expect(classifyPath("/work/cadre/src/App.tsx", POSIX)).toBe("cwd");
+    expect(classifyPath("/work/kax/src/App.tsx", POSIX)).toBe("cwd");
   });
 
   it("calls a file in a sibling worktree `worktree`", () => {
-    expect(classifyPath("/home/me/.cadre/worktrees/feat-a/src/App.tsx", POSIX)).toBe("worktree");
+    expect(classifyPath("/home/me/.kax/worktrees/feat-a/src/App.tsx", POSIX)).toBe("worktree");
   });
 
   it("calls a file in another project checkout `project`", () => {
     const context: ScopeContext = {
       ...POSIX,
-      cwd: "/home/me/.cadre/worktrees/feat-a",
-      roots: [{ kind: "project", path: "/work/cadre" }],
+      cwd: "/home/me/.kax/worktrees/feat-a",
+      roots: [{ kind: "project", path: "/work/kax" }],
     };
-    expect(classifyPath("/work/cadre/README.md", context)).toBe("project");
+    expect(classifyPath("/work/kax/README.md", context)).toBe("project");
   });
 
   it("calls anything else `outside`", () => {
@@ -138,30 +138,30 @@ describe("classifyPath", () => {
 
   it("prefers the nearest root when they nest", () => {
     const nested: ScopeContext = {
-      cwd: "/work/cadre/packages/client",
-      roots: [{ kind: "project", path: "/work/cadre" }],
+      cwd: "/work/kax/packages/client",
+      roots: [{ kind: "project", path: "/work/kax" }],
       pathStyle: "posix",
     };
-    expect(classifyPath("/work/cadre/packages/client/src/App.tsx", nested)).toBe("cwd");
-    expect(classifyPath("/work/cadre/README.md", nested)).toBe("project");
+    expect(classifyPath("/work/kax/packages/client/src/App.tsx", nested)).toBe("cwd");
+    expect(classifyPath("/work/kax/README.md", nested)).toBe("project");
   });
 
   it("folds case on a windows machine and not on a posix one", () => {
-    const windows: ScopeContext = { cwd: "C:/Work/Cadre", roots: [], pathStyle: "windows" };
-    expect(classifyPath("c:/work/cadre/src/App.tsx", windows)).toBe("cwd");
+    const windows: ScopeContext = { cwd: "C:/Work/Kax", roots: [], pathStyle: "windows" };
+    expect(classifyPath("c:/work/kax/src/App.tsx", windows)).toBe("cwd");
 
-    const posix: ScopeContext = { cwd: "/work/Cadre", roots: [], pathStyle: "posix" };
-    expect(classifyPath("/work/cadre/src/App.tsx", posix)).toBe("outside");
+    const posix: ScopeContext = { cwd: "/work/Kax", roots: [], pathStyle: "posix" };
+    expect(classifyPath("/work/kax/src/App.tsx", posix)).toBe("outside");
   });
 
   it("has no scope at all when the session has no cwd and no roots", () => {
-    expect(classifyPath("/work/cadre/src/App.tsx", { cwd: "", roots: [] })).toBe("outside");
+    expect(classifyPath("/work/kax/src/App.tsx", { cwd: "", roots: [] })).toBe("outside");
   });
 });
 
 describe("containingFolder", () => {
   it("names the folder a file is in", () => {
-    expect(containingFolder("/work/cadre/src/App.tsx")).toBe("/work/cadre/src");
+    expect(containingFolder("/work/kax/src/App.tsx")).toBe("/work/kax/src");
     expect(containingFolder("C:\\work\\a.ts")).toBe("C:/work");
   });
 

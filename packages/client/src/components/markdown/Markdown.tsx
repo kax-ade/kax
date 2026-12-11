@@ -1030,7 +1030,7 @@ function componentsFor(variant: MarkdownVariant): Components {
             // Inside the link, so a line wrap or a stylesheet that only knows about `a` cannot
             // separate the correction from the label it corrects - `Link` places its own the same
             // way and for the same reason.
-            <span data-cadre-file-destination="" className="ml-1 font-mono text-[0.85em]">
+            <span data-kax-file-destination="" className="ml-1 font-mono text-[0.85em]">
               {`(${raw})`}
             </span>
           ) : null}
@@ -1155,7 +1155,7 @@ export interface MarkdownProps {
   variant?: MarkdownVariant;
   className?: string;
   /**
-   * The document's own URI (`cadre://<machine>/<path>`), which is what makes a relative image
+   * The document's own URI (`kax://<machine>/<path>`), which is what makes a relative image
    * `src` addressable. Document surfaces only; a transcript has no "here".
    */
   baseUri?: string;

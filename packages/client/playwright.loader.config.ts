@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * The plugin-frame loader proof's own config — `pnpm --filter @cadre/client test:loader-proof`.
+ * The plugin-frame loader proof's own config — `pnpm --filter @kax/client test:loader-proof`.
  *
  * `e2e/plugin-frame-loader-blob.spec.ts` proves the one assumption the plugin-packages loader
  * design rests on (spec 2026-09-08 §3.3): a `sandbox="allow-scripts"` frame can `import()` a
@@ -11,7 +11,7 @@ import { defineConfig, devices } from "@playwright/test";
  *
  * # Why a separate config rather than a second project in `playwright.config.ts`
  *
- * The main config carries a `globalSetup` that builds the `cadre` binary and a `webServer` that
+ * The main config carries a `globalSetup` that builds the `kax` binary and a `webServer` that
  * starts vite, because most of the suite drives the real app. This spec needs neither: its host page
  * is served by `page.route` from a made-up origin. A webkit project in the main config would still
  * pay for both on every run, and would put WebKit into #230's shards, which divide whatever the

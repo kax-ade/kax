@@ -32,7 +32,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
@@ -285,7 +285,7 @@ let openerInPage: { page: WorkspacePageId; label: string } | undefined;
 function rememberOpener(): void {
   if (typeof document === "undefined") return;
   const active = document.activeElement;
-  if (active instanceof HTMLElement && active.closest("[data-cadre-workspace-page]") !== null) {
+  if (active instanceof HTMLElement && active.closest("[data-kax-workspace-page]") !== null) {
     // A press inside a project panel (its rail) keeps the opener the panel already had.
     if (route?.page === "newProject" || route?.page === "importProjects") return;
     // Its accessible name: the label when it has one, else its text -- what a reader would call it.

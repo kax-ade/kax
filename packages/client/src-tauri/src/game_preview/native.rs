@@ -138,7 +138,7 @@ async fn create(
                         let loaded = loaded.clone();
                         let app_event = app_event.clone();
                         let _ = view.eval_with_callback(
-                            "window.__cadrePreviewIsolation === true",
+                            "window.__kaxPreviewIsolation === true",
                             move |value| {
                                 if !current(&loaded) {
                                     return;
@@ -412,7 +412,7 @@ async fn check_guard(
         .await
         .map_err(|_| "Preview console protection is unavailable")?;
     let loaded = surface.loaded.load(Ordering::SeqCst);
-    let value = evaluate_held(app, surface.clone(), "typeof window.__cadrePreviewGuard === 'function' ? window.__cadrePreviewGuard() : '{\"pending\":true}'".into())
+    let value = evaluate_held(app, surface.clone(), "typeof window.__kaxPreviewGuard === 'function' ? window.__kaxPreviewGuard() : '{\"pending\":true}'".into())
         .await
         .map_err(|_| {
             "This preview stopped responding. Fix the game before reloading the captured build."

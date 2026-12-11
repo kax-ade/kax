@@ -20,7 +20,7 @@ import { UI_STUDIO_FIXTURE_PROJECT_ID, UI_STUDIO_FIXTURE_PROJECT_NAME } from "..
 test.use({ viewport: { width: 1920, height: 800 } });
 
 function pluginFrames(page: Page): Locator {
-  return page.locator("[data-cadre-plugin-pane] iframe");
+  return page.locator("[data-kax-plugin-pane] iframe");
 }
 
 test.describe("UI Studio editor tab", () => {
@@ -32,14 +32,14 @@ test.describe("UI Studio editor tab", () => {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
 
     await gotoScenario(page, "buddy-ui-studio-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     await openUiStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(layout).toHaveLength(2);
-    expect(layout[1]!.typeIds).toContain("cadre.pluginEditor");
+    expect(layout[1]!.typeIds).toContain("kax.pluginEditor");
     await expect(pluginFrames(page)).toHaveCount(1);
     // Scripts only: UI Studio downloads nothing, so it is not granted `allow-downloads`.
     await expect(pluginFrames(page)).toHaveAttribute("sandbox", "allow-scripts");
@@ -63,7 +63,7 @@ test.describe("UI Studio editor tab", () => {
     await expect(view.getByText("The Asset Canvas host is out of date")).toHaveCount(0);
 
     // The calls the upstream made on mount reached the fixture in the order its effects run.
-    const calls = await page.evaluate(() => window.__cadreUiStudioFixture!.calls);
+    const calls = await page.evaluate(() => window.__kaxUiStudioFixture!.calls);
     expect(calls.slice(0, 2).sort()).toEqual(["project.discover", "status"]);
     expect(calls).toContain("design.suggest");
     expect(calls).toContain("asset.list");

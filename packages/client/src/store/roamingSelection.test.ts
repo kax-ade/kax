@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SelectionMemoryState } from "@cadre/protocol";
+import type { SelectionMemoryState } from "@kax/protocol";
 import { SelectionMemoryUnsupportedError } from "../relay/selectionMemory.js";
 import type { JoinedServer } from "./context.js";
 import { createRoamingSelectionSync } from "./roamingSelection.js";

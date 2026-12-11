@@ -1,7 +1,7 @@
 import { PTY_GATED } from "../../test-support/pty-gate.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import type { PtyOutputMsg, PtySnapshotMsg, SessionSummary } from "@cadre/protocol";
+import type { PtyOutputMsg, PtySnapshotMsg, SessionSummary } from "@kax/protocol";
 import { TerminalView } from "./TerminalView.js";
 import { decodeBase64, encodeBase64, type PtyFrame } from "./ptyStream.js";
 import type { TerminalSink, TerminalSinkFactory, TerminalSinkOptions } from "./sink.js";
@@ -505,7 +505,7 @@ describe("the terminal view", () => {
   });
 
   it("surfaces a refused write by name rather than swallowing it", async () => {
-    // The refusal is the daemon's (§7.2 R3, enforced in `cadred`), and a terminal shows no transcript
+    // The refusal is the daemon's (§7.2 R3, enforced in `kaxd`), and a terminal shows no transcript
     // for it to land in - so without this a keystroke that reached no process is silent.
     const h = harness();
     mount(h);

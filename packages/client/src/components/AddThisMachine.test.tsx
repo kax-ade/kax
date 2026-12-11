@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrgTree } from "@cadre/protocol";
+import type { OrgTree } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
@@ -74,10 +74,10 @@ function unboundDaemon(): DaemonStatus {
     info: {
       pid: 61176,
       port: 7878,
-      stateDir: "C:/Users/dev/.cadre",
-      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      stateDir: "C:/Users/dev/.kax",
+      logFile: "C:/Users/dev/.kax/logs/daemon.log",
       startedBy: "app",
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: "0.1.0",
       nodeVersion: "none",
       capabilities: ["claude"],
@@ -90,7 +90,7 @@ function controls(over: Partial<LocalDaemonControls> = {}): LocalDaemonControls 
   return {
     available: true,
     status: unboundDaemon(),
-    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    paths: { nativeCli: "C:/app/kax.exe", stateDir: "C:/Users/dev/.kax", isDev: false },
     busy: null,
     actionError: null,
     logLines: null,
@@ -123,7 +123,7 @@ function orgTree(trustMode: "trusted" | "private" = "trusted"): OrgTree {
           {
             projectId: "org-1",
             workspaceId: "ws-1",
-            name: "cadre",
+            name: "kax",
             createdAt: "2026-06-25T00:00:00.000Z",
             checkouts: [],
           },
@@ -341,7 +341,7 @@ describe("the add-this-machine callout", () => {
   /*
     **The rework, at the surface.** This used to be two cases: idle daemon, restart taken silently and
     the dialog opens; anything else, restart *offered* in a banner and no dialog, because the machine
-    was on the relay and still offline until the daemon rebooted. `cadred` reconciles `bindings/` while
+    was on the relay and still offline until the daemon rebooted. `kaxd` reconciles `bindings/` while
     it runs, so the state of the local daemon has stopped being part of this click - one click, one
     draft, no banner, whatever the daemon happens to be doing.
   */

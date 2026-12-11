@@ -5,8 +5,8 @@ import type {
   SpawnTargetMsg,
   Vendor,
   WorktreeInfo,
-} from "@cadre/protocol";
-import { PROVIDERS, PROVIDER_IDS } from "@cadre/protocol";
+} from "@kax/protocol";
+import { PROVIDERS, PROVIDER_IDS } from "@kax/protocol";
 import type { FirstIntent, FirstMessage } from "../../store/controller.js";
 import type { DraftChat } from "../../store/drafts.js";
 import type { DraftLocationReceipt } from "../../store/draftLocations.js";
@@ -282,7 +282,7 @@ export async function sendDraft(params: {
   orgProject: OrgProjectNode | undefined;
   effort?: string | undefined;
   draftLocation?: DraftLocationReceipt;
-  /** The first message, or nothing when the line was a CADRE command (`firstIntent` carries it). */
+  /** The first message, or nothing when the line was a KAX command (`firstIntent` carries it). */
   text: string | undefined;
   /** A `/goal` or `/loop` typed in the draft, run once the session exists. See `controller.ts`. */
   firstIntent?: FirstIntent;
@@ -370,7 +370,7 @@ export interface MachineFolderGroup {
  *
  * The control's value has to carry *both* halves of the choice - which machine, which folder - and
  * Radix values are plain strings. U+241F is the printable glyph for "unit separator": it is not a
- * path character on any platform CADRE runs on and it is not in a relay-minted machine id, so the
+ * path character on any platform KAX runs on and it is not in a relay-minted machine id, so the
  * split below can never land inside either half. It also carries no `:`, so it cannot collide with
  * `DraftControls`' `ADD_FOLDER_VALUE` sentinel.
  */

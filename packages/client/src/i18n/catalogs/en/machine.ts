@@ -156,7 +156,7 @@ export const machine = {
      * is doing work: it says the state is expected to end, which is what
      * {@link accessRetry} is for.
      */
-    accessUnknown: "CADRE does not know what you may do on this machine, so its settings are read-only until it does.",
+    accessUnknown: "KAX does not know what you may do on this machine, so its settings are read-only until it does.",
     /**
      * The way out of {@link accessUnknown}. The access fetch has no automatic retry -- deliberately,
      * see `refreshMachineAccess` -- so without this the lock would be a dead end.
@@ -339,7 +339,7 @@ export const machine = {
 
     /**
      * The two ways to add a folder, side by side: the browser for a folder you can point at, and
-     * the dialog for one CADRE has already seen work happening in. The second used to be a list on
+     * the dialog for one KAX has already seen work happening in. The second used to be a list on
      * the page itself, capped at six with a "Show all"; on a machine with any history it buried
      * Browse under a wall of one-offs, which is why it is behind a button now.
      */
@@ -407,7 +407,7 @@ export const machine = {
     enablePlugin: "Enable",
     accounts: {
       title: "Coding-provider accounts",
-      hint: "Separate logins for this coding provider, independent of relay accounts. Selection affects future new CLI-auth chats only. Existing chats, resumes and forks keep their account. CADRE never switches accounts or retries automatically. Managed accounts are unavailable while the engine process sandbox is enabled; use ambient CLI login for sandboxed chats.",
+      hint: "Separate logins for this coding provider, independent of relay accounts. Selection affects future new CLI-auth chats only. Existing chats, resumes and forks keep their account. KAX never switches accounts or retries automatically. Managed accounts are unavailable while the engine process sandbox is enabled; use ambient CLI login for sandboxed chats.",
       refresh: "Refresh accounts",
       errorTimeout: "The account request timed out. Refresh accounts before retrying a change.",
       errorDisconnected: "The account request was not sent because this machine is disconnected.",
@@ -424,7 +424,7 @@ export const machine = {
       unknown: "Unknown",
       used: "{{percent}}% used",
       resets: "Reset reported for {{time}}",
-      unmeasured: "Quota not measured. Refresh requires a running CADRE chat using this account; it never starts a chat.",
+      unmeasured: "Quota not measured. Refresh requires a running KAX chat using this account; it never starts a chat.",
       select: "Use for future chats",
       quota: "Refresh quota",
       retire: "Retire",
@@ -435,17 +435,17 @@ export const machine = {
     },
     /**
      * The in-place update of a vendor's CLI (`claude update`, `codex update`). The confirmation
-     * lists every process it will end, CADRE's own and the rest, because ending a terminal's
+     * lists every process it will end, KAX's own and the rest, because ending a terminal's
      * session is not something to discover afterwards.
      */
     cliUpdate: {
       checking: "Checking what is running…",
       title: "Update {{vendor}}",
-      lead: "CADRE will close every {{vendor}} process on {{machine}}, then run:",
-      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped. A reply in progress is cancelled; your next message there resumes it on the new version:",
-      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped. A reply in progress is cancelled; your next message in each resumes it on the new version:",
-      chats: "CADRE chats using {{vendor}} that will be stopped",
-      processes: "These {{vendor}} processes will be closed, including ones CADRE did not start, such as a terminal or an editor:",
+      lead: "KAX will close every {{vendor}} process on {{machine}}, then run:",
+      sessions_one: "{{count}} KAX chat using {{vendor}} will be stopped. A reply in progress is cancelled; your next message there resumes it on the new version:",
+      sessions_other: "{{count}} KAX chats using {{vendor}} will be stopped. A reply in progress is cancelled; your next message in each resumes it on the new version:",
+      chats: "KAX chats using {{vendor}} that will be stopped",
+      processes: "These {{vendor}} processes will be closed, including ones KAX did not start, such as a terminal or an editor:",
       none: "No {{vendor}} process is running.",
       processPid: "PID {{pid}}",
       processVersion: "v{{version}}",
@@ -495,7 +495,7 @@ export const machine = {
     /**
      * **Which program, and which build of it** — the block at the top of each vendor's page.
      *
-     * It answers two questions nothing else here can. *Which* `claude`: `CADRE_CLAUDE_PATH` outranks
+     * It answers two questions nothing else here can. *Which* `claude`: `KAX_CLAUDE_PATH` outranks
      * the `PATH` search and a version manager may put a shim in front, so a machine with several
      * installations gives no clue from anywhere else on the page. And *which build*: `claude`
      * updates itself in place, which makes this the question a reader asks immediately after the
@@ -510,22 +510,22 @@ export const machine = {
     executable: {
       update: "Update {{vendor}}",
       recommended: "Recommended CLI: {{version}} or newer",
-      updateRecommended: "{{vendor}} {{current}} is older than the recommended {{version}}. Update to {{version}} or newer for compatibility with CADRE.",
+      updateRecommended: "{{vendor}} {{current}} is older than the recommended {{version}}. Update to {{version}} or newer for compatibility with KAX.",
       /** Not "Command": the section chooses a *program*, and names the path of the one it found. */
       heading: "Executable / CLI",
       /** No path resolved. The daemon's `detail` beside this names what was looked for. */
-      notFound: "CADRE could not find {{vendor}} on this machine.",
+      notFound: "KAX could not find {{vendor}} on this machine.",
       /** Beside the path. Terse because the path is the long half of the row. */
       version: "v{{version}}",
-      methodAria: "how CADRE finds the {{vendor}} executable",
+      methodAria: "how KAX finds the {{vendor}} executable",
       methodHeading: "Find it by",
       methodAuto: "Auto-detect",
       methodAutoHint: "Search this machine's PATH for {{command}}.",
       methodPath: "Path",
       methodPathHint: "Launch one executable you choose.",
       methodEnv: "Environment variable",
-      /** `{{name}}` is `CADRE_CLAUDE_PATH` and its siblings. */
-      methodEnvHint: "Launch what {{name}} names in the CADRE daemon's environment.",
+      /** `{{name}}` is `KAX_CLAUDE_PATH` and its siblings. */
+      methodEnvHint: "Launch what {{name}} names in the KAX daemon's environment.",
       methodEnvValue: "{{name}} is {{value}}.",
       methodEnvUnset: "{{name}} is not set for the daemon. Set it and restart the daemon to use this.",
       /**
@@ -537,7 +537,7 @@ export const machine = {
        * Beside the variable method, **only for this machine's own daemon** — the one the app can
        * restart. `<restart>` is the link; where it falls in the sentence is the translator's call.
        */
-      methodEnvRestart: "The daemon reads it when it starts, so <restart>restart the daemon</restart> after setting or changing it. The CADRE app must have it too, since the app is what starts the daemon.",
+      methodEnvRestart: "The daemon reads it when it starts, so <restart>restart the daemon</restart> after setting or changing it. The KAX app must have it too, since the app is what starts the daemon.",
       restartConfirmAria: "confirm restarting the daemon on this machine",
       /** The confirmation a restart gets, because it ends every session the daemon is running. */
       restartConfirmKnown_one: "Restarting ends the session running on this machine.",
@@ -548,7 +548,7 @@ export const machine = {
       restartCancel: "Cancel",
       restarting: "Restarting the daemon…",
       /** A method a newer daemon offers that this client does not know. */
-      methodUnknown: "{{method}} (set by a newer version of CADRE)",
+      methodUnknown: "{{method}} (set by a newer version of KAX)",
       pathAria: "path to the {{vendor}} executable",
       pathPlaceholder: "Absolute path to the {{command}} executable",
       browse: "Browse…",
@@ -564,7 +564,7 @@ export const machine = {
       rejected: "This cannot be launched as {{vendor}}: {{detail}}",
       /** Everything below is hidden until a usable program is found. */
       configureFirst:
-        "Authentication and models appear here once CADRE can find {{vendor}}. Choose how to find it above.",
+        "Authentication and models appear here once KAX can find {{vendor}}. Choose how to find it above.",
     },
 
     auth: {
@@ -578,7 +578,7 @@ export const machine = {
        * account their sessions would not use. The two questions coincide only under CLI login.
        *
        * The block now follows the mode: the OAuth account under CLI login, the settings file's
-       * endpoint and key-presence under Settings file, the selected profile under CADRE config. Where
+       * endpoint and key-presence under Settings file, the selected profile under KAX config. Where
        * the chosen mode supplies nothing, it says so **and then** shows the login sessions really
        * fall back to, because that fallback is the answer in that state rather than a second topic.
        */
@@ -592,10 +592,10 @@ export const machine = {
        */
       activeSuppliesNothing: "This mode supplies nothing on this machine, so {{vendor}} sessions fall back to the login its own command line has:",
       /** A mode from a newer build. This one really cannot be answered, so it is not guessed at. */
-      activeUnknownMode: "This machine is set to a mode this version of CADRE does not know, so it cannot say what {{vendor}} sessions will use. Upgrading this app may be the fix.",
+      activeUnknownMode: "This machine is set to a mode this version of KAX does not know, so it cannot say what {{vendor}} sessions will use. Upgrading this app may be the fix.",
       /** The daemon is older than the settings-file report, so there is nothing to describe. */
       activeSettingsFileUnknown: "This machine's daemon does not report what {{vendor}}'s settings file would supply.",
-      /** Which CADRE profile is selected, in the block above. */
+      /** Which KAX profile is selected, in the block above. */
       keyProfile: "Profile",
       /** Presence, never a value — there is no field on the wire that could carry one. */
       keyCredential: "Key",
@@ -604,14 +604,14 @@ export const machine = {
       /** No endpoint named, which is not an error: the vendor's own default is then in play. */
       endpointDefault: "not set, so {{vendor}}'s own default is used",
 
-      referencePath: "Read from {{path}} — CADRE never writes it.",
+      referencePath: "Read from {{path}} — KAX never writes it.",
       /** Which file (or, for codex, files) the settings-file mode read to say the above. */
-      settingsFilePath_one: "Read from {{paths}} — CADRE never writes it.",
-      settingsFilePath_other: "Read from {{paths}} — CADRE never writes them.",
+      settingsFilePath_one: "Read from {{paths}} — KAX never writes it.",
+      settingsFilePath_other: "Read from {{paths}} — KAX never writes them.",
       referenceEmpty: "Nothing found in {{vendor}}'s own configuration on this machine.",
       /** The daemon's own sentence, for a file that exists and could not be read. */
       referenceUnreadable: "{{vendor}}'s own configuration could not be read: {{detail}}",
-      /** Gemini: CADRE reads no configuration for it, which is not the same as finding none. */
+      /** Gemini: KAX reads no configuration for it, which is not the same as finding none. */
       /**
        * The probe row. **`testPass` is the only string on this page that may say a vendor works** —
        * everything else here describes configuration, and configuration is not evidence.
@@ -624,12 +624,12 @@ export const machine = {
       testRunning: "Sending a test message to {{vendor}}…",
       testUntested: "Not tested yet.",
       testPass: "A test message worked via {{route}} · {{at}}",
-      /** `reason` is the vendor's own error, never a sentence composed by CADRE. */
+      /** `reason` is the vendor's own error, never a sentence composed by KAX. */
       testFail: "A test message failed via {{route}} — {{reason}}",
       testUnsupported: "This machine's daemon is too old to test a provider.",
       /** The command itself did not get through — a different failure from the turn failing. */
       testFailed: "{{vendor}} could not be tested: {{detail}}",
-      referenceNone: "CADRE reads none of Antigravity's own configuration, so there is nothing to show here.",
+      referenceNone: "KAX reads none of Antigravity's own configuration, so there is nothing to show here.",
       /** The field is absent: an older daemon, which is a different silence again. */
       referenceUnknown: "This machine's daemon does not report what {{vendor}} is set up with.",
 
@@ -645,13 +645,13 @@ export const machine = {
       modeHeading: "How sessions authenticate",
       modeAria: "how {{vendor}} sessions authenticate",
       /**
-       * All three on every agent, in the order a person picks between them: file, OAuth, CADRE.
+       * All three on every agent, in the order a person picks between them: file, OAuth, KAX.
        * Where one cannot work it is disabled with its reason on the row rather than hidden.
        */
       modeSettingsFile: "Settings file",
       /**
        * Worded as *credentials out of* the file rather than "hand the file to the CLI", because the
-       * second is something CADRE deliberately prevents: the Claude host passes an empty
+       * second is something KAX deliberately prevents: the Claude host passes an empty
        * `settingSources` so an ambient `"defaultMode": "bypassPermissions"` cannot ungate
        * approvals. What this mode does is copy an allowlist of credential variables out of the file
        * -- and the second sentence is there so nobody reads the first as "and obeys the rest of it".
@@ -661,7 +661,7 @@ export const machine = {
        * a path invented on the client would be a guess about somebody else's `$HOME` — and this row
        * is on a page whose whole claim is that it tells the truth about files.
        */
-      modeSettingsFileHint: "Credentials CADRE reads out of {{vendor}}'s own settings file. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
+      modeSettingsFileHint: "Credentials KAX reads out of {{vendor}}'s own settings file. Only the endpoint and the key cross over; nothing else in that file reaches the session, and KAX never writes it.",
       /**
        * The same sentence **naming the file**, which is the only version a person can act on.
        *
@@ -671,17 +671,17 @@ export const machine = {
        * one while silently reading the other is the same defect in a worse place: the unnamed one
        * holds the key.
        */
-      modeSettingsFileHintAt_one: "Credentials CADRE reads out of {{vendor}}'s own settings file, {{paths}}. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
-      modeSettingsFileHintAt_other: "Credentials CADRE reads out of {{vendor}}'s own settings files, {{paths}}. Only the endpoint and the key cross over; nothing else in those files reaches the session, and CADRE never writes them.",
+      modeSettingsFileHintAt_one: "Credentials KAX reads out of {{vendor}}'s own settings file, {{paths}}. Only the endpoint and the key cross over; nothing else in that file reaches the session, and KAX never writes it.",
+      modeSettingsFileHintAt_other: "Credentials KAX reads out of {{vendor}}'s own settings files, {{paths}}. Only the endpoint and the key cross over; nothing else in those files reaches the session, and KAX never writes them.",
       /** Gemini: there is no file to read, so the choice is offered and refused rather than hidden. */
-      modeSettingsFileNone: "CADRE reads none of Antigravity's own configuration, so there is no file to take credentials from.",
+      modeSettingsFileNone: "KAX reads none of Antigravity's own configuration, so there is no file to take credentials from.",
       modeCli: "OAuth / setup token login",
       modeCliHint: "Use the OAuth or setup-token login already held by {{vendor}}'s own command line.",
       modeProfile: "Base URL + API key",
-      modeProfileHint: "Use a base URL and API key saved in CADRE configuration.",
+      modeProfileHint: "Use a base URL and API key saved in KAX configuration.",
       modeProfileNeedsOne: "Add a profile with an endpoint or token first.",
       /** An open-enum value from a newer build. Named rather than silently shown as CLI login. */
-      modeUnknown: "Set by a newer version of CADRE ({{mode}})",
+      modeUnknown: "Set by a newer version of KAX ({{mode}})",
 
       profilesHeading: "Provider connections",
       profilesEmpty: "No profiles for {{vendor}} yet.",
@@ -781,8 +781,8 @@ export const machine = {
        */
       /**
        * The same statement for `settings-file`, and it names the limit as loudly as the effect: the
-       * one misreading worth pre-empting is "CADRE reads my settings file, so it obeys the
-       * permissions in it". It does not, and cannot -- see `cadred::providers`.
+       * one misreading worth pre-empting is "KAX reads my settings file, so it obeys the
+       * permissions in it". It does not, and cannot -- see `kaxd::providers`.
        */
       settingsFileInUse: "In use: {{vendor}} sessions started from now on take the credentials shown above out of {{vendor}}'s own settings file. Only those cross over — permissions, hooks and everything else in that file are ignored, so nothing there can change what a tool is allowed to do.",
       inUse: "In use: {{vendor}} sessions started from now on authenticate with the selected profile, as shown above. Whatever it stores goes to {{vendor}}'s own process and never to a terminal; sessions already running keep what they started with.",
@@ -802,13 +802,13 @@ export const machine = {
       refreshing: "Refreshing...",
       /**
        * Why it exists, on the control's own tooltip, because the cause is invisible: the list went
-       * stale when the *vendor* updated itself, which is not something CADRE did or can announce.
+       * stale when the *vendor* updated itself, which is not something KAX did or can announce.
        *
        * It says a process starts, since that is the one consequence worth consenting to.
        */
       refreshWhy:
         "Ask this machine to read {{vendor}}'s model list again. Starts {{vendor}} briefly to do "
-        + "it — useful after updating it, which retires the list CADRE had.",
+        + "it — useful after updating it, which retires the list KAX had.",
       lead: "The ids {{machine}} can start {{vendor}} with.",
       /**
        * Measured, not cautious boilerplate: under a proxy base URL, `claude-fable-5` worked while
@@ -822,13 +822,13 @@ export const machine = {
        * One list, one row per **model** — not per advertised string, and not per source.
        *
        * A model can be known several ways at once: the CLI reported it, the profile's endpoint
-       * listed it, CADRE ships it in its built-in table, or a person added it. Each is a tag on the
+       * listed it, KAX ships it in its built-in table, or a person added it. Each is a tag on the
        * one row rather than a second row, and the filter above the list selects by tag.
        */
       /** On the filter, before the tags. */
       sourceFilterLabel: "Show",
       sourceFilterAria: "show models from these sources",
-      /** The CLI itself reported this model when CADRE asked it. */
+      /** The CLI itself reported this model when KAX asked it. */
       tagCli: "CLI",
       tagCliTitle: "{{vendor}}'s own command line reported this model.",
       /** The active profile's endpoint listed it ("Ask the endpoint"). */
@@ -878,12 +878,12 @@ export const machine = {
       /** No harvest has been attempted here — the original, and now the *narrow*, meaning. */
       harvestNever: "Nothing harvested yet. {{vendor}} reports its models when a session starts, so this fills in after the first one.",
       /** And the four ways it can have been attempted and failed, each said as itself. */
-      harvestTimedOut: "CADRE asked {{vendor}} for its model list and got no answer in time, so what is below is a fallback rather than {{vendor}}'s own list.",
+      harvestTimedOut: "KAX asked {{vendor}} for its model list and got no answer in time, so what is below is a fallback rather than {{vendor}}'s own list.",
       harvestEmpty: "{{vendor}} answered without naming a model, so what is below is a fallback rather than its own list.",
       harvestVendorError: "{{vendor}} answered with an error, so what is below is a fallback rather than its own list.",
       harvestOther: "The last attempt to read {{vendor}}'s model list failed ({{outcome}}), so what is below is a fallback rather than its own list.",
       /** Gemini, and permanent: a property of this build rather than of the machine. */
-      harvestUnsupported: "CADRE cannot read Antigravity's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
+      harvestUnsupported: "KAX cannot read Antigravity's model list: the agent sends one, and the protocol library drops it before KAX sees it. Add the ids you use below.",
       /** The daemon does not report harvest state at all, which is a third thing again. */
       harvestUnknown: "This machine's daemon does not say whether it has read {{vendor}}'s list.",
       /** The daemon's own explanation, where it sent one. Decoration on top of an outcome. */
@@ -938,14 +938,14 @@ export const machine = {
   },
   /**
    * Machine settings › Computer use: whether this machine's agents may see its screen and use its
-   * mouse and keyboard, through trycua's open-source cua-driver (`crates/cadred/src/computer_use.rs`).
+   * mouse and keyboard, through trycua's open-source cua-driver (`crates/kaxd/src/computer_use.rs`).
    */
   computerUse: {
     /** Says what it does and what asks, because both decide whether a person leaves it on. */
     hint: "Let the agents you run on this machine see its screen and use its mouse and keyboard, through the open-source cua-driver. Looking — screenshots, window and app lists — never asks; clicking, typing and launching apps ask unless the chat is in no-approval mode.",
     checking: "Checking this machine…",
     /** A daemon that predates the feature never answers the read. */
-    unsupportedDaemon: "This machine did not answer. Its CADRE may be too old for computer use, or the machine may be unreachable.",
+    unsupportedDaemon: "This machine did not answer. Its KAX may be too old for computer use, or the machine may be unreachable.",
     readFailed: "Could not read this machine's computer use: {{message}}",
     retry: "Retry",
     denied: "Only the machine's owner can change computer use.",
@@ -973,7 +973,7 @@ export const machine = {
     permissionUnknown: "Unknown until the driver runs",
     grant: "Grant access",
     recheck: "Check again",
-    grantHint: "Opens CuaDriver, which walks you through System Settings. The grants belong to CuaDriver, not to CADRE.",
+    grantHint: "Opens CuaDriver, which walks you through System Settings. The grants belong to CuaDriver, not to KAX.",
   },
   /**
    * Settings › Prompt enhancement (#1001): whether the composer offers **Enhance prompt** for chats
@@ -1002,7 +1002,7 @@ export const machine = {
     saved: "Saved.",
     checking: "Checking this machine…",
     /** A daemon that predates the feature never answers the read. */
-    unsupported: "This machine did not answer. Its CADRE may be too old for prompt enhancement, or the machine may be unreachable.",
+    unsupported: "This machine did not answer. Its KAX may be too old for prompt enhancement, or the machine may be unreachable.",
     readFailed: "Could not read this machine's settings: {{message}}",
     retry: "Retry",
     /** Owner-only, like every other machine setting; names who may. */

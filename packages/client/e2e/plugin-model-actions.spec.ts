@@ -3,7 +3,7 @@ import { gotoScenario } from "./_ready.js";
 test.use({viewport:{width:1920,height:900}});
 test("the shipped 3D frame reviews joint mapping, confirms a version change and retains rollback",async({page})=>{
   await gotoScenario(page,"buddy-model-actions");
-  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame(),viewer=frame.getByTestId("3d-previewer");
+  const frame=page.locator("[data-kax-plugin-pane] iframe").contentFrame(),viewer=frame.getByTestId("3d-previewer");
   await expect(viewer).toHaveAttribute("data-pbr-ready","1");
   const panel=frame.getByRole("region",{name:"Game model actions"});
   await expect(panel.getByText("2 skin joints · 0 clips")).toBeVisible();

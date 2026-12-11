@@ -7,8 +7,8 @@ import {
   generateSigningKeyPair,
   signingKeyMatchesPublicKey,
   splitShares,
-} from "@cadre/crypto";
-import type { OrgRecoveryProvisionRequest, RecoveryShareProvisionRequest } from "@cadre/protocol";
+} from "@kax/crypto";
+import type { OrgRecoveryProvisionRequest, RecoveryShareProvisionRequest } from "@kax/protocol";
 
 export type RecoveryShareTarget = {
   deviceId: string;

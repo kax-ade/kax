@@ -22,7 +22,7 @@ use tauri::menu::{
 use tauri::{AppHandle, Manager, Runtime};
 
 /// The id of the custom Close Window item, matched in [`on_menu_event`].
-pub const CLOSE_WINDOW_ID: &str = "cadre.close-window";
+pub const CLOSE_WINDOW_ID: &str = "kax.close-window";
 
 /// Close Window's shortcut. Anything but Cmd+W, which belongs to the page (#975).
 pub const CLOSE_WINDOW_ACCELERATOR: &str = "CmdOrCtrl+Shift+W";

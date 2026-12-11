@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 import base from "./playwright.config.js";
 
 /**
- * The screenshot capture run — `pnpm --filter @cadre/client screenshots`.
+ * The screenshot capture run — `pnpm --filter @kax/client screenshots`.
  *
  * Its own config for one reason: `playwright.config.ts` now **globs** `e2e/` so that a new spec runs
  * by default (issue #227), and the price of that is a `testIgnore` — which Playwright applies to a

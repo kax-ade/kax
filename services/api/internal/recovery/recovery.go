@@ -9,7 +9,7 @@
 //
 // A deployment that wants a capability boundary under that -- a Postgres role holding SELECT and
 // nothing else -- can still have one; there is no longer a committed script for it, because the
-// pair that existed (`deploy/sql/cadre-api-{reader,writer}-role.sql`) were shaped around the
+// pair that existed (`deploy/sql/kax-api-{reader,writer}-role.sql`) were shaped around the
 // writer-generation cutover and went with it.
 //
 // Writer (writer.go) is the other half. It is a separate type over

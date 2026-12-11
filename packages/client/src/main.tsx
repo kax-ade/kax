@@ -103,11 +103,11 @@ export function pluginDataReaders(controller: Pick<Controller,
 }
 
 /**
- * The `cadre-plugin-bridge.open` family's workbench half, as a named function so it can be tested.
+ * The `kax-plugin-bridge.open` family's workbench half, as a named function so it can be tested.
  *
  * **Two calls, in this order**: set the target first, then open the tab — the tab is one per
  * session, so opening it first would show the previous diff for a frame. (The built-in git sections
- * that made the same pair of calls are gone; the `cadre.git-panel` plugin's section replaced them.)
+ * that made the same pair of calls are gone; the `kax.git-panel` plugin's section replaced them.)
  *
  * Deliberately **not** `components/openReview.ts`'s `openReview`, which does the same two things but
  * catches the failure and reports it into the workbench's own problem store. A plugin's click needs
@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   /*
    * Config and credentials before the store, both of them.
    *
-   * The desktop target keeps its accounts in `~/.cadre/accounts` and its config in `~/.cadre/gui`,
+   * The desktop target keeps its accounts in `~/.kax/accounts` and its config in `~/.kax/gui`,
    * each an `invoke` away, while `createSessionStore` is synchronous - 433 call sites depend on that.
    * Awaiting here rather than hydrating afterwards is deliberate: `bootConnect` below reads `servers`
    * to choose the context to restore, so a store that filled in later would race it and restore the
@@ -201,7 +201,7 @@ async function main(): Promise<void> {
      * `adoptConfig` sets the one `saveSettings` reads to route writes at the config document. In the
      * other order there is a window in which writes go to the machine while redaction is still off,
      * so any `saveSettings` landing in it would copy the device secret key and the `usk` into
-     * `~/.cadre/gui/settings.json`. Nothing runs between them today; sequencing them this way means
+     * `~/.kax/gui/settings.json`. Nothing runs between them today; sequencing them this way means
      * nothing added between them later can reopen it either.
      */
     servers: adoptCredentials(resolvedCredentials),
@@ -210,7 +210,7 @@ async function main(): Promise<void> {
      * Only when the machine store actually answered.
      *
      * `platform.credentials.external` is "is there an IPC bridge", which a packaged window has even when
-     * the bundled `cadre` binary is missing. Handing the store over on that alone meant a sign-out
+     * the bundled `kax` binary is missing. Handing the store over on that alone meant a sign-out
      * deleted the `localStorage` row - the only copy, since the migration had failed - and then failed to
      * reach the machine. Raised by an independent review.
      */
@@ -221,9 +221,9 @@ async function main(): Promise<void> {
    *
    * `persistSettingsNow` is what writes the first *external* settings document, and it goes through
    * `currentSettings` - so `servers` is already redacted by the time anything lands in
-   * `~/.cadre/gui/settings.json`. That ordering is the reason `resolveSettings` reads but never
+   * `~/.kax/gui/settings.json`. That ordering is the reason `resolveSettings` reads but never
    * writes: a migration that wrote its own copy would have put the device secret key and the `usk`
-   * into the config file, which is exactly what moving them to `~/.cadre/accounts` was for.
+   * into the config file, which is exactly what moving them to `~/.kax/accounts` was for.
    *
    * Then, and only then, the `localStorage` blob goes. Clearing it before the write could lose the
    * config outright if the write failed.
@@ -279,7 +279,7 @@ async function main(): Promise<void> {
      * meet are on the surfaces themselves — a locked settings page says so, and offers a retry.
      * This is for the person reading a log afterwards, asking why.
      */
-    onKeyAccessLog: (line) => { console.warn(`[cadre] ${line}`); },
+    onKeyAccessLog: (line) => { console.warn(`[kax] ${line}`); },
     // The relay transport's telemetry: kept for the diagnostics bundle, and the few kinds a user is
     // owed an explanation for become a workbench problem (`diagnostics/clientLog.ts`, #750).
     onRelayLog: (line) => { noteTransportLine(line); },
@@ -288,7 +288,7 @@ async function main(): Promise<void> {
      * them (`store/relaySnapshot.ts`).
      *
      * Over `platform.config` - the same seam the settings and the themes go through, so the desktop
-     * writes files under `~/.cadre/gui/` and a browser tab falls back to `localStorage`. The
+     * writes files under `~/.kax/gui/` and a browser tab falls back to `localStorage`. The
      * transcript half is skipped where that store is not `external`, because a tab's whole quota is
      * about the size of one long conversation.
      */
@@ -330,10 +330,10 @@ async function main(): Promise<void> {
     data: pluginDataReaders(controller),
     open: {
       ...pluginOpeners(),
-      // `cadre-plugin-bridge.open` with a `contributionId`: the plugin's own panel view, through the
+      // `kax-plugin-bridge.open` with a `contributionId`: the plugin's own panel view, through the
       // same resolver every other entry point opens a plugin with (`openPanelViewForFrame`).
       openPanelView: (identity, contributionId, input) => openPanelViewForFrame({ store }, identity, contributionId, input),
-      // `cadre-plugin-bridge.openExternal`, after the host's own dialog showed the address: the
+      // `kax-plugin-bridge.openExternal`, after the host's own dialog showed the address: the
       // platform's browser hop, the one Markdown links and the About page use.
       openExternal: (url) => platform.openExternal(url),
     },
@@ -484,7 +484,7 @@ async function main(): Promise<void> {
    * one holding every registered project is not the scope the rest of the window is
    * on. Sessions are handed over twice, for two different jobs: `scope.sessions`
    * (the selected entry's) can contribute a root when no project claims their
-   * directory, while **every** session cwd is registered with the `cadre://`
+   * directory, while **every** session cwd is registered with the `kax://`
    * provider so a file opened from a chat in an unselected project still reads
    * rather than failing as `NoPermissions`.
    */
@@ -530,7 +530,7 @@ async function main(): Promise<void> {
       }),
       sessions,
       // `?? "local"` here and nowhere else: this is an *address* for the filesystem seam, where
-      // cadred's own default is the right thing to fall back to. The authorship rule in
+      // kaxd's own default is the right thing to fall back to. The authorship rule in
       // `SessionPanel` takes the bare `undefined` instead, because a default that matches a session
       // is a guess about who typed it.
       localMachineId: selectLocalMachineId(s) ?? "local",
@@ -694,7 +694,7 @@ async function main(): Promise<void> {
    * folder list inside it.
    *
    * The signature covers the **labels** as well as the paths: a worktree list
-   * arriving after its project turns `cadre` into `cadre (main)` at the same URI,
+   * arriving after its project turns `kax` into `kax (main)` at the same URI,
    * and a signature made of paths alone would call that "no change" and leave the
    * stale name on the folder forever.
    */

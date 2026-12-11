@@ -7,12 +7,12 @@ import { gotoScenario } from "./_ready.js";
  *
  * The unit tests hold the arithmetic and each state. What only a browser shows is the banner as it
  * really renders and the round trips through it: Cancel settling the pending install, Install and
- * Retry starting a new download (counted on `window.__cadreUpdateInstalls`), and the manual link
- * reaching the platform's opener (recorded on `window.__cadreOpenExternal`).
+ * Retry starting a new download (counted on `window.__kaxUpdateInstalls`), and the manual link
+ * reaching the platform's opener (recorded on `window.__kaxOpenExternal`).
  *
  * Its own small file: CI shards by file, and nothing here shares stored state.
  */
-const RELEASE_PAGE = "https://github.com/AlayaGear/gear-cadre-releases/releases/tag/v0.2.24";
+const RELEASE_PAGE = "https://github.com/kax-ade/kax-releases/releases/tag/v0.2.24";
 
 test.describe("app update download", () => {
   test("shows progress, and Cancel stops it and offers the install again", async ({ page }) => {
@@ -30,7 +30,7 @@ test.describe("app update download", () => {
 
     await banner.getByRole("button", { name: "Install and restart" }).click();
     await expect(bar).toBeVisible();
-    await expect.poll(() => page.evaluate(() => window.__cadreUpdateInstalls)).toBe(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxUpdateInstalls)).toBe(2);
   });
 
   test("says unknown when the server sent no size", async ({ page }) => {
@@ -46,13 +46,13 @@ test.describe("app update download", () => {
     const banner = page.getByRole("status", { name: "app update ready" });
     await expect(banner).toContainText("connection reset by peer");
     await banner.getByRole("button", { name: "Retry" }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreUpdateInstalls)).toBe(2);
+    await expect.poll(() => page.evaluate(() => window.__kaxUpdateInstalls)).toBe(2);
   });
 
   test("Download manually opens this version's Releases page", async ({ page }) => {
     await gotoScenario(page, "app-update-download-failed");
     const banner = page.getByRole("status", { name: "app update ready" });
     await banner.getByRole("button", { name: "Download manually" }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreOpenExternal ?? [])).toEqual([RELEASE_PAGE]);
+    await expect.poll(() => page.evaluate(() => window.__kaxOpenExternal ?? [])).toEqual([RELEASE_PAGE]);
   });
 });

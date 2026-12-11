@@ -7,8 +7,8 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 const sha=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 test("Chromium plays exact native preview and reviewed ZIP bytes through the generated external script",async({page})=>{
-  const manifestDir=fileURLToPath(new URL("../../../crates/cadred",import.meta.url));
-  const directory=join(tmpdir(),`cadre-touch-controls-${sha(Buffer.from(manifestDir)).slice(0,16)}`);
+  const manifestDir=fileURLToPath(new URL("../../../crates/kaxd",import.meta.url));
+  const directory=join(tmpdir(),`kax-touch-controls-${sha(Buffer.from(manifestDir)).slice(0,16)}`);
   const manifest=JSON.parse(readFileSync(join(directory,"manifest.json"),"utf8")) as {files:Record<string,string>;sources:Record<string,string>};
   const sourceNames=["touch_controls/runtime.js","touch_controls/mod.rs","touch_controls/fixture.html","game_export/touch.rs","game_export/capture.rs","game_export/native.rs","web_preview/snapshot.rs","web_preview/server.rs"];
   expect(Object.keys(manifest.sources).sort()).toEqual(sourceNames.sort());
@@ -21,7 +21,7 @@ test("Chromium plays exact native preview and reviewed ZIP bytes through the gen
     await page.goto(`http://127.0.0.1:${address.port}/index.html?lang=zh`);
     const jump=page.getByRole("button",{name:"跳跃",exact:true});await expect(jump).toBeVisible();
     await jump.tap();await expect.poll(()=>page.evaluate(()=>(window as unknown as {keys:unknown[]}).keys)).toEqual([["keydown","Space","CANVAS"],["keyup","Space","CANVAS"]]);
-    expect(requested).toContain('/cadre-touch-controls.js');
+    expect(requested).toContain('/kax-touch-controls.js');
     await page.screenshot({path:"screenshots/touch-controls-native-wide.png"});
     await page.setViewportSize({width:390,height:844});await page.screenshot({path:"screenshots/touch-controls-native-narrow.png"});
   } finally {await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}

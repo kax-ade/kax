@@ -7,7 +7,7 @@ import { Button } from "./ui/button.js";
  *
  * The only failure in the app that had **no surface at all**. Every other refusal reaches something:
  * a rejected send has `SendFailureNotice`, a refused rebind reaches the transcript, a dead connection
- * has `DaemonUnavailable`. A refused *spawn* reaches none of them, because `cadred` answers it with
+ * has `DaemonUnavailable`. A refused *spawn* reaches none of them, because `kaxd` answers it with
  * `emitError(this.newId(), …)` - an error stamped with a session id it invents and never registers -
  * so there is no roster row, no panel and no transcript anybody is reading. The dialog closed and
  * nothing happened.

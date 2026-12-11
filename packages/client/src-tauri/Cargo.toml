@@ -1,5 +1,5 @@
 [package]
-name = "cadre-desktop"
+name = "kax-desktop"
 # Kept equal to `tauri.conf.json`'s `version` (the bundler prefers that one, and `getVersion()` in
 # the webview reports it). The drift test that used to hold the two together lived in the deleted
 # `packages/cli`; keeping them in step is a manual step until it is replaced. See CONTRIBUTING.md.
@@ -55,7 +55,7 @@ tauri-plugin-dialog = "2"
 # opener, because `UpdaterExt::updater_builder()` reads the plugin's managed state — but
 # `capabilities/default.json` grants no `updater:` permission, so the webview cannot call
 # `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
-# (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
+# (`kax_update_check`, `kax_update_install`) and nothing else. See `update.rs`.
 tauri-plugin-updater = "2"
 # Cancelling an update download (#1477): a oneshot the cancel command fires, raced against the
 # download with `select!`. Already in the tree as tauri's async runtime; macOS pulls `full` below.
@@ -63,8 +63,8 @@ tokio = { version = "1", features = ["sync", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["unstable"] }
-cadre-transport = { path = "../../../crates/cadre-transport" }
-cadre-protocol = { path = "../../../crates/cadre-protocol" }
+kax-transport = { path = "../../../crates/kax-transport" }
+kax-protocol = { path = "../../../crates/kax-protocol" }
 tokio = { version = "1", features = ["full"] }
 # `menu.rs` sends Close Window to AppKit's key window (`performClose:`), as the predefined item it
 # replaces did. Both are already in the tree through tauri's window layer.
@@ -83,8 +83,8 @@ block2 = "0.6"
 # Action Center after the banner times out. The crate `tauri-plugin-notification` uses. See `notify.rs`.
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["unstable"] }
-cadre-transport = { path = "../../../crates/cadre-transport" }
-cadre-protocol = { path = "../../../crates/cadre-protocol" }
+kax-transport = { path = "../../../crates/kax-transport" }
+kax-protocol = { path = "../../../crates/kax-protocol" }
 tokio = { version = "1", features = ["full"] }
 tauri-winrt-notification = "0.8"
 webview2-com = "0.39"
@@ -117,5 +117,5 @@ muda = { version = "0.19", default-features = false }
 tauri-utils = { version = "2", features = ["resources"] }
 
 [[bin]]
-name = "cadre-desktop"
+name = "kax-desktop"
 path = "src/main.rs"

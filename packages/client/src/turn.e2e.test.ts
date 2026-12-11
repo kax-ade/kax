@@ -1,9 +1,9 @@
 /**
- * The turn lease, against a **real `cadred`** in its own process.
+ * The turn lease, against a **real `kaxd`** in its own process.
  *
  * The lease is 60 s in production, which no test may wait for — so the daemon is started with
- * `CADRE_TURN_TIMEOUT_MS`, the out-of-process spelling of the `turnTimeoutMs: 80` this file used to
- * hand a `SessionManager` it constructed itself. See `cadred::daemon::turn_timeout_override` for
+ * `KAX_TURN_TIMEOUT_MS`, the out-of-process spelling of the `turnTimeoutMs: 80` this file used to
+ * hand a `SessionManager` it constructed itself. See `kaxd::daemon::turn_timeout_override` for
  * why that knob exists and why, unlike the fake adapter's, it needs no compile-time gate.
  */
 import { describe, it, expect, afterEach } from "vitest";

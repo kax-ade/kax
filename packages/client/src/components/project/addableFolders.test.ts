@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { addableFolders } from "./addableFolders.js";
 import type { ProjectEntry } from "../session-list.js";
 
@@ -21,10 +21,10 @@ function session(id: string, cwd: string, repoRoot?: string): SessionSummary {
 }
 
 describe("addableFolders (#914)", () => {
-  const cadre = project("p-cadre", "C:/work/cadre");
+  const kax = project("p-kax", "C:/work/kax");
   const entry: ProjectEntry = {
-    key: "p-cadre", name: "cadre", path: "C:/work/cadre", kind: "registered", sessionCount: 0,
-    checkouts: [{ project: cadre }, { project: project("p-docs", "C:/work/docs", "p-cadre") }], health: "ok",
+    key: "p-kax", name: "kax", path: "C:/work/kax", kind: "registered", sessionCount: 0,
+    checkouts: [{ project: kax }, { project: project("p-docs", "C:/work/docs", "p-kax") }], health: "ok",
   };
 
   it("offers other projects' folders and detected folders, never one already in the project", () => {
@@ -32,8 +32,8 @@ describe("addableFolders (#914)", () => {
       entry,
       machineId: "m-1",
       projects: [
-        cadre,
-        project("p-docs", "C:/work/docs", "p-cadre"),
+        kax,
+        project("p-docs", "C:/work/docs", "p-kax"),
         project("p-notes", "C:/work/notes"),
         project("p-sub", "C:/work/sub", "p-notes"),
       ],
@@ -41,7 +41,7 @@ describe("addableFolders (#914)", () => {
         { machineId: "m-1", path: "D:/scratch/api", name: "api", sessionCount: 2, lastActiveAt: "" },
         { machineId: "m-2", path: "D:/elsewhere", name: "elsewhere", sessionCount: 1, lastActiveAt: "" },
       ],
-      sessions: [session("a", "E:/wt/notes-fix", "C:/work/notes"), session("b", "C:/work/cadre")],
+      sessions: [session("a", "E:/wt/notes-fix", "C:/work/notes"), session("b", "C:/work/kax")],
     });
     expect(folders.map((folder) => [folder.path, folder.sessionCount])).toEqual([
       ["C:/work/notes", 1],

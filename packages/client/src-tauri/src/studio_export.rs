@@ -74,7 +74,7 @@ pub fn studio_export_begin(
         return Err("Too many exports are in progress.".into());
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let temporary = target.with_file_name(format!(".cadre-export-{id}.tmp"));
+    let temporary = target.with_file_name(format!(".kax-export-{id}.tmp"));
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -150,8 +150,7 @@ mod tests {
     }
     #[test]
     fn interrupted_exports_preserve_the_original_and_completed_exports_replace_it() {
-        let dir =
-            std::env::temp_dir().join(format!("cadre-studio-export-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("kax-studio-export-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let target = dir.join("image.png");
         std::fs::write(&target, b"original").unwrap();

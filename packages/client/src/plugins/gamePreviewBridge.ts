@@ -6,7 +6,7 @@ import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type Plugi
 import { requirePluginHostRuntime, pluginHostRuntime } from "./hostRuntime.js";
 import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames, type GamePreviewFrame } from "./gamePreviewNative.js";
 import { registerGamePreviewBuildBridge, type GamePreviewBuildOptions } from "./gamePreviewBuildBridge.js";
-import type { Run } from "@cadre/game-preview-plugin/contract";
+import type { Run } from "@kax/game-preview-plugin/contract";
 
 type Options = GamePreviewBuildOptions & {
   phone?: Omit<GamePhoneOptions,"supported">;

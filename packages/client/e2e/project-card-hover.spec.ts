@@ -12,8 +12,8 @@ import { gotoScenario } from "./_ready";
 
 test("hovering a project heading opens its card to the right, and the card stays usable", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
-  const card = page.getByRole("dialog", { name: "cadre project details" });
+  const heading = page.locator("div[role='group'][aria-label='kax'] [data-project-fold]");
+  const card = page.getByRole("dialog", { name: "kax project details" });
 
   await heading.hover();
   await expect(card).toBeVisible();
@@ -35,13 +35,13 @@ test("hovering a project heading opens its card to the right, and the card stays
   await edit.click();
   await expect(card).toHaveCount(0);
   // The edit-project panel, in the editor area beside the list.
-  await expect(page.getByRole("dialog", { name: "Edit cadre" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Edit kax" })).toBeVisible();
 });
 
 test("moving off the heading to somewhere else closes the card", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
-  const card = page.getByRole("dialog", { name: "cadre project details" });
+  const heading = page.locator("div[role='group'][aria-label='kax'] [data-project-fold]");
+  const card = page.getByRole("dialog", { name: "kax project details" });
 
   await heading.hover();
   await expect(card).toBeVisible();
@@ -57,16 +57,16 @@ test("moving off the heading to somewhere else closes the card", async ({ page }
 
 test("project actions and New chat show the project card without a tooltip", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const project = page.getByRole("group", { name: "cadre", exact: true });
-  const actions = project.getByRole("button", { name: "actions for cadre" });
-  const chat = project.getByRole("button", { name: "New chat in cadre" });
-  const card = page.getByRole("dialog", { name: "cadre project details" });
+  const project = page.getByRole("group", { name: "kax", exact: true });
+  const actions = project.getByRole("button", { name: "actions for kax" });
+  const chat = project.getByRole("button", { name: "New chat in kax" });
+  const card = page.getByRole("dialog", { name: "kax project details" });
   await actions.hover();
   await expect(card).toBeVisible();
   await chat.hover();
   await expect(card).toBeVisible();
   await expect(chat.locator("svg.lucide-square-pen")).toHaveCount(1);
-  await expect(project.locator('[data-tooltip-label="New chat in cadre"]')).toHaveCount(0);
+  await expect(project.locator('[data-tooltip-label="New chat in kax"]')).toHaveCount(0);
   await actions.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expect(card).toHaveCount(0);
@@ -79,11 +79,11 @@ test("project actions and New chat show the project card without a tooltip", asy
 */
 test("a click or Enter on the name folds the project and opens no card", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const heading = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
-  const card = page.getByRole("dialog", { name: "cadre project details" });
-  const rows = page.getByRole("group", { name: "cadre", exact: true }).getByRole("listitem");
+  const heading = page.locator("div[role='group'][aria-label='kax'] [data-project-fold]");
+  const card = page.getByRole("dialog", { name: "kax project details" });
+  const rows = page.getByRole("group", { name: "kax", exact: true }).getByRole("listitem");
   const before = await rows.count();
-  expect(before, "the scenario has chats under cadre to fold").toBeGreaterThan(0);
+  expect(before, "the scenario has chats under kax to fold").toBeGreaterThan(0);
 
   await heading.click();
   await expect(heading).toHaveAttribute("aria-expanded", "false");

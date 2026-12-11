@@ -1,4 +1,4 @@
-// Package migrations carries `cadre-api`'s goose migrations inside the binary.
+// Package migrations carries `kax-api`'s goose migrations inside the binary.
 //
 // Embedded rather than read from disk so that a deployed container needs no migrations
 // directory mounted next to it, which is how a rolling deploy ends up running new code

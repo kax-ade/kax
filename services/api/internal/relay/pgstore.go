@@ -7,14 +7,14 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/kax-ade/kax/services/api/internal/db"
 )
 
 // PostgresStore reads the authorization lattice and the identity facts a registry event carries.
 //
 // # Read-only, enforced three times now
 //
-// The pattern is internal/identity's, and so is the reason (§10.1: `cadre-api` deploys
+// The pattern is internal/identity's, and so is the reason (§10.1: `kax-api` deploys
 // read-only against a table group, equivalence is verified, and only then does the writer
 // generation move). Each layer fails independently:
 //
@@ -181,7 +181,7 @@ func (s *PostgresStore) FindProjectWorkspace(ctx context.Context, projectID stri
 
 // FindUserDisplayName reads the name a presence list shows.
 //
-// `public."User"` is identity, and §10.1 hands it to `cadre-api` -- but the transfer is of the
+// `public."User"` is identity, and §10.1 hands it to `kax-api` -- but the transfer is of the
 // *writer* generation, not of the right to read. This service still reads it, read-only, exactly as
 // it reads `Machine`.
 func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) (string, error) {
@@ -202,7 +202,7 @@ func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) 
 // FindUserIdentity reads the name and the avatar token a presence roster renders together.
 //
 // Read-only on `public."User"`, like FindUserDisplayName above and for the same reason: §10.1 hands
-// this service the right to read that table and gives its *writes* to `cadre-api`, which is where
+// this service the right to read that table and gives its *writes* to `kax-api`, which is where
 // `PUT /auth/avatar` lives. So the avatar version arrives here as a column somebody else set.
 //
 // A missing `avatarVersion` is `""` rather than an error -- most people have no picture, and the
@@ -228,7 +228,7 @@ func (s *PostgresStore) FindUserIdentity(ctx context.Context, userID string) (Us
 // directoryUserColumns joins a user to **every** live device they hold, oldest first.
 //
 // It was `ORDER BY "createdAt" ASC LIMIT 1` -- `toUser`'s Prisma `include` (`store-prisma.ts:739`),
-// the oldest live device and nothing else. Issue #180 is what the `LIMIT 1` cost: `cadre login`
+// the oldest live device and nothing else. Issue #180 is what the `LIMIT 1` cost: `kax login`
 // mints a fresh device keypair per machine, so a user signed in twice had every grant sealed to
 // their first machine and the second could open none of them, silently. The clause that is *not*
 // dropped is `revokedAt IS NULL`: publishing a retired device's key hands a daemon a credential
@@ -303,7 +303,7 @@ func scanDeviceKeys(raw []byte, userID string) ([]DeviceKey, error) {
 // # This SQL exists twice in the module, and that is a decision
 //
 // `org.Repository` (internal/org/lattice.go) carries the same join under the same name for
-// `cadre-api`'s member routes, and reusing it here was considered first. It is not reused, for two
+// `kax-api`'s member routes, and reusing it here was considered first. It is not reused, for two
 // reasons that are both about this package's own guarantees rather than about effort:
 //
 //  1. **The handle.** dbhandles.go's second enforcement layer is that this store holds an

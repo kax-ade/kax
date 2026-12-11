@@ -13,7 +13,7 @@ async function captureVisibleCards(page:Page,cards:Locator,path:string){
 test.use({viewport:{width:1920,height:1080}});
 test('offline actions render a real service-produced skinned preview before an explicit confirmed apply',async({page})=>{
  await gotoScenario(page,'buddy-model-actions');
- const frame=page.locator('[data-cadre-plugin-pane] iframe').contentFrame(),viewer=frame.getByTestId('3d-previewer');
+ const frame=page.locator('[data-kax-plugin-pane] iframe').contentFrame(),viewer=frame.getByTestId('3d-previewer');
  await expect(viewer).toHaveAttribute('data-pbr-ready','1');
  await viewer.getByRole('option',{name:/^assets\/models\/humanoid.glb/}).click();
  const panel=frame.getByRole('region',{name:'Game model actions'});
@@ -32,7 +32,7 @@ test('offline actions render a real service-produced skinned preview before an e
  await expect(viewer.getByLabel('Animation clip',{exact:true}).locator('option')).toHaveCount(1);
  await expect(viewer.getByLabel('Animation clip',{exact:true})).toContainText('ual1-sword-attack');
  await expect(attack).toBeChecked();
- const singleCalls=await page.evaluate(()=>window.__cadreThreeDPreviewerFixture?.modelCalls);
+ const singleCalls=await page.evaluate(()=>window.__kaxThreeDPreviewerFixture?.modelCalls);
  expect(singleCalls?.filter(call=>call.method==='model.preview').at(-1)?.params).toMatchObject({actions:['ual1-sword-attack']});
  expect(singleCalls?.some(call=>call.method==='model.apply')).toBe(false);
  await captureVisibleCards(page,panel.locator('.library-action-cards'),'screenshots/offline-action-thumbnail-cards-dark.png');
@@ -41,7 +41,7 @@ test('offline actions render a real service-produced skinned preview before an e
  await panel.getByRole('button',{name:'Preview selected offline actions',exact:true}).click();
  await expect(viewer).toHaveAttribute('data-pbr-preview','1').catch(async error=>{console.log('Preview status:',await panel.locator('[role=status]').allTextContents());throw error;});
  await expect(viewer.getByLabel('Animation clip',{exact:true})).toContainText('ual1-sword-attack');
- const calls=await page.evaluate(()=>window.__cadreThreeDPreviewerFixture?.modelCalls);
+ const calls=await page.evaluate(()=>window.__kaxThreeDPreviewerFixture?.modelCalls);
  expect(calls?.some(call=>call.method==='model.apply')).toBe(false);
  await expect(panel.getByText(/In-memory preview only/)).toBeVisible();
  await viewer.getByRole('button',{name:'Pause animation',exact:true}).click();
@@ -64,7 +64,7 @@ test('offline actions render a real service-produced skinned preview before an e
 
 test('offline action thumbnails remain legible in the light theme',async({page})=>{
  await gotoScenario(page,'buddy-model-actions',{query:{mode:'light'}});
- const frame=page.locator('[data-cadre-plugin-pane] iframe').contentFrame(),viewer=frame.getByTestId('3d-previewer');
+ const frame=page.locator('[data-kax-plugin-pane] iframe').contentFrame(),viewer=frame.getByTestId('3d-previewer');
  await expect(viewer).toHaveAttribute('data-pbr-ready','1');
  await viewer.getByRole('option',{name:/^assets\/models\/humanoid.glb/}).click();
  const panel=frame.getByRole('region',{name:'Game model actions'});
@@ -73,5 +73,5 @@ test('offline action thumbnails remain legible in the light theme',async({page})
  await panel.getByRole('button',{name:'Search offline actions',exact:true}).click();
  await expect(panel.locator('.library-action-card svg')).toHaveCount(32);
  await captureVisibleCards(page,panel.locator('.library-action-cards'),'screenshots/offline-action-thumbnail-cards-light.png');
- expect((await page.evaluate(()=>window.__cadreThreeDPreviewerFixture?.modelCalls))?.some(call=>['model.preview','model.apply'].includes(call.method))).toBe(false);
+ expect((await page.evaluate(()=>window.__kaxThreeDPreviewerFixture?.modelCalls))?.some(call=>['model.preview','model.apply'].includes(call.method))).toBe(false);
 });

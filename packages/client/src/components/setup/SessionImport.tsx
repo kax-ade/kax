@@ -16,7 +16,7 @@ import type { MessageKey } from "../../i18n/index.js";
  *
  * - `none`: nothing ticked -- the Import projects page, where folders are chosen;
  * - `suggested`: every folder the machine judged ordinary (#1382). A folder it cautioned about -- gone,
- *   temporary, CADRE's own, the system's, a scratch folder -- starts unticked, and so does one still
+ *   temporary, KAX's own, the system's, a scratch folder -- starts unticked, and so does one still
  *   being asked about, so an import pressed before the answer cannot take a temp folder with it;
  * - `every`: every folder offered, cautioned or not -- what "Select all" means.
  *

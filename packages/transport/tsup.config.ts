@@ -12,7 +12,7 @@ export default defineConfig({
   platform: "node",
   target: "node22",
   shims: false,
-  external: [/^@cadre\//, "ws", "socket.io-client", "node-datachannel"],
+  external: [/^@kax\//, "ws", "socket.io-client", "node-datachannel"],
   dts: true,
   clean: true,
   sourcemap: true,

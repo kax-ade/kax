@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -10,7 +10,7 @@ import { BackgroundTasks } from "./BackgroundTasks.js";
 
 const T0 = Date.parse("2026-10-22T10:00:00.000Z");
 const at = (ms: number) => new Date(T0 + ms).toISOString();
-const GEN = "mcp__cadre__asset_studio__generate_image";
+const GEN = "mcp__kax__asset_studio__generate_image";
 
 let seq = 0;
 function ev(kind: string, data: unknown, ms = 0): SessionEventMsg {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MentionRef } from "@cadre/protocol";
+import type { MentionRef } from "@kax/protocol";
 import {
   badgeLabel,
   pendingFor,

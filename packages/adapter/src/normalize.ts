@@ -5,14 +5,14 @@
  * the viewer's own secret key, and has to turn the recovered vendor JSONL into renderable events.
  * The archive is end-to-end encrypted, so no server can normalize it for the client, and the client
  * runs in a plain browser (not only in Tauri) where no Rust exists in the page — so this cannot be
- * answered by `crates/cadre-adapter` either. Same reasoning as `@cadre/transport` and
- * `@cadre/crypto`; see CLAUDE.md, "Languages: where each one belongs".
+ * answered by `crates/kax-adapter` either. Same reasoning as `@kax/transport` and
+ * `@kax/crypto`; see CLAUDE.md, "Languages: where each one belongs".
  *
  * That reader is now the **only** consumer of this package, which makes the rule for what belongs
  * here exact rather than approximate: a browser has to execute it, and the archive reader has to
  * call it. Everything reachable from here is pure — no `node:` import, no process spawn, no
  * filesystem. The code that *launched* Claude and Codex — the vendor drivers, PTY and shell
- * handling, executable resolution, availability probes — was ported to `crates/cadre-adapter` and
+ * handling, executable resolution, availability probes — was ported to `crates/kax-adapter` and
  * deleted, and `packages/daemon`, which briefly held the rest, is gone too (#200, #202).
  *
  * The Claude *transcript* normalizer and the thread reconstruction it needs (`./claude-tail/`) are

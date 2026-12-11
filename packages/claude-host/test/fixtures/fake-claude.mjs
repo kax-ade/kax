@@ -12,7 +12,7 @@
  * # What it records
  *
  * Its argv and the environment variables the tests ask about, written synchronously to the file
- * named by `CADRE_FAKE_CLAUDE_RECORD` **before** it reads a byte — so the record exists by the time
+ * named by `KAX_FAKE_CLAUDE_RECORD` **before** it reads a byte — so the record exists by the time
  * the SDK's handshake can have completed.
  *
  * # What it answers
@@ -23,14 +23,14 @@
  *
  * # What it asks, when told to
  *
- * With `CADRE_FAKE_CLAUDE_ASK` set to a JSON `can_use_tool` request body, it sends that request once
+ * With `KAX_FAKE_CLAUDE_ASK` set to a JSON `can_use_tool` request body, it sends that request once
  * the handshake is answered — the CLI asking for a permission — and writes the SDK's answer to the
- * file named by `CADRE_FAKE_CLAUDE_ANSWER`. That is the far end of the approval path: what the CLI
+ * file named by `KAX_FAKE_CLAUDE_ANSWER`. That is the far end of the approval path: what the CLI
  * itself would receive, after the daemon's reply has crossed the host and the SDK.
  *
  * # What it refuses, when told to
  *
- * With `CADRE_FAKE_CLAUDE_REJECT` set to a control subtype, that subtype is answered the way a CLI
+ * With `KAX_FAKE_CLAUDE_REJECT` set to a control subtype, that subtype is answered the way a CLI
  * too old to know it does: a `control_response` of `subtype: "error"` whose `error` carries the
  * vendor's wording. That is the far end of the mid-session model-change path, and the only way to
  * reach it offline — a build that has the subtype cannot be made to forget it.
@@ -39,7 +39,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const RECORDED_ENV = ["CLAUDE_CODE_ENTRYPOINT", "CADRE_FAKE_CLAUDE_MARKER", "PATH"];
+const RECORDED_ENV = ["CLAUDE_CODE_ENTRYPOINT", "KAX_FAKE_CLAUDE_MARKER", "PATH"];
 
 /**
  * Write whole or not at all. The tests poll for these files from another process, and
@@ -52,7 +52,7 @@ function publish(path, text) {
   renameSync(tmp, path);
 }
 
-const record = process.env.CADRE_FAKE_CLAUDE_RECORD;
+const record = process.env.KAX_FAKE_CLAUDE_RECORD;
 if (record !== undefined && record !== "") {
   publish(
     record,
@@ -69,20 +69,20 @@ const reply = (requestId, response) =>
   );
 
 const ASK_ID = "fake-claude-ask-1";
-const ask = process.env.CADRE_FAKE_CLAUDE_ASK;
-const answerPath = process.env.CADRE_FAKE_CLAUDE_ANSWER;
+const ask = process.env.KAX_FAKE_CLAUDE_ASK;
+const answerPath = process.env.KAX_FAKE_CLAUDE_ANSWER;
 /** A control subtype to answer as an unknown one. See the header. */
-const reject = process.env.CADRE_FAKE_CLAUDE_REJECT ?? "";
+const reject = process.env.KAX_FAKE_CLAUDE_REJECT ?? "";
 /**
  * The rejection's text, when it should *not* be the vendor's "unsupported" wording — a control that
  * failed for some other reason, which must stay an error rather than being classified as a refusal.
  */
-const rejectWith = process.env.CADRE_FAKE_CLAUDE_REJECT_WITH ?? "";
+const rejectWith = process.env.KAX_FAKE_CLAUDE_REJECT_WITH ?? "";
 
 /**
  * The vendor's own wording for a subtype the build does not know, matched on the prefix by
  * `src/session.mjs`. Reproduced here rather than imported: this file is a stand-in for a `claude`
- * binary, and a real one would not import CADRE's source.
+ * binary, and a real one would not import KAX's source.
  */
 const errorReply = (requestId, error) =>
   process.stdout.write(
@@ -96,8 +96,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   } catch {
     return;
   }
-  if (frame?.type === "user" && process.env.CADRE_FAKE_CLAUDE_INPUT) {
-    publish(process.env.CADRE_FAKE_CLAUDE_INPUT, JSON.stringify(frame));
+  if (frame?.type === "user" && process.env.KAX_FAKE_CLAUDE_INPUT) {
+    publish(process.env.KAX_FAKE_CLAUDE_INPUT, JSON.stringify(frame));
     process.stdout.write(`${JSON.stringify({ type: "result", subtype: "success", result: "capture received", user_message_uuid: frame.uuid })}\n`);
     return;
   }

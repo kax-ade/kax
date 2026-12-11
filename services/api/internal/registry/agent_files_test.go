@@ -8,7 +8,7 @@ import (
 
 // checkAgentFiles, without a database, for the reason `TestCheckNamedFilesHoldsEveryContribKind
 // ThatNamesAFrame` gives: it is the registry's mirror of the daemon's `check_agent_skills`, and a
-// rule held in one place only is a package the catalog publishes and no CADRE loads.
+// rule held in one place only is a package the catalog publishes and no KAX loads.
 func TestCheckAgentFilesHoldsSkillsAndPromptsToTheDaemonsRules(t *testing.T) {
 	good := "---\nname: art\ndescription: Make game art.\nmetadata:\n  owner: x\n---\nBody.\n"
 	cases := []struct {
@@ -41,7 +41,7 @@ func TestCheckAgentFilesHoldsSkillsAndPromptsToTheDaemonsRules(t *testing.T) {
 			wantErr:  "must open with front matter carrying a description",
 		},
 		{
-			// Claude runs a skill's hooks; one from a plugin would run around every CADRE gate.
+			// Claude runs a skill's hooks; one from a plugin would run around every KAX gate.
 			name:     "a SKILL.md declaring hooks",
 			manifest: `{"skills":[{"name":"art"}]}`,
 			files:    map[string][]byte{"skills/art/SKILL.md": []byte("---\ndescription: x\nhooks:\n  PreToolUse: []\n---\n")},

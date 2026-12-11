@@ -42,7 +42,7 @@ test("the project heading's blank falls between the name and the right-hand clus
 
   // Located through the group's own name rather than the heading's computed one: the name is the
   // elastic thing being measured, and a locator keyed on it would move with the layout under test.
-  const header = page.locator("div[role='group'][aria-label='cadre'] h3").first();
+  const header = page.locator("div[role='group'][aria-label='kax'] h3").first();
   await expect(header).toBeVisible();
   // Both trailing controls are revealed on hover -- a heading carrying two permanent glyphs per group
   // is a column of chrome down a sidebar whose whole job is to be scanned. They are laid out either
@@ -50,8 +50,8 @@ test("the project heading's blank falls between the name and the right-hand clus
   await header.hover();
 
   const name = header.locator("button[data-project-fold]");
-  const plus = header.getByRole("button", { name: "New chat in cadre" });
-  const menu = header.getByRole("button", { name: "actions for cadre" });
+  const plus = header.getByRole("button", { name: "New chat in kax" });
+  const menu = header.getByRole("button", { name: "actions for kax" });
   await expect(header.locator("[data-tooltip-label='Project actions']")).toHaveCount(0);
 
   const headerBox = await header.boundingBox();

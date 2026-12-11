@@ -1,10 +1,10 @@
 /**
- * The frame vocabulary the Claude host and `cadred` exchange.
+ * The frame vocabulary the Claude host and `kaxd` exchange.
  *
- * # Why this is `cadre_plugin_ipc`'s framing and not JSON lines
+ * # Why this is `kax_plugin_ipc`'s framing and not JSON lines
  *
  * The Rust side already owns a bounded, length-prefixed frame with a tested reader
- * (`crates/cadre-plugin-ipc/`), and a second framing for a second child process would be a second
+ * (`crates/kax-plugin-ipc/`), and a second framing for a second child process would be a second
  * set of bounds to get right. So the bytes on the wire are the same:
  *
  * ```text
@@ -27,26 +27,26 @@
  *
  * `host/event` carries the SDK's own message object **unmodified**. The SDK's output is the
  * `claude` CLI's stream-json — the same vocabulary `normalize_claude(&Value)` in
- * `crates/cadre-adapter/src/claude/normalize.rs` already parses — so the host does not model it,
+ * `crates/kax-adapter/src/claude/normalize.rs` already parses — so the host does not model it,
  * does not rename a field, and does not drop one it does not recognise. A shape the Rust side has
  * never seen passes through and is ignored there, which is what keeps a vendor change from becoming
  * a host crash.
  */
 
-/** The largest head this side will send or accept, matching `cadre_plugin_ipc::MAX_JSON_BYTES`. */
+/** The largest head this side will send or accept, matching `kax_plugin_ipc::MAX_JSON_BYTES`. */
 export const MAX_JSON_BYTES = 8 * 1024 * 1024;
 
-/** The largest blob, matching `cadre_plugin_ipc::MAX_BLOB_BYTES`. Unused today; see the header. */
+/** The largest blob, matching `kax_plugin_ipc::MAX_BLOB_BYTES`. Unused today; see the header. */
 export const MAX_BLOB_BYTES = 24 * 1024 * 1024;
 
 /**
- * The methods `cadred` calls. Each is a JSON-RPC request, so a caller can await it and read the
+ * The methods `kaxd` calls. Each is a JSON-RPC request, so a caller can await it and read the
  * refusal.
  *
  * # Why JSON-RPC, when this is a private protocol between two of our own processes
  *
  * Because the Rust side already owns a **tested** request/response correlation layer
- * (`crates/cadre-adapter/src/jsonrpc/`, which the Codex driver uses) and the plan's whole
+ * (`crates/kax-adapter/src/jsonrpc/`, which the Codex driver uses) and the plan's whole
  * "this is one day" argument rests on reusing it: pending-request lifetime, cancellation on drop,
  * and what happens to waiters when a transport ends are the parts that are easy to get wrong and
  * they are already written. A bespoke `{id, op}` shape would have meant writing a second one — the

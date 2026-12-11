@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AlertTriangle, FolderOpen, MoreHorizontal, Split, X } from "lucide-react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { REMOTE_FILES_EDITOR, REMOTE_FILES_ID, remoteFilesEnabled } from "../plugins/remoteFileManager.js";
 import { useT } from "../i18n/index.js";

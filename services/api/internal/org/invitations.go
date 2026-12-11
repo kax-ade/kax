@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 // Domain errors for addressed invitations and public-workspace join requests (#999 §1).

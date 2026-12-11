@@ -19,14 +19,14 @@ import { sessionEditorMatches } from "./sessionEditorInput.js";
 describe("session identity URI", () => {
   it("round-trips through toString()/parse()", () => {
     const uri = sessionResource({ sessionId: "s-1" });
-    expect(uri.toString()).toBe("cadre-session:/s-1");
+    expect(uri.toString()).toBe("kax-session:/s-1");
     expect(sessionRefFromResource(URI.parse(uri.toString()))).toEqual({ sessionId: "s-1" });
   });
 
   /**
    * **One session, one resource, whichever view a pane is showing.**
    *
-   * It used to be one resource *per view* (`cadre-session:/chat/s-1`), because a
+   * It used to be one resource *per view* (`kax-session:/chat/s-1`), because a
    * session was open as several tabs at once and a resource is an editor's
    * identity. The views are one editor now, so a resource that carried the view
    * would re-create the duplicate tab one layer down - the resolver would hand
@@ -78,7 +78,7 @@ describe("session identity URI", () => {
    * like the kinded resource an earlier build emitted.**
    *
    * That is the whole reason the legacy `/<kind>/<sessionId>` form is declined
-   * rather than migrated. `cadre-session:/chat/s-1` is character-for-character
+   * rather than migrated. `kax-session:/chat/s-1` is character-for-character
    * both "the chat view of `s-1`" under the old scheme and "the session
    * `chat/s-1`" under this one, so a parser honouring both would have to guess,
    * and a wrong guess focuses a different conversation than the one addressed.
@@ -92,7 +92,7 @@ describe("session identity URI", () => {
   });
 
   /**
-   * Anything that is not ours is not ours - notably the `cadre://` file scheme.
+   * Anything that is not ours is not ours - notably the `kax://` file scheme.
    *
    * `file:///s-1` is the one input that isolates the **scheme** check. The others
    * are refused for reasons that have nothing to do with the scheme - an
@@ -101,7 +101,7 @@ describe("session identity URI", () => {
    * resolved to a session tab.
    */
   it("claims only its own scheme", () => {
-    expect(sessionRefFromResource(URI.parse("cadre://machine/c:/work/x"))).toBeUndefined();
+    expect(sessionRefFromResource(URI.parse("kax://machine/c:/work/x"))).toBeUndefined();
     expect(sessionRefFromResource(URI.parse("file:///s-1"))).toBeUndefined();
     expect(sessionRefFromResource(URI.parse("file:///chat/s-1"))).toBeUndefined();
     expect(sessionRefFromResource(URI.from({ scheme: SESSION_SCHEME, path: "/" }))).toBeUndefined();
@@ -115,7 +115,7 @@ describe("session identity URI", () => {
    * would map several unequal resources onto one tab - and since the editor part
    * de-duplicates by *input*, that is two tabs for one conversation.
    *
-   * The last entry holds the *path* guard up: `cadre-session:s-1` is an opaque
+   * The last entry holds the *path* guard up: `kax-session:s-1` is an opaque
    * path, so without `startsWith("/")` it would be a second spelling of the
    * canonical form.
    */

@@ -14,7 +14,7 @@
  * The roster is small, bounded by the workspace, and worth writing whenever it changes. A transcript
  * is neither, so it is written per session, only for sessions a panel actually opened, capped, and
  * pruned — and skipped entirely where {@link ConfigStore} is `localStorage`, since a browser tab has
- * a ~5 MiB quota for *all* of CADRE's config and one long conversation would eat it.
+ * a ~5 MiB quota for *all* of KAX's config and one long conversation would eat it.
  *
  * # The shell's two hard limits, which shape the names and the caps
  *
@@ -39,7 +39,7 @@
  * this machine, not a hypothetical one.
  */
 
-import type { OrgTree, ProjectInfo, SessionEventMsg, SessionRoundSummaryMsg, SessionSummary } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo, SessionEventMsg, SessionRoundSummaryMsg, SessionSummary } from "@kax/protocol";
 import type { MachineRow } from "./context.js";
 import type { ConfigStore } from "./configStore.js";
 

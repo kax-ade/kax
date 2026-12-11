@@ -19,9 +19,9 @@ import (
 
 	_ "golang.org/x/image/webp"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/org"
 )
 
 /*
@@ -29,7 +29,7 @@ Profile pictures: two writes on `/auth/avatar` and one read on `/users/{userId}/
 
 # Why they are on this binary and not the relay
 
-`public."User"` is identity, and §10.1 gives its *writer* generation to `cadre-api`. The relay reads
+`public."User"` is identity, and §10.1 gives its *writer* generation to `kax-api`. The relay reads
 that table -- read-only, exactly as it reads `Machine` -- and its RegistryStore doc enumerates the
 four tables it may write, `User` deliberately not among them. So the upload lives here, beside the
 other `/auth/*` routes, and `/users/{userId}/avatar` joins `GET /users` in org.go's neighbourhood

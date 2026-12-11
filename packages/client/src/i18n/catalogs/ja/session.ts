@@ -60,7 +60,7 @@ export const session = {
     titleToday: "Claude は今日このトランスクリプトを削除する可能性があります — コピーを保存しますか？",
     title_one: "Claude は {{days}} 日後にこのトランスクリプトを削除します — コピーを保存しますか？",
     title_other: "Claude は {{days}} 日後にこのトランスクリプトを削除します — コピーを保存しますか？",
-    body: "CADRE のローカルトランスクリプト保管庫にコピーを保存すると、Claude の自動削除後もこの会話を再開できます。",
+    body: "KAX のローカルトランスクリプト保管庫にコピーを保存すると、Claude の自動削除後もこの会話を再開できます。",
     keepCopy: "コピーを保存",
     keeping: "コピーを保存中…",
     dismiss: "閉じる",
@@ -186,7 +186,7 @@ export const session = {
      * what is going on (the one line), then - only after they click - what taking over does and
      * what it will not do (the dialog).
      *
-     * These used to be terse ("Something outside CADRE is running this session (pid 4821)") and
+     * These used to be terse ("Something outside KAX is running this session (pid 4821)") and
      * were drawn twice -- on the view bar and again above the composer -- so the reader met the same
      * clipped sentence in two places and read it as two problems. The block that replaced them said
      * the pid in its sentence and again in its caveat, which was the same fact twice in one place.
@@ -208,7 +208,7 @@ export const session = {
     occupantNamed: "{{name}}、プロセス {{pid}}",
     occupantPid: "プロセス {{pid}}",
     occupiedByPid:
-      "現在、CADRE 外の別のプログラム（{{who}}）がこの会話を実行しているため、ここでは読み取り専用です。",
+      "現在、KAX 外の別のプログラム（{{who}}）がこの会話を実行しているため、ここでは読み取り専用です。",
     /**
      * The one line over the disabled composer, for a reader who may take over. No cwd: it is what
      * made the old sentence wrap, and it moved into the dialog beside the caveat it qualifies.
@@ -227,7 +227,7 @@ export const session = {
      * but `composerReason` has to answer something true for the state, and "not loaded" was not it.
      */
     composerOccupied:
-      "CADRE 外の別のプログラムがこの会話を実行しているため、ここでは読み取り専用です。",
+      "KAX 外の別のプログラムがこの会話を実行しているため、ここでは読み取り専用です。",
     takeOverDialogTitle: "この会話を引き継ぎますか？",
     /**
      * `<who>` is emphasised: the name, version and pid are what a reader checks before confirming,
@@ -243,7 +243,7 @@ export const session = {
      * alone is not.
      */
     takeOverPidCaveat:
-      "引き継ぐと、そのプログラムに書き込みを終えて終了するよう要求し、CADRE で会話を続けます。終了を要求できない場合や終了しない場合は、実行したままにし、強制停止するか確認します。",
+      "引き継ぐと、そのプログラムに書き込みを終えて終了するよう要求し、KAX で会話を続けます。終了を要求できない場合や終了しない場合は、実行したままにし、強制停止するか確認します。",
     /**
      * The overlay once a graceful stop failed in a way a forced stop can end - on Windows, every
      * time, because there is no request a console process answers there.
@@ -255,7 +255,7 @@ export const session = {
      * does that a graceful one does not, and what it can cost.
      */
     forceStopCaveat:
-      "強制停止すると、{{who}} は処理の完了を待たずに直ちに終了します。返信、ツール呼び出し、ファイル書き込みなどの進行中の処理が打ち切られ、会話の最後の記録が失われる可能性があります。その後、CADRE がここで会話を続けます。",
+      "強制停止すると、{{who}} は処理の完了を待たずに直ちに終了します。返信、ツール呼び出し、ファイル書き込みなどの進行中の処理が打ち切られ、会話の最後の記録が失われる可能性があります。その後、KAX がここで会話を続けます。",
     forceStopCta: "強制停止",
     forceStopping: "プロセスを強制停止中…",
     /**
@@ -263,14 +263,14 @@ export const session = {
      * is no longer the whole sentence: the reader is told what it means for them (read-only) and,
      * in the caveat, what they can do about it (close it there, then take over here).
      *
-     * "Appears to be", not "is": what CADRE has is the vendor's own writer lock with no process
-     * behind it that CADRE could name - and a lock left behind by a crash looks exactly the same.
+     * "Appears to be", not "is": what KAX has is the vendor's own writer lock with no process
+     * behind it that KAX could name - and a lock left behind by a crash looks exactly the same.
      */
     occupiedUnnamed:
-      "CADRE 外の別のプログラムがこの会話を実行しているようですが、特定できないため、ここでは読み取り専用です。",
+      "KAX 外の別のプログラムがこの会話を実行しているようですが、特定できないため、ここでは読み取り専用です。",
     takeOverCta: "引き継ぐ",
     takeOverUnnamedCaveat:
-      "CADRE は対象のプロセスを特定できないため、何も停止しません。先にそのプログラムでこの会話を閉じてから、ここで引き継いでください。",
+      "KAX は対象のプロセスを特定できないため、何も停止しません。先にそのプログラムでこの会話を閉じてから、ここで引き継いでください。",
     holderIsYou: "あなたが入力権を持っています",
     holderIsOther: "{{name}} が入力権を持っています",
     /** The unnamed vendor, in the sentence about what this machine cannot do with it. */
@@ -279,7 +279,7 @@ export const session = {
     agentFallback: "エージェント",
     cliMissing: "このマシンでは {{vendor}} を実行できないため、接続できるターミナルがありません。",
     cliMissingDetail:
-      "このマシンに利用可能な {{vendor}} CLI が見つかりません。インストールするか、CADRE に実行ファイルの場所を設定してください。",
+      "このマシンに利用可能な {{vendor}} CLI が見つかりません。インストールするか、KAX に実行ファイルの場所を設定してください。",
     noPtyAdapter:
       "このマシンでは {{vendor}} を実行できますが、ターミナルでは実行できません。デーモンが {{vendor}} のターミナルアダプターを通知していません。通常は node-pty の読み込み失敗が原因です。別のマシンでは利用できる場合があります。",
     terminalObserverOnly: "ターミナルで実行できるのは共同作業者のみです。",
@@ -363,7 +363,7 @@ export const session = {
     asking: "要求中…",
     takeKeyboard: "入力権を取得",
     decisionSessionEnded: "セッションが終了したため、この判断は適用されません。",
-    decisionOccupied: "CADRE 外でこのセッションが実行されています。確認への応答はそちらで行われます。",
+    decisionOccupied: "KAX 外でこのセッションが実行されています。確認への応答はそちらで行われます。",
     decisionObserver: "閲覧者ロールです。承認は共同作業者またはオーナーが行います。",
     stoppingProcess: "プロセスを停止中…",
     takeoverUnavailableAria: "引き継ぎを利用できません",
@@ -654,9 +654,9 @@ export const session = {
      * when it last moved. `relative` is "3 hours ago"; `absolute` the local date and time.
      */
     cardStartedFrom: "開始元: {{source}}",
-    cardStartedInCadre: "CADRE で開始",
-    cardStartedInCadreBy: "{{name}} が CADRE で開始",
-    cardBranchedInCadre: "CADRE で {{title}} から分岐",
+    cardStartedInKax: "KAX で開始",
+    cardStartedInKaxBy: "{{name}} が KAX で開始",
+    cardBranchedInKax: "KAX で {{title}} から分岐",
     cardStarted: "開始 {{relative}} · {{absolute}}",
     cardLastActive: "最終動作 {{relative}} · {{absolute}}",
     /** What started a session, by `SessionSummary.spawnSource`. */
@@ -699,7 +699,7 @@ export const session = {
   /**
    * The composer's `/` menu.
    *
-   * **CADRE's own commands are named here rather than on the wire, and that is the wire's shape
+   * **KAX's own commands are named here rather than on the wire, and that is the wire's shape
    * decision rather than an accident of where the strings ended up.** The daemon has no locale, so
    * a label it wrote would arrive in one language and stay in it; a vendor's description, by
    * contrast, is already localised by the vendor and is rendered exactly as it came.
@@ -750,7 +750,7 @@ export const session = {
       "このコードベースを分析し、リポジトリ構成、ビルド・テストコマンド、開発規約を簡潔かつ正確にまとめた {{file}} を作成または更新してください。",
     initPromptFocus: "追加の観点",
     /**
-     * Why a command CADRE implements cannot run here.
+     * Why a command KAX implements cannot run here.
      *
      * One sentence per {@link SlashCommandRefusal} member. An unknown reason falls back to
      * {@link unavailable}, which says the true thing a client that cannot name the reason still
@@ -762,7 +762,7 @@ export const session = {
     unavailable: "このセッションでは利用できません。",
     /** Said at the send seam, where the reader insisted on a command the menu had greyed out. */
     refusedOnSend: "ここでは /{{name}} を利用できません。",
-    /** A command CADRE advertises and this build is too old to run. */
+    /** A command KAX advertises and this build is too old to run. */
     unsupported: "このアプリは /{{name}} に対応していません。アプリを更新するか、ターミナルでコマンドを実行してください。",
     needsArgument: "/{{name}} の後に引数が必要です。",
     /** `/loop <prompt>` with no period: said with an example, because the fix is one word. */
@@ -922,7 +922,7 @@ export const session = {
     deletingArchive: "削除中…",
     forkArchive: "セッションを分岐",
     failureNoReader:
-      "このアーカイブは保持されており、破損もしていません。ただし、ここには {{vendor}} の会話ログリーダーがなく、代わりに表示できる汎用 CADRE 会話ログも含まれていません。別のベンダーのパーサーでは開きません。{{vendor}} のリーダーをインストールして、再度開いてください。",
+      "このアーカイブは保持されており、破損もしていません。ただし、ここには {{vendor}} の会話ログリーダーがなく、代わりに表示できる汎用 KAX 会話ログも含まれていません。別のベンダーのパーサーでは開きません。{{vendor}} のリーダーをインストールして、再度開いてください。",
     failureProjectionPartial:
       "アーカイブ内の汎用会話ログは、セッションの一部から再構築されました。最も古い {{omitted}} 件のイベントは含まれていません。",
     exportAtif: "ATIF としてエクスポート",
@@ -1015,7 +1015,7 @@ export const session = {
      * A question kind this build cannot render — the wire's `kind` is an open enum, so a newer
      * agent can ask in a shape this client has never seen. Never a dropped event.
      */
-    unknownKind: "CADRE はこの種類の質問を表示できません。補足欄で回答するか、スキップしてください。",
+    unknownKind: "KAX はこの種類の質問を表示できません。補足欄で回答するか、スキップしてください。",
     send: "回答を送信",
     sending: "送信中…",
     /** Deliberately not "Ignore": it tells the agent to go on without you, which is an act. */
@@ -1175,7 +1175,7 @@ export const session = {
     askParent: "親に依頼",
     askParentAria: "親チャットに、このサブエージェントへの送信を依頼します。親の入力欄に下書きを作成し、あなたが送信するまで送られません",
     askParentEnded: "親チャットは終了したため、このサブエージェントに送信できるエージェントはいません。",
-    askParentOccupied: "CADRE 外の別のプログラムが親チャットを実行しているため、ここでは読み取り専用です。",
+    askParentOccupied: "KAX 外の別のプログラムが親チャットを実行しているため、ここでは読み取り専用です。",
     askParentObserver: "親チャットでは閲覧者のため、入力できません。オーナーに共同作業者への変更を依頼できます。",
     /**
      * The draft itself, one whole sentence per case so each language orders its own words.
@@ -1350,7 +1350,7 @@ export const session = {
     autoWhy: "レビュアーが安全と判断した要求を承認します。それ以外のみ、あなたに確認します。",
     /** A mode a newer daemon reported that this build cannot name. Preserved rather than guessed. */
     unknown: "不明（{{mode}}）",
-    unknownDetail: "このセッションは、このバージョンの CADRE が対応していないモードです。",
+    unknownDetail: "このセッションは、このバージョンの KAX が対応していないモードです。",
   },
   transcript: {
     composedByPlugin: "プラグイン {{plugin}} が報告",
@@ -1403,7 +1403,7 @@ export const session = {
      * rather than "Explorer" or "Finder", because one string serves every desktop.
      */
     fileActions: "{{name}} の操作",
-    fileActionOpenInCadre: "Cadre で開く",
+    fileActionOpenInKax: "Kax で開く",
     fileActionReveal: "フォルダーに表示",
     fileActionOpenDefault: "既定のアプリで開く",
     fileActionCopyPath: "パスをコピー",
@@ -1551,7 +1551,7 @@ export const session = {
      * discussing the same line would be discussing two different sentences. It is also what the
      * approval line one row away already does.
      *
-     * `{{who}}` is a display name the daemon resolved, never an id — see `CadreBindingChangedData`,
+     * `{{who}}` is a display name the daemon resolved, never an id — see `KaxBindingChangedData`,
      * which drops the actor rather than putting `u-1` into prose.
      */
     bindingSwitchedModelBy: "{{who}} がモデルを {{target}} に切り替えました",
@@ -1640,7 +1640,7 @@ export const session = {
       apiError: "API エラー",
       init: "セッションを初期化しました",
       thinkingTokens: "思考",
-      portableUnknownEvent: "このバージョンの CADRE では表示できないイベント",
+      portableUnknownEvent: "このバージョンの KAX では表示できないイベント",
       /**
        * **Why this chat view has no conversation in it** — and its retraction.
        *

@@ -41,7 +41,7 @@ const hash = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto
 const fingerprint = (request: Draft) => hash(new TextEncoder().encode(JSON.stringify(request)));
 const path = (s: Scope, input: string) => s.game ? `${s.game}/${input}` : input;
 const apiSpec = (request: Draft) => request.operation === 'sprite-grid' ? { kind: 'animation', spec: { style: 'hd', frameCount: 4, columns: 4, rows: 1, fps: 8, loop: true, action: 'idle', direction: 'front', keyframeControl: false, whitespace: 0, centered: true, backgroundRemoval: 'none', ...request.parameters } } : request.operation === 'image-edit' ? { kind: 'edit', spec: { style: 'hd', speed: 'standard', backgroundRemoval: 'none', ...request.parameters } } : { kind: 'create', spec: { style: 'hd', assetType: 'prop', transparent: true, ...request.parameters } };
-const target = (identity: Identity, route: ToolboxRoute): Identity => ({ ...identity, pluginId: route === 'tripo' ? 'cadre.tripo' : route === 'gear-zero' ? 'cadre.gear-zero-assets' : 'cadre.asset-studio', contributionId: route === 'tripo' ? 'cadre.tripo.editor' : route === 'gear-zero' ? 'cadre.gear-zero-assets.editor' : 'cadre.asset-studio.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` });
+const target = (identity: Identity, route: ToolboxRoute): Identity => ({ ...identity, pluginId: route === 'tripo' ? 'kax.tripo' : route === 'gear-zero' ? 'kax.gear-zero-assets' : 'kax.asset-studio', contributionId: route === 'tripo' ? 'kax.tripo.editor' : route === 'gear-zero' ? 'kax.gear-zero-assets.editor' : 'kax.asset-studio.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` });
 const done = (status: string) => ['completed', 'succeeded', 'failed', 'cancelled', 'interrupted', 'needs_attention'].includes(status);
 // Match Rust str::trim, including Unicode whitespace.
 const tripoPrompt = (prompt: string) => prompt.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
@@ -230,8 +230,8 @@ export class ToolboxExecutionActions {
             if (provider === 'blender') {
                 try {
                     this.check(identity, signal, original);
-                    if (!this.support.providerReady?.(identity, 'cadre.3d-previewer', 'cadre.3d-previewer.editor')) return false;
-                    const discovered = await this.call<ObjectValue>({ ...identity, pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` }, 'blender.program.discover');
+                    if (!this.support.providerReady?.(identity, 'kax.3d-previewer', 'kax.3d-previewer.editor')) return false;
+                    const discovered = await this.call<ObjectValue>({ ...identity, pluginId: 'kax.3d-previewer', contributionId: 'kax.3d-previewer.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` }, 'blender.program.discover');
                     const selected = discovered.selected as ObjectValue | null | undefined;
                     const list = Array.isArray(discovered.candidates) ? discovered.candidates as ObjectValue[] : [];
                     return selected?.available === true || list.some(item => item?.available === true);
@@ -242,7 +242,7 @@ export class ToolboxExecutionActions {
             if (provider === 'action-library') {
                 try {
                     this.check(identity, signal, original);
-                    return this.support.providerReady?.(identity, 'cadre.game-design', 'cadre.game-design.assets') === true;
+                    return this.support.providerReady?.(identity, 'kax.game-design', 'kax.game-design.assets') === true;
                 } catch {
                     return false;
                 }
@@ -250,7 +250,7 @@ export class ToolboxExecutionActions {
             if (provider === 'freesound') {
                 try {
                     this.check(identity, signal, original);
-                    return this.support.providerReady?.(identity, 'cadre.freesound', 'cadre.freesound.service') === true;
+                    return this.support.providerReady?.(identity, 'kax.freesound', 'kax.freesound.service') === true;
                 } catch {
                     return false;
                 }
@@ -378,7 +378,7 @@ export class ToolboxExecutionActions {
                 else if (route === 'api') {
                     const ready = await this.call<ObjectValue>(provider, 'readiness');
                     if (ready.ready !== true || typeof ready.providerRevision !== 'string')
-                        throw new Error('The configured image API is unavailable or needs a current Cadre daemon.');
+                        throw new Error('The configured image API is unavailable or needs a current Kax daemon.');
                     const spec = apiSpec(request), quote = await this.call<ObjectValue>(provider, 'estimate', { ...spec, model: ready.model });
                     review = { ready, quote, spec };
                 }
@@ -665,7 +665,7 @@ export class ToolboxExecutionActions {
         throw new Error('Choose an active tracked provider job.'); this.check(identity, signal, original, receipt.route); if (receipt.route === 'gear-zero' || receipt.route==='tripo')
         throw new Error('This provider exposes no safe cancellation contract. Read the existing job; it will never be resubmitted.'); await this.call(target(identity, receipt.route), receipt.route === 'native' ? 'nativeImages.cancel' : 'cancelOperation', receipt.route === 'native' ? { id: receipt.jobId } : { projectId: receipt.projectId, operationId: receipt.jobId }); return this.refresh({ ...s, id: receipt.id }, identity, signal); }
 }
-export function registerToolboxExecutionBridge(support: GameCatalogueSupport, repository?: ToolboxExecutionRepository) { const actions = new ToolboxExecutionActions(support, repository); const off = (['list', 'grant', 'start', 'refresh', 'cancel', 'copy', 'capabilities', 'freeFirst'] as const).map(method => registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.toolbox', `host.toolbox.execution.${method}`, { requiresWrite: true, effect: 'read', async handler(raw, identity, context: PluginBridgeCallContext) { const controller = new AbortController(), cleanup = context.registerCleanup(() => controller.abort()); try {
+export function registerToolboxExecutionBridge(support: GameCatalogueSupport, repository?: ToolboxExecutionRepository) { const actions = new ToolboxExecutionActions(support, repository); const off = (['list', 'grant', 'start', 'refresh', 'cancel', 'copy', 'capabilities', 'freeFirst'] as const).map(method => registerMachinePluginBridgeMethod('kax.game-design', 'kax.game-design.toolbox', `host.toolbox.execution.${method}`, { requiresWrite: true, effect: 'read', async handler(raw, identity, context: PluginBridgeCallContext) { const controller = new AbortController(), cleanup = context.registerCleanup(() => controller.abort()); try {
         return await actions[method](raw, identity, controller.signal);
     }
     finally {

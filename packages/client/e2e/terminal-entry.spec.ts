@@ -15,7 +15,7 @@
  *
  * Every existing gate for the button, the dialog and the switch seeds `mode` straight into the store
  * (`scenarios/registry.tsx`, `SessionPanel.test.tsx`), which is why a roster that never satisfies the
- * gate stayed invisible. So this drives a **real `cadred`** - the Rust daemon, in its own process -
+ * gate stayed invisible. So this drives a **real `kaxd`** - the Rust daemon, in its own process -
  * behind the **shipping entry** (`src/main.tsx`, from the built bundle), and checks both shapes a
  * user actually has:
  *
@@ -37,7 +37,7 @@
  *   checked: the pid the entry named has to stop existing, which the injected probe could not have
  *   shown at all.
  *
- * Only the agent is faked (`CADRE_FAKE_ADAPTER`, a queue that stays open rather than a `claude`
+ * Only the agent is faked (`KAX_FAKE_ADAPTER`, a queue that stays open rather than a `claude`
  * child). Everything between it and the pixels - binding split, summary flattening, roster
  * broadcast, the socket, the store, the workbench - is the shipping code.
  */
@@ -78,17 +78,17 @@ test.afterAll(async () => {
  * would then be `basename(cwd)` for both, so each is renamed through the daemon's own
  * `session.rename` to keep the rows distinguishable.
  *
- * A real directory rather than the literal `C:/work/cadre` this used to name: the daemon starts an
+ * A real directory rather than the literal `C:/work/kax` this used to name: the daemon starts an
  * agent in it, and a path that does not exist is a spawn failure rather than a fixture.
  */
 const MIRROR_ID = "mirror-1";
-const SPAWNED = "spawned-under-cadre";
+const SPAWNED = "spawned-under-kax";
 const MIRRORED = "mirror-of-a-terminal";
 /** What the session that *replaces* the mirror is renamed to, once takeover has produced it. */
 const TAKEN_OVER = "taken-over-from-the-mirror";
 
-const SPAWNED_LINE = "Started under CADRE.";
-const MIRRORED_LINE = "Started in a terminal, outside CADRE.";
+const SPAWNED_LINE = "Started under KAX.";
+const MIRRORED_LINE = "Started in a terminal, outside KAX.";
 
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
@@ -154,8 +154,8 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
    * reached.
    */
   test.setTimeout(180_000);
-  const cwd = mkdtempSync(join(tmpdir(), "cadre-entry-"));
-  const home = mkdtempSync(join(tmpdir(), "cadre-entry-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "kax-entry-"));
+  const home = mkdtempSync(join(tmpdir(), "kax-entry-home-"));
   scratch.push(cwd, home);
   writeClaudeTranscript(home, { sessionId: MIRROR_ID, cwd, assistantText: MIRRORED_LINE });
   if (options.occupied) {
@@ -225,7 +225,7 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${dist.origin}/index.html`);
 }
@@ -264,9 +264,9 @@ test("a session the daemon really started offers the way into a terminal", async
 });
 
 /**
- * **Occupied**: a process CADRE does not manage is running the conversation.
+ * **Occupied**: a process KAX does not manage is running the conversation.
  *
- * There is no terminal here and there cannot be - the process is not CADRE's to rebind - so the
+ * There is no terminal here and there cannot be - the process is not KAX's to rebind - so the
  * pane names the process in **one line over the locked composer**, where a reader looks for "why
  * can I not type here", and that line is the control: clicking it asks before it stops anything.
  * The view bar says nothing about it any more: it used to carry a second copy of the sentence and

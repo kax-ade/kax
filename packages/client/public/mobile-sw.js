@@ -17,7 +17,7 @@
  *   end-to-end-encrypted data, and the relay WebSocket is not something a worker can intercept.
  * - **Only this worker's own caches are deleted.** Cache Storage is shared by the whole origin.
  */
-const PREFIX = "cadre-mobile-";
+const PREFIX = "kax-mobile-";
 const CACHE = `${PREFIX}v2`;
 const SHELL = "/mobile.html";
 

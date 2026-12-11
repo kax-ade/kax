@@ -10,9 +10,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/jsonx"
+	"github.com/kax-ade/kax/services/api/internal/rolelattice"
 )
 
 // The machine control plane: the last ten HTTP routes the TypeScript relay served alone, plus the
@@ -34,7 +34,7 @@ import (
 //	PUT    /machines/{id}/sharing               flip the sharing switch
 //	GET    /ice-servers                         STUN/TURN, with a TURN credential bound to the caller
 //
-// They are on this binary rather than `cadre-api` because spec §3 partitions the path space by
+// They are on this binary rather than `kax-api` because spec §3 partitions the path space by
 // prefix -- `/machines/*` and `/ice-servers` here, `/workspaces/*` and the rest there -- so that a
 // gateway can route without knowing a route table. That is also why `PUT
 // /workspaces/{id}/archive-settings` went the other way despite being archive state.
@@ -74,7 +74,7 @@ type MachineRoutes struct{ deps *machineDeps }
 // serves. One implementation, two callers, and no new method on an interface whose doc says the
 // relay never reads a grant back.
 //
-// Exported, unlike its four siblings here, because it is the one dependency `cmd/cadre-relay` has to
+// Exported, unlike its four siblings here, because it is the one dependency `cmd/kax-relay` has to
 // name: MachinePlane fills the rest in from the Server, and this one comes from whichever store the
 // deployment has -- the archive store on Postgres, the fixture registry on a fixture relay.
 type KeyGrantReader interface {
@@ -122,7 +122,7 @@ type shareWriter interface {
 // the response*. So on a multi-node relay this route reports a machine online only if its uplink
 // happens to be on the node that answered. The TypeScript relay has the same shape (`deps.online` is
 // one process's Set) and is not clustered at all, so this is parity, not a regression -- but a
-// deployment that turns on Redis and then wonders why `cadre ps` flaps should find the reason here.
+// deployment that turns on Redis and then wonders why `kax ps` flaps should find the reason here.
 type machineLiveness interface {
 	online(machineID string) bool
 	advertisement(machineID string) MachineAdvertisement

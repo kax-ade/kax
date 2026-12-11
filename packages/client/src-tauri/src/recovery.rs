@@ -32,7 +32,7 @@
 //! the loss of this machine, so where it belongs is a decision only the user can make — and
 //! `~/Downloads` is the most-synced, most-scraped directory on a consumer machine (design §4).
 //!
-//! The file is written the way `cadre accounts export-recovery-key` writes the recovery key (#882):
+//! The file is written the way `kax accounts export-recovery-key` writes the recovery key (#882):
 //! into a fresh temp file beside the target, created exclusively and owner-only (`0o600`) where the
 //! OS has modes, then renamed over the chosen path. So it is never readable by other local users,
 //! a link already sitting at the chosen path is replaced rather than written through, and a failed
@@ -51,7 +51,7 @@ use tauri_plugin_dialog::DialogExt;
 const MAX_KIT_LEN: usize = 16 * 1024;
 
 /// The upper bound on the suggested file name, comfortably above the real one
-/// (`cadre-recovery-code-relay.cadre.dev-2026-08-19.txt`) and under every filesystem's own limit.
+/// (`kax-recovery-code-relay.kax.dev-2026-08-19.txt`) and under every filesystem's own limit.
 const MAX_NAME_LEN: usize = 128;
 
 /// Prove `raw` is a bare file name, and hand back the copy that goes to the dialog.
@@ -169,7 +169,7 @@ pub fn write_private_replacing(path: &Path, contents: &[u8]) -> std::io::Result<
 
 /// Put up the native save dialog for one `.txt` file and answer the path the user chose, or `None`
 /// when they dismissed it. Shared by the recovery-code kit above and the recovery-key export
-/// (`cadre_export_recovery_key` in `main.rs`), so both get the same dialog and neither gets a
+/// (`kax_export_recovery_key` in `main.rs`), so both get the same dialog and neither gets a
 /// default directory. Same main-thread rule as [`save_recovery_kit`].
 ///
 /// `suggested_name` must already have passed [`checked_file_name`].
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn the_kit_is_owner_only_and_a_link_at_the_target_is_not_followed() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("cadre-kit-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!("kax-kit-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&dir).unwrap();
         let out = dir.join("kit.txt");
         write_private_replacing(&out, b"code").unwrap();
@@ -237,8 +237,8 @@ mod tests {
     #[test]
     fn accepts_the_name_the_app_actually_suggests() {
         for name in [
-            "cadre-recovery-code-relay.cadre.dev-2026-08-19.txt",
-            "cadre-recovery-code-localhost_3000-2026-01-02.txt",
+            "kax-recovery-code-relay.kax.dev-2026-08-19.txt",
+            "kax-recovery-code-localhost_3000-2026-01-02.txt",
         ] {
             assert_eq!(checked_file_name(name).unwrap(), name);
         }
@@ -286,8 +286,7 @@ mod tests {
     #[test]
     fn refuses_more_than_a_kit_could_ever_be_but_accepts_a_real_one() {
         assert!(checked_contents(&"a".repeat(MAX_KIT_LEN + 1)).is_err());
-        let kit =
-            "CADRE recovery code\n===================\n\nRecovery code:  ABCD-EFGH-JKLM-NPQR\n";
+        let kit = "KAX recovery code\n===================\n\nRecovery code:  ABCD-EFGH-JKLM-NPQR\n";
         assert_eq!(checked_contents(kit).unwrap(), kit);
     }
 }

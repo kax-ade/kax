@@ -1,5 +1,5 @@
-import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/protocol";
-import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
+import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@kax/protocol";
+import type { ThreadMessageLike } from "@kax/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { commandInput, commandMetadata, linkCodexCommands, readCodexCommand, type CodexCommand } from "./codexCommands.js";
@@ -38,7 +38,7 @@ import {
  *   lines render as nothing.
  * - **Eight kinds share one row.** `status`, `error`, `transcript_line`, `permission_request`,
  *   `approval_resolved`, `permission_withdrawn`, `binding_changed` and an unrecognised wire kind all
- *   become a {@link CadreLogData} carrying a severity, and a row below the reader's level is not
+ *   become a {@link KaxLogData} carrying a severity, and a row below the reader's level is not
  *   emitted at all. See {@link logRow} and `levels.ts`.
  */
 
@@ -63,7 +63,7 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
 /**
  * `data-*` part types. None of these has a first-class assistant-ui concept, so each becomes an
  * inert data part the renderer can style. The library strips the `data-` prefix, so a renderer
- * matches on the remainder (e.g. `cadre-log`).
+ * matches on the remainder (e.g. `kax-log`).
  *
  * **`log` is eight former entries.** `status`, `transcript_line`, `error`, `permission_request`,
  * `approval_resolved`, `permission_withdrawn`, `binding_changed` and `unknown` were eight part types
@@ -79,9 +79,9 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
  * the transcript stops being able to orient a reader in time.
  */
 export const DATA_PART = {
-  log: "data-cadre-log",
-  timeDivider: "data-cadre-time-divider",
-  plan: "data-cadre-plan",
+  log: "data-kax-log",
+  timeDivider: "data-kax-time-divider",
+  plan: "data-kax-plan",
 } as const;
 
 /**
@@ -143,11 +143,11 @@ export type LogLine = {
 /** One `keyValues` entry: a bare key, or a key with its own interpolation values. */
 export type KeyValue = MessageKey | { key: MessageKey; values: Record<string, string> };
 
-export type CadreLogData = {
+export type KaxLogData = {
   level: LogLevel;
   /** The wire kind that produced this. Read by `rounds.ts` and by tests; never drawn. */
   kind: string;
-  /** Translated and joined by the renderer. Empty means draw {@link CadreLogData.phase}. */
+  /** Translated and joined by the renderer. Empty means draw {@link KaxLogData.phase}. */
   lines: readonly LogLine[];
   /** The vendor's own phase, for a status. Drawn verbatim when `lines` is empty. */
   phase?: string;
@@ -155,7 +155,7 @@ export type CadreLogData = {
    * A sentence the emitter wrote for a reader, appended to the line rather than hidden behind it.
    *
    * **`reason` and `message` are prose; `detail` is a payload.** That is the whole distinction, and
-   * it is why this field exists rather than everything going into {@link CadreLogData.body}: a
+   * it is why this field exists rather than everything going into {@link KaxLogData.body}: a
    * `detail` is the vendor's bytes and belongs one click away, while a `reason` is a sentence
    * somebody composed for exactly this moment — "this terminal's output stream ended and pid 8124
    * reported no exit; stop it and rebind" is not a payload to go looking in, it is the row.
@@ -176,13 +176,13 @@ export type CadreLogData = {
 /**
  * A log row the converter is still holding open, so a later event of the same kind can rewrite it.
  *
- * Mutable where {@link CadreLogData} is not, because the fold edits the object *already pushed onto
+ * Mutable where {@link KaxLogData} is not, because the fold edits the object *already pushed onto
  * `out`* — the same relocation `tool_result` performs onto its `tool_call` part, and safe for the
  * same reason: every message here is built fresh inside one `eventsToMessages` call, so nothing a
  * previous call (or `createMessageMemo`) still holds can be reached from it. Today's one user is
  * `usage_update`, which reports a level rather than an occurrence.
  */
-type OpenLogRow = CadreLogData & { lines: LogLine[] };
+type OpenLogRow = KaxLogData & { lines: LogLine[] };
 
 /**
  * A centred time separator above a **human turn**.
@@ -198,7 +198,7 @@ type OpenLogRow = CadreLogData & { lines: LogLine[] };
  * have to guess from `at` alone whether the day was the trigger, and a divider drawn an hour after
  * the previous message on the same day would print a date it was never asked to print.
  */
-export type CadreTimeDividerData = {
+export type KaxTimeDividerData = {
   /** The `ts` of the user message this divider sits above — when that turn began. */
   at: string;
   /**
@@ -217,7 +217,7 @@ export type CadreTimeDividerData = {
  *
  * **An hour, where a messaging app would use half of one, and the difference is what a turn is
  * here.** In a chat app the gap between two messages is a person deciding when to reply, and thirty
- * minutes of that is already unusual. In CADRE it is very often an agent *working* — a build, a full
+ * minutes of that is already unusual. In KAX it is very often an agent *working* — a build, a full
  * test run, a permission prompt nobody has answered — and those pass thirty minutes routinely inside
  * one turn. Set that low and the divider starts appearing in the middle of turns, which is precisely
  * the boundary it exists to distinguish itself from. An hour is longer than anything a single turn
@@ -236,9 +236,9 @@ export const TIME_DIVIDER_GAP_MS = 60 * 60_000;
  * *expected* value and not a violation. A renderer must therefore degrade on an unknown one rather
  * than switch exhaustively over three.
  */
-export type CadrePlanEntry = { content: string; status: string; priority: string };
+export type KaxPlanEntry = { content: string; status: string; priority: string };
 /** A whole plan. Always complete - see the `plan` case for why it replaces rather than appends. */
-export type CadrePlanData = { entries: CadrePlanEntry[] };
+export type KaxPlanData = { entries: KaxPlanEntry[] };
 
 /**
  * The `status.phase` reasoning is filed under.
@@ -261,7 +261,7 @@ export const RESULT_PHASE = "result";
  *
  * `claude` streams `system { subtype: "thinking_tokens" }` while it reasons - a running token
  * estimate and nothing else - and the adapter passes every system subtype through as a phase. Five
- * to nine of them per turn were measured in the deleted `cadre-claude-sdk`'s recorded fixtures, so left alone
+ * to nine of them per turn were measured in the deleted `kax-claude-sdk`'s recorded fixtures, so left alone
  * they are five to nine `[status] thinking_tokens` rows in the chat: the wall this view was cleaned
  * up to remove, arriving from the one code path the clean-up never covered.
  *
@@ -274,7 +274,7 @@ export const RESULT_PHASE = "result";
 export const THINKING_HEARTBEAT_PHASE = "thinking_tokens";
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
-export type CadreAuthor = { userId: string; name: string };
+export type KaxAuthor = { userId: string; name: string };
 
 /**
  * The plugin that composed a turn, as a reader sees it — see `UserMessageData.pluginOrigin`.
@@ -282,7 +282,7 @@ export type CadreAuthor = { userId: string; name: string };
  * A named shape rather than the raw event data: what reaches a renderer is what this file decided to
  * expose, so a field added to the wire next year cannot appear in the UI by default.
  */
-export type CadrePluginOrigin = { pluginId: string; contributionId?: string; name?: string };
+export type KaxPluginOrigin = { pluginId: string; contributionId?: string; name?: string };
 
 /**
  * How long the round this prompt opened has been going, as the two instants it spans.
@@ -310,7 +310,7 @@ export type CadrePluginOrigin = { pluginId: string; contributionId?: string; nam
  * `Round.tsx` counts from `startedAt` against the wall clock while a round is running, and switches
  * to this pair only once it has stopped. Equal to `startedAt` for a prompt nothing has answered yet.
  */
-export type CadreRoundSpan = {
+export type KaxRoundSpan = {
   /** The prompt's own instant — when the round began. */
   startedAt: string;
   /**
@@ -343,11 +343,11 @@ export type CadreRoundSpan = {
    * an older archive, a mirror that never saw one. Saying nothing is the honest answer there, and
    * `Round.failed` still colours those rounds the way it always did.
    */
-  outcome?: CadreRoundOutcome;
+  outcome?: KaxRoundOutcome;
 };
 
 /**
- * {@link CadreRoundSpan.outcome}. Three words, from nine {@link StopReason}s — plus `unknown`.
+ * {@link KaxRoundSpan.outcome}. Three words, from nine {@link StopReason}s — plus `unknown`.
  *
  * **`unknown` is not a fourth word; it is the absence of one with a fact attached.** A round the
  * session reported an unrecognised reason for and a round with no lifecycle edge at all are
@@ -359,7 +359,7 @@ export type CadreRoundSpan = {
  * Reachable only from a daemon speaking a `StopReason` newer than this build, which is what an open
  * enum is for.
  */
-export type CadreRoundOutcome = "done" | "cancelled" | "failed" | "unknown";
+export type KaxRoundOutcome = "done" | "cancelled" | "failed" | "unknown";
 
 /**
  * Which of the three words a wire {@link StopReason} is.
@@ -374,9 +374,9 @@ export type CadreRoundOutcome = "done" | "cancelled" | "failed" | "unknown";
  *
  * Open enum, so an unrecognised reason yields `"unknown"` rather than a word this build invented for
  * a state it has never heard of. `undefined` is reserved for "there was no reason to read" — see
- * {@link CadreRoundOutcome} for why the two must not collapse.
+ * {@link KaxRoundOutcome} for why the two must not collapse.
  */
-export function roundOutcomeOf(stopReason: string | undefined): CadreRoundOutcome | undefined {
+export function roundOutcomeOf(stopReason: string | undefined): KaxRoundOutcome | undefined {
   if (stopReason === undefined || stopReason.length === 0) return undefined;
   switch (stopReason) {
     case "end_turn":
@@ -403,7 +403,7 @@ export function roundOutcomeOf(stopReason: string | undefined): CadreRoundOutcom
  * halves matter: attributing an injected payload to a person is wrong, and hiding what an agent
  * was given makes it undebuggable.
  */
-export type CadreSentPayload = { fullText: string; injected: { kind: string; chars: number }[] };
+export type KaxSentPayload = { fullText: string; injected: { kind: string; chars: number }[] };
 
 /**
  * The people a turn named, when it named any — and therefore whether the agent ever saw it.
@@ -412,7 +412,7 @@ export type CadreSentPayload = { fullText: string; injected: { kind: string; cha
  * never handed to the model, so a bubble that draws it like every other turn tells the reader the
  * agent knows something it does not.
  */
-export type CadreMentions = MentionRef[];
+export type KaxMentions = MentionRef[];
 
 /**
  * An image or file a turn or a tool result carried that its event did not: what an archive's
@@ -423,7 +423,7 @@ export type CadreMentions = MentionRef[];
  * A named shape like the rest of this file's, read through {@link attachmentsOf}, so a malformed
  * entry is dropped here rather than reaching a renderer.
  */
-export type CadreAttachment = {
+export type KaxAttachment = {
   /** The bytes' SHA-256 when the archive saw them: stable, so it is what a renderer keys on. */
   readonly id?: string;
   readonly mediaType: string;
@@ -435,10 +435,10 @@ export type CadreAttachment = {
 };
 
 /** `data.attachments`, keeping only well-formed entries; `undefined` when none are. */
-export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachment[] | undefined {
+export function attachmentsOf(d: Record<string, unknown>): readonly KaxAttachment[] | undefined {
   const raw = d["attachments"];
   if (!Array.isArray(raw)) return undefined;
-  const out: CadreAttachment[] = [];
+  const out: KaxAttachment[] = [];
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null) continue;
     const a = entry as Record<string, unknown>;
@@ -463,7 +463,7 @@ export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachm
 export const UNKNOWN_TOOL_NAME = "unknown";
 
 /** Marks a synthesized call part that exists only to carry an orphaned result. */
-const ORPHAN_METADATA = { cadre: { orphanResult: true } };
+const ORPHAN_METADATA = { kax: { orphanResult: true } };
 
 type ToolCallPartDraft = {
   type: "tool-call";
@@ -473,7 +473,7 @@ type ToolCallPartDraft = {
   result?: unknown;
   isError?: boolean;
   providerMetadata?: {
-    readonly [provider: string]: { readonly [key: string]: boolean | number | string | readonly number[] | readonly CodexCommand[] | readonly CadreAttachment[] };
+    readonly [provider: string]: { readonly [key: string]: boolean | number | string | readonly number[] | readonly CodexCommand[] | readonly KaxAttachment[] };
   };
 };
 
@@ -493,7 +493,7 @@ function stampOutcome(
   nativeOutput = false,
 ): void {
   const meta: Record<string, NonNullable<ToolCallPartDraft["providerMetadata"]>[string][string]> = {
-    ...(part.providerMetadata?.["cadre"] ?? {}),
+    ...(part.providerMetadata?.["kax"] ?? {}),
   };
   if (nativeOutput) meta["nativeOutput"] = true;
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
@@ -506,7 +506,7 @@ function stampOutcome(
   // so a wall time the vendor printed in the output outranks it. See `toolOutcome`.
   const gap = callTs === undefined ? Number.NaN : Date.parse(resultTs) - Date.parse(callTs);
   if (Number.isFinite(gap) && gap > 0) meta["elapsedMs"] = gap;
-  if (Object.keys(meta).length > 0) part.providerMetadata = { ...part.providerMetadata, cadre: meta };
+  if (Object.keys(meta).length > 0) part.providerMetadata = { ...part.providerMetadata, kax: meta };
 }
 
 type CallRecord = {
@@ -787,7 +787,7 @@ function str(value: unknown, fallback = ""): string {
  * Takes an array, deliberately: a non-array `entries` is not a plan and the caller has to notice
  * that rather than have it coerced away here. See the `plan` case.
  */
-function planEntries(value: readonly unknown[]): CadrePlanEntry[] {
+function planEntries(value: readonly unknown[]): KaxPlanEntry[] {
   return value.map((raw) => {
     const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
     return {
@@ -811,7 +811,7 @@ export interface ThinkingPiece {
  * **Both paths arrive here**, which is the point. `claude_tail`/`codex_tail` have emitted
  * `status { phase: "thinking", detail }` for a whole thinking block since the mirror shipped, and
  * the SDK emits `agent_thought_chunk`; folding only the first would have drawn one kind of content
- * two ways depending on how CADRE happened to be watching the agent. They differ in *granularity*
+ * two ways depending on how KAX happened to be watching the agent. They differ in *granularity*
  * only, and `continues` is that difference: a tail status is a finished thought and becomes a step
  * of its own, while a chunk is a fragment of one and is appended to the step already open. A
  * streaming turn emits dozens of chunks, and a step each would shred one paragraph into a column
@@ -907,7 +907,7 @@ function bodyText(value: unknown): string | undefined {
  *
  * The first version of this read five named keys — `detail`, `reason`, `message`, `exitCode`,
  * `stderr` — which closed the four defects it was written for and *left the same defect open* for
- * every other field on the wire. `cadre-acp`'s `mode` snapshot carries `currentModeId` and
+ * every other field on the wire. `kax-acp`'s `mode` snapshot carries `currentModeId` and
  * `availableModes`; `vendor_version` carries `vendor`, `version`, `raw` and `recordedAgainst`; and
  * a status from a daemon newer than this build carries whatever it likes. All of them were still
  * being dropped, by exactly the mechanism this change exists to undo, and a reviewer reading the
@@ -925,12 +925,12 @@ function statusBody(d: Record<string, unknown>, withProse: boolean): string | un
   const parts: string[] = [];
   const detail = bodyText(d.detail);
   if (detail !== undefined) parts.push(detail);
-  // The prose, but only when it is not already on the line. See {@link CadreLogData.note}.
+  // The prose, but only when it is not already on the line. See {@link KaxLogData.note}.
   if (withProse) {
     const prose = statusProse(d);
     if (prose !== undefined) parts.push(prose);
   }
-  // Kept out of the JSON tail and labelled, because `cadre-cli`'s wrapper reads this exact field to
+  // Kept out of the JSON tail and labelled, because `kax-cli`'s wrapper reads this exact field to
   // end its terminal - it is the one number on a status with a caller contract behind it, and
   // `{"exitCode":1}` reads worse than the words for something that common.
   if (d.exitCode !== undefined && d.exitCode !== null) parts.push(`exit code ${str(d.exitCode)}`);
@@ -973,7 +973,7 @@ function remainingFields(d: Record<string, unknown>): Record<string, unknown> | 
  * The sentence a status carries for a reader: `reason`, or `message` when there is no reason.
  *
  * Both keys rather than one because two subsystems chose different names for the same thing —
- * `pty/adapter.rs` and `version.rs` write `reason`, `cadre-acp` writes `message` — and neither was
+ * `pty/adapter.rs` and `version.rs` write `reason`, `kax-acp` writes `message` — and neither was
  * ever read by a renderer. Joined rather than picked when both are present, which no emitter does
  * today: dropping one silently is how the next emitter's words go missing.
  */
@@ -1024,7 +1024,7 @@ function logRow(
   kind: string,
   lines: readonly LogLine[],
   options: { phase?: string; note?: string; body?: string } = {},
-): CadreLogData {
+): KaxLogData {
   return {
     level,
     kind,
@@ -1055,7 +1055,7 @@ function proseOnTheLine(level: LogLevel): boolean {
  * label again in the vendor's punctuation. A disclosure promising more and holding a paraphrase is
  * worse than no disclosure — it costs the reader a click to learn nothing.
  */
-function statusRow(level: LogLevel, d: Record<string, unknown>): CadreLogData {
+function statusRow(level: LogLevel, d: Record<string, unknown>): KaxLogData {
   if (typeof d.structured === "boolean") return structureRow(level, d);
   const phase = str(d.phase, "status");
   const key = phaseLabelKey(phase);
@@ -1085,7 +1085,7 @@ function statusRow(level: LogLevel, d: Record<string, unknown>): CadreLogData {
  * Four keys rather than two with an optional slot, because a sentence with an empty interpolation in
  * the middle of it reads as a typo, and i18next leaves the braces in place when nothing is supplied.
  */
-function structureRow(level: LogLevel, d: Record<string, unknown>): CadreLogData {
+function structureRow(level: LogLevel, d: Record<string, unknown>): KaxLogData {
   const structured = d.structured === true;
   const raw = typeof d.reason === "string" ? d.reason.trim() : "";
   // The daemon's own sentence, which is not written to be concatenated: it ends without punctuation,
@@ -1146,7 +1146,7 @@ function redundantWithLabel(phase: string, body: string): boolean {
  * and a `plan` whose `entries` is not a list — the one payload the converter refuses to coerce,
  * because `[]` would render as "the agent abandoned its plan".
  */
-function unknownRow(kind: string, data: unknown): CadreLogData {
+function unknownRow(kind: string, data: unknown): KaxLogData {
   return logRow("trace", kind, [line("session.transcript.log.unknownKind", { kind })], {
     body: bodyText(data),
   });
@@ -1192,7 +1192,7 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
    * and then ran on to `end_turn` must end `done`, and one that errored and never came back must end
    * `failed`. Both fall out of "the last edge wins, and `running` is not a verdict".
    */
-  let verdict: CadreRoundOutcome | undefined;
+  let verdict: KaxRoundOutcome | undefined;
   /*
     **One `Map` write per round, not per event**, and a plain loop rather than `forEach`.
 
@@ -1252,7 +1252,7 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
 /**
  * The level of a request nobody was asked about, and of its answer (#1417).
  *
- * In no-approval mode CADRE's gate allows each request itself, and drawing the pair at `info` put
+ * In no-approval mode KAX's gate allows each request itself, and drawing the pair at `info` put
  * two rows in the chat for every tool call — 670 rows over one session's 335 calls, burying the
  * tool rows they were about. `debug` keeps them a level away rather than gone: the record still
  * names whoever switched approvals off, and a reader who raises the level sees every one.
@@ -1277,7 +1277,7 @@ function automaticallyApproved(events: readonly SessionEventMsg[]): ReadonlySet<
 }
 
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
-type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined; durationMs: number | undefined };
+type RoundClose = { endedAt: string; outcome: KaxRoundOutcome | undefined; durationMs: number | undefined };
 
 const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -1374,7 +1374,7 @@ export function eventsToMessages(
     const data = dataOf(event);
     const wireId = rawToolCallId(data);
     const record: CallRecord = {
-      toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
+      toolCallId: uniqueToolCallId(wireId ?? `kax-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
       hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index) || nativeCommands.hidden.has(index) || waits.hidden.has(index) || processes.hidden.has(index),
@@ -1405,7 +1405,7 @@ export function eventsToMessages(
    * A plan and a usage report replace rather than accumulate - each is complete on its own - so
    * both of these overwrite. Reasoning is handled by the live activity line.
    */
-  let openPlan: CadrePlanData | undefined;
+  let openPlan: KaxPlanData | undefined;
   let openUsage: OpenLogRow | undefined;
 
   /**
@@ -1481,7 +1481,7 @@ export function eventsToMessages(
      *
      * The id is built here rather than taken from `makeId`, and the difference matters. `makeId`
      * hands out `${sessionId}:${seq}:${partIndex}` from a shared set, so an extra draw would
-     * renumber every later message that shares a `seq`. `cadre-time:` is a namespace of its own, one per event, so the messages are
+     * renumber every later message that shares a `seq`. `kax-time:` is a namespace of its own, one per event, so the messages are
      * numbered exactly as they would be if separators did not exist.
      */
     const separate = (words: string): void => {
@@ -1506,7 +1506,7 @@ export function eventsToMessages(
       // A transcript delivered out of order can put a lower `ts` after a higher one; `at - previous`
       // is then negative and no gap divider is drawn, which is the right answer. A *day* divider
       // still is, because the day genuinely differs and saying so beats silence.
-      const dividerId = `cadre-time:${sessionId}:${event.seq}`;
+      const dividerId = `kax-time:${sessionId}:${event.seq}`;
       // Two `seq` spaces can meet in one array (history pages, a cached copy, the live ring), and a
       // second divider under an id already used would be a duplicate message key. Skipping it costs
       // one separator; the id has to stay as it is, because `parseMessageId` reads the seq back out.
@@ -1516,7 +1516,7 @@ export function eventsToMessages(
         dataMessage(dividerId, DATA_PART.timeDivider, {
           at: event.ts,
           dayChanged,
-        } satisfies CadreTimeDividerData),
+        } satisfies KaxTimeDividerData),
       );
     };
 
@@ -1535,7 +1535,7 @@ export function eventsToMessages(
      * eight thousand rows for a renderer to discard would pay the whole cost of the noise to show
      * none of it.
      */
-    const emitLog = (row: CadreLogData): void => {
+    const emitLog = (row: KaxLogData): void => {
       const reserved = id();
       if (!showsAt(row.level, minLevel)) return;
       out.push(dataMessage(reserved, DATA_PART.log, row));
@@ -1547,7 +1547,7 @@ export function eventsToMessages(
 
     switch (kind) {
       case "assistant_text": {
-        out.push(assistantMessage(id(), [{ type: "text", text: str(d.text), providerMetadata: { cadre: { sourceSeq: event.seq } } }]));
+        out.push(assistantMessage(id(), [{ type: "text", text: str(d.text), providerMetadata: { kax: { sourceSeq: event.seq } } }]));
         break;
       }
 
@@ -1561,7 +1561,7 @@ export function eventsToMessages(
           toolCallId: record.toolCallId,
           toolName: str(d.name, "tool"),
           argsText: jsonText(d.input),
-          ...(nativeCommands.byCall.has(index) || nativeCommands.coveredByCall.has(index) || acpKind !== undefined ? { providerMetadata: { cadre: {
+          ...(nativeCommands.byCall.has(index) || nativeCommands.coveredByCall.has(index) || acpKind !== undefined ? { providerMetadata: { kax: {
             ...(nativeCommands.byCall.has(index) ? { codexCommands: nativeCommands.byCall.get(index)! } : {}),
             ...(nativeCommands.coveredByCall.has(index) ? { coveredCodexCalls: nativeCommands.coveredByCall.get(index)! } : {}),
             ...(acpKind !== undefined ? { acpKind } : {}),
@@ -1615,7 +1615,7 @@ export function eventsToMessages(
           // dropped by the library. Synthesize a call part so the output still renders.
           const part: ToolCallPartDraft = {
             type: "tool-call",
-            toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
+            toolCallId: uniqueToolCallId(wireId ?? `kax-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
             toolName: UNKNOWN_TOOL_NAME,
             argsText: "",
             result,
@@ -1667,11 +1667,11 @@ export function eventsToMessages(
           break;
         }
         separate(str(d.text));
-        const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
+        const author: KaxAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };
         // The span of the round this prompt opens. Always present, because every prompt opens a
         // round - `endedAt` falls back to the prompt's own instant while nothing has answered it.
-        // See {@link CadreRoundSpan} for why it lives here rather than on the agent's messages.
+        // See {@link KaxRoundSpan} for why it lives here rather than on the agent's messages.
         const close = roundEnds.get(index);
         custom["round"] = {
           startedAt: event.ts,
@@ -1682,7 +1682,7 @@ export function eventsToMessages(
           // no `outcome` key at all, so an archive from before this landed and a live round still
           // running are the same shape to every reader.
           ...(close?.outcome === undefined ? {} : { outcome: close.outcome }),
-        } satisfies CadreRoundSpan;
+        } satisfies KaxRoundSpan;
         // `fullText` is present only when the payload sent to the model differed from what the
         // person typed - a slash command expanded, Antigravity metadata tags, or a whole AGENTS.md
         // prepended. Treated as debug info so normal transcripts show only the human's words and
@@ -1691,14 +1691,14 @@ export function eventsToMessages(
         if (typeof d.fullText === "string" && d.fullText.length > 0 && showsAt("debug", minLevel)) {
           custom["sent"] = {
             fullText: d.fullText,
-            injected: Array.isArray(d.injected) ? (d.injected as CadreSentPayload["injected"]) : [],
-          } satisfies CadreSentPayload;
+            injected: Array.isArray(d.injected) ? (d.injected as KaxSentPayload["injected"]) : [],
+          } satisfies KaxSentPayload;
         }
         // Present and non-empty means this turn was addressed to a colleague and withheld from the
         // agent. Carried even when empty-after-filtering is impossible, because the *absence* of the
         // key is what every older event has and must keep meaning "an ordinary turn".
         if (Array.isArray(d.mentions) && d.mentions.length > 0) {
-          custom["mentions"] = d.mentions as CadreMentions;
+          custom["mentions"] = d.mentions as KaxMentions;
         }
         // What the person pasted or attached, when an archive carried it (live turns have none).
         const attachments = attachmentsOf(d);
@@ -1738,7 +1738,7 @@ export function eventsToMessages(
               // A name the manifest gave itself, and not verified anywhere. Bounded here so a
               // hostile manifest cannot make one row taller than the window.
               ...(typeof p.name === "string" && p.name.length > 0 ? { name: p.name.slice(0, 100) } : {}),
-            } satisfies CadrePluginOrigin;
+            } satisfies KaxPluginOrigin;
           }
         }
         out.push({
@@ -2086,11 +2086,11 @@ export function eventsToMessages(
         //
         // A state belongs on the session surface, not in the scrollback - and to be precise about
         // what exists today rather than what is planned: the daemon **does** emit these now (one
-        // `Lifecycle` per session, on `cadre_daemon::session::Session`, published into the numbered
+        // `Lifecycle` per session, on `kax_daemon::session::Session`, published into the numbered
         // stream), and **no surface consumes them yet**. So this case is not a placeholder for an
         // event that does not exist; it is the deliberate decision that the scrollback is not that
         // surface, and it keeps the `never` below a build fence so a first-class event cannot
-        // degrade to `unknown`. See `crates/cadre-protocol/src/lifecycle.rs`.
+        // degrade to `unknown`. See `crates/kax-protocol/src/lifecycle.rs`.
         break;
       }
 
@@ -2258,7 +2258,7 @@ function findLastOpenUserIndex(
     const msg = messages[i]!;
     if (msg.role === "user") {
       const custom = (msg as ThreadMessageLike).metadata?.custom as Record<string, unknown> | undefined;
-      const round = custom?.["round"] as CadreRoundSpan | undefined;
+      const round = custom?.["round"] as KaxRoundSpan | undefined;
       if (round !== undefined && round.promptIndex !== undefined) {
         const promptEvent = events[round.promptIndex];
         if (promptEvent !== undefined && promptEvent.seq !== OUT_OF_BAND_SEQ) return i;
@@ -2322,7 +2322,7 @@ export function createMessageMemo(): (
         if (lastOpenUserIdx >= 0 && lastOpenUserIdx < next.length) {
           const userMsg = next[lastOpenUserIdx] as ThreadMessageLike;
           const custom = userMsg.metadata?.custom as Record<string, unknown> | undefined;
-          const round = custom?.["round"] as CadreRoundSpan | undefined;
+          const round = custom?.["round"] as KaxRoundSpan | undefined;
           if (round !== undefined && round.endedAt !== latestTs) {
             next[lastOpenUserIdx] = {
               ...userMsg,
@@ -2342,7 +2342,7 @@ export function createMessageMemo(): (
             const d = dataOf(e);
             next.push(
               assistantMessage(`${sessionId}:${e.seq}:0`, [
-                { type: "text", text: str(d.text), providerMetadata: { cadre: { sourceSeq: e.seq } } },
+                { type: "text", text: str(d.text), providerMetadata: { kax: { sourceSeq: e.seq } } },
               ]),
             );
           }

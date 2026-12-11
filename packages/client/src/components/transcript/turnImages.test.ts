@@ -69,32 +69,32 @@ describe("imagesOfParts", () => {
 
 describe("splitAttachmentImages", () => {
   it("splits staged image paths off the end of a message", () => {
-    const text = "look at this\n\n/work/.cadre/attachments/shot-1.png\n/work/.cadre/attachments/shot-2.jpg";
+    const text = "look at this\n\n/work/.kax/attachments/shot-1.png\n/work/.kax/attachments/shot-2.jpg";
     expect(splitAttachmentImages(text)).toEqual({
       text: "look at this",
-      paths: ["/work/.cadre/attachments/shot-1.png", "/work/.cadre/attachments/shot-2.jpg"],
+      paths: ["/work/.kax/attachments/shot-1.png", "/work/.kax/attachments/shot-2.jpg"],
     });
   });
 
   it("splits a Windows staged path, and a message that is only an attachment", () => {
-    expect(splitAttachmentImages("C:\\work\\.cadre\\attachments\\a.png")).toEqual({
+    expect(splitAttachmentImages("C:\\work\\.kax\\attachments\\a.png")).toEqual({
       text: "",
-      paths: ["C:\\work\\.cadre\\attachments\\a.png"],
+      paths: ["C:\\work\\.kax\\attachments\\a.png"],
     });
   });
 
   it("finds images anywhere in the staged block, and keeps the other attachments as text", () => {
-    const text = "notes\n\n/w/.cadre/attachments/a.png\n/w/.cadre/attachments/spec.pdf\n/w/.cadre/attachments/b.jpg";
+    const text = "notes\n\n/w/.kax/attachments/a.png\n/w/.kax/attachments/spec.pdf\n/w/.kax/attachments/b.jpg";
     expect(splitAttachmentImages(text)).toEqual({
-      text: "notes\n\n/w/.cadre/attachments/spec.pdf",
-      paths: ["/w/.cadre/attachments/a.png", "/w/.cadre/attachments/b.jpg"],
+      text: "notes\n\n/w/.kax/attachments/spec.pdf",
+      paths: ["/w/.kax/attachments/a.png", "/w/.kax/attachments/b.jpg"],
     });
   });
 
   it.each([
     ["a path somewhere else", "see\n\n/tmp/a.png"],
-    ["a staged file that is not an image", "see\n\n/work/.cadre/attachments/notes.pdf"],
-    ["a path inside a sentence", "compare /work/.cadre/attachments/a.png with the old one"],
+    ["a staged file that is not an image", "see\n\n/work/.kax/attachments/notes.pdf"],
+    ["a path inside a sentence", "compare /work/.kax/attachments/a.png with the old one"],
   ])("leaves %s as text", (_label, text) => {
     expect(splitAttachmentImages(text)).toEqual({ text, paths: [] });
   });
@@ -103,7 +103,7 @@ describe("splitAttachmentImages", () => {
 describe("media an archive carried beside a result", () => {
   const withAttachments = (part: ReturnType<typeof call>, attachments: unknown[]) => ({
     ...part,
-    providerMetadata: { cadre: { attachments } },
+    providerMetadata: { kax: { attachments } },
   });
   const png = { id: "a".repeat(64), mediaType: "image/png", size: 8, base64: PNG_B64 };
 

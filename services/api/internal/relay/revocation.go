@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // §4.3's revocation, the half a token check cannot do.
@@ -18,7 +18,7 @@ import (
 // handshake and every future request. It does nothing about a socket that is already open: the
 // relay authenticates once, at the handshake, and §2.4 measured that nothing revalidates a live
 // connection afterwards. So a principal revoked while connected keeps streaming until it
-// happens to reconnect. This file is the other half -- it watches `cadre-api`'s lifecycle outbox
+// happens to reconnect. This file is the other half -- it watches `kax-api`'s lifecycle outbox
 // and drops the sockets a revocation invalidated.
 //
 // # The floor is read, not accumulated, and that is the main divergence from `lifecycle-outbox.ts`
@@ -29,9 +29,9 @@ import (
 // to, because the floor it needs is in a schema it does not own and it did not want a per-check
 // round trip into another service's tables.
 //
-// This relay is in a different position and takes the simpler route: it already reads `cadre-api`'s
+// This relay is in a different position and takes the simpler route: it already reads `kax-api`'s
 // `api` schema read-only, so `auth.LifecycleFloor` answers every check straight from
-// `authorization_epoch` -- the same source `cadre-api` itself uses to stamp `aze` on a token it
+// `authorization_epoch` -- the same source `kax-api` itself uses to stamp `aze` on a token it
 // mints. Three consequences, all of them in the safe direction:
 //
 //   - **No consumer lag on the floor.** The TypeScript floor rises when its poll delivers the
@@ -50,8 +50,8 @@ import (
 //
 // What it costs is one primary-key lookup per handshake, against a table that is empty until
 // something is revoked. `auth.LifecycleFloor` already accepts that cost per HTTP request in
-// `cadre-api`, and a relay handshake is far rarer than a request. The other cost is real and
-// stated where it is decided (cmd/cadre-relay): a floor that cannot be read fails **closed**, so
+// `kax-api`, and a relay handshake is far rarer than a request. The other cost is real and
+// stated where it is decided (cmd/kax-relay): a floor that cannot be read fails **closed**, so
 // while Postgres is unreachable no new connection is admitted.
 //
 // # The one thing that *is* kept in memory, and the race it closes
@@ -106,10 +106,10 @@ type RevocationConfig struct {
 	// Server owns the rooms. The watcher reaches its hub directly rather than through an
 	// interface: they are one package, and a seam here would exist only to be mocked.
 	Server *Server
-	// Store is the lifecycle store over `cadre-api`'s schema.
+	// Store is the lifecycle store over `kax-api`'s schema.
 	Store *lifecycle.Store
 	// Reader is the pool to read on, and must be the **read-only** one. Nothing in this file
-	// writes; §10.1 gives the writer generation for these tables to `cadre-api`.
+	// writes; §10.1 gives the writer generation for these tables to `kax-api`.
 	Reader lifecycle.Querier
 
 	Logger    *slog.Logger
@@ -340,7 +340,7 @@ func effectiveReadLimit(limit int) int {
 //
 // Everything that is not an epoch bump is read past without inspection: the tombstone events
 // belong to §10.1.2's confirmer, which this slice does not implement, and an unrecognised type
-// is skipped rather than refused so a newer `cadre-api` can add one without a coordinated deploy
+// is skipped rather than refused so a newer `kax-api` can add one without a coordinated deploy
 // (architecture §2.2). Nothing here infers state from arrival order.
 func (w *RevocationWatcher) apply(ctx context.Context, e lifecycle.Event) (int, error) {
 	if e.Type != lifecycle.EventEpochBumped {
@@ -405,7 +405,7 @@ func (w *RevocationWatcher) sweep(ctx context.Context, subject lifecycle.Subject
 		// socket, in exchange for enforcing a revocation the authority does not claim.
 		w.log.Error("relay: an epoch bump event has no row in authorization_epoch, so no floor is "+
 			"enforced for this principal and nothing is being disconnected for it. The relay reads "+
-			"this table and does not write it; the inconsistency is in cadre-api's data",
+			"this table and does not write it; the inconsistency is in kax-api's data",
 			"principal", subject.String(), "reason", string(reason))
 		return 0, nil
 	}

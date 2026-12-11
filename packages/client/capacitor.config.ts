@@ -8,9 +8,9 @@ import { KeyboardResize } from "@capacitor/keyboard";
  */
 const config: CapacitorConfig = {
   // Temporary (owner, 2026-10-26): to be settled before the first store upload, which fixes it for
-  // good. Distinct from the desktop's `dev.cadre.desktop` so the two can never collide.
-  appId: "dev.cadre.mobile",
-  appName: "CADRE",
+  // good. Distinct from the desktop's `dev.kax.desktop` so the two can never collide.
+  appId: "dev.kax.mobile",
+  appName: "KAX",
   webDir: "dist/capacitor",
   server: {
     // Android's origin is then https://localhost, which the relay's CORS list names (iOS is

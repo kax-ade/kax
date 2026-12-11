@@ -1,1 +1,1 @@
-import "@cadre/tripo-plugin/browser";
+import "@kax/tripo-plugin/browser";

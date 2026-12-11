@@ -45,7 +45,7 @@ function fakeWorkbench() {
         return { set: (next: unknown) => keys.set(key, next), reset: () => keys.delete(key) };
       },
     },
-    sessionEditorTypeId: "cadre.sessionEditor",
+    sessionEditorTypeId: "kax.sessionEditor",
     titles: { merge: "Merge", discard: "Discard", "open-review": "Open Review", branch: "Branch from here", close: "Close chat" },
   } as unknown as SessionTitleMenuDeps;
   return { deps, keys, commands, menuItems };

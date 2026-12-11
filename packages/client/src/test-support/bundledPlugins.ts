@@ -6,7 +6,7 @@
  * `it.skipIf(!BUNDLED_PLUGINS_PRESENT)(…)`. With `plugins/` checked out it runs exactly as before.
  * Without it the seam's manifest list is empty (`src/plugins/bundled/manifests.none.ts`), so the
  * case has nothing to assert and vitest reports it as **skipped**, per case, in the run's own skip
- * count -- never as a pass. Where `CADRE_REQUIRE_PLUGINS=1` (every CI workflow that fetches the
+ * count -- never as a pass. Where `KAX_REQUIRE_PLUGINS=1` (every CI workflow that fetches the
  * submodule) the vite config refuses a missing `plugins/` outright, so these never skip there.
  *
  * Use it only for a case that needs a bundled plugin to exist. A case about the plugin *machinery*

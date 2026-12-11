@@ -32,7 +32,7 @@
  * per-machine model hide the Providers page already has (#1373).
  */
 
-import { PROVIDERS, type ConfigEditMsg, type EnvironmentIssueMsg, type MachineProvider, type NodeRuntimeResolutionMsg, type Vendor, type VendorUnavailable } from "@cadre/protocol";
+import { PROVIDERS, type ConfigEditMsg, type EnvironmentIssueMsg, type MachineProvider, type NodeRuntimeResolutionMsg, type Vendor, type VendorUnavailable } from "@kax/protocol";
 import { agentStatus, SETUP_VENDORS } from "./setupSteps.js";
 import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } from "../machine/providerRecommendations.js";
 import { EXPERIMENTAL_VENDORS } from "../machine/sections.js";
@@ -66,7 +66,7 @@ export type CheckFix =
   | { kind: "openPluginStore" }
   /** Change one key in a vendor config file, after a confirmation that shows the edit (#1380). */
   | { kind: "editConfig"; edit: ConfigEditMsg }
-  /** Hide these models from CADRE's pickers on this machine: the Providers page's hide (#1373). */
+  /** Hide these models from KAX's pickers on this machine: the Providers page's hide (#1373). */
   | { kind: "hideModels"; vendor: Vendor; models: readonly string[] };
 
 /**
@@ -180,7 +180,7 @@ const readsCheck: EnvironmentCheck = {
 };
 
 /**
- * **Node.js**: the Claude host and every plugin service run on it, and CADRE does not ship one.
+ * **Node.js**: the Claude host and every plugin service run on it, and KAX does not ship one.
  *
  * A configured path that no longer runs is reported on its own even when a fallback was found,
  * because it is a setting that points at nothing (#1380 item 4) and the fallback may be a different
@@ -223,14 +223,14 @@ export function isBatchShim(path: string | undefined): boolean {
 /**
  * **Which program each agent launches** (#1380 item 1, and item 4 for a chosen path that is gone).
  *
- * - a path the owner chose, or a `CADRE_*_PATH` variable, that resolves to nothing is an `error`:
+ * - a path the owner chose, or a `KAX_*_PATH` variable, that resolves to nothing is an `error`:
  *   it is a setting pointing at a file that does not exist;
  * - a program the OS refuses to run is an `error`;
  * - a vendor simply not installed is an absence, not a fault, and is **not reported** — a machine
  *   that only ever wanted Claude must not carry a permanent "Codex is not installed" (the reasoning
  *   `agentsToWarnAbout` gives). The exception is a machine on which **no** agent can run: that is an
  *   `error`, followed by an install link per alpha agent (never the experimental Gemini);
- * - an npm `.cmd` shim is a `warning`: CADRE can launch through it (#1367), but a native executable
+ * - an npm `.cmd` shim is a `warning`: KAX can launch through it (#1367), but a native executable
  *   is what the vendor recommends and skips a `cmd.exe` and Node hop on every start;
  * - the daemon's identity doubt ("is this really Claude Code?") is a `warning`, carried verbatim.
  *
@@ -333,7 +333,7 @@ const executableCheck: EnvironmentCheck = {
  * **The sign-in finding is a note, not a warning**, because an empty `reference` does not prove
  * that nothing is signed in: Codex on its default provider keeps its login in `auth.json`, which
  * the reference does not describe, and an API key in the CLI's own environment is invisible to
- * CADRE altogether. So it says what CADRE could *not see*, is suppressed by any credential CADRE
+ * KAX altogether. So it says what KAX could *not see*, is suppressed by any credential KAX
  * *can* see (a settings file or the active profile holding a token), and leaves "this does not
  * work" to the probe, which is the only thing that can say it.
  */
@@ -403,7 +403,7 @@ const probeCheck: EnvironmentCheck = {
   },
 };
 
-/** **An agent older than the build CADRE was tested against.** Information; Providers can update it. */
+/** **An agent older than the build KAX was tested against.** Information; Providers can update it. */
 const cliVersionCheck: EnvironmentCheck = {
   id: "cli-version",
   run({ providers }) {
@@ -489,7 +489,7 @@ const ISSUE_SEVERITY: Record<string, CheckSeverity> = {
  * Codex catalogue models the endpoint does not serve.
  *
  * The daemon's sentence is the detail, as everywhere else here. The fix is the daemon's proposed
- * edit where it made one; the models finding hides them from CADRE's own pickers instead (see
+ * edit where it made one; the models finding hides them from KAX's own pickers instead (see
  * `hideModels`), and is silent once every one of them is hidden. A variable in the daemon's own
  * environment has no file to edit, so its fix is to check again once the proxy is up.
  */

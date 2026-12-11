@@ -8,7 +8,7 @@
  * `src-tauri/tauri.conf.json` declares, and `pack-sidecar.mjs` (which `beforeBuildCommand` runs)
  * builds it there for every `tauri build`. It is a resource directory of its own, not an entry
  * under `plugin-bundles/`: `pack-sidecar.mjs` wipes that directory and refills it from
- * `listPackages()`, it is the plugins' id namespace, and the host is CADRE's own code rather than a
+ * `listPackages()`, it is the plugins' id namespace, and the host is KAX's own code rather than a
  * plugin.
  *
  * **Shipped by default, with the owner's approval (#1366, 2026-10-21).** The host inlines
@@ -17,13 +17,13 @@
  * installer was a redistribution decision for the project's owner. Until it was made the bundle was
  * opt-in, no release build set the switch, and 0.2.20 to 0.2.22 shipped installers on which the
  * daemon disabled Claude for want of this one file. The owner chose to ship it, so the default is
- * now on; `CADRE_BUNDLE_CLAUDE_HOST=0` opts a local build out, and an official (updater-enabled)
+ * now on; `KAX_BUNDLE_CLAUDE_HOST=0` opts a local build out, and an official (updater-enabled)
  * build refuses that opt-out rather than publish another installer without Claude.
  *
  * What the output is:
  * - esbuild, `--bundle --minify --platform=node --format=esm`, so the installed app needs no
  *   `node_modules` for the host. Node itself is not bundled; the daemon resolves one
- *   (`crates/cadred/src/node_runtime.rs`).
+ *   (`crates/kaxd/src/node_runtime.rs`).
  * - The SDK's per-platform optional packages (`@anthropic-ai/claude-agent-sdk-<platform>`, which
  *   carry a native `claude` binary each) are **external** and are not copied anywhere. The SDK
  *   only looks for them when `pathToClaudeCodeExecutable` is absent, and the host's `start`
@@ -69,7 +69,7 @@ export const DEFAULT_OUTFILE = join(PACKAGE_DIR, "src-tauri", CLAUDE_HOST_RESOUR
  * workflow lives in another repository and nobody set the variable there. A default that ships the
  * host needs no workflow to remember anything.
  */
-export const CLAUDE_HOST_SWITCH = "CADRE_BUNDLE_CLAUDE_HOST";
+export const CLAUDE_HOST_SWITCH = "KAX_BUNDLE_CLAUDE_HOST";
 
 /** Whether this build ships the Claude host. Only the exact value `0` opts out. */
 export function claudeHostBundled(env = process.env) {
@@ -83,7 +83,7 @@ export const CLAUDE_HOST_RESOURCES = { [`${CLAUDE_HOST_RESOURCE_DIR}/`]: `${CLAU
  * The variable that marks an **official** build: the release workflow sets it so the updater has a
  * feed, and no local build does (CONTRIBUTING.md, "Releases"). Read here only to refuse an opt-out.
  */
-export const DISTRIBUTION_MARKER = "CADRE_UPDATE_FEED_URL";
+export const DISTRIBUTION_MARKER = "KAX_UPDATE_FEED_URL";
 
 /**
  * The `bundle.resources` fragment `scripts/tauri.mjs` adds to its `--config` overlay for a
@@ -116,8 +116,8 @@ export function claudeHostResourcesOverlay(env = process.env) {
 export const EXTERNAL = ["@anthropic-ai/claude-agent-sdk-*"];
 
 /**
- * esbuild as `@cadre/claude-host` resolves it, not as this package would: the host owns that
- * dependency, and `@cadre/client` does not declare one.
+ * esbuild as `@kax/claude-host` resolves it, not as this package would: the host owns that
+ * dependency, and `@kax/client` does not declare one.
  */
 async function loadEsbuild() {
   const requireFromHost = createRequire(join(HOST_PACKAGE_DIR, "package.json"));
@@ -126,7 +126,7 @@ async function loadEsbuild() {
     entry = requireFromHost.resolve("esbuild");
   } catch {
     throw new Error(
-      "esbuild is not installed for @cadre/claude-host. Run `pnpm install --frozen-lockfile` first.",
+      "esbuild is not installed for @kax/claude-host. Run `pnpm install --frozen-lockfile` first.",
     );
   }
   return import(pathToFileURL(entry).href);
@@ -148,7 +148,7 @@ export async function bundleClaudeHost(outfile = DEFAULT_OUTFILE) {
     external: EXTERNAL,
     // The SDK reaches a few CommonJS modules through `require`; an ESM bundle has no `require` of
     // its own, so give it one bound to the bundle's location.
-    banner: { js: 'import { createRequire as __cadreCreateRequire } from "node:module"; const require = __cadreCreateRequire(import.meta.url);' },
+    banner: { js: 'import { createRequire as __kaxCreateRequire } from "node:module"; const require = __kaxCreateRequire(import.meta.url);' },
     logLevel: "warning",
   });
   await verifyStandalone(outfile);
@@ -157,7 +157,7 @@ export async function bundleClaudeHost(outfile = DEFAULT_OUTFILE) {
 
 /** Run the bundle alone in an empty directory on an empty stdin; it must say `ready` and exit 0. */
 async function verifyStandalone(outfile) {
-  const scratch = await mkdtemp(join(tmpdir(), "cadre-claude-host-"));
+  const scratch = await mkdtemp(join(tmpdir(), "kax-claude-host-"));
   try {
     const copy = join(scratch, "host.mjs");
     await copyFile(outfile, copy);

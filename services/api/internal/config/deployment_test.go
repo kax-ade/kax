@@ -17,7 +17,7 @@ func publicEnv() map[string]string {
 	env[EnvRequireEmailVerification] = "true"
 	env[EnvEmailTransport] = EmailTransportSMTP
 	env[EnvSMTPURL] = "smtps://user:pw@mail.relay.zz:465"
-	env[EnvEmailFrom] = "CADRE <no-reply@relay.zz>"
+	env[EnvEmailFrom] = "KAX <no-reply@relay.zz>"
 	env[EnvWebBaseURL] = "https://relay.zz"
 	return env
 }
@@ -80,7 +80,7 @@ func TestAnUnknownDeploymentIsRefused(t *testing.T) {
 	env := minimalEnv()
 	env[EnvDeployment] = "hosted"
 	if _, err := Load(envOf(env)); err == nil || !strings.Contains(err.Error(), EnvDeployment) {
-		t.Fatalf("CADRE_API_DEPLOYMENT=hosted was not refused by name: %v", err)
+		t.Fatalf("KAX_API_DEPLOYMENT=hosted was not refused by name: %v", err)
 	}
 }
 

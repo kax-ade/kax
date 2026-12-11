@@ -5,13 +5,13 @@ import { registerMachinePluginBridgeMethod } from '../workbench/pluginBridge.js'
 import { requirePluginHostRuntime } from './hostRuntime.js';
 
 export const CATALOGUE_TARGETS = {
- toolbox: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.toolbox', title: 'Toolbox' },
- catalogue: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets', title: 'Game Assets' },
- design: { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.editor', title: 'Game Design' },
- image: { pluginId: 'cadre.asset-studio', contributionId: 'cadre.asset-studio.editor', title: 'Asset Studio' },
- model: { pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', title: '3D Previewer' },
- tripo: { pluginId: 'cadre.tripo', contributionId: 'cadre.tripo.editor', title: 'Tripo Membership' },
- gearZero: { pluginId: 'cadre.gear-zero-assets', contributionId: 'cadre.gear-zero-assets.editor', title: 'Asset Library' },
+ toolbox: { pluginId: 'kax.game-design', contributionId: 'kax.game-design.toolbox', title: 'Toolbox' },
+ catalogue: { pluginId: 'kax.game-design', contributionId: 'kax.game-design.assets', title: 'Game Assets' },
+ design: { pluginId: 'kax.game-design', contributionId: 'kax.game-design.editor', title: 'Game Design' },
+ image: { pluginId: 'kax.asset-studio', contributionId: 'kax.asset-studio.editor', title: 'Asset Studio' },
+ model: { pluginId: 'kax.3d-previewer', contributionId: 'kax.3d-previewer.editor', title: '3D Previewer' },
+ tripo: { pluginId: 'kax.tripo', contributionId: 'kax.tripo.editor', title: 'Tripo Membership' },
+ gearZero: { pluginId: 'kax.gear-zero-assets', contributionId: 'kax.gear-zero-assets.editor', title: 'Asset Library' },
 } as const;
 export type CatalogueTarget = keyof typeof CATALOGUE_TARGETS;
 function record(raw: unknown): Record<string, unknown> {
@@ -20,7 +20,7 @@ function record(raw: unknown): Record<string, unknown> {
 }
 /** Only host-derived text reaches a composer; a frame cannot supply arbitrary replacement text. */
 export function registerGameCatalogueBridge(support: GameCatalogueSupport): () => void {
- const disposers = [registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.assets', 'host.catalogue.prepare', {
+ const disposers = [registerMachinePluginBridgeMethod('kax.game-design', 'kax.game-design.assets', 'host.catalogue.prepare', {
   requiresWrite: true,
   // Local, visible, unsent composer insertion. This does not invoke an agent or mutate a machine.
   effect: 'read',
@@ -45,10 +45,10 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    } finally { off(); }
   },
  })];
- disposers.push(registerMachinePluginBridgeMethod('cadre.game-design','cadre.game-design.toolbox','host.toolbox.services',{
+ disposers.push(registerMachinePluginBridgeMethod('kax.game-design','kax.game-design.toolbox','host.toolbox.services',{
   handler(_raw,identity){if(!support.services)throw new Error('Tool discovery is unavailable.');return support.services(identity);},
  }));
- disposers.push(registerMachinePluginBridgeMethod('cadre.game-design','cadre.game-design.toolbox','host.toolbox.prepare',{
+ disposers.push(registerMachinePluginBridgeMethod('kax.game-design','kax.game-design.toolbox','host.toolbox.prepare',{
   requiresWrite:true,effect:'read',
   async handler(raw,identity,context){
    const input=record(raw);
@@ -64,7 +64,7 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    }finally{off();}
   },
  }));
- disposers.push(registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.assets', 'host.rig.prepare', {
+ disposers.push(registerMachinePluginBridgeMethod('kax.game-design', 'kax.game-design.assets', 'host.rig.prepare', {
   requiresWrite: true, effect: 'read',
   async handler(raw, identity, context) {
    const p = record(raw);
@@ -84,7 +84,7 @@ export function registerGameCatalogueBridge(support: GameCatalogueSupport): () =
    } finally { off(); }
   },
  }));
- disposers.push(registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.assets', 'host.film.prepare', {
+ disposers.push(registerMachinePluginBridgeMethod('kax.game-design', 'kax.game-design.assets', 'host.film.prepare', {
   requiresWrite: true, effect: 'confirm',
   async handler(raw, identity, context) {
    const p=record(raw);

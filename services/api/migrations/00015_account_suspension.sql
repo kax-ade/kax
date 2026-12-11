@@ -14,7 +14,7 @@
 CREATE TABLE account_suspension (
   user_id      TEXT        PRIMARY KEY,
   suspended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  -- Free text from the operator ("spam", "TURN abuse, ticket 123"). Shown by `cadre-api admin`,
+  -- Free text from the operator ("spam", "TURN abuse, ticket 123"). Shown by `kax-api admin`,
   -- never to the account holder.
   reason       TEXT        NOT NULL DEFAULT '',
   CONSTRAINT account_suspension_user_nonempty CHECK (user_id <> '')

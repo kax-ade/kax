@@ -78,7 +78,7 @@ func TestHealthDistinguishesDisabledFromDown(t *testing.T) {
 // published to anyone who can reach the port.
 func TestHealthLeaksNothingFromAFailedProbe(t *testing.T) {
 	t.Parallel()
-	secret := "postgresql://cadre:hunter2@db.internal:5432/cadre"
+	secret := "postgresql://kax:hunter2@db.internal:5432/kax"
 	reporter := NewHealthReporter(HealthConfig{
 		Postgres: func(context.Context) error { return errors.New(`failed to connect to "` + secret + `"`) },
 		CacheTTL: time.Nanosecond,
@@ -284,7 +284,7 @@ func TestHealthTreatsAFreshWatcherAsHealthy(t *testing.T) {
 // The staleness budget follows the configured interval, not the default.
 //
 // A fixed 90 seconds is a lie in both directions the moment an operator moves
-// `CADRE_RELAY_VISIBILITY_INTERVAL`: at `2m` the route reports `stale` before the first sweep could
+// `KAX_RELAY_VISIBILITY_INTERVAL`: at `2m` the route reports `stale` before the first sweep could
 // have run, and at `5s` a stopped watcher looks healthy for eighteen missed sweeps. Found by an
 // independent review.
 func TestVisibilitySweepBudgetTracksTheInterval(t *testing.T) {

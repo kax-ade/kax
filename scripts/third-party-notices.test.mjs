@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { assets, unreferencedTarballs, vendoredTarball } from "./third-party-notices.mjs";
 
 test("an aliased script invocation actually runs the checker", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "cadre-notices-alias-"));
+  const fixture = mkdtempSync(join(tmpdir(), "kax-notices-alias-"));
   try {
     mkdirSync(join(fixture, "packages/client/src-tauri"), { recursive: true });
     writeFileSync(join(fixture, "packages/client/src-tauri/tauri.conf.json"), "{}");
@@ -17,7 +17,7 @@ test("an aliased script invocation actually runs the checker", () => {
     const result = spawnSync(process.execPath, [join(alias, "third-party-notices.mjs"), "--check"], {
       cwd: fixture,
       encoding: "utf8",
-      env: { ...process.env, CADRE_REQUIRE_PLUGINS: "1", CADRE_BUILD_TARGET: "" },
+      env: { ...process.env, KAX_REQUIRE_PLUGINS: "1", KAX_BUILD_TARGET: "" },
     });
     assert.equal(result.error, undefined);
     assert.equal(result.status, 1);
@@ -29,7 +29,7 @@ test("an aliased script invocation actually runs the checker", () => {
 
 test("vendor inventory uses portable paths and preserves assets from native tar output", () => {
   const before = process.cwd();
-  const fixture = mkdtempSync(join(tmpdir(), "cadre-notices-"));
+  const fixture = mkdtempSync(join(tmpdir(), "kax-notices-"));
   try {
     process.chdir(fixture);
     mkdirSync("plugins/example/vendor", { recursive: true });

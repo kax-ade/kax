@@ -13,13 +13,13 @@
  * into this page, and even a sanitised same-origin path would be a manifest picking which of this
  * build's files runs. That reasoning still holds, and the answer is not a stricter join. `entry` is
  * `frame/<name>.html` by schema (`PluginEntry`), the daemon refuses a package whose entry is not a
- * file inside it (`crates/cadred/src/plugins/packages.rs`), and the host never fetches it: it asks
+ * file inside it (`crates/kaxd/src/plugins/packages.rs`), and the host never fetches it: it asks
  * the daemon for that file's bytes (`machine.plugins.asset.read`) and posts them to the loader as a
  * *document*, which runs them as `blob:` imports in an opaque-origin frame. Nothing about the frame's
  * URL, origin or fetchable scope is decided by the manifest.
  */
 
-import type { MachinePluginStateMsg, PluginManifestMsg, PluginPermission } from "@cadre/protocol";
+import type { MachinePluginStateMsg, PluginManifestMsg, PluginPermission } from "@kax/protocol";
 // Through the seam (`plugins/bundled/api.ts`): empty in a checkout without `plugins/` (#740).
 import { BUNDLED_MANIFESTS } from "#bundled-plugins/manifests";
 
@@ -54,7 +54,7 @@ export interface PluginFrameEntry {
 
 /**
  * The manifests this build ships packages for (none in a checkout without `plugins/`) -- the same `plugins/<dir>/manifest.json` files the
- * daemon reads from its bundled package root (`crates/cadred/src/plugins/packages.rs::load_roster`),
+ * daemon reads from its bundled package root (`crates/kaxd/src/plugins/packages.rs::load_roster`),
  * so the two cannot describe a plugin differently. Read where the roster cannot answer: a roster
  * entry from a daemon whose manifests predate `scope`, which `pluginScope.ts` completes from the
  * copy here rather than from a hand-written table keyed on id; and the pane's frame-kind question

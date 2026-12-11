@@ -15,7 +15,7 @@ unmaintained = "workspace"
 
 [licenses]
 # Permissive licences only. The workspace itself is MIT; anything copyleft (GPL/LGPL/AGPL/MPL)
-# would change what a redistributed `cadre` binary obliges us to ship, so it must fail here and
+# would change what a redistributed `kax` binary obliges us to ship, so it must fail here and
 # be decided on deliberately rather than arrive as a transitive bump. The one deliberate decision
 # so far is the MPL-2.0 `exceptions` list below, scoped to named crates rather than allowed
 # globally.

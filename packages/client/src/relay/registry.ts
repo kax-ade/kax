@@ -1,7 +1,7 @@
-import { signDetached } from "@cadre/crypto";
-import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
-import { RelayCredentialRefusedError, type RelayCredentials, createRelayWsSocket, relayChallengeNonce, relayVerifyFailure } from "@cadre/transport/client";
-import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
+import { signDetached } from "@kax/crypto";
+import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@kax/protocol";
+import { RelayCredentialRefusedError, type RelayCredentials, createRelayWsSocket, relayChallengeNonce, relayVerifyFailure } from "@kax/transport/client";
+import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@kax/transport/client";
 import type { RelayReachability } from "../store/context.js";
 
 export interface RelayRegistryOptions {
@@ -41,7 +41,7 @@ export interface RelayRegistryOptions {
    * after an outage longer than the token's lifetime.
    */
   socketFactory?: RelaySocketFactory;
-  /** Test seam: replaces ed25519 signing (default @cadre/crypto signDetached). */
+  /** Test seam: replaces ed25519 signing (default @kax/crypto signDetached). */
   signImpl?: (nonceB64: string, secretKeyB64: string) => string;
   /**
    * How hard `start` tries for the opening snapshot. Defaults to

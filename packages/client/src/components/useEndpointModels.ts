@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { useController } from "../react/context.js";
 import type { MachineProvidersSnapshot } from "../store/controller.js";
 
@@ -250,7 +250,7 @@ export function useProbedProviders(
  *
  * # Why this is asked at all
  *
- * `ProviderProfile.models` is the only source in CADRE that knows what will actually run. The
+ * `ProviderProfile.models` is the only source in KAX that knows what will actually run. The
  * vendor's advertised list is what *the CLI* offers, `MODEL_ALIASES` is a guess about Anthropic's
  * pointers, and the vendor's own `description` was measured wrong on a proxy — it called `opus[1m]`
  * "Opus 4.8 with 1M context" against an endpoint serving no 4.8 at all. Until now the discovered
@@ -259,7 +259,7 @@ export function useProbedProviders(
  * # The one condition, and it is a refusal to over-claim
  *
  * The list is only reported when the machine's mode for this vendor is **`profile`** and the
- * discovered ids belong to the *active* profile. `cadred::providers::session_env` injects nothing
+ * discovered ids belong to the *active* profile. `kaxd::providers::session_env` injects nothing
  * under `cli` or `settings-file`, so a session there talks to whatever the vendor resolves for
  * itself — and attributing one profile's answer to a session that will not use it is exactly the
  * confidently-wrong naming this change exists to remove.

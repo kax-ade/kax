@@ -46,10 +46,10 @@ export const serialise = (artifact: Artifact): string => `${JSON.stringify(artif
  * **Not a JSON Schema, and it is here for a reason the two above do not share.** `BUILTIN_MODELS`
  * is a *data table*, so the zod → JSON Schema → Rust pipeline cannot carry it — a schema describes
  * shapes, not rows. The daemon is what merges the floor into an advertisement, so Rust needs the
- * rows, and a hand-written second copy in `crates/cadre-protocol/src/builtin_models.rs` would
+ * rows, and a hand-written second copy in `crates/kax-protocol/src/builtin_models.rs` would
  * drift the first time somebody retires a model on one side only. Emitting the authored table as
  * bytes gives the Rust copy something to be compared against
- * (`crates/cadre-protocol/tests/builtin_models_fresh.rs`), which is the same trick
+ * (`crates/kax-protocol/tests/builtin_models_fresh.rs`), which is the same trick
  * `generated_fresh.rs` plays on `generated.rs`.
  *
  * Deliberately **not** added to {@link VARIANTS}: everything that iterates that list treats its
@@ -65,7 +65,7 @@ export const serialiseModels = (): string =>
  * The built-in provider descriptors, as a fourth committed artifact — the same arrangement as
  * {@link MODELS_ARTIFACT} and for the same reason: `PROVIDERS` (`src/providers.ts`) is a data table
  * the Rust daemon also needs (it resolves default and mirror drivers from it, and advertises it on
- * `machine.providers.result`), and `crates/cadre-protocol/tests/providers_fresh.rs` compares the
+ * `machine.providers.result`), and `crates/kax-protocol/tests/providers_fresh.rs` compares the
  * hand-written Rust copy against these bytes.
  *
  * Serialised as an **array in {@link PROVIDER_IDS} order** rather than as the keyed record, so the
@@ -79,7 +79,7 @@ export const serialiseProviders = (): string =>
 
 /**
  * The built-in provider plugins' manifests, one file per vendor under this directory, which the
- * daemon embeds (`crates/cadred/src/plugins/builtin_providers.rs`). Generated from `PROVIDERS` by
+ * daemon embeds (`crates/kaxd/src/plugins/builtin_providers.rs`). Generated from `PROVIDERS` by
  * `builtinProviderManifest`; see `src/provider-plugins.ts` for why they are not hand-written.
  */
 export const PROVIDER_PLUGINS_DIR = "provider-plugins";

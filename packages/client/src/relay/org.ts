@@ -1,4 +1,4 @@
-import { relayAuthenticate, type RelayCredentials } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayCredentials } from "@kax/transport/client";
 import type {
   CheckoutCreateRequest,
   OrgCheckoutInfo,
@@ -18,7 +18,7 @@ import type {
   WorkspaceRole,
   WorkspaceTrustMode,
   WorkspaceUpdateRequest,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import type { RelayUser } from "../store/store.js";
 import { reachable } from "./errors.js";
 

@@ -1,23 +1,23 @@
 /**
- * **A real `cadred`, in a real process, for a test that lives in TypeScript.**
+ * **A real `kaxd`, in a real process, for a test that lives in TypeScript.**
  *
  * Every daemon-backed suite in this package used to construct the daemon: `new SessionManager({
  * registry })` with a JavaScript `FakeAdapter` handed to it, and afterwards `fake.sent` read
  * straight off the object. That worked because the shipping daemon *was* a library in this
- * workspace. It is not any more — it is `crates/cadred`, a Rust binary — so every one of those
+ * workspace. It is not any more — it is `crates/kaxd`, a Rust binary — so every one of those
  * seams is gone and the same tests have to be expressed against a process.
  *
- * This module is the whole of what that costs. It starts `cadre up` with:
+ * This module is the whole of what that costs. It starts `kax up` with:
  *
- * - a **state directory of its own** (`--state-dir`), so nothing touches `~/.cadre`, and two
+ * - a **state directory of its own** (`--state-dir`), so nothing touches `~/.kax`, and two
  *   daemons in two vitest workers cannot fight over one lock;
  * - a **home directory of its own** (`USERPROFILE` on Windows, `HOME` elsewhere — the two variables
- *   `cadre_daemon_support::home::home_dir` reads), so mirror discovery and the liveness registry
+ *   `kax_daemon_support::home::home_dir` reads), so mirror discovery and the liveness registry
  *   see what the test put there and nothing the developer has;
  * - **`--port 0`**, so the OS picks a free port and the test never races another process for one.
  *   The port is read back from the daemon's own banner rather than guessed;
- * - **`CADRE_FAKE_ADAPTER`**, when the test scripts an agent. See
- *   `crates/cadre-adapter/src/testing/fake.rs`: the config is a file, and what the fake observed is
+ * - **`KAX_FAKE_ADAPTER`**, when the test scripts an agent. See
+ *   `crates/kax-adapter/src/testing/fake.rs`: the config is a file, and what the fake observed is
  *   a second file this module reads back.
  *
  * # The two rules a reader of the observation file must obey
@@ -32,7 +32,7 @@
  *
  * # Why the binary is built here rather than assumed
  *
- * A stale `crates/target/debug/cadre` is worse than a missing one: the suite passes against code
+ * A stale `crates/target/debug/kax` is worse than a missing one: the suite passes against code
  * that is not the code under test. `cargo build` is a sub-second no-op when nothing changed, and
  * cargo's own lock serialises the workers, so building on demand is cheap and cannot be skipped by
  * accident. A machine with no cargo fails loudly and says what to install — it does not skip, which
@@ -47,7 +47,7 @@ import { fileURLToPath } from "node:url";
 /** The repo root, from this file rather than from `process.cwd()` (vitest and playwright differ). */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
-const BINARY = join(REPO_ROOT, "crates", "target", "debug", process.platform === "win32" ? "cadre.exe" : "cadre");
+const BINARY = join(REPO_ROOT, "crates", "target", "debug", process.platform === "win32" ? "kax.exe" : "kax");
 
 /** One scripted event, in the shape `FakeAdapterConfig.scripted` takes. */
 export interface ScriptedEvent {
@@ -86,7 +86,7 @@ export interface FakeAdapterOptions {
 export interface DaemonOptions {
   /** Script an agent. Omitted, the daemon registers whatever real drivers this machine has. */
   fake?: FakeAdapterOptions;
-  /** Adopt conversations started outside CADRE. Off unless a test put a transcript in `home`. */
+  /** Adopt conversations started outside KAX. Off unless a test put a transcript in `home`. */
   mirror?: boolean;
   /**
    * The daemon's home directory. Defaults to a fresh empty one, which is what makes a suite
@@ -96,7 +96,7 @@ export interface DaemonOptions {
   /**
    * Reuse a state directory instead of getting a fresh one.
    *
-   * The state directory holds `cadre.db`, and with it everything the daemon remembers *between*
+   * The state directory holds `kax.db`, and with it everything the daemon remembers *between*
    * runs — derived mirror titles among it. A fresh one per start is right for almost every test,
    * and is exactly wrong for the one question that needs two boots over the same corpus: whether
    * work done on the first boot is repeated on the second.
@@ -134,7 +134,7 @@ const loopbackTokens = new Map<string, string>();
 
 /**
  * The token for a daemon this harness started at `url`, or `undefined`. Shaped like the desktop
- * host's `cadre_loopback_token`, so it can be handed to `createController` as `loopbackToken`.
+ * host's `kax_loopback_token`, so it can be handed to `createController` as `loopbackToken`.
  */
 export async function loopbackTokenOf(url: string): Promise<string | undefined> {
   return loopbackTokens.get(url);
@@ -188,37 +188,37 @@ export interface RunningDaemon {
 }
 
 /**
- * `CADRE_TEST_BINARY` — a `cadre` that is already built, and a promise not to build one.
+ * `KAX_TEST_BINARY` — a `kax` that is already built, and a promise not to build one.
  *
  * CI sets it, to a binary a single job compiled and published as an artifact. That matters for more
  * than the two or three minutes it saves per job: it takes `cargo` out of the *test* path
- * altogether. See {@link resolveCadreBinary}.
+ * altogether. See {@link resolveKaxBinary}.
  */
-const BINARY_ENV = "CADRE_TEST_BINARY";
+const BINARY_ENV = "KAX_TEST_BINARY";
 /*
   Point it at a **debug** build. A release daemon refuses a web page's `Origin` at the upgrade
-  (#746, `crates/cadre-transport/src/origin.rs`), and a suite whose page - or jsdom - dials the
+  (#746, `crates/kax-transport/src/origin.rs`), and a suite whose page - or jsdom - dials the
   daemon directly presents `http://localhost:<port>`, which only a debug daemon admits. CI builds
-  debug (`ci.yml`, `cargo build -p cadre-cli`), and the Playwright specs dial through
+  debug (`ci.yml`, `cargo build -p kax-cli`), and the Playwright specs dial through
   `interceptingProxy`, whose upstream leg sends no `Origin` at all.
 */
 
 /**
- * Where the `cadre` these suites drive is, without building anything.
+ * Where the `kax` these suites drive is, without building anything.
  *
  * **Nothing here may block.** A `spawnSync` in a test body stalls the event loop, and both runners
  * implement their timeouts as JS timers — so a slow or blocked build cannot be interrupted by
  * either, and a suite that would have failed in 60 s instead runs until the *job* is cancelled,
  * taking its log with it. The build therefore happens exactly once, in a global setup, before any
- * worker exists ({@link buildCadreBinary}), or not at all when CI has already published one.
+ * worker exists ({@link buildKaxBinary}), or not at all when CI has already published one.
  */
-export function resolveCadreBinary(): string {
+export function resolveKaxBinary(): string {
   const provided = process.env[BINARY_ENV];
   if (provided !== undefined && provided !== "") return provided;
   if (!existsSync(BINARY)) {
     throw new Error(
-      `${BINARY} does not exist, and these suites drive the real Rust cadred rather than a `
-        + "double of it. Run `cargo build -p cadre-cli` under `crates/`, or set "
+      `${BINARY} does not exist, and these suites drive the real Rust kaxd rather than a `
+        + "double of it. Run `cargo build -p kax-cli` under `crates/`, or set "
         + `${BINARY_ENV} to a binary you already have. (The vitest and Playwright global setups `
         + "do the former for you, so seeing this means one of them did not run.)",
     );
@@ -227,13 +227,13 @@ export function resolveCadreBinary(): string {
 }
 
 /**
- * Build `cadre`, for a global setup to call **once** before any test runs.
+ * Build `kax`, for a global setup to call **once** before any test runs.
  *
- * A no-op when `CADRE_TEST_BINARY` names one, which is how CI avoids compiling the same binary in
+ * A no-op when `KAX_TEST_BINARY` names one, which is how CI avoids compiling the same binary in
  * three jobs. Fails loudly without `cargo` rather than skipping the suites that need it: a skip
  * would be a green run that tested nothing.
  */
-export function buildCadreBinary(): string {
+export function buildKaxBinary(): string {
   const provided = process.env[BINARY_ENV];
   if (provided !== undefined && provided !== "") {
     if (!existsSync(provided)) throw new Error(`${BINARY_ENV}=${provided} does not exist`);
@@ -244,7 +244,7 @@ export function buildCadreBinary(): string {
     [
       "build",
       "-p",
-      "cadre-cli",
+      "kax-cli",
       "--locked",
     ],
     {
@@ -258,13 +258,13 @@ export function buildCadreBinary(): string {
   );
   if (build.error !== undefined && (build.error as NodeJS.ErrnoException).code === "ENOENT") {
     throw new Error(
-      "cargo is not on PATH, and these suites drive the real Rust cadred. Install the Rust "
+      "cargo is not on PATH, and these suites drive the real Rust kaxd. Install the Rust "
         + `toolchain (https://rustup.rs), or set ${BINARY_ENV} to a binary you already have; `
         + "skipping them would be a green run that tested nothing.",
     );
   }
   if (build.error !== undefined) throw build.error;
-  if (build.status !== 0) throw new Error(`cargo build -p cadre-cli failed (${build.status})`);
+  if (build.status !== 0) throw new Error(`cargo build -p kax-cli failed (${build.status})`);
   const pluginsDir = join(REPO_ROOT, "plugins");
   if (existsSync(join(pluginsDir, "Cargo.toml"))) {
     const providerBuild = spawnSync(
@@ -272,11 +272,11 @@ export function buildCadreBinary(): string {
       [
         "build",
         "-p",
-        "cadre-provider-claude",
+        "kax-provider-claude",
         "-p",
-        "cadre-provider-codex",
+        "kax-provider-codex",
         "-p",
-        "cadre-acp",
+        "kax-acp",
         "--locked",
       ],
       {
@@ -317,8 +317,8 @@ export function observationsOf(path: string): FakeObservation[] {
  * cannot be early: it is written after the socket is accepting.
  */
 export async function startDaemon(options: DaemonOptions = {}): Promise<RunningDaemon> {
-  const binary = resolveCadreBinary();
-  const root = mkdtempSync(join(tmpdir(), "cadre-e2e-"));
+  const binary = resolveKaxBinary();
+  const root = mkdtempSync(join(tmpdir(), "kax-e2e-"));
   if (options.stateDir !== undefined && !relative(root, options.stateDir).startsWith("..")) {
     throw new Error(
       `startDaemon: stateDir ${options.stateDir} is inside the daemon root ${root}, which stop() `
@@ -341,16 +341,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     HOMEDRIVE: undefined,
     HOMEPATH: undefined,
     // **Every variable this harness sets is also cleared**, because a child inherits the
-    // developer's shell. One exported `CADRE_CONFIG_DIR` would put every test in their real state
-    // directory; one exported `CADRE_FAKE_ADAPTER` would make a `startDaemon()` that asked for no
+    // developer's shell. One exported `KAX_CONFIG_DIR` would put every test in their real state
+    // directory; one exported `KAX_FAKE_ADAPTER` would make a `startDaemon()` that asked for no
     // fake fabricate agent output anyway, and point several workers at one observation file, whose
     // load truncates it. Cleared before the options below, so an explicit value still wins.
-    CADRE_CONFIG_DIR: undefined,
-    CADRE_FAKE_ADAPTER: undefined,
-    CADRE_TURN_TIMEOUT_MS: undefined,
+    KAX_CONFIG_DIR: undefined,
+    KAX_FAKE_ADAPTER: undefined,
+    KAX_TURN_TIMEOUT_MS: undefined,
     ...options.env,
   };
-  if (options.turnTimeoutMs !== undefined) env.CADRE_TURN_TIMEOUT_MS = String(options.turnTimeoutMs);
+  if (options.turnTimeoutMs !== undefined) env.KAX_TURN_TIMEOUT_MS = String(options.turnTimeoutMs);
 
   let observationsPath: string | undefined;
   if (options.fake !== undefined) {
@@ -369,7 +369,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     };
     const configPath = join(root, "fake-adapter.json");
     writeFileSync(configPath, JSON.stringify(config));
-    env.CADRE_FAKE_ADAPTER = configPath;
+    env.KAX_FAKE_ADAPTER = configPath;
   }
 
   const args = ["up", "--port", "0", "--state-dir", stateDir];
@@ -440,7 +440,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       abandon(new Error(`the daemon never said it was listening within 30s. Its output was:\n${transcript}`));
     }, 30_000);
     const settle = () => {
-      // The banner: `cadre daemon listening on ws://127.0.0.1:<port>`. Read rather than assumed,
+      // The banner: `kax daemon listening on ws://127.0.0.1:<port>`. Read rather than assumed,
       // because `--port 0` means only the daemon knows which one it got.
       const match = /listening on ws:\/\/127\.0\.0\.1:(\d+)/.exec(transcript);
       if (match === null) return;
@@ -739,7 +739,7 @@ export function writeClaudeTranscript(home: string, options: { sessionId: string
   const dir = join(home, ".claude", "projects", options.cwd.replace(/[:\\/.]/g, "-"));
   mkdirSync(dir, { recursive: true });
   const lines = [
-    { uuid: "u-1", parentUuid: null, type: "user", cwd: options.cwd, message: { content: "started outside cadre" } },
+    { uuid: "u-1", parentUuid: null, type: "user", cwd: options.cwd, message: { content: "started outside kax" } },
     {
       uuid: "u-2",
       parentUuid: "u-1",
@@ -880,7 +880,7 @@ export async function interceptingProxy(
           to hand it the loopback token, so its hello arrives without one and the daemon - which
           requires it by default - would drop everything after. The proxy stands in for the host,
           for the daemon this harness started and nothing else. The token path itself is proven
-          where it lives: `cadre_loopback_token` in the shell, and the controller's own dial in the
+          where it lives: `kax_loopback_token` in the shell, and the controller's own dial in the
           vitest suites that hand it `loopbackTokenOf`.
         */
         const token = loopbackTokens.get(target);
@@ -945,7 +945,7 @@ export async function interceptingProxy(
  * own event loop got round to reaping it — so a busy runner could hold it "alive" past the deadline
  * and the daemon would refuse a take-over that had in fact worked. That is a property of the
  * *fixture*, not of the product: a real occupant is a CLI somebody started in a terminal, parented
- * by their shell, not by cadred and not by this suite.
+ * by their shell, not by kaxd and not by this suite.
  *
  * `detached` plus `unref` reparents it to init the moment it dies, which reaps it immediately and
  * makes "gone" observable the instant it is true. It also stops this process from being a handle

@@ -13,12 +13,12 @@
  *   same. The draft is left alone until an answer arrives.
  * - **The composer is found from the button**, never as "the first composer on the page": a split
  *   editor has several, and the answer belongs to this one. Both composers mark their card
- *   `data-cadre-composer-root` and their field `data-cadre-composer`, so one component serves both.
+ *   `data-kax-composer-root` and their field `data-kax-composer`, so one component serves both.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useAuiState } from "@cadre/assistant-ui-base";
+import { useAuiState } from "@kax/assistant-ui-base";
 import { Loader2, Sparkles, Undo2 } from "lucide-react";
-import { providerLabel, type PromptEnhanceResultMsg } from "@cadre/protocol";
+import { providerLabel, type PromptEnhanceResultMsg } from "@kax/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { matchesChord } from "../hooks/useKeybindings.js";
 import { DEFAULT_KEYBINDINGS } from "../store/store.js";
@@ -89,7 +89,7 @@ function replaceComposerText(field: HTMLTextAreaElement, text: string, caret: "s
   // Focus only if the reader is still in this composer (or nowhere): an answer that arrives while
   // they type in another pane must not pull their keystrokes into this one.
   const active = document.activeElement;
-  const root = field.closest("[data-cadre-composer-root]");
+  const root = field.closest("[data-kax-composer-root]");
   if (active === null || active === document.body || (root !== null && root.contains(active))) {
     field.focus();
     const at = caret === "start" ? 0 : text.length;
@@ -132,7 +132,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   const abort = useRef<AbortController | undefined>(undefined);
 
   const field = useCallback((): HTMLTextAreaElement | null => {
-    const root = anchor.current?.closest("[data-cadre-composer-root]") ?? null;
+    const root = anchor.current?.closest("[data-kax-composer-root]") ?? null;
     return root?.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`) ?? null;
   }, []);
 
@@ -240,7 +240,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   const shortcut = useSessionState((s) => s.keybindings.enhancePrompt);
   useEffect(() => {
     if (!shown) return;
-    const root = anchor.current?.closest("[data-cadre-composer-root]");
+    const root = anchor.current?.closest("[data-kax-composer-root]");
     if (!(root instanceof HTMLElement)) return;
     const onKey = (event: KeyboardEvent) => {
       if (!matchesEnhanceShortcut(event, shortcut)) return;

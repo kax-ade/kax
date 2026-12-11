@@ -210,7 +210,7 @@ export const project = {
     neverUsed: "ここではまだチャットを実行していません",
     newCta: "新しいワークツリー…",
     newAria: "新しいワークツリー",
-    notRepo: "このフォルダーはCADREが分離できるリポジトリではないため、ワークツリーはありません。",
+    notRepo: "このフォルダーはKAXが分離できるリポジトリではないため、ワークツリーはありません。",
     createTitle: "新しいワークツリー",
     createLead: "{{project}}を専用ブランチで別の場所にチェックアウトします。",
     createRefLabel: "ブランチ",

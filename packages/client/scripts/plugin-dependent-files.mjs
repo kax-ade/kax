@@ -2,8 +2,8 @@
 /**
  * Which files of this package **cannot compile or run without `plugins/`** (#740).
  *
- * A file depends on the plugins when it imports plugin code itself (a `@cadre/*-plugin` package,
- * `@cadre/plugin-frame-runtime`, or a relative path into `plugins/`), or when it imports, by a
+ * A file depends on the plugins when it imports plugin code itself (a `@kax/*-plugin` package,
+ * `@kax/plugin-frame-runtime`, or a relative path into `plugins/`), or when it imports, by a
  * relative path, a file that does. The second half is what makes this a closure rather than a grep:
  * `hostInstall.test.ts` names no plugin, but it imports a bridge that does.
  *
@@ -29,7 +29,7 @@ const PLUGINS_DIR = resolve(PACKAGE_DIR, "../../plugins");
 const ROOTS = ["src", "e2e"];
 const SOURCE = /\.(tsx?|mts|mjs)$/;
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\.resolve\s*\(\s*|\bnew URL\s*\(\s*)["']([^"']+)["']/g;
-const PLUGIN_PACKAGE = /^@cadre\/(?:[a-z0-9-]+-plugin|plugin-frame-runtime)(?:\/|$)/;
+const PLUGIN_PACKAGE = /^@kax\/(?:[a-z0-9-]+-plugin|plugin-frame-runtime)(?:\/|$)/;
 /**
  * Any string literal that climbs out to a `plugins/` directory -- a fixture that `readFileSync`s a
  * manifest by a path it `resolve`s itself (`theme/pluginThemes.fixture.ts`) imports nothing, but

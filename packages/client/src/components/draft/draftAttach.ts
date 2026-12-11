@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PendingAttachment } from "@cadre/assistant-ui-base";
-import type { PathStyle } from "@cadre/protocol";
+import type { PendingAttachment } from "@kax/assistant-ui-base";
+import type { PathStyle } from "@kax/protocol";
 import {
   createStagingAttachmentAdapter,
   placeable,

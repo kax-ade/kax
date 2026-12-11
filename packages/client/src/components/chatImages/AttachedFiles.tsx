@@ -17,14 +17,14 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
-import type { CadreAttachment } from "../transcript/convert.js";
+import type { KaxAttachment } from "../transcript/convert.js";
 import { useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
 import { reportWorkbenchProblem } from "../../workbench/problems.js";
 import { decodeBase64 } from "./source.js";
 
-/** The reasons the producer names (`crates/cadre-adapter/src/media.rs`), and one for anything newer. */
+/** The reasons the producer names (`crates/kax-adapter/src/media.rs`), and one for anything newer. */
 const MISSING_KEYS = {
   "too-large": "session.images.notKept.tooLarge",
   "over-budget": "session.images.notKept.overBudget",
@@ -58,7 +58,7 @@ function extensionOf(mediaType: string): string {
   return known[mediaType] ?? "bin";
 }
 
-export function AttachedFiles({ attachments, className }: { attachments: readonly CadreAttachment[]; className?: string }) {
+export function AttachedFiles({ attachments, className }: { attachments: readonly KaxAttachment[]; className?: string }) {
   const t = useT();
   const host = useFileLinkHost();
   if (attachments.length === 0) return null;

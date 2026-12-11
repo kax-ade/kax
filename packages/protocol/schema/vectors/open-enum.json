@@ -16,8 +16,8 @@
     {
       "schema": "FsError",
       "label": "an underscore-namespaced extension value is nothing special to the parser",
-      "input": { "code": "EACCES", "message": "refused", "denied": "_cadre_experiment" },
-      "expect": { "ok": true, "output": { "denied": "_cadre_experiment" } }
+      "input": { "code": "EACCES", "message": "refused", "denied": "_kax_experiment" },
+      "expect": { "ok": true, "output": { "denied": "_kax_experiment" } }
     },
     {
       "schema": "FsError",

@@ -16,8 +16,8 @@ import react from "@vitejs/plugin-react";
  */
 function officialRelayUrl(): string {
   const file = fileURLToPath(new URL("../client/distribution.env", import.meta.url));
-  const line = /^CADRE_OFFICIAL_RELAY_URL=(.*)$/m.exec(readFileSync(file, "utf8"));
-  if (!line) throw new Error(`${file} has no CADRE_OFFICIAL_RELAY_URL line`);
+  const line = /^KAX_OFFICIAL_RELAY_URL=(.*)$/m.exec(readFileSync(file, "utf8"));
+  if (!line) throw new Error(`${file} has no KAX_OFFICIAL_RELAY_URL line`);
   return line[1]!.trim();
 }
 
@@ -28,6 +28,6 @@ function officialRelayUrl(): string {
 // beside its own source.
 export default defineConfig({
   plugins: [react()],
-  define: { CADRE_OFFICIAL_RELAY_URL: JSON.stringify(officialRelayUrl()) },
+  define: { KAX_OFFICIAL_RELAY_URL: JSON.stringify(officialRelayUrl()) },
   build: { outDir: "dist", emptyOutDir: true },
 });

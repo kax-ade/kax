@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
+	"github.com/kax-ade/kax/services/api/internal/relay"
 )
 
 // S3_PUBLIC_ENDPOINT: the origin the download and icon redirects are signed for.
@@ -84,23 +84,23 @@ func TestTheObjectStoreWritesInternallyAndRedirectsPublicly(t *testing.T) {
 
 	storage, err := relay.NewS3ArchiveStorage(relay.ArchiveS3Config{
 		Endpoint: server.URL, PublicEndpoint: "https://public.invalid", Region: "us-east-1",
-		AccessKeyID: "a", SecretAccessKey: "s", Bucket: "cadre-plugins", URLTTLSeconds: 300,
+		AccessKeyID: "a", SecretAccessKey: "s", Bucket: "kax-plugins", URLTTLSeconds: 300,
 	})
 	if err != nil {
 		t.Fatalf("NewS3ArchiveStorage: %v", err)
 	}
 	objects := NewS3ObjectStore(storage)
-	if err := objects.Put(context.Background(), "plugins/cadre.a/1.0.0/any.tgz", []byte("x"), "application/gzip"); err != nil {
+	if err := objects.Put(context.Background(), "plugins/kax.a/1.0.0/any.tgz", []byte("x"), "application/gzip"); err != nil {
 		t.Fatalf("Put: %v (a write aimed at the public origin could not have reached the test server)", err)
 	}
 	if writes != 1 {
 		t.Errorf("the internal endpoint saw %d PUTs, want 1", writes)
 	}
-	target, err := objects.PresignGet("plugins/cadre.a/1.0.0/any.tgz")
+	target, err := objects.PresignGet("plugins/kax.a/1.0.0/any.tgz")
 	if err != nil {
 		t.Fatalf("PresignGet: %v", err)
 	}
-	if !strings.HasPrefix(target, "https://public.invalid/cadre-plugins/plugins/cadre.a/1.0.0/any.tgz?") {
+	if !strings.HasPrefix(target, "https://public.invalid/kax-plugins/plugins/kax.a/1.0.0/any.tgz?") {
 		t.Errorf("the download redirect = %s, want it signed for the public origin", target)
 	}
 }

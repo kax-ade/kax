@@ -2,7 +2,7 @@ import { pluginBridgeBinaryResult, PluginBridgeRefusal, registerMachinePluginBri
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import { focusSyncEnvironment, syncEnvironment } from "./gearZeroSyncTasks.js";
 
-const PLUGIN = "cadre.gear-zero-sync", EDITOR = "cadre.gear-zero-sync.arcade";
+const PLUGIN = "kax.gear-zero-sync", EDITOR = "kax.gear-zero-sync.arcade";
 type Prepared = { token: string; project: string; environment: string; text: string; expires: number };
 const binary = (response: unknown) => pluginBridgeBinaryResult(new TextEncoder().encode(JSON.stringify(response)), { encoding: "json" });
 const key = (identity: PluginBridgeIdentity, token: string) => JSON.stringify([identity, token]);

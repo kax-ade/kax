@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
+	"github.com/kax-ade/kax/services/api/internal/dbtest"
 )
 
 /*
@@ -54,7 +54,7 @@ func TestEnrolmentAdmitsAnonymousAndAttributesToTheKeysMinter(t *testing.T) {
 // machine in the workspace puts the person who redeemed it there too.
 //
 // Attribution following the redeemer is what makes it work at all -- `EffectiveRole` grants a
-// machine's owner `owner` over it, which is what makes the teammate's `cadre ps` show the laptop
+// machine's owner `owner` over it, which is what makes the teammate's `kax ps` show the laptop
 // they just enrolled.
 func TestEnrolmentAttributesToTheRedeemerAndJoinsThem(t *testing.T) {
 	h := newOrgHarness(t, "org_enrol_redeemer", orgHarnessOptions{})

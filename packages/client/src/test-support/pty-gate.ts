@@ -1,4 +1,4 @@
-import { TERMINAL_CAPABLE_VENDORS } from "@cadre/protocol";
+import { TERMINAL_CAPABLE_VENDORS } from "@kax/protocol";
 
 /**
  * Whether terminal (pty) bindings are gated off, which for the Preview they are.
@@ -27,8 +27,8 @@ import { TERMINAL_CAPABLE_VENDORS } from "@cadre/protocol";
  *    the client itself already treats a machine that advertises the pair as beating this table
  *    (`SpawnModeChoice.terminalAvailability`). So this flag being `true` does not mean a live suite
  *    has nothing to test.
- * 2. That suite is out of process and drives a **built** `cadre`, so the fact that decides whether it
- *    can run is `crates/cadred/src/adapters.rs::registrations()` — the other half of D9 — and reading
+ * 2. That suite is out of process and drives a **built** `kax`, so the fact that decides whether it
+ *    can run is `crates/kaxd/src/adapters.rs::registrations()` — the other half of D9 — and reading
  *    the protocol constant would let the two disagree.
  *
  * These unit tests have the opposite problem and so take the opposite answer: they render components

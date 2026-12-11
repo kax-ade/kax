@@ -19,13 +19,13 @@ import {
 import { isWorkbenchStarted } from "./host.js";
 
 /**
- * CADRE token -> VS Code colour id.
+ * KAX token -> VS Code colour id.
  *
  * Before the views cutover only the editor was VS Code's, so seven editor ids
  * were enough. Now the sidebar, the tab bar, the trees, the menus and the
  * quick-pick are all workbench chrome, and every id left unmapped falls back to
  * the base `vs`/`vs-dark` palette - which is how you get a white sidebar in dark
- * mode next to a dark rail. The list below is therefore the *chrome* CADRE owns,
+ * mode next to a dark rail. The list below is therefore the *chrome* KAX owns,
  * not a full theme: anything not mounted (status bar, panel, activity bar) is
  * deliberately absent.
  */
@@ -72,7 +72,7 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
     (#8f8f94 in the light palettes) left the embedded editor ruled while everything around it was
     not. So each id is either *dropped*, when `registerColor`'s own default is `null` and dropping
     therefore paints nothing, or *pointed at the fill behind it*, when the default is a real colour
-    and dropping would only trade CADRE's hairline for VS Code's. Which case an id is in was read
+    and dropping would only trade KAX's hairline for VS Code's. Which case an id is in was read
     off the registry, not guessed:
 
     - `sideBarSectionHeader.border` -> `contrastBorder`, `editorGroupHeader.tabsBorder` -> `null`,
@@ -103,7 +103,7 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   // edge at all - which is what the shell wants: `AppShell` gives the sidebar a `bg-card` panel
   // with a radius and a 6px gap, and this border landed *inside* that rounded corner as a
   // hairline. One other part reads this id - `auxiliaryBarPart.js:99,157` takes it for the
-  // secondary side bar's edge - but CADRE never mounts that part, so today it costs no other
+  // secondary side bar's edge - but KAX never mounts that part, so today it costs no other
   // surface. Restoring the id if the auxiliary bar is ever contributed would put the sidebar
   // hairline straight back, so give it its own token instead.
   //
@@ -124,7 +124,7 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
  * row is the most obvious thing in the tree.
  *
  * A wash of a palette colour rather than a fixed grey (VS Code's own `#2a2d2e` /
- * `#e8e8e8`) because CADRE themes are user-supplied: an opaque colour picked for
+ * `#e8e8e8`) because KAX themes are user-supplied: an opaque colour picked for
  * one palette is wrong for the next. Alphas are ordered hover < inactive
  * selection < active selection, the same ranking VS Code's built-ins use, so a
  * selected row still reads as selected while the pointer is somewhere else.
@@ -387,7 +387,7 @@ interface TokenRule {
 }
 
 /**
- * Syntax colours are not derived from CADRE tokens - none exist (design doc 6).
+ * Syntax colours are not derived from KAX tokens - none exist (design doc 6).
  * These are Monaco's own `vs` / `vs-dark` palettes, taken verbatim from
  * `monaco-editor/vscode/src/vs/editor/standalone/common/themes.js`, with the
  * Monarch token names that file uses translated to the TextMate root scopes the
@@ -427,8 +427,8 @@ const TOKEN_COLORS: Record<"dark" | "light", TokenRule[]> = {
 };
 
 const THEMES = [
-  { id: "cadre-dark", label: "CADRE Dark", uiTheme: "vs-dark", kind: "dark", file: "dark.json" },
-  { id: "cadre-light", label: "CADRE Light", uiTheme: "vs", kind: "light", file: "light.json" },
+  { id: "kax-dark", label: "KAX Dark", uiTheme: "vs-dark", kind: "dark", file: "dark.json" },
+  { id: "kax-light", label: "KAX Light", uiTheme: "vs", kind: "light", file: "light.json" },
 ] as const;
 
 function readFromRoot(token: string): string {
@@ -446,7 +446,7 @@ function themeDataUrl(theme: (typeof THEMES)[number]): string {
   return `data:application/json,${encodeURIComponent(JSON.stringify(contents))}`;
 }
 
-export async function registerCadreThemes(): Promise<void> {
+export async function registerKaxThemes(): Promise<void> {
   // Imported lazily, not at module scope: the extensions entrypoint drags in
   // VS Code's CSS, which only the Vite ?inline plugin can load, so a static
   // import would break every jsdom test that reaches this file (design doc 3.1).
@@ -458,8 +458,8 @@ export async function registerCadreThemes(): Promise<void> {
   // off the manifest, never activated (design doc 3.3).
   const { registerFileUrl, whenReady } = registerExtension(
     {
-      name: "cadre-themes",
-      publisher: "cadre",
+      name: "kax-themes",
+      publisher: "kax",
       version: "0.0.0",
       engines: { vscode: "*" },
       contributes: {
@@ -512,7 +512,7 @@ export async function registerFileIconTheme(): Promise<void> {
 }
 
 /**
- * Select the workbench colour theme, and re-apply the CADRE palette on top of it.
+ * Select the workbench colour theme, and re-apply the KAX palette on top of it.
  *
  * Two mechanisms, because one is not enough:
  *
@@ -576,11 +576,11 @@ async function setWorkbenchTheme(mode: "light" | "dark", colors: Record<string, 
     getService(IWorkbenchThemeService),
     getService(IConfigurationService),
   ]);
-  const wanted = mode === "dark" ? "cadre-dark" : "cadre-light";
+  const wanted = mode === "dark" ? "kax-dark" : "kax-light";
   /**
    * Resolve the theme *object* rather than passing its id.
    *
-   * `setColorTheme("cadre-light", …)` looks the id up in the colour-theme
+   * `setColorTheme("kax-light", …)` looks the id up in the colour-theme
    * registry and, when it misses, returns `undefined` and **changes nothing** -
    * no throw, no warning. The registry is populated by the `themes` extension
    * point handler, which runs on a later tick than `registerExtension().whenReady()`,

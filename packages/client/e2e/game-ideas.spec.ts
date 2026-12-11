@@ -104,9 +104,9 @@ test("projectless design preserves engine and references through an explicit pre
   expect(result.calls).toBe(2); expect(result.writes.some(path => path.endsWith("index.html"))).toBe(true);
   expect(result.writes.some(path => path.endsWith("project.godot"))).toBe(false);
   expect(result.writes.some(path => /references\/.+\.png$/.test(path))).toBe(true);
-  expect(result.writes.some(path => path.endsWith(".cadre-game.json"))).toBe(true);
+  expect(result.writes.some(path => path.endsWith(".kax-game.json"))).toBe(true);
   expect(result.draft!.prompt).toContain("Web (HTML/CSS/JavaScript)");
-  expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+  expect(await page.evaluate(() => window.__kaxScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
 });
 
 test("real IndexedDB persists original bytes and serializes stale writes and scoped deletion", async ({ page }) => {

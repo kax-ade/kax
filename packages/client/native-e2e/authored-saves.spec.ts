@@ -32,9 +32,9 @@ async function cleanup(context: BrowserContext | undefined, servers: Server[], p
 
 for (const mode of ["static", "slim"]) {
   test(`${mode} owner-reviewed export preserves authored saves across a browser process restart`, async ({ playwright, browserName }, testInfo) => {
-    const manifestDir = fileURLToPath(new URL("../../../crates/cadred", import.meta.url));
-    const directory = process.env.CADRE_AUTHORED_SAVES_ARTIFACT;
-    if (!directory) throw new Error("Set CADRE_AUTHORED_SAVES_ARTIFACT to the unique path printed by the native producer.");
+    const manifestDir = fileURLToPath(new URL("../../../crates/kaxd", import.meta.url));
+    const directory = process.env.KAX_AUTHORED_SAVES_ARTIFACT;
+    if (!directory) throw new Error("Set KAX_AUTHORED_SAVES_ARTIFACT to the unique path printed by the native producer.");
     const manifest = JSON.parse(readFileSync(join(directory, "manifest.json"), "utf8")) as Manifest;
     expect(Object.keys(manifest.sources).sort()).toEqual([...sources].sort());
     for (const source of sources) expect(sha(readFileSync(join(manifestDir, "src", source)))).toBe(manifest.sources[source]);
@@ -58,7 +58,7 @@ for (const mode of ["static", "slim"]) {
       response.end(bytes);
     };
     const server = createServer(handler), other = createServer(handler);
-    const profile = mkdtempSync(join(tmpdir(), "cadre-authored-save-profile-"));
+    const profile = mkdtempSync(join(tmpdir(), "kax-authored-save-profile-"));
     let context: BrowserContext | undefined;
     try {
       const origin = await listen(server), otherOrigin = await listen(other);

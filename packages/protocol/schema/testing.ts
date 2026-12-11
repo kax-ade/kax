@@ -25,7 +25,7 @@ const FORMATS = { "date-time": true, email: true, uri: true } as const;
  *
  * The `metaSchema` is the other half, and it is not decoration: `schemaType: "array"` alone
  * would compile a marker that is empty, has duplicates, or holds a number or an empty string —
- * all of which `crates/cadre-protocol/src/codegen.rs` refuses. Without it the artifact would
+ * all of which `crates/kax-protocol/src/codegen.rs` refuses. Without it the artifact would
  * load cleanly and the generator would then reject it, which is the worst place to find out.
  * (Raised by an independent review.)
  */

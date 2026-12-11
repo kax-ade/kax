@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { FrameReader, encodeFrame } from "../src/frames.mjs";
 
 export const HOST = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "host.mjs");
-export const CLAUDE = process.env.CADRE_CLAUDE_PATH;
+export const CLAUDE = process.env.KAX_CLAUDE_PATH;
 
 /** Spawn the host and speak frames to it, with a `next` that rejects rather than hanging. */
 export function startHost() {
@@ -65,7 +65,7 @@ export async function withRealClaude(ctx, body) {
     return ctx.skip();
   }
   if (!existsSync(CLAUDE)) {
-    throw new Error(`CADRE_CLAUDE_PATH names ${CLAUDE}, which does not exist`);
+    throw new Error(`KAX_CLAUDE_PATH names ${CLAUDE}, which does not exist`);
   }
   const host = startHost();
   try {

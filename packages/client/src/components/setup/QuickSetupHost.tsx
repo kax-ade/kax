@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, ArrowRight, CircleAlert, Check, X } from "lucide-react";
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog.js";

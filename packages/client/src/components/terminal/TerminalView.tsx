@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
+import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@kax/protocol";
 import { useShallow } from "zustand/react/shallow";
 import { terminalAvailability } from "../SpawnModeChoice.js";
 import { useT } from "../../i18n/index.js";
@@ -138,7 +138,7 @@ function observePaneAndRenderer(frame: HTMLElement, host: HTMLElement | null, on
  *   are working in, and a watcher must not reflow a TUI under them.
  * - **It never echoes.** §7.2 R2: keystrokes become bytes for the PTY master, the PTY echoes them
  *   back, and only then are they on screen. A local echo would draw input the daemon may have
- *   refused - and every write *is* refusable, because the turn lease is enforced in `cadred`.
+ *   refused - and every write *is* refusable, because the turn lease is enforced in `kaxd`.
  * - **A gap means re-attach.** `pty.snapshot.seq` is the last chunk folded into the snapshot, so
  *   `seq + 1` is the next frame expected. A byte channel has no `fromSeq`, so the only way back from
  *   a gap is a fresh attach and the snapshot it answers with.
@@ -218,7 +218,7 @@ export function TerminalView({
    * **Whose pane decides the shape of a screen several people are watching.**
    *
    * The turn-lease holder drives, and when the lease is free whoever is looking may. This is not a
-   * new concept invented for geometry - it is exactly the rule `cadred` applies to a keystroke, and
+   * new concept invented for geometry - it is exactly the rule `kaxd` applies to a keystroke, and
    * reusing it is what makes the answer defensible:
    *
    * - Typing claims the lease, so **the person typing is the person whose pane sets the size**. A
@@ -598,7 +598,7 @@ export function TerminalView({
         </p>
       ) : null}
       {/*
-        The refusal channel. Every PTY write is lease-gated in `cadred` and refused by name, and a
+        The refusal channel. Every PTY write is lease-gated in `kaxd` and refused by name, and a
         terminal renders no transcript, so without this a keystroke that reached no process would be
         perfectly silent - which is indistinguishable from one the agent simply ignored.
       */}
@@ -678,12 +678,12 @@ export function TerminalView({
                   // carries the daemon's own resolution failure when it sent one, because that
                   // sentence names the executable and the fix.
                   ? terminal.reason === "cli-missing"
-                    ? `This machine cannot run ${vendor} at all, so nothing will attach a terminal here - or a chat. ${terminal.detail ?? `CADRE found no usable ${vendor} CLI on it - install it there, or point CADRE at the executable.`}`
+                    ? `This machine cannot run ${vendor} at all, so nothing will attach a terminal here - or a chat. ${terminal.detail ?? `KAX found no usable ${vendor} CLI on it - install it there, or point KAX at the executable.`}`
                     : terminal.reason === "no-pty-adapter"
                       ? `This machine can run ${vendor}, but its daemon advertises no ${vendor} terminal adapter - usually because node-pty failed to load there - so it will not attach a terminal. Another machine may still offer one.`
                       /*
                         D9's Preview gate, shared with the pane's standing note and the spawn dialog
-                        rather than spelled a third time here. This arm used to say "CADRE has no
+                        rather than spelled a third time here. This arm used to say "KAX has no
                         terminal adapter for {vendor}", which was written when it meant Codex alone and
                         reads as a permanent boundary of the product; the adapter exists, and the
                         reader of *this* pane is the one who asked for a terminal, so the sentence they
@@ -695,12 +695,12 @@ export function TerminalView({
                     // No binding, therefore no mode - the case that used to print "the agent is in
                     // mirror mode", which named a mode that was really the absence of one.
                     ? state === "occupied"
-                      // An occupant CADRE cannot identify must not be described as one it can - but
+                      // An occupant KAX cannot identify must not be described as one it can - but
                       // both branches say something *was found*, because with `unknown` collapsed
                       // into `dead`, `occupied` never means "not sure".
                       ? occupant?.kind === "unnamed"
-                        ? "CADRE found a process holding this conversation but cannot tell which one, so it has not attached a terminal."
-                        : "Something outside CADRE is running this session, so this terminal is not CADRE's to attach to. Take it over to run it here."
+                        ? "KAX found a process holding this conversation but cannot tell which one, so it has not attached a terminal."
+                        : "Something outside KAX is running this session, so this terminal is not KAX's to attach to. Take it over to run it here."
                       : "Nothing is running this conversation. Opening a terminal resumes it here, in place."
                     : mode === undefined
                       ? "This daemon does not report how a session is being run, so it has no terminal."

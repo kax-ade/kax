@@ -188,7 +188,7 @@ export function registerImagePane(): Promise<ImagePaneApi> {
         host.style.height = "100%";
         host.style.width = "100%";
         host.style.overflow = "hidden";
-        host.setAttribute("data-cadre-image-pane", "");
+        host.setAttribute("data-kax-image-pane", "");
         parent.appendChild(host);
         this.host = host;
       }

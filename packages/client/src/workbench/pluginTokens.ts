@@ -4,7 +4,7 @@
  * A frame is a `sandbox="allow-scripts"` iframe with no `allow-same-origin` -- an opaque origin, so
  * CSS custom properties do not cross into it and it can read none of this page. It used to bring a
  * *copy* of the host's palette (the bundled frames ship their own `--background`, `--foreground` and
- * so on), which is why a plugin frame looks like a screenshot of an older CADRE. This module is the
+ * so on), which is why a plugin frame looks like a screenshot of an older KAX. This module is the
  * other answer: read the resolved values off the document and send them, so the frame writes the
  * host's real values into its own stylesheet.
  *
@@ -22,7 +22,7 @@
  *
  * A frame must not be handed the host's whole computed style. This is a **read** of the palette,
  * deliberately narrow: named tokens, and only the ones `docs/design-system.md` tells a component to
- * use. `--scrollbar-*` and `--cadre-editor-seam` are host chrome a frame has no use for, and a
+ * use. `--scrollbar-*` and `--kax-editor-seam` are host chrome a frame has no use for, and a
  * blanket copy would make every future token a silent addition to a public contract. The table is
  * a subset of `styles.css`'s, and `pluginTokens.test.ts` holds it to that.
  */
@@ -32,7 +32,7 @@
  * is data a frame *may* use, and a token this build does not carry is absent rather than empty, so
  * a frame can tell "not provided" from "deliberately blank" and keep its own fallback.
  *
- * Declared here rather than in `@cadre/protocol` because the whole bridge wire is client-side --
+ * Declared here rather than in `@kax/protocol` because the whole bridge wire is client-side --
  * plugin traffic rides a `MessagePort`, never the protocol unions (a new union member would be a
  * `PROTOCOL_VERSION` bump that refuses every older peer). Same reason `PluginBridgeInit` lives in
  * `pluginBridge.ts`.

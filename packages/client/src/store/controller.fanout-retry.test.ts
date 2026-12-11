@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { generateSigningKeyPair } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import { generateSigningKeyPair } from "@kax/crypto";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createController } from "./controller.js";
 import { createSessionStore } from "./store.js";
 

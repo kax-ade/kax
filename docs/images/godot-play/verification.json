@@ -6,7 +6,7 @@
   "officialGodot": "4.7.stable.official.5b4e0cb0f",
   "appBinarySha256": "f5349e2ffc0d7cd22bd6ed48c57fb126e9945f72aec844041558e47f7710a34d",
   "sidecar": {
-    "path": "/private/tmp/gear-cadre-godot-integrated/packages/client/src-tauri/binaries/cadre-aarch64-apple-darwin",
+    "path": "/private/tmp/kax-godot-integrated/packages/client/src-tauri/binaries/kax-aarch64-apple-darwin",
     "sha256": "22e8943dbce8b97c2b944c391ffe505a248e19431af037cbc1d83a13c8d96d85",
     "bytes": 17429792,
     "modifiedAt": "2026-09-06T18:05:18.353053+00:00",
@@ -73,19 +73,19 @@
     [
       "1d2c907c-4a1b-44b9-93dc-47d373a5dcdd",
       "None",
-      "/private/tmp/cadre-godot-play-evidence/packaged/games"
+      "/private/tmp/kax-godot-play-evidence/packaged/games"
     ],
     [
       "f213c8fd-8459-474e-b6b8-a63f4a45a821",
       "None",
-      "/private/tmp/cadre-godot-play-evidence/packaged/games"
+      "/private/tmp/kax-godot-play-evidence/packaged/games"
     ]
   ],
   "backgroundDurationMs": 13210,
   "backgroundRunIdUnchanged": "1d2c907c-4a1b-44b9-93dc-47d373a5dcdd",
   "menuNativeHidden": true,
   "restoredSessionPanes": [],
-  "testAppIdentifier": "dev.cadre.godot-project-integration",
+  "testAppIdentifier": "dev.kax.godot-project-integration",
   "webviewSafeTopPoints": 32,
   "nativeStages": {
     "3d-frame": {

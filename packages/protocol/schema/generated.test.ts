@@ -44,7 +44,7 @@ describe("committed artifacts are current", () => {
 
   /**
    * The built-in model floor, whose committed bytes are what the Rust mirror is compared against
-   * (`crates/cadre-protocol/tests/builtin_models_fresh.rs`). Without this the chain has a hole in
+   * (`crates/kax-protocol/tests/builtin_models_fresh.rs`). Without this the chain has a hole in
    * the middle: an edit to `BUILTIN_MODELS` would leave a stale artifact, Rust would agree with the
    * stale artifact, and both languages would ship last week's table in perfect agreement.
    */
@@ -57,7 +57,7 @@ describe("committed artifacts are current", () => {
 
   /**
    * The built-in provider descriptors, whose committed bytes the Rust mirror is compared against
-   * (`crates/cadre-protocol/tests/providers_fresh.rs`) — the same hole-in-the-middle argument as the
+   * (`crates/kax-protocol/tests/providers_fresh.rs`) — the same hole-in-the-middle argument as the
    * model floor above.
    */
   it("keeps the built-in provider artifact current", async () => {

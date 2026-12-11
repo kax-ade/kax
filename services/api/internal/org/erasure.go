@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 // # Deleting an account (#747)
@@ -39,7 +39,7 @@ import (
 //     machine means.
 //   - **Its session archives** are deleted (chunks and key wraps cascade). The objects in the
 //     bucket are not: nothing here talks to S3. They are unreadable without the deleted keys, and
-//     `cadre-relay archive-audit` reports them as orphans.
+//     `kax-relay archive-audit` reports them as orphans.
 //   - **Recovery material it held for others** -- social-recovery shares sealed to its devices and
 //     organisation recovery shares held by them -- is deleted, because nothing can open it once
 //     those devices are gone. That can leave another user's or a workspace's recovery below its

@@ -24,7 +24,7 @@ import {
   UI_STUDIO_METHODS,
   UI_STUDIO_PLUGIN_ID,
   UI_STUDIO_WRITE_METHODS,
-} from "@cadre/ui-studio-plugin/contract";
+} from "@kax/ui-studio-plugin/contract";
 import {
   pluginBridgeBinaryResult,
   registerMachinePluginBridgeMethod,
@@ -35,7 +35,7 @@ import {
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 import type { PluginIdentity } from "./pluginClient.js";
 
-export { UI_STUDIO_WRITE_METHODS } from "@cadre/ui-studio-plugin/contract";
+export { UI_STUDIO_WRITE_METHODS } from "@kax/ui-studio-plugin/contract";
 
 export const UI_STUDIO_BAD_PARAMS = "the parameters for this method are malformed";
 export const UI_STUDIO_BLOB_MISSING = "no staged payload for this call";

@@ -6,13 +6,13 @@ import { PORTABLE_UNKNOWN_PHASE, PortableTranscriptError, readPortableTranscript
 /**
  * The version-2 projection — an ATIF trajectory — read by the production reader.
  *
- * The fixture is the **Rust producer's own golden output** (`crates/cadre-adapter/src/atif.rs`
+ * The fixture is the **Rust producer's own golden output** (`crates/kax-adapter/src/atif.rs`
  * writes `trajectory.json` from `events.json`, and fails when it would write anything else), so
  * this holds the two languages to one document: the events the daemon mapped are the events the
  * page recovers, member for member.
  */
 
-const FIXTURE = new URL("../../../../crates/cadre-adapter/tests/fixtures/atif/", import.meta.url);
+const FIXTURE = new URL("../../../../crates/kax-adapter/tests/fixtures/atif/", import.meta.url);
 const golden = readFileSync(new URL("trajectory.json", FIXTURE), "utf8");
 const input = JSON.parse(readFileSync(new URL("events.json", FIXTURE), "utf8")) as Array<{
   ts: string;
@@ -64,18 +64,18 @@ describe("an ATIF projection's media", () => {
 
   it("blanks an in-band image whose bytes are not in the bundle, rather than leaving a token", () => {
     const text = mutate((doc) => {
-      doc.extra.cadre.assets = {};
+      doc.extra.kax.assets = {};
     }, mediaGolden);
     const result = readPortableTranscript(text).events.find((e) => e.kind === "tool_result");
     const output = (result?.data as { output: string }).output;
-    expect(output).not.toContain("cadre-asset:");
+    expect(output).not.toContain("kax-asset:");
     expect(output).toContain('"data":""');
     expect(readPortableTranscript(text).info.missingMedia).toBe(3);
   });
 
   it("lists a missing screenshot on its result, so its row can say what was there", () => {
     const text = mutate((doc) => {
-      doc.extra.cadre.assets = {};
+      doc.extra.kax.assets = {};
     }, mediaGolden);
     const result = readPortableTranscript(text).events.find((e) => e.kind === "tool_result");
     expect((result?.data as { attachments: unknown }).attachments).toEqual([
@@ -86,15 +86,15 @@ describe("an ATIF projection's media", () => {
   it("will not let a crafted document swap one asset back into gigabytes", () => {
     // One 1M-character asset named a hundred times: 100M characters restored, past the limit.
     const text = mutate((doc) => {
-      const [sha] = Object.keys(doc.extra.cadre.assets).filter((key) =>
-        JSON.stringify(doc.steps).includes(`cadre-asset:sha256:${key}`),
+      const [sha] = Object.keys(doc.extra.kax.assets).filter((key) =>
+        JSON.stringify(doc.steps).includes(`kax-asset:sha256:${key}`),
       );
-      doc.extra.cadre.assets[sha as string].data = "A".repeat(1024 * 1024);
+      doc.extra.kax.assets[sha as string].data = "A".repeat(1024 * 1024);
       const walk = (value: any): void => {
         if (Array.isArray(value)) value.forEach(walk);
         else if (value && typeof value === "object") {
-          if (value.type === "text" && typeof value.text === "string" && value.text.includes("cadre-asset:")) {
-            value.text = Array.from({ length: 100 }, () => `"cadre-asset:sha256:${sha as string}"`).join(",");
+          if (value.type === "text" && typeof value.text === "string" && value.text.includes("kax-asset:")) {
+            value.text = Array.from({ length: 100 }, () => `"kax-asset:sha256:${sha as string}"`).join(",");
           }
           Object.values(value).forEach(walk);
         }
@@ -114,7 +114,7 @@ describe("an ATIF projection's facts", () => {
   // trajectory. The reader renders the parent's history and must not choke on any of it.
   const facts = JSON.parse(readFileSync(new URL("facts-trajectory.json", FIXTURE), "utf8")) as {
     agent: { version: string };
-    extra: { cadre: { subagents?: { embedded: number; omitted: number } } };
+    extra: { kax: { subagents?: { embedded: number; omitted: number } } };
     subagent_trajectories: unknown[];
   };
 
@@ -131,13 +131,13 @@ describe("an ATIF projection's facts", () => {
 
   it("reads a document whose agent version and metrics it does not surface", () => {
     expect(facts.agent.version).toBe("2.1.280");
-    expect(facts.extra.cadre.subagents).toEqual({ embedded: 1, omitted: 0 });
+    expect(facts.extra.kax.subagents).toEqual({ embedded: 1, omitted: 0 });
     expect(facts.subagent_trajectories).toHaveLength(1);
     // Nothing in the reader's output depends on them: the same events, whatever they say.
     const withFacts = readPortableTranscript(JSON.stringify(facts)).events;
     const stripped = JSON.parse(JSON.stringify(facts)) as Record<string, any>;
     delete stripped.subagent_trajectories;
-    delete stripped.extra.cadre.subagents;
+    delete stripped.extra.kax.subagents;
     expect(readPortableTranscript(JSON.stringify(stripped)).events).toEqual(withFacts);
   });
 });
@@ -190,14 +190,14 @@ describe("an ATIF projection", () => {
   it("reads a step holding more records than a call's argument list can", () => {
     const records = Array.from({ length: 150_000 }, (_, i) => ({ seq: i, ts: "2026-10-01T00:00:00.000Z", kind: "assistant_text" }));
     const text = mutate((doc) => {
-      doc.steps = [{ step_id: 1, source: "agent", message: "", extra: { cadre: { events: records } } }];
+      doc.steps = [{ step_id: 1, source: "agent", message: "", extra: { kax: { events: records } } }];
     });
     expect(readPortableTranscript(text).events).toHaveLength(150_000);
   });
 
   it("refuses a newer major version rather than guessing", () => {
     const newer = mutate((doc) => {
-      doc.extra.cadre.version = 3;
+      doc.extra.kax.version = 3;
     });
     expect(() => readPortableTranscript(newer)).toThrow(PortableTranscriptError);
     expect(() => readPortableTranscript(mutate((doc) => (doc.schema_version = "ATIF-v2.0")))).toThrow(
@@ -205,7 +205,7 @@ describe("an ATIF projection", () => {
     );
   });
 
-  it("refuses an ATIF trajectory CADRE did not write", () => {
+  it("refuses an ATIF trajectory KAX did not write", () => {
     const foreign = mutate((doc) => {
       delete doc.extra;
     });

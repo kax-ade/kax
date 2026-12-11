@@ -7,7 +7,7 @@ import type { SeedTranscriptEvent } from "./seed.js";
  * tab, turn-card and tool-row scenarios so all three draw the same edits.
  */
 export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
-  const backoff = `${cwd}/crates/cadre-relay-client/src/backoff.rs`;
+  const backoff = `${cwd}/crates/kax-relay-client/src/backoff.rs`;
   return [
     { kind: "user_message", data: { text: "Rename the reconnect delay constant so it says what unit it is in" } },
     {
@@ -93,9 +93,9 @@ export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
         toolCallId: "toolu_write_1",
         name: "Write",
         input: {
-          file_path: `${cwd}/crates/cadre-relay-client/tests/backoff.rs`,
+          file_path: `${cwd}/crates/kax-relay-client/tests/backoff.rs`,
           content: [
-            "use cadre_relay_client::backoff::{delay, MAX_MS};",
+            "use kax_relay_client::backoff::{delay, MAX_MS};",
             "use rand::{rngs::StdRng, SeedableRng};",
             "use std::time::Duration;",
             "",
@@ -111,7 +111,7 @@ export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
         },
       },
     },
-    { kind: "tool_result", data: { toolCallId: "toolu_write_1", output: `File created successfully at: ${cwd}/crates/cadre-relay-client/tests/backoff.rs`, isError: false } },
+    { kind: "tool_result", data: { toolCallId: "toolu_write_1", output: `File created successfully at: ${cwd}/crates/kax-relay-client/tests/backoff.rs`, isError: false } },
     {
       kind: "tool_call",
       data: {
@@ -160,8 +160,8 @@ export function editsTranscript(cwd: string): SeedTranscriptEvent[] {
  * The same `fileChange` shape a live `codex app-server` sends, so one fixture stands for both.
  */
 export function codexEditsTranscript(cwd: string): SeedTranscriptEvent[] {
-  const backoff = `${cwd}/crates/cadre-relay-client/src/backoff.rs`;
-  const test = `${cwd}/crates/cadre-relay-client/tests/backoff.rs`;
+  const backoff = `${cwd}/crates/kax-relay-client/src/backoff.rs`;
+  const test = `${cwd}/crates/kax-relay-client/tests/backoff.rs`;
   const cellCall = (id: string, script: string): SeedTranscriptEvent => ({ kind: "tool_call", data: { toolCallId: id, name: "exec", input: { input: script } } });
   // A cell's items land between its call and its output, as the rollout writes them.
   const cellEnd = (id: string): SeedTranscriptEvent => ({
@@ -177,9 +177,9 @@ export function codexEditsTranscript(cwd: string): SeedTranscriptEvent[] {
         toolCallId: "exec-read-1",
         name: "commandExecution",
         input: {
-          command: "sed -n '1,80p' crates/cadre-relay-client/src/backoff.rs",
+          command: "sed -n '1,80p' crates/kax-relay-client/src/backoff.rs",
           cwd,
-          commandActions: [{ type: "read", command: "sed -n '1,80p' crates/cadre-relay-client/src/backoff.rs", name: "backoff.rs", path: "crates/cadre-relay-client/src/backoff.rs" }],
+          commandActions: [{ type: "read", command: "sed -n '1,80p' crates/kax-relay-client/src/backoff.rs", name: "backoff.rs", path: "crates/kax-relay-client/src/backoff.rs" }],
         },
       },
     },
@@ -203,7 +203,7 @@ export function codexEditsTranscript(cwd: string): SeedTranscriptEvent[] {
             {
               path: test,
               kind: { type: "add" },
-              diff: "use cadre_relay_client::backoff::{delay, MAX_MS};\nuse std::time::Duration;\n\n#[test]\nfn no_delay_exceeds_the_cap() {\n    for attempt in 0..64 {\n        assert!(delay(attempt) <= Duration::from_millis(MAX_MS));\n    }\n}\n",
+              diff: "use kax_relay_client::backoff::{delay, MAX_MS};\nuse std::time::Duration;\n\n#[test]\nfn no_delay_exceeds_the_cap() {\n    for attempt in 0..64 {\n        assert!(delay(attempt) <= Duration::from_millis(MAX_MS));\n    }\n}\n",
             },
           ],
         },
@@ -235,7 +235,7 @@ export function scopedEditsTranscript(cwd: string, worktree: string, home: strin
     { kind: "user_message", data: { text: "Fix the flaky sidebar test in the feat/sidebar worktree" } },
     ...edit("toolu_scope_0", `${worktree}/packages/client/src/components/Sidebar.tsx`, "onSelect(row)", "onSelect(row.id)"),
     ...edit("toolu_scope_1", `${worktree}/packages/client/src/components/Sidebar.test.tsx`, "await tick();", "await settled();\n    await tick();"),
-    ...write("toolu_scope_2", `${home}/AppData/Local/Temp/repro-sidebar.ps1`, "pnpm --filter @cadre/client test Sidebar\n"),
+    ...write("toolu_scope_2", `${home}/AppData/Local/Temp/repro-sidebar.ps1`, "pnpm --filter @kax/client test Sidebar\n"),
     ...edit("toolu_scope_3", `${home}/.gitconfig`, "autocrlf = true", "autocrlf = input"),
     { kind: "assistant_text", data: { text: "The row passed itself where the handler wanted its id; fixed, and the test now waits for the list to settle." } },
     idle,

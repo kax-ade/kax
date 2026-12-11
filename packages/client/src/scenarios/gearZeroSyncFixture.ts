@@ -1,4 +1,4 @@
-import type { Reply, State } from "@cadre/gear-zero-sync-plugin/contract";
+import type { Reply, State } from "@kax/gear-zero-sync-plugin/contract";
 import { registerGearZeroSyncBridge } from "../plugins/gearZeroSyncBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
 
@@ -36,7 +36,7 @@ export function installGearZeroSyncFixture() {
     openHelpProject: async () => { downloaded = true; },
     canWrite: (...args) => previous?.canWrite(...args) ?? true,
     async call(identity, method, params) {
-      if (!["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(identity.pluginId)) {
+      if (!["kax.gear-zero-sync", "kax.gear-zero-help"].includes(identity.pluginId)) {
         if (previous) return previous.call(identity, method, params);
         throw new Error("No fixture for this plugin");
       }
@@ -60,7 +60,7 @@ export function installGearZeroSyncFixture() {
         const directories: Record<string, string[]> = { ".": ["bus-jam", "games", "pond-kitchen"], games: ["鱼塘 小馆"], "games/鱼塘 小馆": [] };
         return { ok: true, value: { path, workspaceName: state.titleHint || "pond-kitchen", directories: directories[path] ?? [] } };
       }
-      if (identity.contributionId === "cadre.gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
+      if (identity.contributionId === "kax.gear-zero-help.delivery" && state.binding) state.binding.helpRequestId = "help_fixture";
       if (["project.inspect", "task.poll"].includes(method) && project !== (params as { project: string }).project) { project = String((params as { project: string }).project); state.projectId = project; }
       if (method === "task.cancel") { active = false; state.phase = "cancelled"; }
       if (method === "status") return { ok: true, value: { connected: true, name: "Staging Tester", accountId: "fixture-owner", server: state.server, canAssistRooms: true, sourcePush: true, playableUpload: true, sourceMerge: true, emptyDirectoryDownload: true, environmentSelection: true, capabilities: { roomAssistance: true, publicationChoices: 1, customCoverUpload: 1 } } };

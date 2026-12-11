@@ -1,1 +1,1 @@
-import "@cadre/unreal-datatable-plugin/browser";
+import "@kax/unreal-datatable-plugin/browser";

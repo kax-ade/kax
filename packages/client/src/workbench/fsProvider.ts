@@ -1,5 +1,5 @@
 /**
- * A VS Code filesystem provider for the `cadre://` scheme, backed by our own
+ * A VS Code filesystem provider for the `kax://` scheme, backed by our own
  * `src/fs` seam (design doc 2026-08-08-workbench-views-assistant-ui, section 6).
  *
  * ## Why a custom scheme
@@ -8,7 +8,7 @@
  * two machines that both have `C:\repo` collapse onto the same URI: reads route
  * to whichever machine registered last, workspace roots collide, and a remote
  * session can display unrelated local files. Resources are therefore addressed
- * as `cadre://<machineId>/<path>` and the provider routes by **authority**.
+ * as `kax://<machineId>/<path>` and the provider routes by **authority**.
  *
  * ## URI encoding (chosen deliberately; see fsProvider.test.ts for the proofs)
  *
@@ -22,15 +22,15 @@
  *   no further escaping is applied.
  * - **path = the POSIX-normalized absolute path, with a leading `/`.** On Windows
  *   the drive letter stays as the first segment and is **lower-cased**
- *   (`C:\work\cadre` -> `cadre://m-1/c:/work/cadre`, `uri.path === "/c:/work/cadre"`),
+ *   (`C:\work\kax` -> `kax://m-1/c:/work/kax`, `uri.path === "/c:/work/kax"`),
  *   because `URI.toString()` lower-cases a drive letter too, and because that is
  *   exactly what `URI.file()` produces for the `file:` scheme.
  * - Converting **back** to a filesystem path re-upper-cases the drive letter, to
  *   match the casing the daemon reports for session roots - `isUnderRoot` is a
- *   string comparison, so handing `c:/work/cadre/a.ts` to a filesystem rooted at
- *   `C:/work/cadre` would be refused as an escape. The round trip is therefore
+ *   string comparison, so handing `c:/work/kax/a.ts` to a filesystem rooted at
+ *   `C:/work/kax` would be refused as an escape. The round trip is therefore
  *   **canonicalizing, not byte-identical**: `c:/x` and `C:/x` both map to
- *   `cadre://m/c:/x` and both come back as `C:/x`.
+ *   `kax://m/c:/x` and both come back as `C:/x`.
  * - A leading `/<letter>:` is only treated as a drive **on Windows**. Elsewhere it
  *   is an ordinary directory named `c:`. One consequence is unavoidable: on a
  *   case-sensitive machine a top-level directory literally named `C:` loses its
@@ -87,7 +87,7 @@ import {
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
 import type { FileStat, FileSystem } from "../fs/types.js";
-import { normalizePath, usesWindowsPaths } from "@cadre/protocol";
+import { normalizePath, usesWindowsPaths } from "@kax/protocol";
 
 import { DaemonUnavailableError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
@@ -96,7 +96,7 @@ import { detectWindows } from "./hostPlatform.js";
 // Re-exported so that moving it out of this module - see `hostPlatform.ts` - moved nothing else.
 export { detectWindows };
 
-export const CADRE_SCHEME = "cadre";
+export const KAX_SCHEME = "kax";
 
 // ---------------------------------------------------------------------------
 // Platform
@@ -121,7 +121,7 @@ export const CADRE_SCHEME = "cadre";
  * to run a second one that folded on macOS as well, for the `file:`-URI ->
  * session routing behind the dock's `openEditor` bridge. The views-mode cutover
  * deleted that bridge (VS Code opens editors itself, and resources are addressed
- * as `cadre://`), so the divergence is resolved by there being one rule left.
+ * as `kax://`), so the divergence is resolved by there being one rule left.
  * Windows-only is the rule that survived, deliberately: on a case-sensitive macOS
  * volume folding would let `/srv/Root/secret` pass a root check for `/srv/root`,
  * whereas *not* folding on a case-insensitive volume only risks two URIs naming
@@ -144,19 +144,19 @@ const DRIVE = /^[a-zA-Z]:/;
 // URI <-> path
 // ---------------------------------------------------------------------------
 
-/** Build the `cadre://<machineId>/<path>` URI for a filesystem path. */
-export function toCadreUri(machineId: string, path: string, opts: PathOptions = {}): URI {
+/** Build the `kax://<machineId>/<path>` URI for a filesystem path. */
+export function toKaxUri(machineId: string, path: string, opts: PathOptions = {}): URI {
   const authority = toAuthority(machineId);
-  return URI.from({ scheme: CADRE_SCHEME, authority, path: toUriPath(path, opts) });
+  return URI.from({ scheme: KAX_SCHEME, authority, path: toUriPath(path, opts) });
 }
 
-/** Parse a `cadre://` URI back into its machine id and filesystem path. */
-export function fromCadreUri(resource: URI, opts: PathOptions = {}): { machineId: string; path: string } {
-  if (resource.scheme !== CADRE_SCHEME) {
-    throw new Error(`not a ${CADRE_SCHEME}: URI: ${resource.toString()}`);
+/** Parse a `kax://` URI back into its machine id and filesystem path. */
+export function fromKaxUri(resource: URI, opts: PathOptions = {}): { machineId: string; path: string } {
+  if (resource.scheme !== KAX_SCHEME) {
+    throw new Error(`not a ${KAX_SCHEME}: URI: ${resource.toString()}`);
   }
   if (!resource.authority) {
-    throw new Error(`${CADRE_SCHEME}: URI carries no machine id: ${resource.toString()}`);
+    throw new Error(`${KAX_SCHEME}: URI carries no machine id: ${resource.toString()}`);
   }
   return { machineId: resource.authority, path: fromUriPath(resource.path, opts) };
 }
@@ -175,9 +175,9 @@ export function toAuthority(machineId: string): string {
 /** Filesystem path -> `URI.path` (always absolute, always forward slashes). */
 export function toUriPath(path: string, opts: PathOptions = {}): string {
   const windows = opts.windows ?? usesWindowsPaths(undefined, path);
-  // The provider supports local paths. Its URI authority is the CADRE machine ID.
+  // The provider supports local paths. Its URI authority is the KAX machine ID.
   if (windows && /^[\\/]{2}/.test(path)) {
-    throw new Error(`UNC paths are not supported by the cadre:// provider: ${path}`);
+    throw new Error(`UNC paths are not supported by the kax:// provider: ${path}`);
   }
   let p = normalizePath(path, windows ? "windows" : "posix");
   if (windows && DRIVE.test(p)) {
@@ -204,7 +204,7 @@ export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
   const unc = /^[\\/]{2}/.test(uriPath);
   const windows = opts.windows ?? (unc || usesWindowsPaths(undefined, uriPath.replace(/^\//, "")));
   if (windows && unc) {
-    throw new Error(`UNC paths are not supported by the cadre:// provider: ${uriPath}`);
+    throw new Error(`UNC paths are not supported by the kax:// provider: ${uriPath}`);
   }
   let p = uriPath;
   if (windows && /^\/[a-zA-Z]:/.test(p)) {
@@ -220,7 +220,7 @@ export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
 // Machine routing
 // ---------------------------------------------------------------------------
 
-/** What a `cadre://` authority resolves to. */
+/** What a `kax://` authority resolves to. */
 export interface MachineFileSystem {
   /** The seam every operation on this machine goes through. */
   fs: FileSystem;
@@ -288,7 +288,7 @@ export class MachineFileSystemRegistry {
     const existing = this.ids.get(authority);
     if (existing !== undefined && existing !== machineId) {
       throw new Error(
-        `machine ids "${existing}" and "${machineId}" collide as the same cadre:// authority ` +
+        `machine ids "${existing}" and "${machineId}" collide as the same kax:// authority ` +
           `"${authority}"; machine ids must be unique case-insensitively`,
       );
     }
@@ -501,7 +501,7 @@ function mutating(fs: FileSystem, op: "mkdir" | "delete" | "rename"): FileSystem
 // Provider
 // ---------------------------------------------------------------------------
 
-export interface CadreFileSystemProviderOptions extends PathOptions {
+export interface KaxFileSystemProviderOptions extends PathOptions {
   /** Routes an authority to a filesystem. */
   resolve: MachineResolver;
 }
@@ -517,7 +517,7 @@ interface Located {
   uri: URI;
 }
 
-export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadWriteCapability {
+export class KaxFileSystemProvider implements IFileSystemProviderWithFileReadWriteCapability {
   private readonly resolveMachine: MachineResolver;
   private readonly windows: boolean;
 
@@ -537,7 +537,7 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
    * and defaulting it to the UI host is the least-wrong page-wide answer rather than a decision
    * about any particular machine.
    */
-  constructor(options: CadreFileSystemProviderOptions) {
+  constructor(options: KaxFileSystemProviderOptions) {
     this.resolveMachine = options.resolve;
     this.windows = options.windows ?? detectWindows();
     this.capabilities =
@@ -564,9 +564,9 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
   // -- routing ---------------------------------------------------------------
 
   private async locate(resource: URI): Promise<Located> {
-    if (resource.scheme !== CADRE_SCHEME || !resource.authority) {
+    if (resource.scheme !== KAX_SCHEME || !resource.authority) {
       throw providerError(
-        `not a routable ${CADRE_SCHEME}:// resource: ${resource.toString()}`,
+        `not a routable ${KAX_SCHEME}:// resource: ${resource.toString()}`,
         FileSystemProviderErrorCode.Unavailable,
       );
     }
@@ -613,7 +613,7 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
     let uri: URI;
     try {
       path = fromUriPath(resource.path, { windows });
-      uri = toCadreUri(machineId, path, { windows });
+      uri = toKaxUri(machineId, path, { windows });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw providerError(message, FileSystemProviderErrorCode.Unavailable);
@@ -877,7 +877,7 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
 // ---------------------------------------------------------------------------
 
 /**
- * Install the provider for the `cadre://` scheme.
+ * Install the provider for the `kax://` scheme.
  *
  * The import is lazy for the same reason every VS Code import in
  * `services.ts` is: those packages ship CSS that only Vite's `?inline` plugin
@@ -887,9 +887,9 @@ export class CadreFileSystemProvider implements IFileSystemProviderWithFileReadW
  * Must be called **before** `initialize()` - `registerCustomProvider` calls
  * `checkServicesNotInitialized()` and throws afterwards.
  */
-export async function registerCadreFileSystemProvider(
-  provider: CadreFileSystemProvider,
+export async function registerKaxFileSystemProvider(
+  provider: KaxFileSystemProvider,
 ): Promise<void> {
   const { registerCustomProvider } = await import("@codingame/monaco-vscode-files-service-override");
-  registerCustomProvider(CADRE_SCHEME, provider);
+  registerCustomProvider(KAX_SCHEME, provider);
 }

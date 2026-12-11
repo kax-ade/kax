@@ -13,7 +13,7 @@ import { gotoScenario } from "./_ready";
 
 async function branchCommands(page: Page): Promise<Array<Record<string, unknown>>> {
   return page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? [])
+    (window.__kaxScenario?.sent ?? [])
       .filter((command) => command.type === "session.branch")
       .map((command) => command as unknown as Record<string, unknown>),
   );
@@ -45,7 +45,7 @@ test("the answer's Branch button sends a branch at that message, on the source's
   expect(sent!.seed).toBeUndefined();
   // The source is only read: nothing was sent into it.
   const inputs = await page.evaluate(() =>
-    (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "session.input").length,
+    (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "session.input").length,
   );
   expect(inputs).toBe(0);
 });

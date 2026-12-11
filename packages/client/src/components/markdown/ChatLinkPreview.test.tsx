@@ -10,7 +10,7 @@ import { clearMachinePlugins, setMachinePlugins } from "../../workbench/pluginRe
 import { TranscriptSessionProvider } from "../transcript/transcriptSession.js";
 import { MarkdownContent } from "./Markdown.js";
 
-const manifest = BUNDLED_MANIFESTS.find((entry) => entry.id === "cadre.github");
+const manifest = BUNDLED_MANIFESTS.find((entry) => entry.id === "kax.github");
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -48,7 +48,7 @@ describe("GitHub link previews", () => {
       expect(await screen.findByText("Preview title")).not.toBeNull();
       expect(document.querySelector("[data-chat-link-preview]")?.getAttribute("data-chat-link-preview")).toBe(kind);
       expect(call).toHaveBeenCalledTimes(1);
-      expect(call).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m-github", sessionId: "s-preview", pluginId: "cadre.github" }),
+      expect(call).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m-github", sessionId: "s-preview", pluginId: "kax.github" }),
         "linkPreview", { url: canonical });
       act(() => setMachinePlugins("m-github", [{ enabled: false, manifest }]));
       expect(screen.queryByText("Preview title")).toBeNull();

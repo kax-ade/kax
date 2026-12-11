@@ -15,7 +15,7 @@ const SAVED_AT = new Date("2026-08-19T14:03:27.512Z");
 
 const KIT = {
   code: "ABCD-EFGH-JKLM-NPQR",
-  relayUrl: "https://relay.cadre.dev",
+  relayUrl: "https://relay.kax.dev",
   displayName: "Dee Example",
   savedAt: SAVED_AT,
 };
@@ -25,7 +25,7 @@ describe("formatRecoveryKit", () => {
     const text = formatRecoveryKit(KIT);
 
     expect(text).toContain("Recovery code:  ABCD-EFGH-JKLM-NPQR");
-    expect(text).toContain("Relay:          https://relay.cadre.dev");
+    expect(text).toContain("Relay:          https://relay.kax.dev");
     expect(text).toContain("Account:        Dee Example");
     // UTC and ISO order, so the file cannot be misread years later in another locale.
     expect(text).toContain("Saved:          2026-08-19 14:03 UTC");
@@ -122,12 +122,12 @@ describe("saveRecoveryKit", () => {
 
   describe("in a browser tab", () => {
     it("hands the browser a named, attached anchor and cleans up after it", async () => {
-      const result = await saveRecoveryKit("kit contents", "cadre-recovery-code-relay.test-2026-08-19.txt");
+      const result = await saveRecoveryKit("kit contents", "kax-recovery-code-relay.test-2026-08-19.txt");
 
       expect(result).toBe("saved");
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       expect(clicks).toHaveLength(1);
-      expect(clicks[0]!.download).toBe("cadre-recovery-code-relay.test-2026-08-19.txt");
+      expect(clicks[0]!.download).toBe("kax-recovery-code-relay.test-2026-08-19.txt");
       expect(clicks[0]!.href).toBe(OBJECT_URL);
       // Firefox ignores `click()` on a detached anchor, so being in the document is the behaviour.
       expect(clicks[0]!.connected, "the anchor must be in the document when clicked").toBe(true);
@@ -164,12 +164,12 @@ describe("saveRecoveryKit", () => {
     it("asks the host to open a save dialog rather than downloading", async () => {
       invoke.mockResolvedValueOnce(true);
 
-      const result = await saveRecoveryKit("kit contents", "cadre-recovery-code-relay.test-2026-08-19.txt");
+      const result = await saveRecoveryKit("kit contents", "kax-recovery-code-relay.test-2026-08-19.txt");
 
       expect(result).toBe("saved");
       expect(invoke).toHaveBeenCalledWith("save_recovery_kit", {
         contents: "kit contents",
-        suggestedName: "cadre-recovery-code-relay.test-2026-08-19.txt",
+        suggestedName: "kax-recovery-code-relay.test-2026-08-19.txt",
       });
       expect(createObjectURL, "no object URL should hold the code in the webview").not.toHaveBeenCalled();
       expect(clicks).toHaveLength(0);

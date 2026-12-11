@@ -1,6 +1,6 @@
 /**
- * Regenerate every app icon from `src-tauri/app-icon.svg` (Cadre's engraved Gear Zero gear in slate
- * on white; see docs/branding/cadre-logo.md for the design provenance).
+ * Regenerate every app icon from `src-tauri/app-icon.svg` (Kax's engraved Gear Zero gear in slate
+ * on white; see docs/branding/kax-logo.md for the design provenance).
  *
  * - `src-tauri/icons/`: the Windows `.ico` and Store logos, the Linux PNGs, and the iOS and Android
  *   sets, all written by `tauri icon` from the SVG. The Windows ICO places the light-theme mark
@@ -10,7 +10,7 @@
  *   `make-macos-icon.mjs` (#974). Anywhere else the committed `.icns` is left untouched, because
  *   `tauri icon`'s own full-bleed `.icns` is the #974 bug.
  *
- * `src/scripts/macos-icon.test.ts` fails if any of these stops being the white-and-slate Cadre art,
+ * `src/scripts/macos-icon.test.ts` fails if any of these stops being the white-and-slate Kax art,
  * or if the `.icns` loses the grid.
  *
  * Usage (from packages/client): pnpm icons   (or: node scripts/make-icons.mjs)
@@ -43,7 +43,7 @@ export function tauriIcon(args, master = MASTER) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const work = mkdtempSync(join(tmpdir(), "cadre-icons-"));
+  const work = mkdtempSync(join(tmpdir(), "kax-icons-"));
   try {
     const all = join(work, "icons");
     tauriIcon(["-o", all]);

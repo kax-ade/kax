@@ -88,7 +88,7 @@ func TestAProjectionIsRegisteredConfirmedAndHandedBackBesideTheChunks(t *testing
 		projection["nonce"] != "pn" || projection["size"] != float64(42) {
 		t.Fatalf("projection = %v", projection)
 	}
-	if want := "/cadre-archives/ws/ws-1/sess/s-1/p1-1.bin"; pathOf(t, projection["getUrl"].(string)) != want {
+	if want := "/kax-archives/ws/ws-1/sess/s-1/p1-1.bin"; pathOf(t, projection["getUrl"].(string)) != want {
 		t.Fatalf("the projection GET addresses %q", pathOf(t, projection["getUrl"].(string)))
 	}
 	chunks, _ := contents["chunks"].([]any)

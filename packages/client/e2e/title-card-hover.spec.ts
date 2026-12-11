@@ -16,11 +16,11 @@ const cards = "[role='dialog'][aria-label^='details for'], [role='dialog'][aria-
 test("only one title card is up while the pointer runs across sessions and projects", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
   const row = (title: string) => page.getByRole("button", { name: new RegExp(`^open session ${title}`) });
-  const project = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
+  const project = page.locator("div[role='group'][aria-label='kax'] [data-project-fold]");
   const steps = [
     [row("Fix the transport race"), "details for Fix the transport race"],
     [row("Rerun the codex smoke test"), "details for Rerun the codex smoke test"],
-    [project, "cadre project details"],
+    [project, "kax project details"],
     [row("Fix the transport race"), "details for Fix the transport race"],
   ] as const;
 
@@ -56,8 +56,8 @@ test("a click on a session title closes its card for a second, then brings it ba
 
 test("leaving and coming back during the pause opens the card at once", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const project = page.locator("div[role='group'][aria-label='cadre'] [data-project-fold]");
-  const card = page.getByRole("dialog", { name: "cadre project details" });
+  const project = page.locator("div[role='group'][aria-label='kax'] [data-project-fold]");
+  const card = page.getByRole("dialog", { name: "kax project details" });
 
   await project.hover();
   await expect(card).toBeVisible();

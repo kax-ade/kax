@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/recovery"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/recovery"
 )
 
 /*
@@ -486,7 +486,7 @@ func decodeOrgProvisionRequest(raw []byte) (orgProvisionRequest, error) {
 //
 // The 409 read happens *inside* the write transaction and takes a row lock, which the relay's
 // does not. Being inside the transaction is not by itself enough -- the generation row's lock is
-// a *share* lock and does not serialise two `cadre-api` writers -- so Session.HasRecoveryKey
+// a *share* lock and does not serialise two `kax-api` writers -- so Session.HasRecoveryKey
 // locks the user row; see its comment for the un-recoverable account that results without it.
 // Stricter than the relay, in the direction "provisions once" already promises.
 func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request) {

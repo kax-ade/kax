@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 import { usePlatform } from "../../platform/context.js";
 import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
 import { EngineSettings } from "../settings/EngineSettings.js";

@@ -39,7 +39,7 @@ describe("permissionModeGrantsAll", () => {
 });
 
 describe("permissionModeSupported", () => {
-  it("offers CADRE's own gate everywhere and the vendor's plan mode only where it exists", () => {
+  it("offers KAX's own gate everywhere and the vendor's plan mode only where it exists", () => {
     for (const vendor of ["claude", "codex", "gemini"] as const) {
       expect(permissionModeSupported(vendor, "ask")).toBe(true);
       expect(permissionModeSupported(vendor, "bypass")).toBe(true);
@@ -95,7 +95,7 @@ describe("rebindTier", () => {
 
   /*
     T0 and never T1, which is the one tier rule in this file that does not depend on an adapter
-    capability: `ask`/`bypass` change what CADRE's own gate does with the next request and ask the
+    capability: `ask`/`bypass` change what KAX's own gate does with the next request and ask the
     vendor nothing, and `plan` is a control request on the live session. `canSetModelInPlace: false`
     is passed on purpose — a daemon with no in-place *model* switch still changes this in place.
   */
@@ -348,7 +348,7 @@ describe("reservedCliFlag", () => {
   });
 
   /**
-   * `--bare` suppresses hooks, and CADRE's approval gate *is* a hook, so an unreserved `--bare`
+   * `--bare` suppresses hooks, and KAX's approval gate *is* a hook, so an unreserved `--bare`
    * is a second route to the ungated session `--settings` and `--` are reserved against.
    */
   it("refuses --bare, which silently disables the approval gate", () => {
@@ -388,10 +388,10 @@ describe("reservedCliFlag", () => {
     expect(reservedCliFlag("claude", { cliArgs: ["--settings={}"] })).toBe("--settings");
     expect(reservedCliFlag("claude", { cliArgs: ["--setting-sources", "user"] })).toBe("--setting-sources");
     /*
-      `--` is the one that makes "append CADRE's --settings last" insufficient on its own, and it was
+      `--` is the one that makes "append KAX's --settings last" insufficient on its own, and it was
       measured before it was believed: `claude -- --version` printed no version and started a
       session, so everything after `--` is prompt text. `cliArgs: ["--"]` would therefore feed
-      CADRE's own `--settings <json>` to the model as words and leave the session ungated, looking
+      KAX's own `--settings <json>` to the model as words and leave the session ungated, looking
       entirely normal while it did so.
     */
     expect(reservedCliFlag("claude", { cliArgs: ["--"] })).toBe("--");
@@ -552,7 +552,7 @@ describe("which vendors can run in a terminal", () => {
    * refusal in the tab the reader has just left.
    */
   it("changes model in place for claude only, because that is where can_set_model is registered", () => {
-    // `crates/cadred/src/adapters.rs` registers claude with `can_set_model: true` and both others
+    // `crates/kaxd/src/adapters.rs` registers claude with `can_set_model: true` and both others
     // with `false`. Codex runs in `sdk` exactly as claude does and still cannot: its app-server
     // protocol has no equivalent of claude's `set_model` control request, which is why this is a
     // table of its own rather than a reading of `VENDOR_MODES`.
@@ -567,7 +567,7 @@ describe("which vendors can run in a terminal", () => {
   it("re-queries an MCP roster for codex only, because claude reports one once and never again", () => {
     // Codex's driver already calls `mcpServerStatus/list` when a server finishes starting, so
     // asking again costs a request. Claude's roster arrives once, on the `init` frame. The SDK does
-    // have a re-query (`mcpServerStatus()`, `subtype: "mcp_status"`), but CADRE's host does not relay
+    // have a re-query (`mcpServerStatus()`, `subtype: "mcp_status"`), but KAX's host does not relay
     // it — see `VENDOR_REQUERIES_MCP` — so today the only way to learn anything new there is to start
     // the process again, which is `restart` and costs T1.
     expect(vendorCanRequeryMcp("codex")).toBe(true);
@@ -578,13 +578,13 @@ describe("which vendors can run in a terminal", () => {
 
   it("runs gemini in acp mode and nothing else, because that is the only driver it has", () => {
     // D11's first ACP batch. `sdk` would mean the vendor's own Agent SDK as a subprocess, which
-    // CADRE does not drive for Gemini, and `pty` is gated for everyone.
+    // KAX does not drive for Gemini, and `pty` is gated for everyone.
     expect(vendorCanRunMode("gemini", "acp")).toBe(true);
     expect(vendorCanRunMode("gemini", "sdk")).toBe(false);
     expect(vendorCanRunMode("gemini", "pty")).toBe(false);
   });
 
-  it("says a codex terminal is CADRE's boundary, and names what it can be instead", () => {
+  it("says a codex terminal is KAX's boundary, and names what it can be instead", () => {
     const refusal = modeRefusal("codex", "pty", ["sdk"]);
     expect(refusal.reason).toBe("vendor-has-no-adapter");
     expect(refusal.message).toMatch(/cannot run in a terminal/i);
@@ -607,7 +607,7 @@ describe("which vendors can run in a terminal", () => {
 /**
  * Take-over / resume support across all vendors.
  *
- * Antigravity (`gemini`) writes transcripts CADRE mirrors and implements ACP `session/resume` and
+ * Antigravity (`gemini`) writes transcripts KAX mirrors and implements ACP `session/resume` and
  * `session/load`, so all current vendors can resume and adopt stopped conversations.
  */
 describe("takeoverRefusal", () => {
@@ -643,7 +643,7 @@ describe("subagentRefusal", () => {
 
 describe("the built-in model floor", () => {
   it("offers a list for every vendor, so no picker is empty without a daemon harvest", () => {
-    // The reason the table is local rather than server-supplied: CADRE runs with no relay at all,
+    // The reason the table is local rather than server-supplied: KAX runs with no relay at all,
     // and a desktop app that cannot name a model offline is broken in its simplest configuration.
     for (const vendor of ["claude", "codex", "gemini"] as const) {
       expect(builtinModels(vendor).length, vendor).toBeGreaterThan(0);
@@ -717,7 +717,7 @@ describe("MachineModelHarvest", () => {
   });
 
   it("names `unsupported`, which is a property of the build rather than of the machine", () => {
-    // Gemini: `agent-client-protocol` 2.0.0 dropped `availableModels`, so CADRE can never harvest
+    // Gemini: `agent-client-protocol` 2.0.0 dropped `availableModels`, so KAX can never harvest
     // it. "Nothing harvested yet" promises a list that will never arrive.
     expect(MODEL_HARVEST_OUTCOMES).toContain("unsupported");
   });
@@ -726,7 +726,7 @@ describe("MachineModelHarvest", () => {
 describe("provider auth", () => {
   it("names the three ways a machine can authenticate a vendor", () => {
     // Claude's is a *list* rather than a toggle: the CLI's own OAuth login, the settings file the
-    // CLI already has, or a profile CADRE owns. The other vendors use the first and the last.
+    // CLI already has, or a profile KAX owns. The other vendors use the first and the last.
     expect(PROVIDER_AUTH_MODES).toEqual(["cli", "settings-file", "profile"]);
   });
 
@@ -749,13 +749,13 @@ describe("provider auth", () => {
     expect(ProviderProfileInput.parse({ id: "p1", name: "Proxy", token: "" }).token).toBe("");
   });
 
-  it("reports what the installed CLI already has as key/value pairs CADRE only reads", () => {
+  it("reports what the installed CLI already has as key/value pairs KAX only reads", () => {
     const reference = ProviderReference.parse({
       path: "/home/u/.claude.json",
       entries: [{ key: "oauthAccount.emailAddress", value: "a@example.com" }],
     });
     expect(reference.entries[0]?.key).toBe("oauthAccount.emailAddress");
-    // A file CADRE could not read is a statement too, and distinct from one with no entries.
+    // A file KAX could not read is a statement too, and distinct from one with no entries.
     expect(ProviderReference.parse({ entries: [], detail: "not found" }).detail).toBe("not found");
   });
 

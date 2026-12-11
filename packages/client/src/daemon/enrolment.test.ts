@@ -25,7 +25,7 @@ function running(bindings: Binding[] | undefined): DaemonStatus {
       stateDir: "/state",
       logFile: "/state/log",
       startedBy: "app",
-      cadreVersion: "0.1.0",
+      kaxVersion: "0.1.0",
       protocolVersion: "1",
       nodeVersion: "none",
       capabilities: [],
@@ -35,7 +35,7 @@ function running(bindings: Binding[] | undefined): DaemonStatus {
 }
 
 /**
- * A daemon that is not running, with whatever `~/.cadre/bindings/` holds.
+ * A daemon that is not running, with whatever `~/.kax/bindings/` holds.
  *
  * `undefined` means a CLI too old to report the directory at all, which is the only case the old
  * "stopped implies unbound" rule still governs.
@@ -77,7 +77,7 @@ describe("bindingState", () => {
    * The defect this pair exists for: a **stopped** daemon has not forgotten what it is enrolled as.
    *
    * `state !== "running"` used to answer this on its own, so a box whose binding was sitting in
-   * `~/.cadre/bindings/` read as "never enrolled" the moment its daemon was down. The app then drew
+   * `~/.kax/bindings/` read as "never enrolled" the moment its daemon was down. The app then drew
    * an enrolment offer for a machine already on the relay -- and redeeming it mints a *second*
    * machine row for one box, which nothing can delete. Liveness is not identity, and only the
    * directory answers identity.
@@ -103,7 +103,7 @@ describe("bindingState", () => {
    * uplink that plainly serves the target must not read as "never enrolled".
    *
    * The two can disagree about where they are reading — a daemon started under a different
-   * `CADRE_CONFIG_DIR` than this CLI resolves — and in the window between removing a binding file and
+   * `KAX_CONFIG_DIR` than this CLI resolves — and in the window between removing a binding file and
    * the daemon reconciling it. A binding either names is evidence; neither naming one is only the
    * absence of evidence, and the cost of confusing the two is the machine row nothing can delete.
    */

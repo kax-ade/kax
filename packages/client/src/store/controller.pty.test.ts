@@ -7,7 +7,7 @@
  * bytes out of the store, is what this file guards.
  */
 import { describe, expect, it } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
 import type { Engine } from "../engine/engine.js";
 import { createController } from "./controller.js";
 import { createSessionStore } from "./store.js";
@@ -381,7 +381,7 @@ describe("controller pty activity", () => {
 /**
  * A rebind, which is the daemon replacing the terminal under everyone watching it.
  *
- * `cadred` disposes the `PtyBridge` and builds a new one, and says whose job the recovery is: "a client
+ * `kaxd` disposes the `PtyBridge` and builds a new one, and says whose job the recovery is: "a client
  * learns of the restart from `binding_changed` and re-attaches, which is what gets it a snapshot of the
  * *new* terminal" (`manager.ts`). Nothing in this client did, and a **size-only** rebind is the case
  * that hurts: `mode` stays `pty`, so the view's mode-keyed attach effect never re-runs, and the new
@@ -473,7 +473,7 @@ describe("controller pty rebinds", () => {
 /**
  * A refused write, made visible.
  *
- * §7.2 R3 enforces every PTY write in `cadred` and refuses **by name**. Refusals arrive as ordinary
+ * §7.2 R3 enforces every PTY write in `kaxd` and refuses **by name**. Refusals arrive as ordinary
  * `session.event` errors, which a chat view renders in the transcript and a terminal view cannot - it
  * shows no transcript. Worse, the store cannot keep them: `replyError` stamps every one `seq: 0` and
  * `insertBySeq` de-duplicates on (seq, kind), so the second refusal in a session is dropped. Only the
@@ -539,7 +539,7 @@ describe("controller pty refusals", () => {
  * turn" and an empty composer, with their message gone: assistant-ui clears the composer on submit,
  * and at that instant the draft exists nowhere else in the app.
  *
- * `cadred` now echoes the refused `session.input`'s `clientMsgId` as `SessionEvent.requestId`, which
+ * `kaxd` now echoes the refused `session.input`'s `clientMsgId` as `SessionEvent.requestId`, which
  * is what makes this a correlation and not a guess.
  */
 describe("controller input refusals", () => {

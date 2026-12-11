@@ -23,7 +23,7 @@ import { afterAll, describe, expect, it } from "vitest";
  * Four cases used to read `.github/workflows/release.yml` and assert things about it — that the
  * `.dmg` was still uploaded beside the tarball, that only the rolling alias was ever pruned, that
  * every manifest was published as `latest.json`. **That workflow moved to
- * `AlayaGear/gear-cadre-releases` on 2026-09-02**, to build on hosted runners that are free on
+ * `kax-ade/kax-releases` on 2026-09-02**, to build on hosted runners that are free on
  * a public repository, so this suite can no longer read it.
  *
  * The guard was not dropped with the move: it runs there, as the `guard` job at the top of that
@@ -52,15 +52,15 @@ describe("the release uploads what each platform actually installs from", () => 
     // The layout upload-artifact produces *now*: two bundle directories, so the artifact's root is
     // `bundle/` and neither file is at the top level. Reproduced rather than described, because the
     // whole risk is that `findFiles` walks into the wrong one.
-    const dir = mkdtempSync(path.join(tmpdir(), "cadre-release-manifest-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "kax-release-manifest-"));
     scratch.push(dir);
 
     const leg = path.join(dir, "darwin-aarch64");
     mkdirSync(path.join(leg, "dmg"), { recursive: true });
     mkdirSync(path.join(leg, "macos"), { recursive: true });
-    writeFileSync(path.join(leg, "dmg", "Gear.Cadre_0.1.9_aarch64.dmg"), "not a real dmg");
-    writeFileSync(path.join(leg, "macos", "Gear.Cadre.app.tar.gz"), "not a real tarball");
-    writeFileSync(path.join(leg, "macos", "Gear.Cadre.app.tar.gz.sig"), "dW50cnVzdGVkIGNvbW1lbnQ6\n");
+    writeFileSync(path.join(leg, "dmg", "Kax_0.1.9_aarch64.dmg"), "not a real dmg");
+    writeFileSync(path.join(leg, "macos", "Kax.app.tar.gz"), "not a real tarball");
+    writeFileSync(path.join(leg, "macos", "Kax.app.tar.gz.sig"), "dW50cnVzdGVkIGNvbW1lbnQ6\n");
 
     execFileSync(
       process.execPath,
@@ -71,7 +71,7 @@ describe("the release uploads what each platform actually installs from", () => 
     const manifest = JSON.parse(readFileSync(path.join(dir, "latest.json"), "utf8"));
     expect(manifest.version).toBe("0.1.9");
     expect(manifest.platforms["darwin-aarch64"].url).toBe(
-      "https://example.invalid/latest/Gear.Cadre.app.tar.gz",
+      "https://example.invalid/latest/Kax.app.tar.gz",
     );
     // Stated as its own expectation rather than left implicit in the URL above: this is the
     // assertion that fails if a future edit widens the installer pattern.
@@ -82,13 +82,13 @@ describe("the release uploads what each platform actually installs from", () => 
     // Linux reuses one file for both roles, so the trap here is the reverse of the macOS one: the
     // `.sig` sits in the same directory and ends in a superset of the installer's name. A pattern
     // that is not anchored matches it and produces an entry pointing at a signature.
-    const dir = mkdtempSync(path.join(tmpdir(), "cadre-release-manifest-linux-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "kax-release-manifest-linux-"));
     scratch.push(dir);
 
     const leg = path.join(dir, "linux-x86_64", "appimage");
     mkdirSync(leg, { recursive: true });
-    writeFileSync(path.join(leg, "Gear.Cadre_0.1.9_amd64.AppImage"), "not a real AppImage");
-    writeFileSync(path.join(leg, "Gear.Cadre_0.1.9_amd64.AppImage.sig"), "dW50cnVzdGVkIGNvbW1lbnQ6\n");
+    writeFileSync(path.join(leg, "Kax_0.1.9_amd64.AppImage"), "not a real AppImage");
+    writeFileSync(path.join(leg, "Kax_0.1.9_amd64.AppImage.sig"), "dW50cnVzdGVkIGNvbW1lbnQ6\n");
 
     execFileSync(
       process.execPath,
@@ -98,7 +98,7 @@ describe("the release uploads what each platform actually installs from", () => 
 
     const manifest = JSON.parse(readFileSync(path.join(dir, "latest.json"), "utf8"));
     expect(manifest.platforms["linux-x86_64"].url).toBe(
-      "https://example.invalid/latest/Gear.Cadre_0.1.9_amd64.AppImage",
+      "https://example.invalid/latest/Kax_0.1.9_amd64.AppImage",
     );
     expect(manifest.platforms["linux-x86_64"].signature).toBe("dW50cnVzdGVkIGNvbW1lbnQ6");
   });
@@ -121,15 +121,15 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
 
   /** Builds an artifact tree with one small and one deliberately oversized installer. */
   function buildSite(appImageBytes: number) {
-    const dir = mkdtempSync(path.join(tmpdir(), "cadre-site-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "kax-site-"));
     scratch.push(dir);
 
     const artifacts = path.join(dir, "artifacts");
     mkdirSync(path.join(artifacts, "windows-x86_64"), { recursive: true });
     mkdirSync(path.join(artifacts, "linux-x86_64"), { recursive: true });
 
-    const exe = path.join(artifacts, "windows-x86_64", "Gear.Cadre_0.1.9_x64-setup.exe");
-    const img = path.join(artifacts, "linux-x86_64", "Gear.Cadre_0.1.9_amd64.AppImage");
+    const exe = path.join(artifacts, "windows-x86_64", "Kax_0.1.9_x64-setup.exe");
+    const img = path.join(artifacts, "linux-x86_64", "Kax_0.1.9_amd64.AppImage");
     writeFileSync(exe, Buffer.alloc(1024, 1));
     writeFileSync(img, Buffer.alloc(appImageBytes, 2));
     writeFileSync(`${exe}.sig`, "sig\n");
@@ -142,8 +142,8 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
       JSON.stringify({
         version: "0.1.9",
         platforms: {
-          "windows-x86_64": { signature: "a", url: `${GITHUB_BASE}/Gear.Cadre_0.1.9_x64-setup.exe` },
-          "linux-x86_64": { signature: "b", url: `${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage` },
+          "windows-x86_64": { signature: "a", url: `${GITHUB_BASE}/Kax_0.1.9_x64-setup.exe` },
+          "linux-x86_64": { signature: "b", url: `${GITHUB_BASE}/Kax_0.1.9_amd64.AppImage` },
         },
       }),
     );
@@ -175,16 +175,16 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
   it("leaves an oversized artifact on GitHub, in both the page and the feed", () => {
     const { downloads, feed, files } = buildSite(26 * 1024 * 1024);
 
-    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
-    expect(files).toContain("Gear.Cadre_0.1.9_x64-setup.exe");
+    expect(files).not.toContain("Kax_0.1.9_amd64.AppImage");
+    expect(files).toContain("Kax_0.1.9_x64-setup.exe");
 
     const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
-    expect(linux.url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(linux.url).toBe(`${GITHUB_BASE}/Kax_0.1.9_amd64.AppImage`);
     expect(linux.offsite).toBe("GitHub");
 
     // The half that is easy to forget: the updater must be sent to the same place.
-    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
-    expect(feed.platforms["windows-x86_64"].url).toBe(`${SITE_BASE}/Gear.Cadre_0.1.9_x64-setup.exe`);
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Kax_0.1.9_amd64.AppImage`);
+    expect(feed.platforms["windows-x86_64"].url).toBe(`${SITE_BASE}/Kax_0.1.9_x64-setup.exe`);
   });
 
   /**
@@ -203,28 +203,28 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
   it("leaves a file in the mebibyte gap on GitHub, because 25 MB is decimal", () => {
     const { downloads, feed, files } = buildSite(25_687_790);
 
-    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(files).not.toContain("Kax_0.1.9_amd64.AppImage");
     const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
-    expect(linux.url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(linux.url).toBe(`${GITHUB_BASE}/Kax_0.1.9_amd64.AppImage`);
     expect(linux.offsite).toBe("GitHub");
-    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${GITHUB_BASE}/Kax_0.1.9_amd64.AppImage`);
   });
 
   /** And the boundary itself: `>=`, so a file of exactly the ceiling is not mirrored either. */
   it("treats the ceiling itself as too large", () => {
     const { files } = buildSite(25_000_000);
-    expect(files).not.toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(files).not.toContain("Kax_0.1.9_amd64.AppImage");
   });
 
   it("mirrors an artifact that fits, and says so by omitting the offsite tag", () => {
     const { downloads, feed, files } = buildSite(1024);
 
-    expect(files).toContain("Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(files).toContain("Kax_0.1.9_amd64.AppImage");
 
     const linux = downloads.platforms.find((p: { id: string }) => p.id === "linux-x86_64");
-    expect(linux.url).toBe("./Gear.Cadre_0.1.9_amd64.AppImage");
+    expect(linux.url).toBe("./Kax_0.1.9_amd64.AppImage");
     expect(linux.offsite).toBeUndefined();
-    expect(feed.platforms["linux-x86_64"].url).toBe(`${SITE_BASE}/Gear.Cadre_0.1.9_amd64.AppImage`);
+    expect(feed.platforms["linux-x86_64"].url).toBe(`${SITE_BASE}/Kax_0.1.9_amd64.AppImage`);
   });
 
   it("ships the page and its host config beside the artifacts", () => {
@@ -250,7 +250,7 @@ describe("the EdgeOne mirror carries only what EdgeOne accepts", () => {
  */
 describe("the download page's legal footer", () => {
   const page = readFileSync(path.join(SITE_TEMPLATE, "index.html"), "utf8");
-  const relay = /^CADRE_OFFICIAL_RELAY_URL=(.*)$/m
+  const relay = /^KAX_OFFICIAL_RELAY_URL=(.*)$/m
     .exec(readFileSync(path.join(REPO_ROOT, "packages/client/distribution.env"), "utf8"))?.[1]
     ?.trim();
 
@@ -264,7 +264,7 @@ describe("the download page's legal footer", () => {
   it("carries the non-affiliation disclaimer", () => {
     const text = page.replace(/\s+/g, " ");
     expect(text).toContain(
-      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
+      "Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. KAX is an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or OpenAI.",
     );
   });
 });

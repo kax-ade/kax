@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { ProjectInfo, SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
@@ -13,14 +13,14 @@ import { ArchivedPage } from "./ArchivedPage.js";
  * Each one is the chat list's own `SessionRow` -- one line, the click opens it, and Unarchive is on
  * the row's hover actions and its `...` menu, as Archive is in the list. Opening one does not
  * unarchive it; *sending a message in it* does, which is the daemon's rule and is covered by
- * `crates/cadre-daemon/tests/session_meta.rs` and `e2e/session-archive.spec.ts`.
+ * `crates/kax-daemon/tests/session_meta.rs` and `e2e/session-archive.spec.ts`.
  */
 
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
   machineId: "m-1",
-  name: "cadre",
-  path: "C:/work/cadre",
+  name: "kax",
+  path: "C:/work/kax",
   vcs: {
     kind: "git",
     refKind: "branch",
@@ -36,7 +36,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: sessionId,
     status: "running",
     startedAt: RECENT,

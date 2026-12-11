@@ -21,7 +21,7 @@ import { PhoneSignInStep } from "../components/signin/PhoneSignInStep.js";
 import { ApproveSignInDialog } from "../components/signin/ApproveSignInDialog.js";
 import { deviceKeyFingerprint } from "../crypto/device-sas.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
-import type { AltchaChallenge } from "@cadre/crypto/altcha";
+import type { AltchaChallenge } from "@kax/crypto/altcha";
 import type { JoinedServer } from "../store/context.js";
 
 /** A `fetch` that answers the sign-in routes from a table of paths. */
@@ -41,7 +41,7 @@ export function routedFetch(routes: Record<string, { status?: number; body?: unk
 }
 
 /** Exported so registry.tsx can stub the same probe answer without a second copy of it. */
-export const CADRE_VERSION = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+export const KAX_VERSION = { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
 
 /** A `fetch` that never answers, holding a probe mid-flight for the camera. */
 function heldFetch(): typeof fetch {
@@ -126,8 +126,8 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
    */
   "signin-official-login": (
     <SignInDialog
-      officialRelayUrl="https://relay.cadre.dev"
-      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION }, "/auth/config": { body: {emailVerificationRequired:false,localLoginEnabled:false,clerkEnabled:true} } })}
+      officialRelayUrl="https://relay.kax.dev"
+      fetchImpl={routedFetch({ "/version": { body: KAX_VERSION }, "/auth/config": { body: {emailVerificationRequired:false,localLoginEnabled:false,clerkEnabled:true} } })}
       onClose={() => {}}
       onSignedIn={() => {}}
       onPersist={() => {}}
@@ -141,7 +141,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
    */
   "signin-official-unreachable": (
     <SignInDialog
-      officialRelayUrl="https://relay.cadre.dev"
+      officialRelayUrl="https://relay.kax.dev"
       fetchImpl={routedFetch({})}
       onClose={() => {}}
       onSignedIn={() => {}}
@@ -156,8 +156,8 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
   "signin-custom-relay": (
     <AutoClickText text="Use a custom relay">
       <SignInDialog
-        officialRelayUrl="https://relay.cadre.dev"
-        fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+        officialRelayUrl="https://relay.kax.dev"
+        fetchImpl={routedFetch({ "/version": { body: KAX_VERSION } })}
         onClose={() => {}}
         onSignedIn={() => {}}
         onPersist={() => {}}
@@ -167,7 +167,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
 
   /* The address screen on its own, which is also the *first* screen of a self-hosted build. */
   "signin-relay-step": (
-    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} onResolved={() => {}} />
+    <RelayStep fetchImpl={routedFetch({ "/version": { body: KAX_VERSION } })} onResolved={() => {}} />
   ),
 
   /*
@@ -175,7 +175,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
    * is about this *build* rather than about a hypothetical one.
    *
    * Everything above pins the prop, which makes them stable screenshots and makes them blind to
-   * the define behind it: with `CADRE_OFFICIAL_RELAY_URL` reaching nothing, the state a
+   * the define behind it: with `KAX_OFFICIAL_RELAY_URL` reaching nothing, the state a
    * developer actually meets had no coverage at all. Under the scenarios server (`vite`, mode
    * development) this renders the dev fallback, so it fails if that fallback stops arriving.
    *
@@ -193,7 +193,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     />
   ),
 
-  "signin-relay-not-cadre": (
+  "signin-relay-not-kax": (
     <PreFailedRelayStep detail={{ "/version": { body: { hello: "world" } } }} url="https://example.com" />
   ),
   "signin-relay-unreachable": <PreFailedRelayStep detail={{}} url="https://nowhere.test" />,
@@ -204,7 +204,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
    * is not something most people can price. What is on screen is the consequence.
    */
   "signin-relay-insecure": (
-    <PreFailedRelayStep detail={{ "/version": { body: CADRE_VERSION } }} url="http://relay.internal" />
+    <PreFailedRelayStep detail={{ "/version": { body: KAX_VERSION } }} url="http://relay.internal" />
   ),
 
   "signin-credentials": (
@@ -389,7 +389,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
           deviceKind: "desktop",
           devicePublicKey: AWAITING.publicKey,
           requestedFrom: "203.0.113.42",
-          userAgent: "CadreDesktop/0.3 (Windows NT 10.0)",
+          userAgent: "KaxDesktop/0.3 (Windows NT 10.0)",
           createdAt: "2026-12-08T00:00:00.000Z",
           expiresAt: "2026-12-08T00:10:00.000Z",
         },
@@ -505,7 +505,7 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-custom-relay": "Sign in 1b - a relay of your own",
   "signin-relay-step": "Sign in 1b - the address box on its own",
   "signin-relay-step-dev-default": "Sign in 1 - the official relay this build actually carries",
-  "signin-relay-not-cadre": "Sign in 1 - not a CADRE relay",
+  "signin-relay-not-kax": "Sign in 1 - not a KAX relay",
   "signin-relay-unreachable": "Sign in 1 - unreachable",
   "signin-relay-insecure": "Sign in 1 - http, joinable with a warning",
   "signin-credentials": "Sign in 2 - email and password",
@@ -535,7 +535,7 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-relay-step": "The same box without the dialog around it - a self-hosted build's front door.",
   "signin-relay-step-dev-default":
     "No prop, so this is the build-time define: a dev server probes its own proxied origin.",
-  "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
+  "signin-relay-not-kax": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
   "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
   "signin-relay-insecure":
     "A LAN or staging relay with no certificate: no longer a dead end, but continuing takes a second click.",

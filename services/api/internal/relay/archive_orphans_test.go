@@ -197,7 +197,7 @@ func TestTheOrphanAuditSkipsObjectsYoungerThanTheFloor(t *testing.T) {
 
 // A key this repository could not have written is never named, however old and however unreferenced.
 //
-// The bucket may not be CADRE's alone, and a future key shape this build has never heard of must
+// The bucket may not be KAX's alone, and a future key shape this build has never heard of must
 // read as "not mine" rather than as "collect me". Both directions of that are one-way on purpose:
 // an unrecognised key is counted and skipped.
 func TestTheOrphanAuditIgnoresKeysThatAreNotChunkObjects(t *testing.T) {

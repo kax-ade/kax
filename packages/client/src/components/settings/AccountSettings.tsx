@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { signingKeyMatchesPublicKey } from "@cadre/crypto";
+import { signingKeyMatchesPublicKey } from "@kax/crypto";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
 import { getRecoveryStatus } from "../../relay/recovery.js";
 import { deleteAvatar, fetchCurrentAvatarUrl, forgetAvatars, putAvatar } from "../../relay/avatar.js";
 import { toAvatarPng } from "../../lib/avatar-image.js";
-import type { RecoveryStatusResponse } from "@cadre/protocol";
+import type { RecoveryStatusResponse } from "@kax/protocol";
 import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";

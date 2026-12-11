@@ -3,8 +3,8 @@
  * daemon.** Issue #211; the original was deleted by #202 with `packages/daemon`.
  *
  * Every other terminal gate in this repo fakes the agent. `terminal.spec.ts` replaces the transport,
- * `spawn-mode.spec.ts` and `terminal-entry.spec.ts` drive a real `cadred` but hand it
- * `CADRE_FAKE_ADAPTER`, and the scenario harness writes `mode: "pty"` straight into the store. None
+ * `spawn-mode.spec.ts` and `terminal-entry.spec.ts` drive a real `kaxd` but hand it
+ * `KAX_FAKE_ADAPTER`, and the scenario harness writes `mode: "pty"` straight into the store. None
  * of them can see the properties this file exists for, because all of them are properties of the
  * *seam between two channels that only a real CLI has*: PTY bytes on one side, the vendor's own
  * JSONL transcript on the other (DESIGN.md §3.1).
@@ -14,8 +14,8 @@
  * facts came off objects. Both are gone, so every fact here comes off the wire instead — the roster
  * from `session.list`, the event stream and `pty.snapshot` from a control connection, and the client's
  * own commands from a recording proxy in front of its link (`src/test-support/rust-daemon.ts` has all
- * three) — and the daemon is the shipping `cadre` binary with **no `CADRE_FAKE_ADAPTER`**, so
- * `crates/cadre-adapter/src/pty` launches the real `claude`.
+ * three) — and the daemon is the shipping `kax` binary with **no `KAX_FAKE_ADAPTER`**, so
+ * `crates/kax-adapter/src/pty` launches the real `claude`.
  *
  * **One fact does not survive the move: the PTY child's pid.** #211's sketch expected it on
  * `pty.snapshot` and it is not there — see {@link ptySnapshot} for what replaces the original's
@@ -23,7 +23,7 @@
  *
  * # This suite cannot run on a Preview build, and it says so rather than skipping
  *
- * ACP alignment design **D9** gates `pty` out of Preview: `crates/cadred/src/adapters.rs`'s
+ * ACP alignment design **D9** gates `pty` out of Preview: `crates/kaxd/src/adapters.rs`'s
  * `registrations()` registers no `claude-pty`, and `packages/protocol/src/binding.ts`'s
  * `VENDOR_MODES` has no `pty` row. So a Preview daemon has no adapter to resolve `mode: "pty"`
  * against, and *none* of the nine cases describes a reachable product state.
@@ -45,14 +45,14 @@
  *    created or one you trust?" the first time it starts in an unknown one, and that dialog swallows
  *    every keystroke this suite sends. It is per *path*, so a fresh worktree is not trusted even on
  *    a machine that has run `claude` in the main checkout for months (measured: a temp directory
- *    lands on that dialog, `crates/cadre-daemon/tests/live_terminal.rs` prints it). {@link waitForTui}
+ *    lands on that dialog, `crates/kax-daemon/tests/live_terminal.rs` prints it). {@link waitForTui}
  *    detects it and says what to do — run `claude` once in this checkout and answer "Yes, I trust
  *    this folder".
  *
  * # It spends real API calls, so it is not in the default suite
  *
  * `playwright.config.ts` ignores this file and `playwright.pty-live.config.ts` is how it runs
- * (`pnpm --filter @cadre/client test:pty-live`) — the same arrangement `packaged.spec.ts` has, and
+ * (`pnpm --filter @kax/client test:pty-live`) — the same arrangement `packaged.spec.ts` has, and
  * for a reason of the same kind: a bare `playwright test` must not sweep up a file that needs a
  * credentialled CLI. That matters more than it used to: while `test:e2e` enumerated its specs an
  * unlisted one simply never ran, and this file had never been in the list — #227 (merged as #294)
@@ -77,7 +77,7 @@
  *
  * - **"a pty binding with no transcript explains itself"** needs a `pty` binding whose
  *   `transcriptPath` arg is absent — the reachable configuration behind defect #93. Out of process
- *   the daemon always supplies one: `crates/cadred/src/daemon.rs` installs
+ *   the daemon always supplies one: `crates/kaxd/src/daemon.rs` installs
  *   `transcripts::VendorTranscripts` unconditionally and its `path_for` returns `Some` for every
  *   Claude session. The adapter side is ready (`pty/adapter.rs` reads `opts.arg_str("transcriptPath")`
  *   and has the `structured: false` branch); what is missing is a way for a spawn to say "none".
@@ -100,7 +100,7 @@
  * and this suite falsified them on its first run. That is the class of defect #211 says only this
  * file can see, and it is the argument for keeping it even while it cannot run in CI.
  *
- * Issue #295 then decided the case that pin recorded — `cadred` correlates the answer with the
+ * Issue #295 then decided the case that pin recorded — `kaxd` correlates the answer with the
  * `ESC[6n` that asked for it — so case 5 now asserts "Keyboard free". The inversion is what the pin
  * was for; the `pty.ts` measurements it corrected are unchanged and still true.
  */
@@ -109,7 +109,7 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { isTerminalReportOnly } from "@cadre/protocol";
+import { isTerminalReportOnly } from "@kax/protocol";
 import {
   control,
   interceptingProxy,
@@ -125,7 +125,7 @@ import { startDistServer, type DistServer } from "./_dist-server.js";
  *
  * It is also what makes the derived transcript path checkable: the daemon computes
  * `~/.claude/projects/<cwd with every [:\\/.] replaced by ->/<sessionId>.jsonl`
- * (`crates/cadred/src/transcripts.rs::claude_project_hash_for`), and this suite asserts the file the
+ * (`crates/kaxd/src/transcripts.rs::claude_project_hash_for`), and this suite asserts the file the
  * tail is reading exists rather than re-deriving the rule in TypeScript. The original *did* re-derive
  * it, and its own comment called that the coupling it had lost; reading `existsSync` off the path the
  * daemon reported is the version that cannot drift.
@@ -176,14 +176,14 @@ async function requireTerminalBinding(): Promise<void> {
       const advertised = adapters.some((a) => a.vendor === "claude" && a.mode === "pty");
       if (!advertised) {
         throw new Error(
-          "this `cadre` advertises no claude/pty adapter, so nothing here has a product state to "
+          "this `kax` advertises no claude/pty adapter, so nothing here has a product state to "
           + `test. It advertises: ${JSON.stringify(adapters)}.\n`
           + "Two causes, and the daemon's own words are in its log either way:\n"
           + "  1. D9's Preview gate is still down. Restore `ClaudePtyAdapter` to `registrations()` "
-          + "in `crates/cadred/src/adapters.rs` and the `pty` row to `VENDOR_MODES` in "
+          + "in `crates/kaxd/src/adapters.rs` and the `pty` row to `VENDOR_MODES` in "
           + "`packages/protocol/src/binding.ts`; D9 documents both as one line each.\n"
           + "  2. No `claude` on PATH on this machine, which the pty adapter's probe reports as "
-          + "unavailable. Install Claude Code, or point CADRE_CLAUDE_PATH at the executable.\n"
+          + "unavailable. Install Claude Code, or point KAX_CLAUDE_PATH at the executable.\n"
           + `daemon output:\n${probe.output()}`,
         );
       }
@@ -251,7 +251,7 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
   test.setTimeout(600_000);
   daemon = await startDaemon({ home: realHome() });
   ctl = await control(daemon.url, "live-user", "Live User");
-  // The project the switcher offers, registered the way a user registers one. Named `cadre` in the
+  // The project the switcher offers, registered the way a user registers one. Named `kax` in the
   // dialog because a project registered from a directory takes that directory's name — and this one
   // is the checkout, so `basename(CWD)` is what the button says.
   ctl.send({ type: "project.add", machineId: "local", path: CWD, requestId: "pty-live-add" });
@@ -277,7 +277,7 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
-    ["cadre.settings", JSON.stringify(settings)] as const,
+    ["kax.settings", JSON.stringify(settings)] as const,
   );
   await page.goto(`${dist.origin}/index.html`);
   await expect(page.getByRole("region", { name: "chats" }), "the CHATS view never rendered").toBeVisible({
@@ -355,7 +355,7 @@ async function show(page: Page, view: "Chat" | "Terminal", sessionId: string): P
   await viewSwitch(page).getByRole("button", { name: view }).click();
   await expect(
     page.locator(
-      `[data-cadre-session-pane][data-session-kind='${view === "Chat" ? "chat" : "terminal"}']`
+      `[data-kax-session-pane][data-session-kind='${view === "Chat" ? "chat" : "terminal"}']`
       + `[data-session-id='${sessionId}']`,
     ),
   ).toHaveCount(1, { timeout: 30_000 });
@@ -529,7 +529,7 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
    * - the Claude TUI turns **focus reporting** on and asks for the **cursor position**, and
    *   `xterm.js` answers both through the same `onData` event a keystroke arrives on;
    * - `TerminalView` forwards every `onData` chunk as `pty.input`, which is right: the program asked;
-   * - `cadred` claims the turn on `pty.input` unless the chunk is *nothing but* emulator answers
+   * - `kaxd` claims the turn on `pty.input` unless the chunk is *nothing but* emulator answers
    *   (§7.2 R3 puts enforcement there and nowhere else).
    *
    * **What this suite measured, and it is unchanged.** Against `claude` 2.1.218 through the shipping
@@ -538,7 +538,7 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
    * reports and still **refuses the CPR**, and that refusal is still right: xterm encodes modified F3
    * as `CSI 1 ; 2 R`, so nothing that sees only those bytes can tell an answer from a keypress.
    *
-   * **What changed is that `cadred` stopped deciding it from the bytes.** A report is a report only
+   * **What changed is that `kaxd` stopped deciding it from the bytes.** A report is a report only
    * if something asked for it: the daemon counts the `ESC[6n` queries the child sends downstream and
    * admits exactly that many cursor reports back. So the assertion below is inverted from the loss
    * this case used to pin — the reader does **not** hold the keyboard — while the assertion that
@@ -548,7 +548,7 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
    *
    * The counterweight — an unsolicited `CSI 1;2R` still claiming the turn, so modified F3 is not
    * silently swallowed — is fenced where it can be driven exactly, in
-   * `crates/cadre-daemon/tests/pty.rs`. A live CLI cannot be made to *not* ask for the cursor on
+   * `crates/kax-daemon/tests/pty.rs`. A live CLI cannot be made to *not* ask for the cursor on
    * demand.
    *
    * This is the one case in the file that **cannot** be expressed against a fake at all: the bytes it
@@ -642,7 +642,7 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
    * reader's message was *gone*. `controller.sendInput`'s failure callback fires only when the
    * transport could not carry the command, a daemon-side refusal arrives as an ordinary `error`
    * event, and assistant-ui clears its composer on submit — so the text existed nowhere in the app
-   * by the time the error landed. `cadred` echoes the refused `session.input`'s `clientMsgId` on the
+   * by the time the error landed. `kaxd` echoes the refused `session.input`'s `clientMsgId` on the
    * refusal, which is what lets the notice carry the words back.
    */
   test("typing in chat while another connection holds the turn is refused out loud", async ({ page }) => {
@@ -843,15 +843,15 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
    * alone. So in `pty` mode the GUI prompt, the ledger and Phase 3c/3e were unreachable — the tool
    * ran, and the only place anyone could have been asked was inside the TUI.
    *
-   * A `PreToolUse` hook (`crates/cadre-adapter/src/pty/approval_hook.rs`) restores the event on the
+   * A `PreToolUse` hook (`crates/kax-adapter/src/pty/approval_hook.rs`) restores the event on the
    * CLI's own `tool_use_id`, so this is the inversion: the prompt arrives in chat, a click answers
    * it, and the tool then runs or does not.
    *
    * **What makes this the strong form of the claim**: a machine whose `~/.claude/settings.json` sets
    * `defaultMode: bypassPermissions` would otherwise run this tool without asking anyone, so a
-   * prompt appearing at all is CADRE's gate overriding the CLI's own mode.
+   * prompt appearing at all is KAX's gate overriding the CLI's own mode.
    */
-  const TOOL_MARKER = "cadre-e2e-marker-4417";
+  const TOOL_MARKER = "kax-e2e-marker-4417";
   const TOOL_PROMPT = `Run this exact command with the Bash tool: echo ${TOOL_MARKER}`;
 
   /** The request id of the pending approval the daemon raised, once it has. */
@@ -876,7 +876,7 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
     await show(page, "Terminal", sessionId);
     await waitForTui(page);
 
-    // Driven from the TUI by keystroke, so nothing about this turn came through CADRE's own send
+    // Driven from the TUI by keystroke, so nothing about this turn came through KAX's own send
     // path — the gate has to work for a turn the agent's own operator typed at the terminal.
     await typeInTerminal(page, TOOL_PROMPT);
 
@@ -917,10 +917,10 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
   /**
    * Deny, and the denier's name in the model's own context.
    *
-   * The reason string is composed by CADRE (`describe_decider`), never supplied by the client:
+   * The reason string is composed by KAX (`describe_decider`), never supplied by the client:
    * `permission.decision` carries no free-text field, and this text is handed to the model verbatim,
    * so a client-supplied reason would be an untrusted string on a path into the model's context.
-   * What this pins is that CADRE's version of it — including *who* — is what the CLI wrote into the
+   * What this pins is that KAX's version of it — including *who* — is what the CLI wrote into the
    * tool result.
    */
   test("Deny refuses the tool call, and the model is told who refused it", async ({ page }) => {
@@ -946,7 +946,7 @@ test.describe("a real turn is taken, so this describe spends real API calls", ()
       .poll(() => toolResultFor(requestId), { timeout: 300_000, message: "the denied tool never produced a result" })
       .toMatchObject({ isError: true });
     const result = toolResultFor(requestId)!;
-    expect(result.output).toContain("Live User (live-user) denied this tool call in CADRE");
+    expect(result.output).toContain("Live User (live-user) denied this tool call in KAX");
     expect(result.output, "the command ran despite the denial").not.toContain(`${TOOL_MARKER}\n`);
   });
 });

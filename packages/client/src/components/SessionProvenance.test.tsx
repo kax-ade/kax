@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -49,8 +49,8 @@ describe("spawnSourceLine (#977), one fixture per value", () => {
     expect(line({ spawnSource: "codex-cli" })).toBe("Started from: Codex CLI");
     expect(line({ spawnSource: "codex-desktop" })).toBe("Started from: Codex app or IDE");
     expect(line({ spawnSource: "codex-exec", spawnSourceDetail: "codex_exec · exec" })).toBe("Started from: Codex CLI (exec)");
-    expect(line({ spawnSource: "cadre" })).toBe("Started in CADRE");
-    expect(line({ spawnSource: "cadre", spawnSourceDetail: "Ann" })).toBe("Started in CADRE by Ann");
+    expect(line({ spawnSource: "kax" })).toBe("Started in KAX");
+    expect(line({ spawnSource: "kax", spawnSourceDetail: "Ann" })).toBe("Started in KAX by Ann");
     expect(line({ spawnSource: "other", spawnSourceDetail: "claude-zed" })).toBe("Started from: another program (claude-zed)");
   });
 
@@ -61,14 +61,14 @@ describe("spawnSourceLine (#977), one fixture per value", () => {
 
   it("says a branch was branched, and from what (#1027)", () => {
     const branchedFrom = { sessionId: "s-src", machineId: "m", vendor: "claude", method: "seeded", title: "Fix login" } as const;
-    expect(line({ spawnSource: "cadre", spawnSourceDetail: "Ann", branchedFrom })).toBe("Branched in CADRE from Fix login");
-    expect(line({ spawnSource: "cadre", branchedFrom: { ...branchedFrom, title: undefined } })).toBe("Branched in CADRE from another chat");
+    expect(line({ spawnSource: "kax", spawnSourceDetail: "Ann", branchedFrom })).toBe("Branched in KAX from Fix login");
+    expect(line({ spawnSource: "kax", branchedFrom: { ...branchedFrom, title: undefined } })).toBe("Branched in KAX from another chat");
   });
 
   it("is localised", async () => {
     await changeLocale("zh-CN");
     expect(line({ spawnSource: "codex-exec" })).toBe("启动方式：Codex 命令行（exec）");
-    expect(line({ spawnSource: "cadre", spawnSourceDetail: "Ann" })).toBe("由 Ann 在 CADRE 中启动");
+    expect(line({ spawnSource: "kax", spawnSourceDetail: "Ann" })).toBe("由 Ann 在 KAX 中启动");
   });
 });
 
@@ -96,10 +96,10 @@ describe("SessionProvenance", () => {
     expect(screen.getByTestId("session-card-last-active").textContent).toMatch(/^Last active 1 hour ago · /);
   });
 
-  it("dates a CADRE session from its spawn", () => {
+  it("dates a KAX session from its spawn", () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    renderCard(summary({ spawnSource: "cadre", spawnSourceDetail: "Ann", startedAt: "2026-09-26T11:58:00.000Z", modifiedAt: "2026-09-26T11:58:00.000Z" }));
-    expect(screen.getByTestId("session-card-source").textContent).toBe("Started in CADRE by Ann");
+    renderCard(summary({ spawnSource: "kax", spawnSourceDetail: "Ann", startedAt: "2026-09-26T11:58:00.000Z", modifiedAt: "2026-09-26T11:58:00.000Z" }));
+    expect(screen.getByTestId("session-card-source").textContent).toBe("Started in KAX by Ann");
     expect(screen.getByTestId("session-card-started").textContent).toMatch(/^Started 2 minutes ago · /);
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { builtinProviderManifest, type MachineProvider, type ProviderProbe, type Vendor } from "@cadre/protocol";
+import { builtinProviderManifest, type MachineProvider, type ProviderProbe, type Vendor } from "@kax/protocol";
 import { vendorSelectable } from "./vendorSelectable.js";
 
 function provider(vendor: Vendor, probe?: ProviderProbe): MachineProvider {

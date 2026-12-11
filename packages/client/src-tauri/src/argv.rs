@@ -1,4 +1,4 @@
-//! The argv allowlist for `cadre_exec` (bundled-daemon design §10.2, §12.4).
+//! The argv allowlist for `kax_exec` (bundled-daemon design §10.2, §12.4).
 //!
 //! **This is a security boundary, not input tidying.** A webview compromise reaches whatever this
 //! function lets through, and it must hold on its own: `app.security.csp` now carries a real policy
@@ -12,7 +12,7 @@
 //! No shell string is ever constructed either; the validated vector is handed to
 //! `std::process::Command` as argv. Between the two, an injected argument has nowhere to go.
 
-/// `cadre daemon <verb>` (§7.9). `up`, `spawn` and `login` are deliberately absent: the app starts a
+/// `kax daemon <verb>` (§7.9). `up`, `spawn` and `login` are deliberately absent: the app starts a
 /// daemon through `daemon start`, which does the detached spawn and exits (§7.4), and it has no
 /// business running a foreground engine or a session inside its own process tree.
 const VERBS: [&str; 6] = ["start", "stop", "restart", "status", "logs", "mirror"];
@@ -36,7 +36,7 @@ const NUMERIC_FLAGS: [&str; 4] = ["--port", "--wait", "--timeout", "--lines"];
 /// Flags that take no value.
 const BOOL_FLAGS: [&str; 3] = ["--json", "--force", "--no-mirror"];
 
-/// Which flags each subcommand accepts, mirroring `USAGE` in `crates/cadre-cli/src/usage.rs`.
+/// Which flags each subcommand accepts, mirroring `USAGE` in `crates/kax-cli/src/usage.rs`.
 /// A flag the verb does not take is rejected here rather than left for the CLI to ignore.
 fn flags_for(verb: &str) -> &'static [&'static str] {
     match verb {
@@ -50,12 +50,12 @@ fn flags_for(verb: &str) -> &'static [&'static str] {
     }
 }
 
-/// `--follow` never returns, and every call through `cadre_exec` is bounded by a timeout, so asking
+/// `--follow` never returns, and every call through `kax_exec` is bounded by a timeout, so asking
 /// for it could only ever produce a killed child and a truncated tail. The GUI tails the log through
 /// `tauri-plugin-fs` instead (§8.3).
 const REJECTED_WITH_REASON: [(&str, &str); 1] = [(
     "--follow",
-    "--follow cannot be run through cadre_exec; read the log file directly",
+    "--follow cannot be run through kax_exec; read the log file directly",
 )];
 
 /// Validates a webview-supplied argv against the allowlist and returns it unchanged on success.

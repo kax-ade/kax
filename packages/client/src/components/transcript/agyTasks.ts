@@ -1,4 +1,4 @@
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { extractAntigravityBackgroundTaskId, parseAntigravityCommandExit } from "./tool-kind.js";
 
 /** Final outcome folded from a later Antigravity `SYSTEM_MESSAGE` onto its originating `run_command`. */

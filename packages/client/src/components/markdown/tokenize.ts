@@ -202,14 +202,14 @@ async function loadTokenizer(): Promise<Tokenizer | null> {
       import("../../workbench/theme.js"),
     ]);
     // The first tokens depend on the active theme's scopes. VS Code's default theme can
-    // produce only mtk1 spans while the workbench is still applying CADRE's token colors.
+    // produce only mtk1 spans while the workbench is still applying KAX's token colors.
     const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
     if (!(await applyWorkbenchTheme(mode))) return null;
     const languageService = (await getService(ILanguageService)) as unknown as LanguageServiceLike;
     return { languageService, tokenizeToString };
   } catch (err) {
     // Highlighting is decoration. Losing it must cost a console line, not a blank code block.
-    console.warn("[cadre] fenced-code highlighting is unavailable", err);
+    console.warn("[kax] fenced-code highlighting is unavailable", err);
     return null;
   }
 }
@@ -257,7 +257,7 @@ export async function tokenizeFence(code: string, info: string): Promise<string 
   try {
     html = await loaded.tokenizeToString(loaded.languageService, code, languageId);
   } catch (err) {
-    console.warn(`[cadre] could not tokenize a ${languageId} fence`, err);
+    console.warn(`[kax] could not tokenize a ${languageId} fence`, err);
     return null;
   }
   if (!isTokenizerOutput(html)) return null;

@@ -1,5 +1,5 @@
 {
-  "$comment": "The model-family spelling rules (#1373), one id at a time, including the near misses each rule must not catch. Read by BOTH classifiers' tests -- `model_family` in crates/cadred/src/models.rs and `modelFamily` in packages/client/src/components/modelFamily.ts -- so the daemon's ordering and the GUI's grouping cannot drift apart. `family` is the engine's wire name (`codex` is OpenAI's family), or null for an id the spelling does not name.",
+  "$comment": "The model-family spelling rules (#1373), one id at a time, including the near misses each rule must not catch. Read by BOTH classifiers' tests -- `model_family` in crates/kaxd/src/models.rs and `modelFamily` in packages/client/src/components/modelFamily.ts -- so the daemon's ordering and the GUI's grouping cannot drift apart. `family` is the engine's wire name (`codex` is OpenAI's family), or null for an id the spelling does not name.",
   "cases": [
     {
       "id": "claude-opus-5",

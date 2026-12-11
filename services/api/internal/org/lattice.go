@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+	"github.com/kax-ade/kax/services/api/internal/rolelattice"
 )
 
 /*
@@ -438,7 +438,7 @@ type DeviceKey struct {
 //
 // `Devices` is **every** live device the user holds, oldest first -- `devices where revokedAt is
 // null`, with no `take 1`. It used to be the first one only, which is what `toUser`
-// (`store-prisma.ts:739`) joined, and issue #180 is what that cost: `cadre login` mints a device
+// (`store-prisma.ts:739`) joined, and issue #180 is what that cost: `kax login` mints a device
 // keypair per machine, so a member signed in on two machines had the `share` fan-out name one key
 // and their other machine could open nothing sealed from it.
 //

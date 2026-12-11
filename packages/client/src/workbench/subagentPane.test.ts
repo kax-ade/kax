@@ -26,18 +26,18 @@ describe("subagent identity URI", () => {
 
   /**
    * A session resource is **not** a subagent resource. Buddy mode decides an editor's role by scheme,
-   * so the two must never alias: a `cadre-session:` tab is the conversation (I1), a `cadre-subagent:`
+   * so the two must never alias: a `kax-session:` tab is the conversation (I1), a `kax-subagent:`
    * tab is a reference beside it (I2).
    */
   it("answers nothing for a session resource, or any other scheme", () => {
     expect(subagentRefFromResource(sessionResource({ sessionId: "s-1" }))).toBeUndefined();
-    expect(subagentRefFromResource(URI.parse("cadre://m/x.ts"))).toBeUndefined();
+    expect(subagentRefFromResource(URI.parse("kax://m/x.ts"))).toBeUndefined();
   });
 
   it("accepts only the canonical shape", () => {
-    expect(subagentRefFromResource(URI.parse("cadre-subagent://host/s-1"))).toBeUndefined();
-    expect(subagentRefFromResource(URI.parse("cadre-subagent:/s-1?v=2"))).toBeUndefined();
-    expect(subagentRefFromResource(URI.parse("cadre-subagent:/"))).toBeUndefined();
+    expect(subagentRefFromResource(URI.parse("kax-subagent://host/s-1"))).toBeUndefined();
+    expect(subagentRefFromResource(URI.parse("kax-subagent:/s-1?v=2"))).toBeUndefined();
+    expect(subagentRefFromResource(URI.parse("kax-subagent:/"))).toBeUndefined();
   });
 });
 
@@ -55,11 +55,11 @@ describe("buddy mode's exists for a remembered subagent", () => {
 
   it("asks the roster, not the file service", () => {
     const known = { sessionExists: (id: string) => id === "s-child" };
-    expect(subagentExists("cadre-subagent:/s-child", known, parse)).toBe(true);
-    expect(subagentExists("cadre-subagent:/s-gone", known, parse)).toBe(false);
+    expect(subagentExists("kax-subagent:/s-child", known, parse)).toBe(true);
+    expect(subagentExists("kax-subagent:/s-gone", known, parse)).toBe(false);
   });
 
   it("has no opinion about a file, so the file service keeps that question", () => {
-    expect(subagentExists("cadre://m/x.ts", { sessionExists: () => true }, parse)).toBeUndefined();
+    expect(subagentExists("kax://m/x.ts", { sessionExists: () => true }, parse)).toBeUndefined();
   });
 });

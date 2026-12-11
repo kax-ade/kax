@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { useT } from "../../i18n/index.js";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useAddProjectTarget } from "../project/addProjectTarget.js";

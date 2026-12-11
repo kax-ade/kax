@@ -29,8 +29,8 @@ fn main() {
 
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
-    let unguarded = std::env::var_os("CADRE_IPC_PROBE_UNGUARDED").is_some();
-    let window_grant = std::env::var_os("CADRE_IPC_PROBE_WINDOW_GRANT").is_some();
+    let unguarded = std::env::var_os("KAX_IPC_PROBE_UNGUARDED").is_some();
+    let window_grant = std::env::var_os("KAX_IPC_PROBE_WINDOW_GRANT").is_some();
     let guarded = host_ipc::main_only(dispatch);
     tauri::Builder::default()
         .invoke_handler(move |invoke| if unguarded { dispatch(invoke) } else { guarded(invoke) })
@@ -45,7 +45,7 @@ fn main() {
                 app.add_capability(r#"{"identifier":"negative-window-grant","windows":["main"],"permissions":["core:window:allow-is-fullscreen"]}"#)?;
             }
             let window = tauri::window::WindowBuilder::new(app, "main")
-                .title("Cadre — isolated IPC fixture")
+                .title("Kax — isolated IPC fixture")
                 .inner_size(600., 240.)
                 .build()?;
             for (index, label) in ["main", "untrusted-game"].into_iter().enumerate() {

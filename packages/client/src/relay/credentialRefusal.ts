@@ -2,7 +2,7 @@
  * What to tell a person whose stored account the relay has refused for good (#203 §F).
  *
  * The relay answers a revoked device's own key with 403 `device revoked`, and a suspended account's
- * with 403 `account suspended`; `@cadre/transport` turns both into a {@link RelayCredentialRefusedError}.
+ * with 403 `account suspended`; `@kax/transport` turns both into a {@link RelayCredentialRefusedError}.
  * Before that, both reached the screen as `relay auth failed: 401` under "The machine list could not
  * be loaded", beside a "Relay network disconnected" bar: the wrong sentence over the wrong diagnosis,
  * for a condition whose remedy is a person's and not a retry's.
@@ -13,7 +13,7 @@
  * Titles are plain English constants like the neighbouring {@link MACHINE_LIST_UNAVAILABLE}: the
  * workbench problem surface keys on them and is not translated yet.
  */
-import { RelayCredentialRefusedError } from "@cadre/transport/client";
+import { RelayCredentialRefusedError } from "@kax/transport/client";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import { MACHINE_LIST_UNAVAILABLE } from "./registry.js";
 

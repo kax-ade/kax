@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
+	"github.com/kax-ade/kax/services/api/internal/rolelattice"
 )
 
 // Role is the four-tier workspace role. The empty string is "no layer granted" -- the `null`
@@ -39,11 +39,11 @@ type RoleScope struct {
 // The rule is `packages/relay/src/effective-role.ts`, layer for layer and short-circuit for
 // short-circuit, and it lives once in internal/rolelattice: the four corners a fresh
 // implementation would get wrong, the layer order, and the fact that errors deny *as errors* are
-// all documented there. `cadre-api`'s org surface resolves the same questions about the same users
+// all documented there. `kax-api`'s org surface resolves the same questions about the same users
 // and used to carry its own transcription of it; issue #164 is what that cost, and the shared
 // resolver is the answer. The dependency runs from each service to the algorithm and never between
 // the two services, so the reason the duplication existed -- `relay.Store` is a connection-plane
-// interface holding uplinks, fences and rooms, and `cadre-api` has none of it -- is untouched.
+// interface holding uplinks, fences and rooms, and `kax-api` has none of it -- is untouched.
 //
 // What stays here is this relay's half: the Store, its reads, and its ErrNotFound. That half is
 // still duplicated on purpose, and role_agreement_test.go is what watches it.

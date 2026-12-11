@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { generateSigningKeyPair } from "@cadre/crypto";
+import { generateSigningKeyPair } from "@kax/crypto";
 import { RecoverWithCode } from "./RecoveryStep.js";
 import type { JoinedServer } from "../../store/context.js";
 
 /**
  * The key-file half of the recovery prompt (#755). The recovery itself -- that the file the real
- * `cadre` binary exports certifies a new device -- is proved end to end in
+ * `kax` binary exports certifies a new device -- is proved end to end in
  * `relay/recovery-key-roundtrip.test.ts` under node. What is left for this screen is what a person
  * sees: that the key route is offered at all, that a wrong key is answered as a wrong key rather than
  * as a signed-in device, and that the right one completes the sign-in holding the root.
@@ -58,7 +58,7 @@ describe("RecoverWithCode, with an exported key", () => {
     const { onRecovered } = renderStep();
     fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
     fireEvent.change(screen.getByLabelText("recovery key"), {
-      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+      target: { value: `KAX account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
     });
     fireEvent.click(screen.getByRole("button", { name: "Recover" }));
 
@@ -89,7 +89,7 @@ describe("RecoverWithCode, with an exported key", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
     fireEvent.change(screen.getByLabelText("recovery key"), {
-      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+      target: { value: `KAX account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
     });
     fireEvent.click(screen.getByRole("button", { name: "Recover" }));
 
@@ -159,7 +159,7 @@ describe("RecoverWithCode progress", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use a recovery key instead" }));
     expect(screen.queryAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(false);
     fireEvent.change(screen.getByLabelText("recovery key"), {
-      target: { value: `CADRE account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
+      target: { value: `KAX account recovery key\n\nRecovery key:         ${ROOT.secretKey}\n` },
     });
     fireEvent.click(screen.getByRole("button", { name: "Recover" }));
     await waitFor(() => expect(screen.getAllByRole("status").some((node) => node.textContent === "Recovering...")).toBe(true));

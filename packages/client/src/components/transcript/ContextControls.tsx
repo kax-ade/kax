@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Gauge } from "lucide-react";
-import type { ProviderQuotaMsg, ProviderQuotaWindowMsg, SessionContextMsg, SessionContextResultMsg } from "@cadre/protocol";
+import type { ProviderQuotaMsg, ProviderQuotaWindowMsg, SessionContextMsg, SessionContextResultMsg } from "@kax/protocol";
 import { useLocale, useT } from "../../i18n/index.js";
 import { useController } from "../../react/context.js";
 import { Button } from "../ui/button.js";

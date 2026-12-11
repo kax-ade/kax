@@ -1,13 +1,13 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-const SECTION = "[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary']";
+const SECTION = "[data-kax-plugin-section='kax.git-panel:kax.git-panel.summary']";
 
 async function openPanel(page: import("@playwright/test").Page, id = "plugin-git-panel") {
   await page.setViewportSize({ width: 1500, height: 1000 });
   await gotoScenario(page, id);
   const section = page.locator(SECTION);
-  const panel = section.locator("[data-cadre-native-panel]");
+  const panel = section.locator("[data-kax-native-panel]");
   await expect(panel.getByRole("button", { name: "Git", exact: true })).toBeVisible();
   return { section, panel };
 }
@@ -138,7 +138,7 @@ test("pull requests preserve their sources and open through a host link gesture"
   await expect(row).toContainText("Opened by this session, open now");
   await expect(row).toContainText("Summary card: goals, subagents and git");
   await row.click();
-  await expect.poll(() => page.evaluate(() => window.__cadreOpenExternal)).toContain("https://github.com/AlayaGear/gear-cadre/pull/1061");
+  await expect.poll(() => page.evaluate(() => window.__kaxOpenExternal)).toContain("https://github.com/kax-ade/kax/pull/1061");
 });
 
 test("a chat with no commits states the earned absence", async ({ page }) => {
@@ -162,7 +162,7 @@ for (const vendor of ["claude", "codex"] as const) test(`${vendor} supports Git 
   // Codex has no Claude `pr-link` record: this label must come from its successful native command.
   await expect(pr).toContainText("Opened by this session, open now");
   await pr.click();
-  await expect.poll(() => page.evaluate(() => window.__cadreOpenExternal)).toContain("https://github.com/AlayaGear/gear-cadre/pull/1061");
+  await expect.poll(() => page.evaluate(() => window.__kaxOpenExternal)).toContain("https://github.com/kax-ade/kax/pull/1061");
 });
 
 for (const width of [390, 1500]) for (const mode of ["light", "dark"]) {
@@ -170,7 +170,7 @@ for (const width of [390, 1500]) for (const mode of ["light", "dark"]) {
     await page.setViewportSize({ width, height: 1000 });
     await gotoScenario(page, "plugin-git-panel", { query: { mode } });
     if (width === 390) await page.getByRole("button", { name: "Show the chat summary", exact: true }).click();
-    const panel = page.locator("[data-cadre-native-panel]");
+    const panel = page.locator("[data-kax-native-panel]");
     await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
     await expect(page.locator(SECTION).locator("iframe")).toBeHidden();
     await expect.poll(() => page.locator(SECTION).evaluate((node) => node.scrollWidth <= node.clientWidth || getComputedStyle(node).display === "contents")).toBe(true);
@@ -186,9 +186,9 @@ test.describe.serial("Git rows open the existing Review tab", () => {
     const summary = page.getByRole("button", { name: "Show the chat summary", exact: true });
     await expect(summary).toBeVisible();
     await summary.click();
-    const panel = page.locator("[data-cadre-native-panel]");
+    const panel = page.locator("[data-kax-native-panel]");
     await panel.locator(kind === "commit" ? "[data-panel-row^='session:']" : "[data-panel-row^='change:']").first().click();
-    const review = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
+    const review = page.locator("[data-kax-review-pane][data-session-id='session-editor']");
     await expect(review.locator("[data-review-source='git']")).toHaveCount(1);
     await expect(review.locator("[data-review-git-scope]")).toHaveText(kind === "commit" ? /Commit/ : /Uncommitted changes/);
     await expect(review).toContainText(kind === "commit" ? "4f2a1c9" : "GitSections.tsx");

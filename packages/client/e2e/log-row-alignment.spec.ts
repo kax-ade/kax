@@ -103,7 +103,7 @@ test.describe("machinery rows", () => {
     await gotoScenario(page, "session-agent-working");
     await expect(page.locator('[data-machinery-row="plan"], [data-testid="plan-part"]')).toHaveCount(0);
     // No `DataFallback` for it either: the part is registered, it just renders nothing.
-    await expect(page.locator('[data-machinery-row="cadre-plan"]')).toHaveCount(0);
+    await expect(page.locator('[data-machinery-row="kax-plan"]')).toHaveCount(0);
   });
 
   /**
@@ -263,7 +263,7 @@ test.describe("machinery rows", () => {
       const box = view.getBoundingClientRect();
       const left = box.left + Number.parseFloat(style.paddingLeft);
       const right = box.right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(style.paddingRight);
-      return [...document.querySelectorAll("[data-cadre-time-divider]")].map((el) => {
+      return [...document.querySelectorAll("[data-kax-time-divider]")].map((el) => {
         const el_ = el.getBoundingClientRect();
         return { left: Math.round(el_.left - left), right: Math.round(right - el_.right) };
       });

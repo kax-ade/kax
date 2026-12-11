@@ -29,7 +29,7 @@
  *   daemon tests those arrays with `contains`, so the mapping is direct.
  *
  *   `has:` is the exception and it is the daemon's, not this module's: `SearchFilter::matches` in
- *   `crates/cadre-adapter/src/search.rs` tests it with `!wanted.iter().all(...)`, and
+ *   `crates/kax-adapter/src/search.rs` tests it with `!wanted.iter().all(...)`, and
  *   `packages/protocol/src/search.ts` documents the field as "messages containing all of these".
  *   So `has:code has:error` is a message that has *both*, not either. That is the useful reading —
  *   the content flags are orthogonal properties of one message rather than alternatives, and "a
@@ -51,7 +51,7 @@ import {
   SEARCH_LIMIT_DEFAULT,
   SEARCH_LIMIT_MAX,
   type SessionSearchCmdMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 
 /** The token keys this box understands. Closed: anything else is free text. */
 export const TOKEN_KEYS = [

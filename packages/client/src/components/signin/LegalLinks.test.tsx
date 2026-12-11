@@ -13,7 +13,7 @@ import { CredentialsStep } from "./CredentialsStep.js";
  * whether they appear -- and on which tab they read as consent.
  */
 
-const OFFICIAL = "https://cadre.example.com";
+const OFFICIAL = "https://kax.example.com";
 
 function noProof(): AltchaDeps {
   return { fetchChallenge: async () => null, solve: async () => ({ ok: true, payload: "P", number: 1 }) };

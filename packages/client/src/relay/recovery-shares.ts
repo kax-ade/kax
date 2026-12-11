@@ -2,7 +2,7 @@ import {
   RecoveryShareInfo,
   type RecoveryShareInfo as RecoveryShareInfoType,
   type RecoveryShareProvisionRequest,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { relayFailure } from "./errors.js";
 
 function recoverySharesUrl(base: string, suffix = ""): string {

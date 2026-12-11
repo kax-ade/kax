@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ReplyCommandInfo } from "@cadre/protocol";
+import type { ReplyCommandInfo } from "@kax/protocol";
 import { ReplyCommandClient } from "./client.js";
 import { commandTestEngine } from "./testEngine.js";
 const clients: ReplyCommandClient[] = [];

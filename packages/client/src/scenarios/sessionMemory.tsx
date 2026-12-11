@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { StoreApi } from "zustand/vanilla";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import type { SessionState } from "../store/store.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { useSessionState } from "../react/context.js";
@@ -11,7 +11,7 @@ export function seedMemorySessions(store: StoreApi<SessionState>, mock: MockSess
   const replay = new URLSearchParams(window.location.search).get("memoryReplay") !== "off";
   const ts = "2026-11-05T00:00:00Z";
   const sessions: SessionSummary[] = Array.from({ length: 40 }, (_, i) => ({
-    sessionId: `memory-${i}`, machineId: "local", vendor: "claude", adapterId: "claude-tail", cwd: "C:/work/cadre",
+    sessionId: `memory-${i}`, machineId: "local", vendor: "claude", adapterId: "claude-tail", cwd: "C:/work/kax",
     name: `Conversation ${i + 1}`, state: "dead", status: "ended", lastSeq: 0, startedAt: ts, modifiedAt: ts,
   }));
   store.getState().applyEvent({ type: "session.list.result", sessions });

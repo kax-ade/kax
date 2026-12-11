@@ -4,7 +4,7 @@ import {
   PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
   describeProtocolMismatch, isProtocolCompatible,
   type BinaryFrameHeaderMsg, type DaemonEventMsg,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { decodeBinaryFrame, encodeBinaryFrame, toBytes } from "./binary-frame.js";
 import { decodeClientFrame, encodeFrame } from "./frame.js";
 import type { SessionHost, ReplyContext } from "./host.js";

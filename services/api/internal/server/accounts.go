@@ -6,17 +6,17 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/org"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/accountexport"
+	"github.com/kax-ade/kax/services/api/internal/accounts"
+	"github.com/kax-ade/kax/services/api/internal/auth"
+	"github.com/kax-ade/kax/services/api/internal/challenge"
+	"github.com/kax-ade/kax/services/api/internal/clerk"
+	"github.com/kax-ade/kax/services/api/internal/email"
+	"github.com/kax-ade/kax/services/api/internal/identity"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/org"
+	"github.com/kax-ade/kax/services/api/internal/ratelimit"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 /*
@@ -74,7 +74,7 @@ still on the relay and came across with the org surface; see accounts_writes.go'
 why they are gated even though `DeviceAuthRequest` does not flip with the `identity` group.
 
 The relay's boot-time `bootstrapAdmin` is not a route and is not here, but the *capability* is:
-`accounts.BootstrapFirstAdmin` performs the same seed from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` on this
+`accounts.BootstrapFirstAdmin` performs the same seed from `KAX_BOOTSTRAP_ADMIN_PUBKEY` on this
 service's startup path, so the flip does not take it away. See internal/accounts/bootstrap.go.
 
 */
@@ -83,7 +83,7 @@ service's startup path, so the flip does not take it away. See internal/accounts
 type AccountRoutes struct {
 	Clerk *clerk.Client
 	// ClerkOnly withdraws every local password acquisition route. Device-key
-	// authentication, refresh and machine enrollment remain CADRE's own flows.
+	// authentication, refresh and machine enrollment remain KAX's own flows.
 	ClerkOnly bool
 	// Verifier authenticates the caller on the three device routes. The other six are
 	// unauthenticated by design -- they are how a caller gets a token in the first place.
@@ -105,7 +105,7 @@ type AccountRoutes struct {
 	// Writes serves the six mutating routes, gated by the writer generation.
 	//
 	// **Nil is the correct value until the cutover**, and is what a deployment that has not set
-	// CADRE_API_IDENTITY_WRITER_GENERATION gets: those six are then registered and answer 501
+	// KAX_API_IDENTITY_WRITER_GENERATION gets: those six are then registered and answer 501
 	// unconditionally. Non-nil does not mean "this service writes" either -- it means "this
 	// service will write once the generation row says so".
 	Writes *accounts.Writer
@@ -153,7 +153,7 @@ type AccountRoutes struct {
 	RequireKeyProof bool
 	// RefuseLegacyKeyProof ends the compatibility window for key-binding proofs (#995 §2): when
 	// true, a proof signed over the bare nonce -- what clients before KeyBindingProofSince send --
-	// is refused, and only the `cadre-key-binding:v1:` transcript is accepted. cadre-api derives it
+	// is refused, and only the `kax-key-binding:v1:` transcript is accepted. kax-api derives it
 	// from MinClientVersion, so raising the floor past KeyBindingProofSince is the one edit that
 	// ends the window.
 	RefuseLegacyKeyProof bool

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { SessionEventMsg, SessionSummary } from "@kax/protocol";
 import { createSessionStore } from "../store/store.js";
 import { emptyConfigStore } from "../store/configStore.js";
 import { NotificationInbox, attentionCount } from "./inbox.js";
@@ -56,10 +56,10 @@ describe("notification inbox", () => {
   });
   it("reuses background task interpretation and removes a job when it finishes", () => {
     const h = harness();
-    const events = [event(1, "tool_call", { toolCallId: "c1", name: "mcp__cadre__assets__generate" }), event(2, "tool_result", { toolCallId: "c1", output: { id: "job1", status: "running", label: "Draw a flower" } })];
+    const events = [event(1, "tool_call", { toolCallId: "c1", name: "mcp__kax__assets__generate" }), event(2, "tool_result", { toolCallId: "c1", output: { id: "job1", status: "running", label: "Draw a flower" } })];
     h.setEvents(events);
     expect(h.inbox.getSnapshot()).toMatchObject([{ kind: "task", body: "Draw a flower" }]);
-    h.setEvents([...events, event(3, "tool_call", { toolCallId: "c2", name: "mcp__cadre__assets__status" }), event(4, "tool_result", { toolCallId: "c2", output: { id: "job1", status: "completed" } })]);
+    h.setEvents([...events, event(3, "tool_call", { toolCallId: "c2", name: "mcp__kax__assets__status" }), event(4, "tool_result", { toolCallId: "c2", output: { id: "job1", status: "completed" } })]);
     expect(h.inbox.getSnapshot()).toHaveLength(0);
   });
   it("persists read state and activity across restarts without duplicating replay", async () => {

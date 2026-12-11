@@ -127,7 +127,7 @@ const capacitorCspMeta = cspMetaFrom(baseCsp);
  * app ships a blank page. Failing the build when the file is missing turns that into a loud error.
  */
 const mobileEntryAsIndex: Plugin = {
-  name: "cadre-mobile-entry-as-index",
+  name: "kax-mobile-entry-as-index",
   apply: "build",
   enforce: "post",
   generateBundle(_options, bundle) {
@@ -159,7 +159,7 @@ const mobileEntryAsIndex: Plugin = {
 /**
  * `"present"` or `"absent"`: whether this checkout has `plugins/` (#740). Throws -- failing the
  * config, and so every build and test -- when it is missing and the build requires it
- * (`CADRE_REQUIRE_PLUGINS=1`, or an official build). See `scripts/bundled-plugins.mjs`.
+ * (`KAX_REQUIRE_PLUGINS=1`, or an official build). See `scripts/bundled-plugins.mjs`.
  */
 const PLUGINS_MODE = pluginsMode() as "present" | "absent";
 /** Without plugins/: the files that cannot compile, of which vitest runs none. */
@@ -195,7 +195,7 @@ function pluginFrameFile(url: string): string | undefined {
 const PLUGIN_FRAME_MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
 
 const pluginFrames: Plugin = {
-  name: "cadre-plugin-frames",
+  name: "kax-plugin-frames",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
       const url = (req.url ?? "").split("?")[0]!;
@@ -277,8 +277,8 @@ const gamePreviewEvidenceCssAsString: Plugin = {
   name: "resolve-game-preview-evidence-css",
   enforce: "pre",
   resolveId(source, importer) {
-    if (source !== "@cadre/game-preview-plugin/evidence.css?inline" || !importer) return undefined;
-    const file = createRequire(importer).resolve("@cadre/game-preview-plugin/evidence.css").replace(/\\/g, "/");
+    if (source !== "@kax/game-preview-plugin/evidence.css?inline" || !importer) return undefined;
+    const file = createRequire(importer).resolve("@kax/game-preview-plugin/evidence.css").replace(/\\/g, "/");
     return file + "?raw";
   },
 };
@@ -286,11 +286,11 @@ const gamePreviewEvidenceCssAsString: Plugin = {
 const gamePreviewEvidenceCssEsbuild = {
   name: "resolve-game-preview-evidence-css",
   setup(build: { onResolve(options: { filter: RegExp }, callback: (args: { path: string; importer: string }) => unknown): void; onLoad(options: { filter: RegExp; namespace: string }, callback: (args: { path: string }) => unknown): void }) {
-    build.onResolve({ filter: /^@cadre\/game-preview-plugin\/evidence\.css\?inline$/ }, args => {
-      const file = createRequire(args.importer).resolve("@cadre/game-preview-plugin/evidence.css");
-      return { path: file, namespace: "cadre-game-preview-evidence-css" };
+    build.onResolve({ filter: /^@kax\/game-preview-plugin\/evidence\.css\?inline$/ }, args => {
+      const file = createRequire(args.importer).resolve("@kax/game-preview-plugin/evidence.css");
+      return { path: file, namespace: "kax-game-preview-evidence-css" };
     });
-    build.onLoad({ filter: /\.css$/, namespace: "cadre-game-preview-evidence-css" }, args => ({
+    build.onLoad({ filter: /\.css$/, namespace: "kax-game-preview-evidence-css" }, args => ({
       contents: readFileSync(args.path, "utf8"), loader: "text",
     }));
   },
@@ -348,7 +348,7 @@ function productVersion(): string {
  * value `src/platform/buildVersion.ts` compares against the running engine's, so that an engine
  * built before a feature merged can say so instead of looking like a feature that does not exist.
  *
- * A **commit**, not the moment of the build, matching `crates/cadred/build.rs`. A build timestamp
+ * A **commit**, not the moment of the build, matching `crates/kaxd/build.rs`. A build timestamp
  * would move every time the dev server restarted, and a warning keyed on it would fire with nothing
  * actually wrong — noise on the one surface whose value is that it stays quiet.
  *
@@ -381,12 +381,12 @@ const DEV_PORT = 3000;
 /**
  * The two Go services behind the dev gateway, overridable for a host-run stack.
  *
- * deploy/docker-compose.dev.yml publishes cadre-api on 8788 and cadre-relay on 8790. Someone
- * running `go run ./cmd/cadre-api` on the host instead (deploy/README.md, "Development") can move
+ * deploy/docker-compose.dev.yml publishes kax-api on 8788 and kax-relay on 8790. Someone
+ * running `go run ./cmd/kax-api` on the host instead (deploy/README.md, "Development") can move
  * either without editing this file.
  */
-const DEV_API_ORIGIN = process.env.CADRE_DEV_API_ORIGIN ?? "http://127.0.0.1:8788";
-const DEV_RELAY_ORIGIN = process.env.CADRE_DEV_RELAY_ORIGIN ?? "http://127.0.0.1:8790";
+const DEV_API_ORIGIN = process.env.KAX_DEV_API_ORIGIN ?? "http://127.0.0.1:8788";
+const DEV_RELAY_ORIGIN = process.env.KAX_DEV_RELAY_ORIGIN ?? "http://127.0.0.1:8790";
 
 /**
  * Caddy's path split (deploy/caddy/Caddyfile), reproduced on the dev server.
@@ -482,10 +482,10 @@ export default defineConfig(({ mode, command }) => {
     // The phone app carries no plugin frames: its entry runs no plugin host.
     plugins: [
       {
-        name: "cadre-desktop-dev-origin",
+        name: "kax-desktop-dev-origin",
         apply: "serve",
         configResolved(config) {
-          if (process.env.CADRE_TAURI_DEV === "1") assertDesktopDevPort(config.server.port, DEV_PORT);
+          if (process.env.KAX_TAURI_DEV === "1") assertDesktopDevPort(config.server.port, DEV_PORT);
         },
       },
       gamePreviewEvidenceCssAsString, vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
@@ -513,20 +513,20 @@ export default defineConfig(({ mode, command }) => {
     // instead of raw multibyte UTF-8.
     esbuild: { charset: "ascii" },
     define: {
-      CADRE_TARGET: JSON.stringify(isCapacitor ? "capacitor" : isWeb ? "web" : "tauri"),
-      CADRE_APP_VERSION: JSON.stringify(productVersion()),
+      KAX_TARGET: JSON.stringify(isCapacitor ? "capacitor" : isWeb ? "web" : "tauri"),
+      KAX_APP_VERSION: JSON.stringify(productVersion()),
       // #451: what this bundle was built *from*, as opposed to what it is called. See
       // `sourceRevision` for why it is a commit and not a build time, and
       // `src/daemon/status.ts`'s `engineBuildSkew` for what reads it.
-      CADRE_BUILD_COMMIT: JSON.stringify(revision.commit),
-      CADRE_BUILD_COMMITTED_AT: JSON.stringify(revision.committedAt),
+      KAX_BUILD_COMMIT: JSON.stringify(revision.commit),
+      KAX_BUILD_COMMITTED_AT: JSON.stringify(revision.committedAt),
       // The relay offered as "official" on the first step of sign-in, so a first-run user
-      // does not need to know a URL. A distribution sets CADRE_OFFICIAL_RELAY_URL in the build
+      // does not need to know a URL. A distribution sets KAX_OFFICIAL_RELAY_URL in the build
       // environment; empty hides the option rather than pointing it at nothing -- see
       // src/platform/officialRelay.ts.
       //
       // The dev server falls back to **its own origin**, which is the dev gateway: the proxy in
-      // `server.proxy` below path-splits to cadre-api and cadre-relay exactly as caddy does, so
+      // `server.proxy` below path-splits to kax-api and kax-relay exactly as caddy does, so
       // this is the one address in dev that answers the whole sign-in flow *and* the relay
       // connection after it. A service port cannot be named here instead -- see
       // DEV_GATEWAY_PROXY for the two independent reasons why, one of which is that it fails as
@@ -540,13 +540,13 @@ export default defineConfig(({ mode, command }) => {
       // the enrolment flow across two machines -- set the variable, which wins in every mode
       // (asserted by officialRelay.test.ts, "is whatever the build environment names"):
       //
-      //   CADRE_OFFICIAL_RELAY_URL=https://relay.example.com pnpm --filter @cadre/client dev
+      //   KAX_OFFICIAL_RELAY_URL=https://relay.example.com pnpm --filter @kax/client dev
       //
       // That is an override and not the default on purpose. The dev gateway is *local*; routing
       // dev sign-in through a public origin trades a free request for a round trip, and stops
       // `pnpm dev` working without a network.
-      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(
-        process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
+      KAX_OFFICIAL_RELAY_URL: JSON.stringify(
+        process.env.KAX_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
       ),
     },
     resolve: {
@@ -564,7 +564,7 @@ export default defineConfig(({ mode, command }) => {
        *
        * Two things this does *not* buy, both worth knowing before pointing another machine at it:
        * `preview.host` inherits this, so the preview server is exposed too; and the relay this
-       * build offers stays `http://localhost:${DEV_PORT}` (see CADRE_OFFICIAL_RELAY_URL), which on
+       * build offers stays `http://localhost:${DEV_PORT}` (see KAX_OFFICIAL_RELAY_URL), which on
        * another machine means that machine's own loopback. Overriding it with a LAN address does
        * not help either -- probeRelay refuses cleartext to anything but loopback
        * (src/relay/version.ts) -- so cross-machine dev wants a `.localhost` name or TLS.
@@ -638,7 +638,7 @@ export default defineConfig(({ mode, command }) => {
       setupFiles: ["./vitest.setup.ts"],
       environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
       /**
-       * Build the `cadre` binary the daemon-backed suites drive, once, before any worker starts.
+       * Build the `kax` binary the daemon-backed suites drive, once, before any worker starts.
        * See `src/test-support/global-setup.ts` for why this may not happen inside a test.
        */
       globalSetup: ["./src/test-support/global-setup.ts"],

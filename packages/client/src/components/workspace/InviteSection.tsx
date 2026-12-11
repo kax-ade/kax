@@ -5,7 +5,7 @@ import type {
   WorkspaceInviteLinkInfo,
   WorkspaceInviteResponse,
   WorkspaceJoinRequestInfo,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
 import { workspaceInviteLink, workspaceWebInviteLink } from "../../relay/invite.js";
@@ -34,7 +34,7 @@ const ROLES: RedeemableRole[] = ["admin", "member", "viewer"];
  * ## Both the code and the link, deliberately
  *
  * The **code** is what fits in a chat message and what the Join box has always taken. The **link**
- * is `cadre://join?code=&relay=`, which carries the one thing the code cannot - *which server it is
+ * is `kax://join?code=&relay=`, which carries the one thing the code cannot - *which server it is
  * good on* - and is therefore what lets `parseWorkspaceInvite` refuse a redemption on the wrong
  * relay rather than reporting the resulting failure as a bad code. Offering only the link would
  * break every reader whose chat client does not linkify a custom scheme; offering only the code
@@ -211,8 +211,8 @@ export function InviteSection({
       <div className="grid gap-1">
         <h3 className="text-sm font-medium">Invite someone to {workspace.name}</h3>
         {/*
-          "Paste", never "open" or "click": no `cadre:` URL scheme is registered with the OS (#138),
-          so opening the link does not reach CADRE, and a teammate told to open it is stuck with
+          "Paste", never "open" or "click": no `kax:` URL scheme is registered with the OS (#138),
+          so opening the link does not reach KAX, and a teammate told to open it is stuck with
           nothing to act on. Pasting it into the rail's + -> Join box is the path that works, and the
           one sentence here that says where that box is saves them hunting for it.
         */}

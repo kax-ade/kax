@@ -37,7 +37,7 @@ func testStorage(t *testing.T, endpoint string) *S3ArchiveStorage {
 	storage, err := NewS3ArchiveStorage(ArchiveS3Config{
 		Endpoint: endpoint, Region: "us-east-1",
 		AccessKeyID: "AKIAIOSFODNN7EXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		Bucket: "cadre-archives", URLTTLSeconds: 300,
+		Bucket: "kax-archives", URLTTLSeconds: 300,
 		Now: fixedClock("2026-08-15T10:00:00Z"),
 	})
 	if err != nil {
@@ -108,7 +108,7 @@ func TestArchiveS3RawTTLAndSSEHeaders(t *testing.T) {
 		Region:           "us-east-1",
 		AccessKeyID:      "AKIAIOSFODNN7EXAMPLE",
 		SecretAccessKey:  "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		Bucket:           "cadre-archives",
+		Bucket:           "kax-archives",
 		URLTTLSeconds:    300,
 		RawURLTTLSeconds: 45,
 		SSEAlgorithm:     "AES256",
@@ -164,7 +164,7 @@ func TestArchiveS3RawTTLAndSSEHeaders(t *testing.T) {
 		Region:           "us-east-1",
 		AccessKeyID:      "AKIAIOSFODNN7EXAMPLE",
 		SecretAccessKey:  "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		Bucket:           "cadre-archives",
+		Bucket:           "kax-archives",
 		URLTTLSeconds:    600,
 		RawURLTTLSeconds: 301,
 	}); err == nil {
@@ -182,7 +182,7 @@ func TestPresignedURLsCarrySigV4QueryAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the presigned URL is not a URL: %v", err)
 	}
-	if parsed.Path != "/cadre-archives/ws/ws-1/sess/s-1/0-e1-0.bin" {
+	if parsed.Path != "/kax-archives/ws/ws-1/sess/s-1/0-e1-0.bin" {
 		// Path style, forced. Virtual-host addressing needs DNS per bucket, which the bundled Garage in the dev
 		// stack does not have, and a signature computed for one style does not verify under the
 		// other.
@@ -311,7 +311,7 @@ func TestTheStorageConfigurationIsValidated(t *testing.T) {
 // minted URL and GETs them back through another.
 //
 // It runs against an S3-compatible store (the dev stack's Garage; verified against Garage v2.4.1)
-// when `CADRE_ARCHIVE_S3_TEST=1` and skips otherwise, so
+// when `KAX_ARCHIVE_S3_TEST=1` and skips otherwise, so
 // `go test ./...` on a machine with no object store still passes. The bucket is **created and
 // dropped by this test** and its name carries a per-run random suffix: no bucket another service is
 // using is read, written or removed.
@@ -321,8 +321,8 @@ func TestTheStorageConfigurationIsValidated(t *testing.T) {
 // on purpose. presignRaw calls the same four primitives the production presigner calls, so a bug in
 // any of them fails this test at the bucket step rather than being hidden by a second client.
 func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
-	if os.Getenv("CADRE_ARCHIVE_S3_TEST") != "1" {
-		t.Skip("CADRE_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
+	if os.Getenv("KAX_ARCHIVE_S3_TEST") != "1" {
+		t.Skip("KAX_ARCHIVE_S3_TEST is not 1, so the object-store round trip is skipped. Set it " +
 			"with S3_ENDPOINT, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY to run it against an S3-compatible store (the dev stack's Garage, whose key then needs the createBucket permission); " +
 			"the bucket it uses is created and dropped by the test.")
 	}
@@ -338,7 +338,7 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("cannot name a throwaway bucket: %v", err)
 	}
-	bucket := "cadre-go-archive-test-" + hex.EncodeToString(suffix)
+	bucket := "kax-go-archive-test-" + hex.EncodeToString(suffix)
 	objectKey := chunkObjectKey(ChunkObjectKeyInput{
 		WorkspaceID: "ws-1", SessionID: "s-1", KeyID: 0, Index: 0, FenceEpoch: pointer(1),
 	})
@@ -499,7 +499,7 @@ func TestTheBucketListingIsAddressedAndPagedTheWayS3Specifies(t *testing.T) {
 		if r.URL.Query().Get("continuation-token") == "" {
 			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-  <Name>cadre-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
+  <Name>kax-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
   <IsTruncated>true</IsTruncated>
   <NextContinuationToken>`+token+`</NextContinuationToken>
   <Contents>
@@ -512,7 +512,7 @@ func TestTheBucketListingIsAddressedAndPagedTheWayS3Specifies(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-  <Name>cadre-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
+  <Name>kax-archives</Name><Prefix>ws/</Prefix><KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys>
   <IsTruncated>false</IsTruncated>
   <Contents>
     <Key>ws/ws-1/sess/s-1/0-e2-0.bin</Key>
@@ -561,7 +561,7 @@ func TestTheBucketListingIsAddressedAndPagedTheWayS3Specifies(t *testing.T) {
 	}
 	// Path style, forced, exactly as the object presigner does: the bucket is in the path and the
 	// listing addresses the bucket itself rather than a key under it.
-	if requests[0].Path != "/cadre-archives" {
+	if requests[0].Path != "/kax-archives" {
 		t.Errorf("the listing addressed %q rather than the bucket", requests[0].Path)
 	}
 	query := requests[0].Query()

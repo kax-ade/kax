@@ -47,7 +47,7 @@ test.describe.serial("import selection", () => {
 
   test("the Import projects page ticks nothing, keeps its button on screen, and keeps the ticks", async ({ page }) => {
     await gotoScenario(page, "import-projects-page");
-    const importPage = page.locator("[data-cadre-workspace-page='importProjects']");
+    const importPage = page.locator("[data-kax-workspace-page='importProjects']");
     await expect(importPage.getByRole("checkbox", { name: "C:/work/api", exact: true })).not.toBeChecked();
     await expect(importPage.getByRole("checkbox", { name: "C:/scratch/notes", exact: true })).not.toBeChecked();
     const button = importPage.getByTestId("import-projects-actions").getByRole("button", { name: "Import selected folders (0)" });
@@ -77,6 +77,6 @@ test.describe.serial("import selection", () => {
     // And flipping the switch on the page registered nothing: it waits for the page to close.
     await page.waitForTimeout(300);
     expect(await page.evaluate(() =>
-      (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").length)).toBe(0);
+      (window.__kaxScenario?.sent ?? []).filter((command) => command.type === "project.add").length)).toBe(0);
   });
 });

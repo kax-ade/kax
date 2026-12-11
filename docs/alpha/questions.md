@@ -40,14 +40,14 @@ Settings)? §13 says this "needs user testing with real pairs".
 ### Q2. Is a read-only mirror plus take-over enough? (§13 "Human-started injection demand")
 
 A session started in a terminal is shown **read-only**. Taking it over moves it into a
-session CADRE manages. Is that enough? Or do people need to **type into** a session they
+session KAX manages. Is that enough? Or do people need to **type into** a session they
 started themselves, live, without taking it over?
 
 - **Evidence:** how often testers mirror a terminal session, how often they then take it over,
   and whether they wanted to type into it when they did not take it over.
 - **How we collect it:**
   - survey questions S5 and S6;
-  - the calls: "show us the last time you watched a terminal session in CADRE";
+  - the calls: "show us the last time you watched a terminal session in KAX";
   - issues and Discussion posts asking for live injection, tallied by the triage owner.
 - **Answered when:** we can say either "take-over covers it", or "injection is needed for
   v1, for these workflows".
@@ -70,11 +70,11 @@ Pairing many machines with many people must not become painful.
 
 ### Q4. Is the edge over Orca real, and valued? (§13 "Differentiation vs. Orca")
 
-CADRE's claimed edge is **live multi-human** collaboration plus **P2P**. Is that gap real,
+KAX's claimed edge is **live multi-human** collaboration plus **P2P**. Is that gap real,
 and do people value it?
 
-- **Evidence:** whether testers who know Orca, or similar tools, can name something CADRE did
-  that the other could not. Whether they would keep using CADRE after the alpha. Whether
+- **Evidence:** whether testers who know Orca, or similar tools, can name something KAX did
+  that the other could not. Whether they would keep using KAX after the alpha. Whether
   anyone noticed or cared that sessions ran P2P.
 - **How we collect it:**
   - survey questions S1, S2 and S8;
@@ -102,14 +102,14 @@ plus a 1–5 scale. The form is anonymous unless the tester chooses to leave a n
 
 | # | question | for |
 |---|---|---|
-| S1 | How likely are you to keep using CADRE after the alpha? (1–5) Why? | Q4 |
-| S2 | What did CADRE let you do that your usual setup does not? | Q4 |
+| S1 | How likely are you to keep using KAX after the alpha? (1–5) Why? | Q4 |
+| S2 | What did KAX let you do that your usual setup does not? | Q4 |
 | S3 | Did you steer a session together with someone else at the same time? If so: shared-queue, turn-lock, or both? | Q1 |
 | S4 | If you tried both, which would you keep, and what went wrong in the other? | Q1 |
 | S5 | Did you watch a session you had started yourself in a terminal? Did you take it over? | Q2 |
 | S6 | When you watched without taking over, did you want to type into it? What for? | Q2 |
 | S7 | Adding your second machine, or your first teammate: where did you get stuck, if anywhere? (1–5 for ease) | Q3 |
-| S8 | Have you used Orca or a similar tool? What does it do better, and what does CADRE do better? | Q4 |
+| S8 | Have you used Orca or a similar tool? What does it do better, and what does KAX do better? | Q4 |
 
 Add at most two questions per wave about something specific to that wave, for example a
 feature that changed during it. Keep the survey under five minutes.

@@ -25,16 +25,16 @@ export const connection = {
     actionErrorAria: "守护进程操作错误",
 
     mirrorNextOn: "已开启。下一个守护进程会以只读方式显示你在自己终端里发起的对话。",
-    mirrorNextOff: "已关闭。下一个守护进程只显示由 CADRE 发起的会话。",
+    mirrorNextOff: "已关闭。下一个守护进程只显示由 KAX 发起的会话。",
     mirrorForeignOn: "已保存为开启。在本应用之外启动的守护进程会保持其启动时的设置，直到被重启。",
     mirrorForeignOff: "已保存为关闭。在本应用之外启动的守护进程会保持其启动时的设置，直到被重启。",
     mirrorPendingOn: "已保存。该守护进程没有在镜像 —— 它在此次更改之前就已启动。重启后生效。",
     mirrorPendingOff: "已保存。该守护进程仍在镜像；它已接管的记录会在它停止时消失。重启后生效。",
     mirrorLiveOn: "已开启。你在自己终端里发起的对话会以只读方式出现在这里。",
-    mirrorLiveOff: "已关闭。这里只显示由 CADRE 发起的会话。",
+    mirrorLiveOff: "已关闭。这里只显示由 KAX 发起的会话。",
 
-    mirrorAria: "镜像在 CADRE 之外发起的会话",
-    mirrorLabel: "镜像在 CADRE 之外发起的会话",
+    mirrorAria: "镜像在 KAX 之外发起的会话",
+    mirrorLabel: "镜像在 KAX 之外发起的会话",
     mirrorStatusAria: "镜像状态",
 
     stateChecking: "检查中...",
@@ -70,7 +70,7 @@ export const connection = {
     ariaLabel: "本机引擎未运行",
     title: "本机引擎未运行",
     titleFailed: "本机引擎启动失败",
-    body: "在 cadre 引擎运行之前，这里无法启动或恢复任何会话。",
+    body: "在 kax 引擎运行之前，这里无法启动或恢复任何会话。",
     start: "启动引擎",
     starting: "正在启动…",
     openSettings: "打开设置",
@@ -91,7 +91,7 @@ export const connection = {
     ariaLabel: "引擎版本与本应用不一致",
     // 刻意不指明方向：引擎也可能比应用更新（例如单独升级过 CLI），此时"有更新的引擎在等待"是错的。
     title: "本机引擎与应用版本不一致",
-    body: "本应用附带 cadre {{expected}}，而本机正在运行的引擎是 {{actual}}。重启引擎即可加载本应用附带的版本。",
+    body: "本应用附带 kax {{expected}}，而本机正在运行的引擎是 {{actual}}。重启引擎即可加载本应用附带的版本。",
     restart: "重启引擎",
     // 中文无复数变化，但仍需提供 _one/_other：i18next 依据 count 选择键名，缺任一个都会回退成键名本身。
     confirmSessions_one: "将停止 1 个正在运行的会话，且无法从中断处恢复。其记录会保留。",
@@ -106,7 +106,7 @@ export const connection = {
 
   appUpdate: {
     ariaLabel: "应用更新已就绪",
-    title: "CADRE {{version}} 已可安装",
+    title: "KAX {{version}} 已可安装",
     body: "不会影响正在运行的会话——应用重启期间引擎会继续运行。",
     install: "安装并重启",
     always: "以后启动时自动安装",
@@ -129,21 +129,21 @@ export const connection = {
     manualFailed: "无法打开浏览器。安装包在 {{url}}",
     dismiss: "稍后",
     checkFailedAria: "检查更新失败",
-    checkFailed: "无法检查更新：{{reason}}。如果你处于离线状态，这是正常的；CADRE 会在一小时后重试。",
+    checkFailed: "无法检查更新：{{reason}}。如果你处于离线状态，这是正常的；KAX 会在一小时后重试。",
     checkFailedDismiss: "关闭",
   },
 
   engineStarting: {
     sectionAria: "引擎正在启动",
     title: "正在启动引擎",
-    body: "CADRE 通过本机上的引擎驱动智能体。它会监视你的文件夹，并在这个窗口关闭后继续运行 —— 所以应用没打开时，你的工作也会继续。",
+    body: "KAX 通过本机上的引擎驱动智能体。它会监视你的文件夹，并在这个窗口关闭后继续运行 —— 所以应用没打开时，你的工作也会继续。",
   },
 
   daemonUnavailable: {
     sectionAria: "守护进程不可用",
     titleNoDaemon: "找不到可用的守护进程",
     titleFailed: "无法连接到守护进程",
-    noDaemonBody: "CADRE 通过本机上的引擎驱动智能体 —— 一个 <mono>cadred</mono> 守护进程，它监视你的文件夹，并在这个窗口关闭后继续运行。以下地址没有任何响应：",
+    noDaemonBody: "KAX 通过本机上的引擎驱动智能体 —— 一个 <mono>kaxd</mono> 守护进程，它监视你的文件夹，并在这个窗口关闭后继续运行。以下地址没有任何响应：",
     failedLead: "尝试连接的地址：",
     manageHint: "应用会在可行时自动启动一个。请在下方启动它，或在“设置”的“连接”中修改它查找的地址。",
     terminalHint: "在终端中启动一个：",
@@ -170,8 +170,8 @@ export const connection = {
     title: "立即重新连接以隐藏你的地址？",
     lead: "对端能否看到你的地址是在建立连接时决定的，因此必须替换当前这条连接。在替换之前，已连接的对端仍然能看到你的地址。",
     whatGoes: "你的会话会继续在各自的机器上运行，本窗口会重新接入它们。会失去的只有这些：",
-    draftsLost_one: "CADRE 在一次拒绝之后暂存的 {{count}} 条消息会被丢弃 —— 想保留的话，请先把文本复制出来。",
-    draftsLost_other: "CADRE 在一次拒绝之后暂存的 {{count}} 条消息会被丢弃 —— 想保留的话，请先把文本复制出来。",
+    draftsLost_one: "KAX 在一次拒绝之后暂存的 {{count}} 条消息会被丢弃 —— 想保留的话，请先把文本复制出来。",
+    draftsLost_other: "KAX 在一次拒绝之后暂存的 {{count}} 条消息会被丢弃 —— 想保留的话，请先把文本复制出来。",
     pendingCommand: "仍在等待守护进程回应的命令将不再在这里被跟踪。",
     cancel: "暂不",
     confirm: "重新连接并隐藏我的地址",

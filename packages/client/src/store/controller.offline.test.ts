@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientCommandMsg, DaemonEventMsg, MachineInfo, SessionSummary } from "@cadre/protocol";
-import type { SessionTransport } from "@cadre/transport/client";
+import type { ClientCommandMsg, DaemonEventMsg, MachineInfo, SessionSummary } from "@kax/protocol";
+import type { SessionTransport } from "@kax/transport/client";
 import { createController } from "./controller.js";
 import { createSessionStore } from "./store.js";
 import { selectLoopbackMachineId } from "./context.js";
@@ -445,8 +445,8 @@ describe("relay transport telemetry", () => {
     await controller.connectRelayFanout();
     const pool = engine.connectWithCalls[0] as unknown as { options: { log?: (line: string) => void } };
     expect(pool.options.log).toBeTypeOf("function");
-    pool.options.log?.("[cadre:relay] chunk dropped: test");
-    expect(lines).toEqual(["[cadre:relay] chunk dropped: test"]);
+    pool.options.log?.("[kax:relay] chunk dropped: test");
+    expect(lines).toEqual(["[kax:relay] chunk dropped: test"]);
     await controller.disconnect();
   });
 
@@ -464,8 +464,8 @@ describe("relay transport telemetry", () => {
     await controller.connectRelay(REMOTE);
     const client = engine.connectWithCalls[0] as unknown as { options: { log?: (line: string) => void } };
     expect(client.options.log).toBeTypeOf("function");
-    client.options.log?.("[cadre:relay] refused to send a 1-byte x frame");
-    expect(lines).toEqual(["[cadre:relay] refused to send a 1-byte x frame"]);
+    client.options.log?.("[kax:relay] refused to send a 1-byte x frame");
+    expect(lines).toEqual(["[kax:relay] refused to send a 1-byte x frame"]);
     await controller.disconnect();
   });
 });

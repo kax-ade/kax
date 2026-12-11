@@ -4,7 +4,7 @@ import {
   workspaceVisibility,
   type WorkspaceTrustMode,
   type WorkspaceVisibility,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { localWorkspaceTrustPins } from "../../relay/workspaceTrustPins.js";
 import { selectActiveRelayUrl, type ActiveWorkspace } from "../../store/context.js";

@@ -36,7 +36,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DaemonEventMsg } from "@cadre/protocol";
+import type { DaemonEventMsg } from "@kax/protocol";
 import { DAEMON_TEST_TIMEOUT_MS, helloFor, startDaemon, type RunningDaemon } from "../test-support/rust-daemon.js";
 import { createEngine } from "../engine/engine.js";
 import { createSessionStore } from "./store.js";
@@ -74,14 +74,14 @@ afterEach(async () => {
  * counting). One project directory, because the walk's shape is not what is under measurement.
  */
 function writeTranscripts(home: string, count: number): void {
-  const projects = join(home, ".claude", "projects", "-c-work-cadre");
+  const projects = join(home, ".claude", "projects", "-c-work-kax");
   mkdirSync(projects, { recursive: true });
   for (let index = 0; index < count; index += 1) {
     const lines = [
-      JSON.stringify({ type: "user", cwd: "C:/work/cadre", sessionId: `wire-${index}` }),
+      JSON.stringify({ type: "user", cwd: "C:/work/kax", sessionId: `wire-${index}` }),
       JSON.stringify({
         type: "user",
-        cwd: "C:/work/cadre",
+        cwd: "C:/work/kax",
         message: { role: "user", content: `Conversation number ${index} asks something` },
       }),
     ];
@@ -90,7 +90,7 @@ function writeTranscripts(home: string, count: number): void {
 }
 
 function homeWithTranscripts(count: number): string {
-  const home = mkdtempSync(join(tmpdir(), "cadre-wire-arrival-"));
+  const home = mkdtempSync(join(tmpdir(), "kax-wire-arrival-"));
   writeTranscripts(home, count);
   return home;
 }
@@ -179,7 +179,7 @@ describe("how title frames arrive off a real wire", () => {
  * arrive one at a time, so there is nothing left to coalesce. Emitting *fewer* is the only lever
  * left, and how much it is worth depends entirely on how often the storm happens.
  *
- * `crates/cadre-daemon-support/src/mirror_title.rs` persists each derived title beside the size it
+ * `crates/kax-daemon-support/src/mirror_title.rs` persists each derived title beside the size it
  * was derived at, and `derive_titles` re-derives only what has **grown**. If that works, a second
  * daemon over the same state directory should emit almost nothing, and the storm is a one-off per
  * corpus rather than something a user meets every launch.
@@ -195,7 +195,7 @@ describe("whether a second boot pays for titles again", () => {
       Counting frames that *carry* a title cannot answer this: on a second boot the memo is applied
       at registration, so the adoption frames carry titles too and the count is identical for two
       completely different reasons. (It measured 57 and 57, which is what exposed the mistake — the
-      same wave-confusion an earlier version of the test above had.) `CADRE_TIMING` makes the daemon
+      same wave-confusion an earlier version of the test above had.) `KAX_TIMING` makes the daemon
       report how many entries the titling pass actually took, which is the quantity in question.
     */
     const passes = (which: RunningDaemon): number[] =>
@@ -237,8 +237,8 @@ describe("whether a second boot pays for titles again", () => {
       and a confident "the memo does not work", when a daemon driven by hand over a persistent
       directory derives 30 on the first boot and 0 on the second.
     */
-    kept = mkdtempSync(join(tmpdir(), "cadre-wire-state-"));
-    daemon = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
+    kept = mkdtempSync(join(tmpdir(), "kax-wire-state-"));
+    daemon = await startDaemon({ mirror: true, home, stateDir: kept, env: { KAX_TIMING: "1" } });
     const cold = daemon;
     await withClient(cold, async () => {
       // The **whole corpus**, not merely a pass with something in it. `> 0` would be satisfied by a
@@ -258,14 +258,14 @@ describe("whether a second boot pays for titles again", () => {
     daemon = undefined;
 
     // Same corpus, same state directory: everything the first boot derived is on disk.
-    second = await startDaemon({ mirror: true, home, stateDir: kept, env: { CADRE_TIMING: "1" } });
+    second = await startDaemon({ mirror: true, home, stateDir: kept, env: { KAX_TIMING: "1" } });
     const warm = second;
     await withClient(warm, async () => {
       /*
         Wait for the titling pass to have **run**, not for a count to appear.
 
         This is the difference between a measurement and a tautology. The answer expected here is
-        zero, and `derived()` is also zero when the daemon never got that far, when `CADRE_TIMING`
+        zero, and `derived()` is also zero when the daemon never got that far, when `KAX_TIMING`
         did not take, and when the regex stopped matching — so asserting on the count alone would
         pass for three reasons that have nothing to do with the memo. A *pass line* is the evidence
         that the pass happened; its `n` is then worth reading. (Raised by an independent review.)

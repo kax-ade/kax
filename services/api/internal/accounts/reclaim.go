@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 /*
@@ -90,7 +90,7 @@ const ownsNothingUnreferenced = `NOT EXISTS (SELECT 1 FROM public."Share" x WHER
 // first. Released at commit or rollback.
 func (s *Session) LockReclaimAddress(ctx context.Context, email string) error {
 	if _, err := s.tx.ExecContext(ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended('cadre.reclaim:' || $1, 0))`,
+		`SELECT pg_advisory_xact_lock(hashtextextended('kax.reclaim:' || $1, 0))`,
 		NormalizeEmail(email)); err != nil {
 		return fmt.Errorf("accounts: locking an address for a reclaim: %w", err)
 	}

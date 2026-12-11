@@ -3,7 +3,7 @@ import { gotoScenario } from './_ready.js';
 test.use({ viewport: { width: 1920, height: 1000 } });
 test('the shipped model viewer confirms fixed Blender work, reviews its report and imports separately', async ({ page }) => {
  await gotoScenario(page, 'buddy-model-actions');
- const frame = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
+ const frame = page.locator('[data-kax-plugin-pane] iframe').contentFrame();
  const viewer = frame.getByTestId('3d-previewer');
  await expect(viewer).toHaveAttribute('data-pbr-ready', '1');
  await frame.getByRole('option', { name: /assets\/models\/crate\.glb/ }).click();

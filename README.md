@@ -1,6 +1,6 @@
-# CADRE
+# Kax
 
-**CADRE · Agents · Daemons · Remote Engineers** is a desktop app for running Claude Code and
+**Kax** is a native Agent Development Environment (ADE) for running Claude Code and
 Codex sessions across several machines, with several people watching and steering them live.
 Antigravity is available as an experimental provider.
 
@@ -11,7 +11,7 @@ teammate you invite can do the same, with a role that decides whether they may t
 watch. Session content travels encrypted, peer to peer where the network allows. The relay server
 in the middle handles sign-in, discovery and connection set-up. By default it cannot read what
 your agents say; a relay whose operator turns on relay-held keys can, for trusted workspaces
-([deploy/README.md](./deploy/README.md#relay-held-keys-cadre_relay_grant_key)).
+([deploy/README.md](./deploy/README.md#relay-held-keys-kax_relay_grant_key)).
 
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
@@ -31,7 +31,7 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
-> session lives on the machine that runs it, and nowhere else**: if that machine's CADRE data is
+> session lives on the machine that runs it, and nowhere else**: if that machine's KAX data is
 > lost, so is the session's history.
 
 Gear Zero plugins support the current Production origin and account-scoped asset access; see
@@ -39,15 +39,15 @@ Gear Zero plugins support the current Production origin and account-scoped asset
 Source uploads also [review upload limits and local-only references](./docs/user-guide.md#review-source-upload-limits).
 ## Download
 
-**[CADRE downloads](https://cadre-release.tc-imba.com/)**
+**[KAX downloads](https://kax-release.tc-imba.com/)**
 
 Current installer files require access to the private GitHub releases repository.
 
 | Platform | File | Needs |
 | --- | --- | --- |
-| Windows 10 (1809) or later, x64 | `Gear.Cadre_<version>_x64-setup.exe` | nothing else |
-| macOS 13 Ventura or later, Apple silicon | `Gear.Cadre_<version>_aarch64.dmg` | Intel Macs are not built yet |
-| Linux x86_64 (Ubuntu 22.04+, Debian 12+, current Fedora) | `Gear.Cadre_<version>_amd64.AppImage` | glibc 2.35+, WebKitGTK 2.38+ |
+| Windows 10 (1809) or later, x64 | `Kax_<version>_x64-setup.exe` | nothing else |
+| macOS 13 Ventura or later, Apple silicon | `Kax_<version>_aarch64.dmg` | Intel Macs are not built yet |
+| Linux x86_64 (Ubuntu 22.04+, Debian 12+, current Fedora) | `Kax_<version>_amd64.AppImage` | glibc 2.35+, WebKitGTK 2.38+ |
 
 The builds are **not code-signed yet**, so Windows SmartScreen and macOS Gatekeeper will warn
 you the first time. **[docs/install.md](./docs/install.md)** shows how to get past the warning on
@@ -57,7 +57,7 @@ itself after that.
 ## Quick start (about five minutes)
 
 **Before you start:** install at least one agent CLI and sign in to it, the way you normally
-would. CADRE drives the agent as you, and never signs in for you. You are responsible for your
+would. KAX drives the agent as you, and never signs in for you. You are responsible for your
 own vendor accounts and their terms.
 
 - Claude Code: <https://docs.claude.com/en/docs/claude-code/setup>, then `claude` on your PATH
@@ -65,7 +65,7 @@ own vendor accounts and their terms.
 
 Then:
 
-1. **Install and open CADRE** ([install guide](./docs/install.md)).
+1. **Install and open KAX** ([install guide](./docs/install.md)).
 2. **Set up this machine.** The full-app tutorial handles one task per page: **Appearance → Engine → Runtime →
    Agent → Import sessions**. It recognizes existing configuration. Check engine and runtime
    versions, choose your language and theme, connect your agent, and choose whether detected local session folders become projects
@@ -74,7 +74,7 @@ Then:
    Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask for approval** approval mode, every tool call
-   waits for you to allow it. No account and no CADRE server are involved yet. The only
+   waits for you to allow it. No account and no KAX server are involved yet. The only
    network traffic is the agent's own, to Anthropic or OpenAI, exactly as when you run it in a
    terminal.
 4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
@@ -85,7 +85,7 @@ Then:
    through the relay.
 5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
    **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and
-   press **Create invite**. Send them the invite link. They install CADRE, paste the link into
+   press **Create invite**. Send them the invite link. They install KAX, paste the link into
    **Join a server** to reach your relay, and create an account there. Then they press **+** on the
    workspace rail, open the **Join** tab, paste the same link, and press **Join workspace**. Finally,
    in this machine's settings, go to **Permissions** and turn on **Share this machine**. The role grid there decides who may watch, and who may type
@@ -109,16 +109,16 @@ Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY t
 | | |
 | --- | --- |
 | [Install](./docs/install.md) | Per-platform install, unsigned-build warnings, checksums, updates; building from source; running your own relay |
-| [User guide](./docs/user-guide.md) | How to use CADRE, and what the relay can and cannot see |
+| [User guide](./docs/user-guide.md) | How to use KAX, and what the relay can and cannot see |
 | [Known limitations](./docs/known-limitations.md) | What the alpha does not do, and what behaves surprisingly |
 | [Troubleshooting](./docs/troubleshooting.md) | Symptoms and fixes |
-| [State directory](./docs/state-directory.md) | What CADRE keeps on disk in `~/.cadre`, and how to protect it |
-| [Uninstall](./docs/uninstall.md) | Removing the app, the background engine, its login entry and `~/.cadre` |
+| [State directory](./docs/state-directory.md) | What KAX keeps on disk in `~/.kax`, and how to protect it |
+| [Uninstall](./docs/uninstall.md) | Removing the app, the background engine, its login entry and `~/.kax` |
 | [Self-hosting a relay](./deploy/README.md) | The Docker Compose stack for running your own relay |
 | [DESIGN.md](./DESIGN.md) | The architecture, prior art and security model |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Building, testing and sending a change |
 
-Found a bug? [Open an issue](https://github.com/DASHUIBOJI/gear-cadre/issues). Include the version
+Found a bug? [Open an issue](https://github.com/kax-ade/kax/issues). Include the version
 from **Settings → About**. Everyone taking part is expected to follow the
 [Code of Conduct](./CODE_OF_CONDUCT.md).
 
@@ -134,10 +134,10 @@ code owners in [`.github/CODEOWNERS`](./.github/CODEOWNERS). Dependencies are ke
 
 ## Privacy and terms (hosted relay)
 
-The hosted relay at `cadre.tc-imba.com` is covered by an alpha
+The hosted relay at `kax.tc-imba.com` is covered by an alpha
 [privacy notice](./docs/legal/privacy-notice.md) and [beta terms](./docs/legal/beta-terms.md),
-also served at [cadre.tc-imba.com/privacy](https://cadre.tc-imba.com/privacy) and
-[cadre.tc-imba.com/terms](https://cadre.tc-imba.com/terms). Both are pre-release texts that have
+also served at [kax.tc-imba.com/privacy](https://kax.tc-imba.com/privacy) and
+[kax.tc-imba.com/terms](https://kax.tc-imba.com/terms). Both are pre-release texts that have
 not been reviewed by a lawyer. In short: session content is end-to-end encrypted and unreadable to
 the relay (the hosted relay does not run relay-held keys), the app sends no telemetry or crash reports, you can download your data and delete your account yourself, and
 you remain responsible for your own Claude Code / Codex accounts and their terms. A relay you run
@@ -146,27 +146,27 @@ yourself is not covered by either.
 ## How it fits together
 
 ```
-  You and your teammates (desktop app, or the `cadre` CLI)
+  You and your teammates (desktop app, or the `kax` CLI)
         │  sign-in · presence · discovery · connection set-up
    ┌────▼──────────────────────┐
-   │ relay  (cadre-api +       │  holds no key to session content unless
-   │         cadre-relay)      │  its operator turns on relay-held keys
+   │ relay  (kax-api +       │  holds no key to session content unless
+   │         kax-relay)      │  its operator turns on relay-held keys
    └────┬──────────────────────┘
         │  session data: end-to-end encrypted, peer-to-peer (WebRTC)
         │  where possible, forwarded by the relay as ciphertext where not
    ┌────▼──────────────────────────┐
-   │ engine on each machine (cadred) │
+   │ engine on each machine (kaxd) │
    │   └ drives Claude Code / Codex  │
    └─────────────────────────────────┘
 ```
 
-- **The engine** (`cadred`) runs on each machine you want to run agents on. It starts and
+- **The engine** (`kaxd`) runs on each machine you want to run agents on. It starts and
   supervises sessions, streams them to whoever is allowed to watch, and routes permission prompts
   to people. It keeps running after you close the window, so your agents carry on.
 - **The relay** is two small Go services. They handle accounts, workspaces, the list of machines
   and sessions, presence, and brokering peer-to-peer connections. You can use the official one or
   [host your own](./deploy/README.md).
-- **The desktop app** is a Tauri 2 + React client. It bundles the `cadre` binary, which is both the
+- **The desktop app** is a Tauri 2 + React client. It bundles the `kax` binary, which is both the
   engine and a command-line client.
 
 The full design, including the prior art it borrows from and the phased build history, is in
@@ -180,7 +180,7 @@ The full design, including the prior art it borrows from and the phased build hi
 
 ## Trademark notice
 
-Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. CADRE is
+Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. KAX is
 an independent project and is not affiliated with, endorsed by, or sponsored by Anthropic or
 OpenAI.
 

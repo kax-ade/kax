@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
 /**
- * The browser sign-in pages against a **real `cadre-api`**, with a real Postgres behind it.
+ * The browser sign-in pages against a **real `kax-api`**, with a real Postgres behind it.
  *
  * # Why this is separate from `pnpm test`
  *
@@ -19,7 +19,7 @@ import { defineConfig } from "@playwright/test";
  * bundle first, because the suite serves `dist/` -- the artefact a gateway serves, not vite's dev
  * transform.
  *
- * Each test group boots its own `cadre-api` and origin on ports picked at run time (e2e/stack.ts),
+ * Each test group boots its own `kax-api` and origin on ports picked at run time (e2e/stack.ts),
  * so there is no port here to collide with another checkout's.
  */
 export default defineConfig({

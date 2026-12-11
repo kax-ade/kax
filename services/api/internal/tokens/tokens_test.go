@@ -13,7 +13,7 @@ import (
 
 // testSeed is a throwaway seed for the unit tests below, distinct from the fixture's so that
 // a test accidentally coupling to the fixture's key shows up as a failure.
-var testSeed = sha256.Sum256([]byte("cadre-api unit test seed"))
+var testSeed = sha256.Sum256([]byte("kax-api unit test seed"))
 
 func testSigner(t *testing.T) *Signer {
 	t.Helper()
@@ -198,9 +198,9 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 	signer := testSigner(t)
 	fixedNow := time.Unix(1767225600, 0).UTC()
 	issuer, err := NewIssuer(signer, IssuerConfig{
-		Issuer:          "cadre-api",
-		UserAudience:    "cadre-relay",
-		MachineAudience: "cadre-relay-uplink",
+		Issuer:          "kax-api",
+		UserAudience:    "kax-relay",
+		MachineAudience: "kax-relay-uplink",
 		AccessTokenTTL:  300 * time.Second,
 	})
 	if err != nil {
@@ -214,11 +214,11 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 		wantAud   string
 		wantJKT   string
 	}{
-		{"user", Principal{Kind: KindUser, ID: "u-1"}, "cadre-relay", ""},
+		{"user", Principal{Kind: KindUser, ID: "u-1"}, "kax-relay", ""},
 		{
 			"machine",
 			Principal{Kind: KindMachine, ID: "m-1", KeyThumbprint: "jkt-of-the-machine-key"},
-			"cadre-relay-uplink",
+			"kax-relay-uplink",
 			"jkt-of-the-machine-key",
 		},
 	} {
@@ -234,7 +234,7 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 			if h.Kid != signer.Kid() {
 				t.Errorf("kid %q, want %q", h.Kid, signer.Kid())
 			}
-			if claims.Iss != "cadre-api" || claims.Sub != testCase.principal.ID {
+			if claims.Iss != "kax-api" || claims.Sub != testCase.principal.ID {
 				t.Errorf("iss/sub wrong: %+v", claims)
 			}
 			if claims.Aud != testCase.wantAud {
@@ -338,9 +338,9 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 // the check belongs in the constructor, where it is a startup error, not in a request handler.
 func TestNewIssuerRefusesASignerThatWouldPanicOnUse(t *testing.T) {
 	valid := IssuerConfig{
-		Issuer:          "cadre-api",
-		UserAudience:    "cadre-relay",
-		MachineAudience: "cadre-relay-uplink",
+		Issuer:          "kax-api",
+		UserAudience:    "kax-relay",
+		MachineAudience: "kax-relay-uplink",
 		AccessTokenTTL:  300 * time.Second,
 	}
 	if _, err := NewIssuer(new(Signer), valid); err == nil {
@@ -354,9 +354,9 @@ func TestNewIssuerRefusesASignerThatWouldPanicOnUse(t *testing.T) {
 func TestNewIssuerRefusesAnUnusablePolicy(t *testing.T) {
 	signer := testSigner(t)
 	valid := IssuerConfig{
-		Issuer:          "cadre-api",
-		UserAudience:    "cadre-relay",
-		MachineAudience: "cadre-relay-uplink",
+		Issuer:          "kax-api",
+		UserAudience:    "kax-relay",
+		MachineAudience: "kax-relay-uplink",
 		AccessTokenTTL:  300 * time.Second,
 	}
 	if _, err := NewIssuer(signer, valid); err != nil {
@@ -384,7 +384,7 @@ func TestNewIssuerRefusesAnUnusablePolicy(t *testing.T) {
 // #869: the device binding is a user-token claim, and it travels as a pair.
 func TestTheDeviceBindingIsAUserClaimAndAPair(t *testing.T) {
 	issuer, err := NewIssuer(testSigner(t), IssuerConfig{
-		Issuer: "cadre-api", UserAudience: "cadre-relay", MachineAudience: "cadre-relay-uplink",
+		Issuer: "kax-api", UserAudience: "kax-relay", MachineAudience: "kax-relay-uplink",
 		AccessTokenTTL: 300 * time.Second,
 	})
 	if err != nil {

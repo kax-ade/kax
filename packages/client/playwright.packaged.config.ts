@@ -14,7 +14,7 @@ import { defineConfig } from "@playwright/test";
  *   a browser that is never launched.
  *
  * It is deliberately **not** in `test:e2e`: that suite must pass from a clean checkout, and this one
- * requires an installed artifact. `pnpm --filter @cadre/client test:packaged` runs it once
+ * requires an installed artifact. `pnpm --filter @kax/client test:packaged` runs it once
  * `tauri build` has produced an installer and the installer has been run.
  */
 export default defineConfig({

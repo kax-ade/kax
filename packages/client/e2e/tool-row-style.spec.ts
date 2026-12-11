@@ -81,7 +81,7 @@ for (const locale of ["en", "zh-CN"] as const) {
       mkdirSync("screenshots", { recursive: true });
       if (locale === "zh-CN") {
         await page.addInitScript(() => {
-          localStorage.setItem("cadre.settings", JSON.stringify({ locale: "zh-CN" }));
+          localStorage.setItem("kax.settings", JSON.stringify({ locale: "zh-CN" }));
           Object.defineProperty(navigator, "languages", { get: () => ["zh-CN", "zh"], configurable: true });
           Object.defineProperty(navigator, "language", { get: () => "zh-CN", configurable: true });
         });

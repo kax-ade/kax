@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { OrgCheckoutInfo, OrgProjectNode } from "@cadre/protocol";
+import type { OrgCheckoutInfo, OrgProjectNode } from "@kax/protocol";
 import { checkoutToRetract, removeFolder, unfileFolder, UnfileReAddError } from "./removeFolder.js";
 
 function checkout(over: Partial<OrgCheckoutInfo>): OrgCheckoutInfo {
@@ -7,7 +7,7 @@ function checkout(over: Partial<OrgCheckoutInfo>): OrgCheckoutInfo {
     checkoutId: "co-1",
     projectId: "op-1",
     machineId: "m-1",
-    path: "C:/work/cadre",
+    path: "C:/work/kax",
     daemonProjectId: "dp-1",
     createdAt: "2026-08-27T00:00:00.000Z",
     ...over,
@@ -18,7 +18,7 @@ function org(checkouts: OrgCheckoutInfo[]): OrgProjectNode {
   return {
     projectId: "op-1",
     workspaceId: "w-1",
-    name: "cadre",
+    name: "kax",
     createdAt: "2026-08-27T00:00:00.000Z",
     checkouts,
   };
@@ -40,7 +40,7 @@ describe("removing a folder", () => {
   it("retracts the org checkout that stood for the folder", async () => {
     const c = controller();
     const result = await removeFolder(
-      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", orgProject: org([checkout({})]) },
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/kax", orgProject: org([checkout({})]) },
       c,
     );
 
@@ -57,7 +57,7 @@ describe("removing a folder", () => {
   it("removes a folder with no org project without touching any checkout", async () => {
     const c = controller();
     const result = await removeFolder(
-      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre" },
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/kax" },
       c,
     );
 
@@ -78,7 +78,7 @@ describe("removing a folder", () => {
       {
         machineId: "m-1",
         projectId: "dp-1",
-        path: "C:/work/cadre",
+        path: "C:/work/kax",
         orgProject: org([
           checkout({ checkoutId: "co-theirs", machineId: "m-2", daemonProjectId: "dp-2" }),
         ]),
@@ -99,7 +99,7 @@ describe("removing a folder", () => {
       checkoutToRetract({
         machineId: "m-1",
         projectId: "dp-1",
-        path: "C:\\work\\cadre",
+        path: "C:\\work\\kax",
         orgProject: org([checkout({ checkoutId: "co-unresolved", daemonProjectId: null })]),
       }),
     ).toBe("co-unresolved");
@@ -115,7 +115,7 @@ describe("removing a folder", () => {
       checkoutToRetract({
         machineId: "m-1",
         projectId: "dp-1",
-        path: "C:/work/cadre",
+        path: "C:/work/kax",
         orgProject: org([
           checkout({ checkoutId: "co-stale", daemonProjectId: null }),
           checkout({ checkoutId: "co-linked", daemonProjectId: "dp-1" }),
@@ -165,7 +165,7 @@ describe("unfiling a folder", () => {
   it("retracts only the checkout of a workspace project's folder, and leaves the machine alone", async () => {
     const { controller, calls } = unfileController();
     const result = await unfileFolder(
-      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", orgProject: org([checkout({})]) },
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/kax", orgProject: org([checkout({})]) },
       controller,
     );
 
@@ -176,7 +176,7 @@ describe("unfiling a folder", () => {
   it("uses the checkout the caller names rather than matching one", async () => {
     const { controller } = unfileController();
     await unfileFolder(
-      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", checkoutId: "co-held", orgProject: org([checkout({})]) },
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/kax", checkoutId: "co-held", orgProject: org([checkout({})]) },
       controller,
     );
     expect(controller.deleteCheckout).toHaveBeenCalledWith("co-held");
@@ -185,7 +185,7 @@ describe("unfiling a folder", () => {
   it("does nothing to a workspace folder no checkout files under the project", async () => {
     const { controller, calls } = unfileController();
     const result = await unfileFolder(
-      { machineId: "m-1", projectId: "dp-1", path: "C:/work/cadre", orgProject: org([]) },
+      { machineId: "m-1", projectId: "dp-1", path: "C:/work/kax", orgProject: org([]) },
       controller,
     );
     expect(result).toEqual({ kind: "nothing" });

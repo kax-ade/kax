@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { branchPointFor, parseMessageId } from "./branchPoint.js";
 
 const ev = (seq: number, ts: string): SessionEventMsg => ({
@@ -38,7 +38,7 @@ describe("branchPointFor (#1027)", () => {
   });
 
   it("reads a time divider's id as the event it precedes", () => {
-    expect(branchPointFor("cadre-time:s:1:4", older, live, "assistant")).toEqual({ space: "live", seq: 4, side: "assistant" });
+    expect(branchPointFor("kax-time:s:1:4", older, live, "assistant")).toEqual({ space: "live", seq: 4, side: "assistant" });
   });
 
   it("refuses an id makeId did not mint", () => {

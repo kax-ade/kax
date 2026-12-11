@@ -13,7 +13,7 @@ describe("feedback reports", () => {
   it("exports precisely the frozen preview and selected picture without source filename", () => {
     const picture = { dataUrl: "data:image/png;base64,aGVsbG8=", width: 1, height: 1 };
     const report = JSON.parse(new TextDecoder().decode(feedbackBytes("reviewed text", picture)));
-    expect(report).toEqual({ format: "cadre-feedback/v1", text: "reviewed text", screenshot: picture });
+    expect(report).toEqual({ format: "kax-feedback/v1", text: "reviewed text", screenshot: picture });
     expect(JSON.parse(new TextDecoder().decode(feedbackBytes("without image", null))).screenshot).toBeNull();
   });
   it("bounds declared dimensions before image decoding, including compressed large rasters", () => {

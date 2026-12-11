@@ -37,8 +37,8 @@ export const workspace = {
     waitingDocument: "Loading {{plugin}}…",
     goneDisabled: "{{plugin}} is turned off on {{machine}}.",
     goneNotInstalled: "{{plugin}} is not installed.",
-    goneNoDocument: "{{plugin}} has no document CADRE can show here.",
-    goneNoLoader: "This build of CADRE ships no plugin loader, so it cannot show {{plugin}}.",
+    goneNoDocument: "{{plugin}} has no document KAX can show here.",
+    goneNoLoader: "This build of KAX ships no plugin loader, so it cannot show {{plugin}}.",
     goneSessionEnded: "The chat this tab belonged to has ended.",
     openStore: "Open Plugin Store",
     reopenForProject: "Reopen for {{directory}}",
@@ -77,9 +77,9 @@ export const workspace = {
 
     titlePurchase: "Confirm {{plugin}} purchase",
     effectPurchase: "Buy account ownership of this asset at the exact coin price shown.",
-    limitPurchase: "CADRE asks for every purchase, whatever your settings. This does not approve future spending.",
+    limitPurchase: "KAX asks for every purchase, whatever your settings. This does not approve future spending.",
     effectArcade: "Publish a playable version or change remix permission on Gear Zero.",
-    limitEveryArcade: "CADRE asks for each public change, whatever your settings. Check the game, account, environment and effect before allowing it.",
+    limitEveryArcade: "KAX asks for each public change, whatever your settings. Check the game, account, environment and effect before allowing it.",
     title: "{{plugin}} wants to act",
     effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
     effectWriteFile: "Write files on \u2039{{machine}}\u203a.",
@@ -90,13 +90,13 @@ export const workspace = {
     deny: "Don't allow",
     allowForChat: "Allow for this chat",
     /**
-     The `cadre-plugin-bridge.openExternal` variant (#1103). The address itself is drawn under the
+     The `kax-plugin-bridge.openExternal` variant (#1103). The address itself is drawn under the
      sentence, host first; `limitEveryTime` replaces `limit` because neither "allow for this chat"
      nor the Settings switch applies to an address.
     */
     titleOpenUrl: "{{plugin}} wants to open a web address",
     effectOpenUrl: "Open this address in your web browser:",
-    limitEveryTime: "CADRE asks every time a plugin opens a web address, whatever your settings. Check the address before you open it.",
+    limitEveryTime: "KAX asks every time a plugin opens a web address, whatever your settings. Check the address before you open it.",
     openUrl: "Open in browser",
   },
   /** The page behind the nav's `Archived` row. */
@@ -158,7 +158,7 @@ export const workspace = {
     engineStarting: "Starting…",
     /** Nothing has answered the probe yet. Milliseconds, but it must not read as "stopped". */
     engineChecking: "Checking…",
-    engineStopped: "Not running. CADRE runs your agents through it, watches your folders, and keeps going after you close this window.",
+    engineStopped: "Not running. KAX runs your agents through it, watches your folders, and keeps going after you close this window.",
     /**
      * Not running and not startable from here — a port held by something else, a start the engine
      * refused, or a build with no host to start one on. The failure panel carries the engine's own
@@ -169,24 +169,24 @@ export const workspace = {
     startEngineAria: "start the engine on this machine",
 
     /**
-     * Node.js is a requirement (the Claude driver and every plugin service run on it) and CADRE does
+     * Node.js is a requirement (the Claude driver and every plugin service run on it) and KAX does
      * not ship one. The lead says both, because "why is a chat app asking me for Node" is the
      * question a reader arrives with.
      */
     nodeTitle: "Node.js",
-    nodeLead: "Claude and plugins run on Node.js {{major}} or newer. CADRE doesn't bundle it: it uses this machine's own, or downloads one just for CADRE.",
+    nodeLead: "Claude and plugins run on Node.js {{major}} or newer. KAX doesn't bundle it: it uses this machine's own, or downloads one just for KAX.",
     nodeChecking: "Checking this machine for Node.js…",
     nodeReadFailed: "Could not check Node.js on this machine.",
     nodeDownloading: "Downloading Node.js…",
     nodeDone: "Node.js {{version}}.",
     nodeWaiting: "Waiting for the engine.",
     nodeDownload: "Download Node.js {{version}}",
-    nodeDownloadAria: "download Node.js for CADRE on this machine",
+    nodeDownloadAria: "download Node.js for KAX on this machine",
     /** Offered only after a download failed: the route to the page that takes a path of your own. */
     nodeChooseOwn: "Use my own Node.js instead",
 
     agentTitle: "Agent",
-    agentLead: "CADRE drives an agent you have installed. It never signs in for you.",
+    agentLead: "KAX drives an agent you have installed. It never signs in for you.",
     agentDone: "Ready.",
     agentWaiting: "Waiting for Node.js.",
     /** The roster has not answered yet, so every agent's state is unknown - said, not left blank. */
@@ -198,13 +198,13 @@ export const workspace = {
      * "No sign-in", not "not signed in as anybody" — and the positive form below is **"configured"**
      * rather than "signed in".
      *
-     * One word has to cover both vendors, and what CADRE reads is not the same fact for each: for
+     * One word has to cover both vendors, and what KAX reads is not the same fact for each: for
      * Claude it is an OAuth account's email, for Codex the selected provider and its base URL, which
      * says a provider is configured and nothing about a credential behind it. So the weaker word is
      * the only true one. It is the same honesty the page's header owes §D10 - configured, never
      * verified.
      */
-    agentSignedOut: "{{vendor}} is installed, but CADRE found no sign-in for it.",
+    agentSignedOut: "{{vendor}} is installed, but KAX found no sign-in for it.",
     agentReady: "{{vendor}} is configured.",
     /**
      * The **only** string on this page allowed to say a vendor works, and the difference from
@@ -238,20 +238,20 @@ export const workspace = {
       severity: { error: "problem", warning: "warning", info: "note" },
       message: {
         nodeMissing: "No usable Node.js {{major}} or newer. Claude and plugin services need it.",
-        nodeConfiguredBroken: "The Node.js path chosen for CADRE does not run: {{path}}",
+        nodeConfiguredBroken: "The Node.js path chosen for KAX does not run: {{path}}",
         nodeReadFailed: "Could not check Node.js on this machine.",
         providersReadFailed: "Could not check the agents on this machine.",
         agentNotInstalled: "{{vendor}} is not installed.",
         noAgentInstalled: "No agent is installed, so no chat can start on this machine.",
-        executableNotFound: "The {{vendor}} program CADRE was told to use is not there: {{path}}",
+        executableNotFound: "The {{vendor}} program KAX was told to use is not there: {{path}}",
         executableRejected: "{{vendor}} was found but would not run: {{path}}",
-        executableShim: "{{vendor}} starts through a .cmd shim ({{path}}). CADRE can use it, but a native executable is preferred — choose one in Machine settings › Agents if you have it.",
+        executableShim: "{{vendor}} starts through a .cmd shim ({{path}}). KAX can use it, but a native executable is preferred — choose one in Machine settings › Agents if you have it.",
         executableIdentity: "The {{vendor}} program at {{path}} may not be {{vendor}}.",
-        signedOut: "CADRE could not see a sign-in for {{vendor}}. If its chats fail to start, run {{command}} in a terminal.",
+        signedOut: "KAX could not see a sign-in for {{vendor}}. If its chats fail to start, run {{command}} in a terminal.",
         settingsUnreadable: "{{vendor}}'s settings file could not be read: {{path}}",
         probeFailed: "{{vendor}} is configured, but a test message failed.",
         probeFailedAt: "{{vendor}} is configured, but a test message to {{endpoint}} failed. Check that the address is right and reachable from this machine.",
-        cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version CADRE was tested with.",
+        cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version KAX was tested with.",
         idleWorktrees: "Idle worktrees on this machine: {{count}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
         idleWorktreesSized: "Idle worktrees on this machine: {{count}}, about {{size}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
         godotMissing: "Godot is needed by {{plugins}}, and none was found on this machine. Install Godot 4, or set its path in the plugin's settings.",
@@ -265,7 +265,7 @@ export const workspace = {
         endpointUnreachableIn: "{{subject}} in {{file}} points at {{target}}, and nothing answers there.",
         modelsNotServed_one: "{{count}} model in Codex's list is not served by {{subject}}.",
         modelsNotServed_other: "{{count}} models in Codex's list are not served by {{subject}}.",
-        environmentOther: "{{subject}}: this machine reported a problem this version of CADRE cannot describe.",
+        environmentOther: "{{subject}}: this machine reported a problem this version of KAX cannot describe.",
       },
       fix: {
         redetect: "Check again",
@@ -278,14 +278,14 @@ export const workspace = {
         openPluginStore: "Open the Plugin Store",
         disableMcp: "Disable this server…",
         removeKey: "Remove this setting…",
-        hideModels_one: "Hide it in CADRE",
-        hideModels_other: "Hide {{count}} in CADRE",
+        hideModels_one: "Hide it in KAX",
+        hideModels_other: "Hide {{count}} in KAX",
       },
-      hid_one: "{{count}} model hidden from CADRE's model menus on this machine.",
-      hid_other: "{{count}} models hidden from CADRE's model menus on this machine.",
+      hid_one: "{{count}} model hidden from KAX's model menus on this machine.",
+      hid_other: "{{count}} models hidden from KAX's model menus on this machine.",
       edit: {
         title: "Change a setting in the agent's own file?",
-        lead: "CADRE will change only this key. Everything else in the file, including comments, stays as it is.",
+        lead: "KAX will change only this key. Everything else in the file, including comments, stays as it is.",
         file: "File",
         key: "Setting",
         before: "Now",
@@ -325,7 +325,7 @@ export const workspace = {
     warnBrokenTitle: "An agent on this machine is not working",
     warnBrokenVendor: "{{vendor}}: {{reason}}",
     warnNoneTitle: "No agent is set up on this machine",
-    warnNoneLead: "CADRE drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
+    warnNoneLead: "KAX drives an agent you have installed and signed in yourself. Until one is, a chat has nothing to run.",
     warnConfigure: "Configure",
     warnRetry: "Test again",
     warnTesting: "Testing…",
@@ -410,7 +410,7 @@ export const workspace = {
   pluginStore: {
     /** The page's own heading; the host chrome above it already says "Plugin Store". */
     title: "Plugins",
-    lead: "Extend CADRE on {{machine}} with editors, widgets and services.",
+    lead: "Extend KAX on {{machine}} with editors, widgets and services.",
     searchPlaceholder: "Search plugins",
     /** The strip of tiles for what is turned on, named for the machine because that is where "installed" holds. */
     installedSection: "Installed plugins",
@@ -436,15 +436,15 @@ export const workspace = {
     /*
       A package that arrived and could not be read, named for what went wrong rather than for what
       it is. The categories are the closed `PluginUnreadableReason` set; `unreadableUnknownContribution`
-      is the one that says "a newer CADRE would read this", which is a thing a person can act on,
+      is the one that says "a newer KAX would read this", which is a thing a person can act on,
       where the others are usually a package's own defect. `unreadableUnknown` is the name of last
       resort, for an entry whose manifest failed before it could say which plugin it was.
     */
     unreadableUnknown: "A plugin",
-    unreadableUnknownContribution: "Made for a newer version of CADRE — update to read this package.",
+    unreadableUnknownContribution: "Made for a newer version of KAX — update to read this package.",
     unreadableMalformedManifest: "This package's manifest could not be read.",
     unreadableMissingFile: "This package is missing a file its manifest names.",
-    unreadableIncompatibleEngines: "This package needs a different version of CADRE.",
+    unreadableIncompatibleEngines: "This package needs a different version of KAX.",
     unreadableOther: "This package could not be read.",
     /** The rows past the Store's window (#1118). `_one`/`_other` are i18next's plural suffixes. */
     unreadableMore_one: "And 1 more entry that could not be read.",
@@ -483,8 +483,8 @@ export const workspace = {
     */
     catalogOnMachine: "On this machine",
     /** A version this daemon could not load, so *Get* would only ever earn a refusal. */
-    catalogIncompatible: "Needs a newer CADRE",
-    catalogIncompatibleAria: "{{plugin}} {{version}} needs a newer version of CADRE",
+    catalogIncompatible: "Needs a newer KAX",
+    catalogIncompatibleAria: "{{plugin}} {{version}} needs a newer version of KAX",
     catalogGet: "Get",
     catalogGetAria: "Get {{plugin}} {{version}} from the registry",
     catalogGetting: "Getting…",
@@ -518,7 +518,7 @@ export const workspace = {
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",
     permissionsNone: "This plugin asks for no permissions.",
-    noMachine: "CADRE could not identify a machine for plugins.",
+    noMachine: "KAX could not identify a machine for plugins.",
     machinePicker: "Machine:",
     machinePickerAria: "machine whose plugins to show",
     loading: "Loading plugins…",
@@ -566,7 +566,7 @@ export const workspace = {
     refusedNotInstalled: "{{plugin}} is not installed.",
     refusedOffline: "This machine is offline.",
     refusedNoProject: "{{plugin}} needs a project on this machine to open.",
-    refusedNoBundle: "This build of CADRE cannot show {{plugin}}.",
+    refusedNoBundle: "This build of KAX cannot show {{plugin}}.",
     refusedOutdated: "This machine's engine is too old to open {{plugin}} without a chat.",
     details: "View details for {{plugin}}",
     permissions: "Permissions",
@@ -640,7 +640,7 @@ export const workspace = {
     packageUrlSubmit: "Add",
     packageUrlCancel: "Cancel",
     packageUrlEmpty: "Enter the URL of a plugin package.",
-    packageUrlUnparsable: "That is not a URL CADRE can read.",
+    packageUrlUnparsable: "That is not a URL KAX can read.",
     packageUrlScheme: "Only http and https URLs can be added.",
     packageUrlTooLong: "That URL is too long to send.",
     /*
@@ -653,11 +653,11 @@ export const workspace = {
     /*
       Two leads, because only one of them is true of a given source: a URL is fetched over the
       daemon's own link, a path is a file already sitting on that machine's disk. One shared "download
-      and unpack" sentence told a person picking a local file that CADRE was about to go to the
+      and unpack" sentence told a person picking a local file that KAX was about to go to the
       network, in the one dialog whose job is to say accurately what is about to happen.
     */
-    packageConfirmLead: "CADRE will download and unpack it on {{machine}}.",
-    packageConfirmLeadFile: "CADRE will read and unpack it on {{machine}}.",
+    packageConfirmLead: "KAX will download and unpack it on {{machine}}.",
+    packageConfirmLeadFile: "KAX will read and unpack it on {{machine}}.",
     packageConfirmSource: "Source",
     /*
       Three clauses, and the second is the one a reader would otherwise have to infer. The first
@@ -704,7 +704,7 @@ export const workspace = {
 
       **The archive gap is the one thing here that is permanent, and it is deliberately not in this
       sentence.** §6.3 and §10 both say an archive is the vendor's own transcript bytes, so no field
-      CADRE adds can put an attribution in it; §10.2 closes by saying whatever this string claims has
+      KAX adds can put an attribution in it; §10.2 closes by saying whatever this string claims has
       to be true of the archive too. The clause below is therefore written about *this app's* turns
       and the viewer's own history, not about a sealed archive — `docs/known-limitations.md` carries
       the archive limit, which is where a person goes to read limits. This is a disclosure, not a
@@ -747,7 +747,7 @@ export const workspace = {
       the other sentences claim a direction, which is exactly what makes them wrong here.
     */
     packageConfirmChanged:
-      "{{version}} is installed on {{machine}}, and CADRE cannot show you what it declares compared with what you had. It is switched off on that machine until you answer.",
+      "{{version}} is installed on {{machine}}, and KAX cannot show you what it declares compared with what you had. It is switched off on that machine until you answer.",
     packageConfirmChangedRemoved:
       "{{version}} is installed on {{machine}}, and it no longer asks for everything the version you had did. It is switched off on that machine until you answer.",
     /*

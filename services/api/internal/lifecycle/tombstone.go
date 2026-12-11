@@ -42,7 +42,7 @@ type Tombstoned struct {
 //
 //  1. For a principal, an `authorization.epoch.bumped` event with the given reason. §4.3: "The
 //     epoch covers lifecycle, not just roles ... machine deletion ... A machine deleted in
-//     `cadre-api` while the relay still holds its fence, socket, and archive state is exactly
+//     `kax-api` while the relay still holds its fence, socket, and archive state is exactly
 //     the case a role-only signal misses." The bump comes first so a consumer replaying the
 //     batch raises its floor before it learns the resource is going away; the two are in one
 //     transaction and therefore one batch, so this is about readability of the stream rather
@@ -132,7 +132,7 @@ func (s *Store) Tombstone(ctx context.Context, tx *sql.Tx, subject Subject, reas
 // referenced the tombstoned resource.
 //
 // §10.1.2: the reaper "must consult `KeyGrant` and `SessionArchive` -- two tables whose FKs give
-// no hint that they care", and `cadre-api` can see neither. So it cannot decide for itself that
+// no hint that they care", and `kax-api` can see neither. So it cannot decide for itself that
 // a hard delete is safe, and this is the consumer saying so durably.
 //
 // `announced` must be the position from the `resource.tombstoned` event the consumer acted on.
@@ -194,7 +194,7 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 //	defer tx.Rollback()
 //	result, err := tx.ExecContext(ctx, `DELETE FROM public."Device" WHERE id = $1`, subject.ID)
 //	deleted, err := lifecycle.DeletedRows(result)
-//	if _, err := store.Reap(ctx, tx, subject, []string{"cadre-relay"}, deleted); err != nil { return err }
+//	if _, err := store.Reap(ctx, tx, subject, []string{"kax-relay"}, deleted); err != nil { return err }
 //	tx.Commit()
 //
 // A refusal **aborts the transaction**, poisoning a refused
@@ -246,7 +246,7 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 //
 // # `required`
 //
-// The set of consumers that must have confirmed. `[]string{"cadre-relay"}` today. It is a
+// The set of consumers that must have confirmed. `[]string{"kax-relay"}` today. It is a
 // parameter rather than a constant because how many services own dependents is a deployment
 // fact, not a property of this package -- and an empty set is **refused**, not treated as
 // "nothing to wait for". See ReapNoConfirmersRequired.

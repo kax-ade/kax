@@ -6,12 +6,12 @@ import { PROVIDER_IDS, PROVIDERS } from "./providers.js";
  * # The built-in provider plugins
  *
  * Claude, Codex and Gemini as plugin packages (spec 2026-10-15 "Built-in provider plugins"): each a
- * manifest-only package `cadre.<vendor>` with one `agentProvider` contribution whose descriptor is
+ * manifest-only package `kax.<vendor>` with one `agentProvider` contribution whose descriptor is
  * the vendor's row of {@link PROVIDERS}.
  *
- * **Generated, not hand-written.** `pnpm --filter @cadre/protocol generate` writes each manifest to
+ * **Generated, not hand-written.** `pnpm --filter @kax/protocol generate` writes each manifest to
  * `schema/generated/provider-plugins/<vendor>.json`, and the daemon embeds those bytes
- * (`crates/cadred/src/plugins/builtin_providers.rs`). `PROVIDERS` stays the one place a
+ * (`crates/kaxd/src/plugins/builtin_providers.rs`). `PROVIDERS` stays the one place a
  * provider fact is written this stage, because the daemon's own behaviour still reads the compiled
  * table; a package copy that could drift from it would be a second answer to the same question.
  */
@@ -19,8 +19,8 @@ import { PROVIDER_IDS, PROVIDERS } from "./providers.js";
 /** The package version of every built-in provider plugin. Bumped when a manifest's shape changes. */
 export const BUILTIN_PROVIDER_PLUGIN_VERSION = "1.0.0";
 
-/** `cadre.claude`, `cadre.codex`, `cadre.gemini`. */
-export const builtinProviderPluginId = (vendor: Vendor): string => `cadre.${vendor}`;
+/** `kax.claude`, `kax.codex`, `kax.gemini`. */
+export const builtinProviderPluginId = (vendor: Vendor): string => `kax.${vendor}`;
 
 /** Whether `pluginId` is one of the built-in provider plugins. */
 export const isBuiltinProviderPlugin = (pluginId: string): boolean =>
@@ -39,7 +39,7 @@ export const builtinProviderManifest = (vendor: Vendor): PluginManifestMsg => {
     id: builtinProviderPluginId(vendor),
     name: provider.label,
     version: BUILTIN_PROVIDER_PLUGIN_VERSION,
-    engines: { cadre: ">=0.2.0" },
+    engines: { kax: ">=0.2.0" },
     description: DESCRIPTIONS[vendor],
     permissions: [],
     contributions: [

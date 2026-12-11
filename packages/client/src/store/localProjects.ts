@@ -1,4 +1,4 @@
-import type { ProjectInfo } from "@cadre/protocol";
+import type { ProjectInfo } from "@kax/protocol";
 
 /**
  * **Local project names** — the one thing the machine's registry has no field for.

@@ -15,13 +15,13 @@ import {
  */
 describe("parseServerInvite", () => {
   it("reads the app's own link shape", () => {
-    expect(parseServerInvite("cadre://join?relay=https://relay.example.com")).toEqual({
+    expect(parseServerInvite("kax://join?relay=https://relay.example.com")).toEqual({
       relayUrl: "https://relay.example.com",
     });
   });
 
   it("reads a percent-encoded relay in the app's link shape", () => {
-    expect(parseServerInvite("cadre://join?relay=https%3A%2F%2Frelay.example.com%2F")).toEqual({
+    expect(parseServerInvite("kax://join?relay=https%3A%2F%2Frelay.example.com%2F")).toEqual({
       relayUrl: "https://relay.example.com",
     });
   });
@@ -62,9 +62,9 @@ describe("parseServerInvite", () => {
   });
 
   // Our scheme, but not our join link. Nothing mints these yet, so the shape is defined here - and
-  // an `cadre://open?relay=...` pasted in this box is a deep link, not an invitation.
-  it("refuses a cadre link that is not a join link", () => {
-    expect(parseServerInvite("cadre://open?relay=https://relay.example.com")).toEqual({
+  // an `kax://open?relay=...` pasted in this box is a deep link, not an invitation.
+  it("refuses a kax link that is not a join link", () => {
+    expect(parseServerInvite("kax://open?relay=https://relay.example.com")).toEqual({
       problem: "That is not an invite link to a server.",
     });
   });
@@ -72,7 +72,7 @@ describe("parseServerInvite", () => {
   // The authority-less spelling of the same link, which is what `new URL` makes of a non-special
   // scheme with no `//`.
   it("reads a join link written without the double slash", () => {
-    expect(parseServerInvite("cadre:join?relay=https://relay.example.com")).toEqual({
+    expect(parseServerInvite("kax:join?relay=https://relay.example.com")).toEqual({
       relayUrl: "https://relay.example.com",
     });
   });
@@ -84,7 +84,7 @@ describe("parseServerInvite", () => {
   // The one shape that looks like an invite and is not: our scheme, no destination. Guessing an
   // origin from it would send a password somewhere nobody named.
   it("refuses our own link with no relay in it", () => {
-    expect(parseServerInvite("cadre://join?code=AB12")).toEqual({
+    expect(parseServerInvite("kax://join?code=AB12")).toEqual({
       problem: "That invite link does not name a server.",
     });
   });
@@ -109,7 +109,7 @@ describe("parseServerInvite", () => {
  */
 describe("parseWorkspaceInvite", () => {
   it("reads the code and the server out of the link the invite page hands out", () => {
-    expect(parseWorkspaceInvite("cadre://join?code=wsinv_7Q2K4M9XA3TB&relay=https%3A%2F%2Frelay.example.com")).toEqual({
+    expect(parseWorkspaceInvite("kax://join?code=wsinv_7Q2K4M9XA3TB&relay=https%3A%2F%2Frelay.example.com")).toEqual({
       code: "wsinv_7Q2K4M9XA3TB",
       relayUrl: "https://relay.example.com",
       // The parameter it came under, kept: see `workspaceKeyLink`'s cases for why that matters.
@@ -120,7 +120,7 @@ describe("parseWorkspaceInvite", () => {
   // The authority-less spelling, which is what `new URL` makes of a non-special scheme with no `//`.
   // Someone pasting a link cannot be expected to know which of the two they were handed.
   it("reads a join link written without the double slash", () => {
-    expect(parseWorkspaceInvite("cadre:join?code=wsinv_ABC&relay=relay.example.com:8443")).toEqual({
+    expect(parseWorkspaceInvite("kax:join?code=wsinv_ABC&relay=relay.example.com:8443")).toEqual({
       code: "wsinv_ABC",
       relayUrl: "https://relay.example.com:8443",
       kind: "invite",
@@ -130,39 +130,39 @@ describe("parseWorkspaceInvite", () => {
   // A code with no server in it is good on the server you are already on, which is the common case:
   // an invite is minted by someone you are already talking to about this relay.
   it("reads a link that carries only a code", () => {
-    expect(parseWorkspaceInvite("cadre://join?code=wsinv_ABC")).toEqual({ code: "wsinv_ABC", kind: "invite" });
+    expect(parseWorkspaceInvite("kax://join?code=wsinv_ABC")).toEqual({ code: "wsinv_ABC", kind: "invite" });
   });
 
   // The one shape that looks like a workspace invite and is not: our join link with a destination and
   // nothing to redeem. That is a *server* invite, reached from "Join a server", so redeeming "" here
   // would spend a round trip to be told the empty string is not a code.
   it("refuses a join link with no code in it", () => {
-    expect(parseWorkspaceInvite("cadre://join?relay=https://relay.example.com")).toEqual({
+    expect(parseWorkspaceInvite("kax://join?relay=https://relay.example.com")).toEqual({
       problem: "That link does not carry an invite code.",
     });
   });
 
-  // Our scheme, not our link. `cadre://open?code=...` is a deep link somebody pasted in the wrong box.
-  it("refuses a cadre link that is not a join link", () => {
-    expect(parseWorkspaceInvite("cadre://open?code=wsinv_ABC")).toEqual({
+  // Our scheme, not our link. `kax://open?code=...` is a deep link somebody pasted in the wrong box.
+  it("refuses a kax link that is not a join link", () => {
+    expect(parseWorkspaceInvite("kax://open?code=wsinv_ABC")).toEqual({
       problem: "That is not an invite link.",
     });
   });
 
-  it("refuses a cadre link that cannot be read at all", () => {
-    expect(parseWorkspaceInvite("cadre://[")).toEqual({ problem: "That invite link is not readable." });
+  it("refuses a kax link that cannot be read at all", () => {
+    expect(parseWorkspaceInvite("kax://[")).toEqual({ problem: "That invite link is not readable." });
   });
 
-  // Readable, and names nothing. `new URL` accepts a bare `cadre://` - a non-special scheme has no
+  // Readable, and names nothing. `new URL` accepts a bare `kax://` - a non-special scheme has no
   // authority to require - so this lands on the not-a-join-link answer rather than the unreadable one.
   it("refuses our scheme with no target at all", () => {
-    expect(parseWorkspaceInvite("cadre://")).toEqual({ problem: "That is not an invite link." });
+    expect(parseWorkspaceInvite("kax://")).toEqual({ problem: "That is not an invite link." });
   });
 
   // A link whose relay is unusable is refused rather than half-read: silently dropping the address and
   // redeeming the code on whatever server happens to be active is how you join the wrong workspace.
   it("refuses a join link whose server address is not usable", () => {
-    expect(parseWorkspaceInvite("cadre://join?code=wsinv_ABC&relay=ftp%3A%2F%2Frelay.example.com")).toEqual({
+    expect(parseWorkspaceInvite("kax://join?code=wsinv_ABC&relay=ftp%3A%2F%2Frelay.example.com")).toEqual({
       problem: "A server address has to start with https://.",
     });
   });
@@ -170,7 +170,7 @@ describe("parseWorkspaceInvite", () => {
   /*
    * Verbatim, and this is the important one. Invite codes are opaque relay-minted strings; a client
    * that validated their shape would start refusing codes the relay considers perfectly good. So
-   * anything that is not a `cadre:` link goes through untouched - a colon in a code included, which is
+   * anything that is not a `kax:` link goes through untouched - a colon in a code included, which is
    * why `isJoinLinkAttempt` is separate from reading the link.
    */
   it("passes a bare code through unchanged", () => {
@@ -193,7 +193,7 @@ describe("parseWorkspaceInvite", () => {
 describe("workspaceInviteLink", () => {
   it("encodes the relay url and the code", () => {
     expect(workspaceInviteLink("https://relay.example.com:8443", "wsinv_7Q2K4M9XA3TB")).toBe(
-      "cadre://join?code=wsinv_7Q2K4M9XA3TB&relay=https%3A%2F%2Frelay.example.com%3A8443",
+      "kax://join?code=wsinv_7Q2K4M9XA3TB&relay=https%3A%2F%2Frelay.example.com%3A8443",
     );
   });
 
@@ -288,7 +288,7 @@ describe("workspaceKeyLink", () => {
   it("encodes the relay url and the key under `key`, not `code`", () => {
     const key = "b".repeat(43);
     expect(workspaceKeyLink("https://relay.example.com", key)).toBe(
-      `cadre://join?key=${key}&relay=https%3A%2F%2Frelay.example.com`,
+      `kax://join?key=${key}&relay=https%3A%2F%2Frelay.example.com`,
     );
   });
 
@@ -328,7 +328,7 @@ describe("workspaceKeyLink", () => {
    * existing `code=` link does. `code` wins for that reason alone.
    */
   it("prefers `code` when a link somehow carries both", () => {
-    expect(parseWorkspaceInvite(`cadre://join?code=7Q2K4M9XA3&key=${"b".repeat(43)}`)).toEqual({
+    expect(parseWorkspaceInvite(`kax://join?code=7Q2K4M9XA3&key=${"b".repeat(43)}`)).toEqual({
       code: "7Q2K4M9XA3",
       kind: "invite",
     });

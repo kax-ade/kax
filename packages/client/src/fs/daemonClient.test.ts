@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import { FS_READ_CHUNK } from "@cadre/protocol";
+import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@kax/protocol";
+import { FS_READ_CHUNK } from "@kax/protocol";
 import { createDaemonFsClient, type BinaryFrameIn } from "./daemonClient.js";
 import { DaemonUnavailableError, FsRequestError } from "./types.js";
 

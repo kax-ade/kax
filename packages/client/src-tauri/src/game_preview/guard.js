@@ -42,11 +42,11 @@
   if (!topLevel) {
     record = () => false;
     try {
-      const aggregate = window.top.__cadrePreviewConsoleCall;
+      const aggregate = window.top.__kaxPreviewConsoleCall;
       if (typeof aggregate === 'function') record = aggregate;
     } catch {}
   }
-  define(window, '__cadrePreviewConsoleCall', { value: record, writable: false, configurable: false });
+  define(window, '__kaxPreviewConsoleCall', { value: record, writable: false, configurable: false });
   // Browser-generated exception/rejection entries do not call console.error. Cancel their
   // native output before project handlers, without touching the thrown value or promise reason.
   for (const event of ['error', 'unhandledrejection']) listen(event, value => {
@@ -90,5 +90,5 @@
   catch { armed = false; }
   // Return a primitive string: page-modified JSON/prototypes cannot grow the native reply or
   // invoke project getters. Counters never reset when the page asks for them.
-  define(window, '__cadrePreviewGuard', { value: () => '{"armed":' + armed + ',"calls":' + calls + ',"dropped":' + dropped + ',"errors":' + errors + ',"forwarded":' + forwarded + '}', writable: false, configurable: false });
+  define(window, '__kaxPreviewGuard', { value: () => '{"armed":' + armed + ',"calls":' + calls + ',"dropped":' + dropped + ',"errors":' + errors + ',"forwarded":' + forwarded + '}', writable: false, configurable: false });
 })();

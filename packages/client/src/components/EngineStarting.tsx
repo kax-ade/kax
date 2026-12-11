@@ -8,7 +8,7 @@ import { useT } from "../i18n/index.js";
  * # Why it is not a variant of `DaemonUnavailable`
  *
  * That component owns copy and layout for a **failure**, and it is emphatic about it: two headings,
- * a reason, a retry, and a `cadre up` for the build that has no other route. A start in flight is
+ * a reason, a retry, and a `kax up` for the build that has no other route. A start in flight is
  * not a failure, and reaching it by adding a third variant would have put "starting" inside a panel
  * whose whole vocabulary is about something having gone wrong -- and would have made every one of
  * that component's branches answer one more question.

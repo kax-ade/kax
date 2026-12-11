@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { MachinePluginStateMsg, ProjectInfo, SessionSummary, WorktreeInfo } from "@kax/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -66,7 +66,7 @@ function makeController(): Controller {
 const gitProject: ProjectInfo = {
   projectId: "p-1",
   machineId: "local",
-  name: "cadre",
+  name: "kax",
   path: "/repo",
   vcs: {
     kind: "git",
@@ -119,13 +119,13 @@ function seedGit(store: ReturnType<typeof createSessionStore>) {
 function assetStudioPlugin(enabled: boolean): MachinePluginStateMsg {
   return {
     manifest: {
-      id: "cadre.asset-studio",
-      engines: { cadre: "*" },
+      id: "kax.asset-studio",
+      engines: { kax: "*" },
       name: "Asset Studio",
       version: "0.1.0",
       permissions: ["network", "storage"],
       contributions: [
-        { kind: "editor", id: "cadre.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
+        { kind: "editor", id: "kax.asset-studio.editor", title: "Asset Studio", entry: "editor/index.js", scope: { min: "project", max: "session" } },
       ],
     },
     enabled,
@@ -627,7 +627,7 @@ describe("SessionHeader - plugins menu", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio-box", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" }]);
     if (plugins) store.getState().setMachinePlugins("m-1", plugins);
-    store.getState().setPluginInstalled("cadre.asset-studio", true);
+    store.getState().setPluginInstalled("kax.asset-studio", true);
     // The header belongs to a chat the store knows; opening a plugin re-checks that after the pane registers.
     seedSession(store, plainSession);
     render(<AppProvider value={{ store, controller: makeController() }}><SessionHeader session={plainSession} /></AppProvider>);

@@ -30,8 +30,8 @@ function runPnpm(argv) {
     stdio: "inherit",
     env: {
       ...process.env,
-      ...(packaging ? { CADRE_DESKTOP_PACKAGING: "1" } : {}),
-      ...(args[0] === "dev" ? { CADRE_TAURI_DEV: "1" } : {}),
+      ...(packaging ? { KAX_DESKTOP_PACKAGING: "1" } : {}),
+      ...(args[0] === "dev" ? { KAX_TAURI_DEV: "1" } : {}),
     },
   });
   if (result.error !== undefined) throw result.error;
@@ -46,7 +46,7 @@ if (args[0] === "dev" || args[0] === "build") {
   // The Claude host ships by default (the owner approved redistributing the Agent SDK it inlines,
   // #1366; see `bundle-claude-host.mjs`), so `tauri.conf.json` declares its resource directory and
   // `src-tauri/build.rs` refuses a release build that declares it with no host inside. The only
-  // host overlay is an opt-out's (`CADRE_BUNDLE_CLAUDE_HOST=0`): a merge-patch `null` that removes the
+  // host overlay is an opt-out's (`KAX_BUNDLE_CLAUDE_HOST=0`): a merge-patch `null` that removes the
   // declaration, refused outright on an official build. `beforeBuildCommand` skips building the
   // host under the same variable.
   if (args[0] === "build") {

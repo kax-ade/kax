@@ -27,7 +27,7 @@ export function PathTreeView({ tree, options, selectedPath }: {
         }}>
         <TreeItemLabel item={item}>
           <Icon aria-hidden="true" className="pointer-events-none size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
-          <span className="cadre-path-label min-w-0 truncate">{node.name}</span>
+          <span className="kax-path-label min-w-0 truncate">{node.name}</span>
         </TreeItemLabel>
       </TreeItem>;
     })}

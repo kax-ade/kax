@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // recent is an `updatedAt` inside the quota's window, offset so successive writes are ordered.

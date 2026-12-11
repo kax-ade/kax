@@ -7,7 +7,7 @@ import type {
   ProjectInfo,
   SessionEventMsg,
   SessionSummary,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import {
   NO_PROJECT_KEY,
   ORG_PROJECT_PREFIX,
@@ -31,7 +31,7 @@ function session(sessionId: string, over: Partial<SessionSummary> = {}): Session
     sessionId,
     machineId: "m-1",
     vendor: "claude",
-    cwd: "C:/work/cadre",
+    cwd: "C:/work/kax",
     name: "",
     status: "running",
     startedAt: "2026-06-15T09:00:00.000Z",
@@ -99,21 +99,21 @@ function spannedTree(): OrgTree {
   return orgTree([{
     workspaceId: "ws-core",
     name: "Core",
-    projects: [orgProject("op-cadre", "ws-core", "cadre", [
-      checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
-      checkout("op-cadre", "m-2", "D:/work/cadre", "daemon-b"),
+    projects: [orgProject("op-kax", "ws-core", "kax", [
+      checkout("op-kax", "m-1", "C:/work/kax", "daemon-a"),
+      checkout("op-kax", "m-2", "D:/work/kax", "daemon-b"),
     ])],
   }]);
 }
 
 const SPANNED_PROJECTS: ProjectInfo[] = [
-  project("daemon-a", "cadre", "C:/work/cadre", "m-1"),
-  project("daemon-b", "cadre", "D:/work/cadre", "m-2"),
+  project("daemon-a", "kax", "C:/work/kax", "m-1"),
+  project("daemon-b", "kax", "D:/work/kax", "m-2"),
 ];
 
 const SPANNED_SESSIONS: SessionSummary[] = [
-  session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
-  session("s-2", { machineId: "m-2", projectId: "daemon-b", cwd: "D:/work/cadre" }),
+  session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/kax" }),
+  session("s-2", { machineId: "m-2", projectId: "daemon-b", cwd: "D:/work/kax" }),
 ];
 
 const SPANNED_MACHINES = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
@@ -187,9 +187,9 @@ describe("buildChatListModel with an org tree", () => {
       workspaceId: "ws-core",
     });
 
-    expect(model.entries.map((entry) => [entry.key, entry.name])).toEqual([[`${ORG_PROJECT_PREFIX}op-cadre`, "cadre"]]);
+    expect(model.entries.map((entry) => [entry.key, entry.name])).toEqual([[`${ORG_PROJECT_PREFIX}op-kax`, "kax"]]);
     expect(model.entries[0]!.sessionCount).toBe(2);
-    expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+    expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-kax`);
     expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
     expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1", "s-2"]);
   });
@@ -213,18 +213,18 @@ describe("buildChatListModel with an org tree", () => {
 
   it("recovers each chat under an attached folder without importing other chats from its old daemon group", () => {
     const org = spannedTree();
-    org.workspaces[0]!.projects[0]!.checkouts = [checkout("op-cadre", "m-1", "D:/cadre", null)];
+    org.workspaces[0]!.projects[0]!.checkouts = [checkout("op-kax", "m-1", "D:/kax", null)];
     const sessions = [
       session("outside", { projectId: "old-id", cwd: "D:/private" }),
-      session("attached", { projectId: "old-id", cwd: "D:/cadre/packages/client" }),
-      session("automated-attached", { projectId: "old-id", cwd: "D:/cadre/test", automated: true }),
-      session("same-path-other-machine", { machineId: "m-2", projectId: "old-id", cwd: "D:/cadre/packages/client" }),
+      session("attached", { projectId: "old-id", cwd: "D:/kax/packages/client" }),
+      session("automated-attached", { projectId: "old-id", cwd: "D:/kax/test", automated: true }),
+      session("same-path-other-machine", { machineId: "m-2", projectId: "old-id", cwd: "D:/kax/packages/client" }),
     ];
     const input = { machines: SPANNED_MACHINES, sessions, org, workspaceId: "ws-core", contextKind: "relay" as const,
       transcripts: new Map(), automated: { show: false } };
     for (const projects of [[], [project("old-id", "Old root", "D:/", "m-1")]]) {
       const model = buildChatListModel({ ...input, projects });
-      expect(model.entries.map(({ key, sessionCount }) => [key, sessionCount])).toEqual([[`${ORG_PROJECT_PREFIX}op-cadre`, 1]]);
+      expect(model.entries.map(({ key, sessionCount }) => [key, sessionCount])).toEqual([[`${ORG_PROJECT_PREFIX}op-kax`, 1]]);
       expect(model.buckets.flatMap(({ sessions: rows }) => rows.map((row) => row.sessionId))).toEqual(["attached"]);
       expect(model.unlistedSessions).toEqual(new Set(["outside", "same-path-other-machine"]));
     }
@@ -239,16 +239,16 @@ describe("buildChatListModel with an org tree", () => {
     });
     const input = {
       machines: SPANNED_MACHINES, projects: SPANNED_PROJECTS,
-      sessions: [session("client-chat", { projectId: "daemon-a", cwd: "C:/work/cadre/packages/client" })],
+      sessions: [session("client-chat", { projectId: "daemon-a", cwd: "C:/work/kax/packages/client" })],
       workspaceId: workspace.workspaceId, contextKind: "relay" as const, transcripts: new Map(),
     };
     const location = () => buildChatListModel({ ...input, org }).buckets.find(({ sessions }) =>
       sessions.some(({ sessionId }) => sessionId === "client-chat"))?.entryKey;
-    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
-    workspace.projects[1]!.checkouts.push(checkout("op-client", "m-1", "C:/work/cadre/packages/client", null));
+    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-kax`);
+    workspace.projects[1]!.checkouts.push(checkout("op-client", "m-1", "C:/work/kax/packages/client", null));
     expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-client`);
     workspace.projects[1]!.checkouts = [];
-    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-kax`);
   });
 
   it("excludes unresolved declared projects belonging to another workspace by path", () => {
@@ -276,12 +276,12 @@ describe("buildChatListModel with an org tree", () => {
 
   it("marks a host the roster does not name, so nothing offers to spawn on it", () => {
     const org = spannedTree();
-    org.workspaces[0]!.projects[0]!.checkouts.push(checkout("op-cadre", "m-gone", "C:/work/cadre", null));
+    org.workspaces[0]!.projects[0]!.checkouts.push(checkout("op-kax", "m-gone", "C:/work/kax", null));
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
       sessions: [
         ...SPANNED_SESSIONS.slice(0, 1),
-        session("s-ghost", { machineId: "m-gone", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+        session("s-ghost", { machineId: "m-gone", projectId: "daemon-a", cwd: "C:/work/kax" }),
       ],
       projects: SPANNED_PROJECTS,
       transcripts: new Map(),
@@ -320,12 +320,12 @@ describe("buildChatListModel with an org tree", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
       sessions: [
-        session("s-here", { machineId: "m-1", cwd: "C:/work/cadre" }),
-        session("s-ghost", { machineId: "DESKTOP-2ULEA0L", cwd: "C:/work/cadre" }),
+        session("s-here", { machineId: "m-1", cwd: "C:/work/kax" }),
+        session("s-ghost", { machineId: "DESKTOP-2ULEA0L", cwd: "C:/work/kax" }),
       ],
       projects: [],
       transcripts: new Map(),
-      activeKey: "cwd:c:/work/cadre",
+      activeKey: "cwd:c:/work/kax",
     });
 
     expect(model.hosts.map((host) => [host.machineId, host.name, host.known])).toEqual([
@@ -342,25 +342,25 @@ describe("buildChatListModel with an org tree", () => {
       {
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [checkout("op-kax", "m-1", "C:/work/kax", "daemon-a")])],
       },
       {
         workspaceId: "ws-other",
         name: "Other",
-        projects: [orgProject("op-fork", "ws-other", "fork", [checkout("op-fork", "m-1", "C:/work/cadre", "daemon-a")])],
+        projects: [orgProject("op-fork", "ws-other", "fork", [checkout("op-fork", "m-1", "C:/work/kax", "daemon-a")])],
       },
     ]);
 
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
-      sessions: [session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" })],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+      sessions: [session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/kax" })],
+      projects: [project("daemon-a", "kax", "C:/work/kax", "m-1")],
       transcripts: new Map(),
       org,
       workspaceId: "ws-core",
     });
 
-    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-kax`]);
     expect(model.entries[0]!.sessionCount).toBe(1);
     expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
   });
@@ -378,9 +378,9 @@ describe("buildChatListModel with an org tree", () => {
         activeKey,
       });
 
-      expect(model.entries.filter((entry) => entry.name === "cadre")).toHaveLength(1);
+      expect(model.entries.filter((entry) => entry.name === "kax")).toHaveLength(1);
       // A key that no longer resolves still falls back to the first entry, sessions and all.
-      expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+      expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-kax`);
       expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
     }
   });
@@ -389,18 +389,18 @@ describe("buildChatListModel with an org tree", () => {
     const model = buildChatListModel({
       machines: SPANNED_MACHINES,
       sessions: [
-        session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+        session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/kax" }),
         // No projectId and no ProjectInfo on m-2: the checkout path is the only link there is.
-        session("s-2", { machineId: "m-2", cwd: "D:/work/cadre/packages/relay" }),
+        session("s-2", { machineId: "m-2", cwd: "D:/work/kax/packages/relay" }),
       ],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+      projects: [project("daemon-a", "kax", "C:/work/kax", "m-1")],
       transcripts: new Map(),
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a"),
-          checkout("op-cadre", "m-2", "D:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-1", "C:/work/kax", "daemon-a"),
+          checkout("op-kax", "m-2", "D:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
@@ -426,12 +426,12 @@ describe("buildChatListModel with an org tree", () => {
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [])],
       }]),
       workspaceId: "ws-core",
     });
 
-    expect(model.active?.key).toBe("org:op-cadre");
+    expect(model.active?.key).toBe("org:op-kax");
     expect(model.hosts.map((host) => [host.name, host.paths.length, host.sessions.length]))
       .toEqual([["Studio", 0, 0], ["Laptop", 0, 0]]);
   });
@@ -452,8 +452,8 @@ describe("buildChatListModel with an org tree", () => {
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-2", "D:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-2", "D:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
@@ -461,11 +461,11 @@ describe("buildChatListModel with an org tree", () => {
 
     const laptop = model.hosts.find((host) => host.machineId === "m-2");
     expect(laptop?.online).toBe(false);
-    expect(laptop?.paths.map((option) => option.path)).toEqual(["D:/work/cadre"]);
+    expect(laptop?.paths.map((option) => option.path)).toEqual(["D:/work/kax"]);
     // Nothing resolved it, so the dialog has no vcs capabilities to offer - and says so by omission
     // rather than by inventing a project record.
     expect(laptop?.paths[0]!.project).toBeUndefined();
-    expect(laptop?.paths[0]!.checkout?.checkoutId).toBe("co-op-cadre-m-2");
+    expect(laptop?.paths[0]!.checkout?.checkoutId).toBe("co-op-kax-m-2");
   });
 
   /**
@@ -524,7 +524,7 @@ describe("buildChatListModel with an org tree", () => {
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [])],
       }]),
       workspaceId: "ws-core",
     });
@@ -537,7 +537,7 @@ describe("buildChatListModel with an org tree", () => {
       {
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [checkout("op-kax", "m-1", "C:/work/kax", "daemon-a")])],
       },
       {
         workspaceId: "ws-side",
@@ -551,13 +551,13 @@ describe("buildChatListModel with an org tree", () => {
         session("s-1", { machineId: "m-1", projectId: "daemon-a" }),
         session("s-2", { machineId: "m-1", projectId: "daemon-api", cwd: "D:/scratch/api" }),
       ],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre"), project("daemon-api", "api", "D:/scratch/api")],
+      projects: [project("daemon-a", "kax", "C:/work/kax"), project("daemon-api", "api", "D:/scratch/api")],
       transcripts: new Map(),
       org: tree,
     };
 
     const core = buildChatListModel({ ...input, workspaceId: "ws-core" });
-    expect(core.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(core.entries.map((entry) => entry.name)).toEqual(["kax"]);
     expect(core.entries[0]!.sessionCount).toBe(1);
     expect(core.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
 
@@ -577,7 +577,7 @@ describe("buildChatListModel with an org tree", () => {
       workspaceId: "ws-removed",
     });
 
-    expect(model.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(model.entries.map((entry) => entry.name)).toEqual(["kax"]);
     expect(model.hosts).toHaveLength(2);
   });
 
@@ -587,25 +587,25 @@ describe("buildChatListModel with an org tree", () => {
       sessions: [
         session("s-1", { machineId: "m-1", projectId: "daemon-a" }),
         // Registered in its own right: it must not disappear inside the checkout that contains it.
-        session("s-2", { machineId: "m-1", projectId: "daemon-relay", cwd: "C:/work/cadre/packages/relay" }),
+        session("s-2", { machineId: "m-1", projectId: "daemon-relay", cwd: "C:/work/kax/packages/relay" }),
         // Inside the checkout and registered to nothing narrower: it belongs to the org project.
-        session("s-3", { machineId: "m-1", cwd: "C:/work/cadre/docs" }),
+        session("s-3", { machineId: "m-1", cwd: "C:/work/kax/docs" }),
       ],
       projects: [
-        project("daemon-a", "cadre", "C:/work/cadre"),
-        project("daemon-relay", "relay", "C:/work/cadre/packages/relay"),
+        project("daemon-a", "kax", "C:/work/kax"),
+        project("daemon-relay", "relay", "C:/work/kax/packages/relay"),
       ],
       transcripts: new Map(),
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [checkout("op-kax", "m-1", "C:/work/kax", "daemon-a")])],
       }]),
       workspaceId: "ws-core",
-      activeKey: `${ORG_PROJECT_PREFIX}op-cadre`,
+      activeKey: `${ORG_PROJECT_PREFIX}op-kax`,
     });
 
-    expect(model.entries.map((entry) => [entry.name, entry.sessionCount])).toEqual([["cadre", 2], ["relay", 1]]);
+    expect(model.entries.map((entry) => [entry.name, entry.sessionCount])).toEqual([["kax", 2], ["relay", 1]]);
     expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1", "s-3"]);
   });
 
@@ -617,18 +617,18 @@ describe("buildChatListModel with an org tree", () => {
         session("s-2", { machineId: "m-1", cwd: "D:/scratch/api" }),
         session("s-3", { machineId: "m-1", cwd: "" }),
       ],
-      projects: [project("daemon-a", "cadre", "C:/work/cadre")],
+      projects: [project("daemon-a", "kax", "C:/work/kax")],
       transcripts: new Map(),
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+        projects: [orgProject("op-kax", "ws-core", "kax", [checkout("op-kax", "m-1", "C:/work/kax", "daemon-a")])],
       }]),
       workspaceId: "ws-core",
     });
 
     expect(model.entries.map((entry) => [entry.name, entry.kind])).toEqual([
-      ["cadre", "registered"],
+      ["kax", "registered"],
       ["api", "inferred"],
       ["Not in project", "none"],
     ]);
@@ -651,15 +651,15 @@ describe("buildChatListModel with an org tree", () => {
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-lab", "C:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
     });
 
     expect(model.hosts.map((host) => [host.name, host.known])).toEqual([["Lab Box", true]]);
-    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/kax"]);
   });
 
   /**
@@ -680,8 +680,8 @@ describe("buildChatListModel with an org tree", () => {
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-lab", "C:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
@@ -690,7 +690,7 @@ describe("buildChatListModel with an org tree", () => {
     expect(model.hosts.map((host) => [host.machineId, host.name, host.known, host.online])).toEqual([
       ["m-lab", "m-lab", false, false],
     ]);
-    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/kax"]);
   });
 
   /**
@@ -704,14 +704,14 @@ describe("buildChatListModel with an org tree", () => {
   it("does not call a checkout's machine unknown just because the roster lost it", () => {
     const model = buildChatListModel({
       machines: [],
-      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/kax" })],
       projects: [],
       transcripts: new Map(),
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-lab", "C:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
@@ -733,14 +733,14 @@ describe("buildChatListModel with an org tree", () => {
     const model = buildChatListModel({
       machines: [],
       machineNames: { "m-lab": "r1b's machine" },
-      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/kax" })],
       projects: [],
       transcripts: new Map(),
       org: orgTree([{
         workspaceId: "ws-core",
         name: "Core",
-        projects: [orgProject("op-cadre", "ws-core", "cadre", [
-          checkout("op-cadre", "m-lab", "C:/work/cadre", null),
+        projects: [orgProject("op-kax", "ws-core", "kax", [
+          checkout("op-kax", "m-lab", "C:/work/kax", null),
         ])],
       }]),
       workspaceId: "ws-core",
@@ -757,7 +757,7 @@ describe("buildChatListModel with an org tree", () => {
     const model = buildChatListModel({
       machines: [machine("m-lab", "Renamed on the relay")],
       machineNames: { "m-lab": "the old name" },
-      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/cadre" })],
+      sessions: [session("s-lab", { machineId: "m-lab", cwd: "C:/work/kax" })],
       projects: [],
       transcripts: new Map(),
     });
@@ -775,16 +775,16 @@ describe("buildChatListModel entries", () => {
         session("s-2", { cwd: "D:/scratch/api" }),
         session("s-3", { cwd: "" }),
       ],
-      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      projects: [project("p-1", "kax", "C:/work/kax")],
       transcripts: new Map(),
     });
 
     expect(model.entries.map((entry) => [entry.name, entry.kind])).toEqual([
-      ["cadre", "registered"],
+      ["kax", "registered"],
       ["api", "inferred"],
       ["Not in project", "none"],
     ]);
-    expect(model.entries[0]!.path).toBe("C:/work/cadre");
+    expect(model.entries[0]!.path).toBe("C:/work/kax");
     expect(model.entries[1]!.path).toBe("D:/scratch/api");
   });
 
@@ -798,7 +798,7 @@ describe("buildChatListModel entries", () => {
         // way to reach a running process.
         session("s-orphan", { projectId: "p-1", parentSessionId: "s-gone" }),
       ],
-      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      projects: [project("p-1", "kax", "C:/work/kax")],
       transcripts: new Map(),
     });
 
@@ -810,7 +810,7 @@ describe("buildChatListModel entries", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
       sessions: [],
-      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      projects: [project("p-1", "kax", "C:/work/kax")],
       transcripts: new Map(),
     });
 
@@ -824,7 +824,7 @@ describe("buildChatListModel entries", () => {
       spawn control from, which is why the old project-level button had to guess a checkout.
     */
     expect(model.hosts.map((host) => [host.machineId, host.sessions.length])).toEqual([["m-1", 0]]);
-    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/kax"]);
     expect(model.hosts[0]!.paths[0]!.project?.projectId).toBe("p-1");
   });
 
@@ -832,12 +832,12 @@ describe("buildChatListModel entries", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio"), machine("m-2", "Laptop")],
       sessions: [session("s-1", { projectId: "p-1" }), session("s-2", { machineId: "m-2" })],
-      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      projects: [project("p-1", "kax", "C:/work/kax")],
       transcripts: new Map(),
       activeKey: "p-1",
     });
 
-    expect(model.entries.map((entry) => entry.name)).toEqual(["cadre"]);
+    expect(model.entries.map((entry) => entry.name)).toEqual(["kax"]);
     expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
   });
 
@@ -892,11 +892,11 @@ describe("buildChatListModel discovered folders", () => {
       ...input,
       sessions: [
         session("s-root", { machineId: "m-1", cwd: "D:\\" }),
-        session("s-real", { machineId: "m-1", cwd: "D:/work/cadre" }),
+        session("s-real", { machineId: "m-1", cwd: "D:/work/kax" }),
       ],
     });
 
-    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/work/cadre"]);
+    expect(model.discovered.map((folder) => folder.path)).toEqual(["D:/work/kax"]);
   });
 
   /**
@@ -951,7 +951,7 @@ describe("buildChatListModel discovered folders", () => {
 describe("buildChatListModel workspace scoping", () => {
   const machines = [machine("m-1", "Studio"), machine("m-2", "Laptop")];
   const sessions = [
-    session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+    session("s-1", { machineId: "m-1", projectId: "daemon-a", cwd: "C:/work/kax" }),
     // Two unclaimed folders: one on each machine, so the per-machine half of `discovered` is real.
     session("s-2", { machineId: "m-1", cwd: "D:/scratch/api" }),
     session("s-3", { machineId: "m-2", cwd: "D:/scratch/api" }),
@@ -960,12 +960,12 @@ describe("buildChatListModel workspace scoping", () => {
   const input = {
     machines,
     sessions,
-    projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+    projects: [project("daemon-a", "kax", "C:/work/kax", "m-1")],
     transcripts: new Map(),
     org: orgTree([{
       workspaceId: "ws-core",
       name: "Core",
-      projects: [orgProject("op-cadre", "ws-core", "cadre", [checkout("op-cadre", "m-1", "C:/work/cadre", "daemon-a")])],
+      projects: [orgProject("op-kax", "ws-core", "kax", [checkout("op-kax", "m-1", "C:/work/kax", "daemon-a")])],
     }]),
     workspaceId: "ws-core",
   };
@@ -982,7 +982,7 @@ describe("buildChatListModel workspace scoping", () => {
 
     expect(model.entries.some((entry) => entry.kind === "inferred")).toBe(false);
     // The workspace's own project survives, so this is scoping rather than an emptied list.
-    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-kax`]);
   });
 
   it("does not turn a daemon-only folder into a workspace project or list its chats there", () => {
@@ -1001,7 +1001,7 @@ describe("buildChatListModel workspace scoping", () => {
       automated: { show: false },
     });
 
-    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-kax`]);
     expect(model.active?.checkouts.map(({ project }) => project.projectId)).toEqual(["daemon-a"]);
     expect(model.buckets.flatMap(({ sessions }) => sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
     for (const id of ["local-chat", "automated-local", "unknown-project"]) {
@@ -1045,7 +1045,7 @@ describe("buildChatListModel workspace scoping", () => {
   });
 
   it("leaves a relay session in an unclaimed folder listed nowhere - the accepted consequence", () => {
-    const model = buildChatListModel({ ...input, contextKind: "relay", activeKey: `${ORG_PROJECT_PREFIX}op-cadre` });
+    const model = buildChatListModel({ ...input, contextKind: "relay", activeKey: `${ORG_PROJECT_PREFIX}op-kax` });
 
     // s-2/s-3/s-4 are in no entry, so no host row carries them. s-1 is the workspace project's.
     expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
@@ -1150,7 +1150,7 @@ describe("buildChatListModel hosts", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
       sessions: [session("s-1", { projectId: "p-1" }), session("s-2", { cwd: "D:/scratch/api" })],
-      projects: [project("p-1", "cadre", "C:/work/cadre")],
+      projects: [project("p-1", "kax", "C:/work/kax")],
       transcripts: new Map(),
       activeKey: "p-1",
     });
@@ -1168,7 +1168,7 @@ describe("buildChatListModel hosts", () => {
       activeKey: "p-removed",
     });
 
-    expect(model.active?.name).toBe("cadre");
+    expect(model.active?.name).toBe("kax");
     expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
   });
 
@@ -1356,7 +1356,7 @@ describe("lastActivityAt", () => {
 
   /**
    * `state` defaults to `dead` for a peer that sent neither it nor the legacy `class`
-   * (`SessionSummary` in `@cadre/protocol`), and a daemon old enough to omit `modifiedAt` may be
+   * (`SessionSummary` in `@kax/protocol`), and a daemon old enough to omit `modifiedAt` may be
    * exactly that peer. Keying the guard on the state alone froze such a session's row at
    * `startedAt` for as long as it streamed. No `modifiedAt` means no trustworthy witness, so the
    * transcript in hand is the best answer there is.
@@ -1511,7 +1511,7 @@ Continuation behavior: keep working.
   /**
    * …and the local transcript stays *beneath* it, which is the case a spawned session lives in.
    *
-   * Nothing derives a title for a conversation CADRE started - discovery never claims its transcript -
+   * Nothing derives a title for a conversation KAX started - discovery never claims its transcript -
    * so the walk is the only source there is, and a `title` on the row must not be able to shadow a
    * question the reader can see in the pane.
    */
@@ -1816,39 +1816,39 @@ describe("local projects with several folders (#914)", () => {
   it("lists a folder filed under a project as a folder of that project, not as a project", () => {
     const model = buildChatListModel({
       machines,
-      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
-      sessions: [session("a", { cwd: "C:/work/cadre" }), session("b", { cwd: "D:/scratch/api" })],
+      projects: [filed("p-kax", "kax", "C:/work/kax"), filed("p-api", "api", "D:/scratch/api", "p-kax")],
+      sessions: [session("a", { cwd: "C:/work/kax" }), session("b", { cwd: "D:/scratch/api" })],
       transcripts: new Map(),
       contextKind: "local",
     });
 
     // The emptied project is gone: `api` held only its own folder, and that folder moved.
-    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre"]);
-    const cadre = model.entries[0]!;
-    expect(cadre.checkouts.map((held) => held.project.path)).toEqual(["C:/work/cadre", "D:/scratch/api"]);
-    expect(cadre.sessionCount).toBe(2);
-    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-cadre"]);
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-kax"]);
+    const kax = model.entries[0]!;
+    expect(kax.checkouts.map((held) => held.project.path)).toEqual(["C:/work/kax", "D:/scratch/api"]);
+    expect(kax.sessionCount).toBe(2);
+    expect(model.buckets.map((bucket) => bucket.entryKey)).toEqual(["p-kax"]);
   });
 
   it("keeps a project that still has a folder of its own", () => {
     const model = buildChatListModel({
       machines,
       projects: [
-        filed("p-cadre", "cadre", "C:/work/cadre"),
+        filed("p-kax", "kax", "C:/work/kax"),
         filed("p-docs", "docs", "C:/work/docs"),
-        filed("p-api", "api", "D:/scratch/api", "p-cadre"),
+        filed("p-api", "api", "D:/scratch/api", "p-kax"),
       ],
       sessions: [],
       transcripts: new Map(),
       contextKind: "local",
     });
-    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-docs"]);
+    expect(model.entries.map((entry) => entry.key)).toEqual(["p-kax", "p-docs"]);
   });
 
   it("does not fall back to daemon projects while the shared workspace tree is unavailable", () => {
     const model = buildChatListModel({
       machines,
-      projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
+      projects: [filed("p-kax", "kax", "C:/work/kax"), filed("p-api", "api", "D:/scratch/api", "p-kax")],
       sessions: [],
       transcripts: new Map(),
       contextKind: "relay",
@@ -1949,15 +1949,15 @@ describe("buildChatListModel automated sessions", () => {
     contextKind: "local" as const,
   };
   const sessions = [
-    session("s-person", { cwd: "D:/work/cadre" }),
-    session("s-agent-1", { cwd: "D:/work/cadre", automated: true }),
+    session("s-person", { cwd: "D:/work/kax" }),
+    session("s-agent-1", { cwd: "D:/work/kax", automated: true }),
     // A folder only agents ever ran in: not offered for import at all while they are hidden.
     session("s-agent-2", { cwd: "D:/scratch/review", automated: true }),
   ];
 
   it("excludes them from the discovered folders the import counts, and says how many it hid", () => {
     const model = buildChatListModel({ ...input, sessions, automated: { show: false } });
-    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/work/cadre", 1]]);
+    expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([["D:/work/kax", 1]]);
     expect(model.hiddenAutomated).toBe(2);
     const listed = model.buckets.flatMap((bucket) => bucket.sessions.map((row) => row.sessionId));
     expect(listed).toEqual(["s-person"]);
@@ -1966,7 +1966,7 @@ describe("buildChatListModel automated sessions", () => {
   it("lists them once the setting is on", () => {
     const model = buildChatListModel({ ...input, sessions, automated: { show: true } });
     expect(model.discovered.map((folder) => [folder.path, folder.sessionCount])).toEqual([
-      ["D:/work/cadre", 2],
+      ["D:/work/kax", 2],
       ["D:/scratch/review", 1],
     ]);
     expect(model.hiddenAutomated).toBe(0);

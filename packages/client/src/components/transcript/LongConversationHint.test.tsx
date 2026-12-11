@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { SessionEventMsg } from "@kax/protocol";
 import { LongConversationHint, resetLongConversationDismissalsForTests } from "./LongConversationHint.js";
 import { contextUsageOf, isLongConversation } from "./longConversation.js";
 

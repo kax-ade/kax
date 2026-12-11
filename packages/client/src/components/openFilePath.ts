@@ -21,7 +21,7 @@ export interface FilePosition {
 /**
  * Register the folder, **then** open the file. Never the other way round.
  *
- * The same order `openPickedFile` documents, for the same reason: `CadreFileSystemProvider` answers
+ * The same order `openPickedFile` documents, for the same reason: `KaxFileSystemProvider` answers
  * `NoPermissions` for anything outside a root the client has registered, so opening first reaches
  * the user as a refusal of a file the daemon was never asked about. The registration is not a
  * grant - the daemon's own authorizer decides, and is unmoved by anything this client says.
@@ -76,7 +76,7 @@ export async function openFilePath(
  *   directory; the stat ran and said something this function cannot read.
  *
  * Collapsing the last group into `false` was the bug this signature was widened to fix. A **denial**
- * in particular means the daemon never touched the filesystem — `cadre-fs` answers identically for
+ * in particular means the daemon never touched the filesystem — `kax-fs` answers identically for
  * a path outside the caller's roots whether or not it exists — so "denied" reported as "missing"
  * tells the reader that a file they can see named in the conversation is gone. And the consequence
  * is not only a wrong word in a tooltip: an unknown answer leaves a link alone, while a `false`

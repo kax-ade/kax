@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PluginSettingFieldMsg } from "@cadre/protocol";
+import type { PluginSettingFieldMsg } from "@kax/protocol";
 import { prefillDetected } from "./pluginSettingDetected.js";
 
 const godot: PluginSettingFieldMsg = { key: "godotPath", kind: "text", label: "Godot executable" };

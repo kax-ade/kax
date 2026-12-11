@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { isUnderRoot, usesWindowsPaths } from "@cadre/protocol";
+import { isUnderRoot, usesWindowsPaths } from "@kax/protocol";
 import { FileManager } from "#bundled-plugins/fileManager";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";

@@ -7,12 +7,12 @@
  * relay's origin. The pages at `/privacy` and `/terms` still render anywhere -- the texts say which
  * service they cover -- but nothing links a stranger's sign-up to them.
  *
- * `CADRE_OFFICIAL_RELAY_URL` is a vite define (vite.config.ts, read from distribution.env); the
+ * `KAX_OFFICIAL_RELAY_URL` is a vite define (vite.config.ts, read from distribution.env); the
  * `typeof` guard is the repo's idiom for a define a test runner may not apply.
  */
-declare const CADRE_OFFICIAL_RELAY_URL: string | undefined;
+declare const KAX_OFFICIAL_RELAY_URL: string | undefined;
 
-const OFFICIAL = typeof CADRE_OFFICIAL_RELAY_URL === "undefined" ? "" : CADRE_OFFICIAL_RELAY_URL;
+const OFFICIAL = typeof KAX_OFFICIAL_RELAY_URL === "undefined" ? "" : KAX_OFFICIAL_RELAY_URL;
 
 function originOf(url: string): string | null {
   try {

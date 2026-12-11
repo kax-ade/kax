@@ -27,7 +27,7 @@ test.use({ viewport: { width: 1920, height: 800 } });
 
 /** Every sandboxed plugin frame currently in the page -- the load half of the tri-state contract. */
 function pluginFrames(page: Page): Locator {
-  return page.locator("[data-cadre-plugin-pane] iframe");
+  return page.locator("[data-kax-plugin-pane] iframe");
 }
 
 test.describe("plugin editor tab", () => {
@@ -47,24 +47,24 @@ test.describe("plugin editor tab", () => {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
 
     await gotoScenario(page, "buddy-plugin-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     // The file `openFile` seeded, alone in the right group -- the state before Asset Studio is
     // ever asked for, and the baseline the "no third column" claim is measured against.
-    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(before).toHaveLength(2);
-    expect(before[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
-    expect(before[1]!.typeIds).not.toContain("cadre.sessionEditor");
-    expect(before[1]!.typeIds).not.toContain("cadre.pluginEditor");
+    expect(before[0]!.typeIds).toEqual(["kax.sessionEditor"]);
+    expect(before[1]!.typeIds).not.toContain("kax.sessionEditor");
+    expect(before[1]!.typeIds).not.toContain("kax.pluginEditor");
     expect(before[1]!.typeIds).toHaveLength(1);
 
     await openAssetStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     // Still two groups. Asset Studio's tab joined the file's group rather than opening a third.
-    const layout = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    const layout = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(layout).toHaveLength(2);
-    expect(layout[0]!.typeIds).toEqual(["cadre.sessionEditor"]);
-    expect(layout[1]!.typeIds).toContain("cadre.pluginEditor");
+    expect(layout[0]!.typeIds).toEqual(["kax.sessionEditor"]);
+    expect(layout[1]!.typeIds).toContain("kax.pluginEditor");
     expect(layout[1]!.typeIds).toHaveLength(2);
     // Enabled on this machine, so the tab is allowed to load -- exactly one frame, sandboxed to
     // scripts with no `allow-same-origin`.
@@ -77,7 +77,7 @@ test.describe("plugin editor tab", () => {
       crosses into a frame Playwright drives through CDP rather than through the DOM, so it works
       on a sandbox with no `allow-same-origin` -- and the sandbox stays exactly as asserted above.
       What this proves is the whole chain in one statement: the frame loaded `/asset-studio.html`,
-      the handshake transferred a port, `CadreStudioApi` put `listProjects` on the bridge, the
+      the handshake transferred a port, `KaxStudioApi` put `listProjects` on the bridge, the
       scenario's fixture answered it, and the studio rendered the project it named.
     */
     const studio = pluginFrames(page).contentFrame().getByTestId("asset-studio");
@@ -108,44 +108,44 @@ test.describe("plugin editor tab", () => {
 
   test("a second click focuses the same tab rather than opening a duplicate", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
     await openAssetStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const afterFirst = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    const pluginTabCount = (typeIds: string[]) => typeIds.filter((id) => id === "cadre.pluginEditor").length;
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const afterFirst = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    const pluginTabCount = (typeIds: string[]) => typeIds.filter((id) => id === "kax.pluginEditor").length;
     expect(afterFirst.map((group) => pluginTabCount(group.typeIds)).reduce((a, b) => a + b, 0)).toBe(1);
 
     await openAssetStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const afterSecond = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const afterSecond = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
     expect(afterSecond.map((group) => pluginTabCount(group.typeIds)).reduce((a, b) => a + b, 0)).toBe(1);
     expect(afterSecond).toEqual(afterFirst);
 
     // Focused, not merely present: the second click's whole point is bringing it to the front.
-    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).toBe("cadre.pluginEditor");
+    expect((await page.evaluate(() => window.__kaxWorkbench!.activeEditor()))?.typeId).toBe("kax.pluginEditor");
   });
 
   test("is brought back by a reload, live, in the group it was in", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openAssetStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(before.some((group) => group.typeIds.includes("cadre.pluginEditor"))).toBe(true);
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
+    const before = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(before.some((group) => group.typeIds.includes("kax.pluginEditor"))).toBe(true);
     expect(before).toHaveLength(2);
 
     // `ForRestore`: the boot opens nothing itself, so whatever comes back came from the persisted
     // layout. The plugin tab comes back the way the file does -- and, its machine and roster being
     // right here, with its frame rather than a placeholder.
     await reloadWorkbenchForRestore(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
 
-    const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
-    expect(after.filter((group) => group.typeIds.includes("cadre.pluginEditor"))).toHaveLength(1);
+    const after = await page.evaluate(() => window.__kaxWorkbench!.editorLayout());
+    expect(after.filter((group) => group.typeIds.includes("kax.pluginEditor"))).toHaveLength(1);
     expect(after).toHaveLength(2);
     await expect(pluginFrames(page)).toHaveCount(1);
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
   });
 
   /**
@@ -156,32 +156,32 @@ test.describe("plugin editor tab", () => {
    */
   test("disabling the plugin removes its frame at once and says so in the tab", async ({ page }) => {
     await gotoScenario(page, "buddy-plugin-pane");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     await openAssetStudio(page);
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    await page.evaluate(() => window.__kaxWorkbench!.buddySettled());
     expect(
-      (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-        .some((group) => group.typeIds.includes("cadre.pluginEditor")),
+      (await page.evaluate(() => window.__kaxWorkbench!.editorLayout()))
+        .some((group) => group.typeIds.includes("kax.pluginEditor")),
     ).toBe(true);
 
     await expect(pluginFrames(page)).toHaveCount(1);
 
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", false));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachinePluginEnabled("kax.asset-studio", false));
     // The authority goes first: no frame, hence no live `MessageChannel`, for a plugin this machine
     // has just turned off. The tab itself stays and explains.
     await expect(pluginFrames(page)).toHaveCount(0);
-    const gone = page.locator('[data-cadre-plugin-placeholder="gone"][data-cadre-plugin-reason="disabled"]');
+    const gone = page.locator('[data-kax-plugin-placeholder="gone"][data-kax-plugin-reason="disabled"]');
     await expect(gone).toBeVisible();
     await expect(gone.getByRole("button", { name: "Open Plugin Store" })).toBeVisible();
     expect(
-      (await page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
-        .some((group) => group.typeIds.includes("cadre.pluginEditor")),
+      (await page.evaluate(() => window.__kaxWorkbench!.editorLayout()))
+        .some((group) => group.typeIds.includes("kax.pluginEditor")),
     ).toBe(true);
 
     // Turned back on: the frame returns and the explanation goes.
-    await page.evaluate(() => window.__cadreWorkbench!.setMachinePluginEnabled("cadre.asset-studio", true));
+    await page.evaluate(() => window.__kaxWorkbench!.setMachinePluginEnabled("kax.asset-studio", true));
     await expect(pluginFrames(page)).toHaveCount(1);
-    await expect(page.locator("[data-cadre-plugin-placeholder]")).toHaveCount(0);
+    await expect(page.locator("[data-kax-plugin-placeholder]")).toHaveCount(0);
     await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
   });
 });

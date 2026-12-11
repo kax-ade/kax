@@ -16,26 +16,26 @@ for (const layout of ["workbench", "buddy"]) {
     const draft = page.getByTestId("provider-fork-draft");
     await expect(draft).toBeVisible();
     await expect(draft).toContainText("History stays in sync");
-    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(0);
+    expect(await page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(0);
     await draft.getByRole("textbox").fill("Continue with the migration evidence");
     await draft.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch").length)).toBe(1);
-    const branch = await page.evaluate(() => window.__cadreScenario!.sent.find((command) => command.type === "session.branch"));
+    await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.branch").length)).toBe(1);
+    const branch = await page.evaluate(() => window.__kaxScenario!.sent.find((command) => command.type === "session.branch"));
     expect(branch).toMatchObject({ vendor: "codex", deferInput: true, providerSwitch: true });
     expect(branch).not.toHaveProperty("seed");
     await expect(draft.getByRole("textbox")).toHaveValue("Continue with the migration evidence");
     await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     await page.evaluate(() => {
-      const handle = window.__cadreScenario!;
+      const handle = window.__kaxScenario!;
       const branch = handle.sent.find((command) => command.type === "session.branch")!;
       if (branch.type !== "session.branch") throw new Error("missing branch");
       handle.emit({ type: "session.lifecycle", sessionId: "s-fork-created", requestId: branch.requestId,
         change: "created", summary: { sessionId: "s-fork-created", machineId: branch.machineId, vendor: "codex",
           cwd: branch.cwd!, name: "Fork", state: "alive", status: "running", lastSeq: 0, startedAt: new Date().toISOString() } });
     });
-    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(1);
     await page.evaluate(() => {
-      const handle = window.__cadreScenario!;
+      const handle = window.__kaxScenario!;
       const input = handle.sent.find((command) => command.type === "session.input")!;
       if (input.type !== "session.input") throw new Error("missing input");
       handle.emit({ type: "session.event", sessionId: input.sessionId, seq: -1, ts: new Date().toISOString(),
@@ -44,13 +44,13 @@ for (const layout of ["workbench", "buddy"]) {
     await expect(draft.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
     await expect(draft.getByRole("textbox")).toHaveValue("Continue with the migration evidence");
     await draft.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(2);
-    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(1);
-    await page.evaluate(() => window.__cadreScenario!.emit({ type: "session.event", sessionId: "s-fork-created", seq: 1,
+    await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.input").length)).toBe(2);
+    expect(await page.evaluate(() => window.__kaxScenario!.sent.filter((command) => command.type === "session.branch"))).toHaveLength(1);
+    await page.evaluate(() => window.__kaxScenario!.emit({ type: "session.event", sessionId: "s-fork-created", seq: 1,
       ts: new Date().toISOString(), event: { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Continue with the migration evidence" } } }));
     await expect(draft).toBeVisible();
     await page.evaluate(() => {
-      const handle = window.__cadreScenario!;
+      const handle = window.__kaxScenario!;
       const input = handle.sent.filter((command) => command.type === "session.input").at(-1)!;
       if (input.type !== "session.input") throw new Error("missing input");
       handle.emit({ type: "session.inputAccepted", sessionId: input.sessionId, clientMsgId: input.clientMsgId });
@@ -69,12 +69,12 @@ for (const width of [390, 1280]) {
     const dialog = page.getByRole("dialog", { name: "Resume chat", exact: true });
     await expect(dialog).toContainText("provider restarts when you send your next message");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    expect(await page.evaluate(() => window.__cadreScenario!.sent.filter(c => c.type === "session.resume"))).toHaveLength(0);
+    expect(await page.evaluate(() => window.__kaxScenario!.sent.filter(c => c.type === "session.resume"))).toHaveLength(0);
     await lock.click();
     await dialog.getByRole("button", { name: "Resume chat", exact: true }).click();
-    await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter(c => c.type === "session.resume").length)).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.__kaxScenario!.sent.filter(c => c.type === "session.resume").length)).toBe(1);
     await page.evaluate(() => {
-      const handle = window.__cadreScenario!;
+      const handle = window.__kaxScenario!;
       const command = handle.sent.find(c => c.type === "session.resume")!;
       if (command.type !== "session.resume") throw new Error("missing resume");
       handle.emit({ type: "session.lifecycle", sessionId: command.sessionId, change: "created",

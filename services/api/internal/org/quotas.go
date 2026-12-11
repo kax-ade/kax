@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/kax-ade/kax/services/api/internal/lifecycle"
 )
 
 // OwnedMachinesLocked counts the machines an account owns, holding the account's row lock for the

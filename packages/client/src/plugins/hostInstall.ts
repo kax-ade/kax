@@ -1,7 +1,7 @@
 import { choosePluginAgentTarget } from "./agentTarget.js";
 import { isWritable, machineAccessState } from "../components/MachinePermissionIcon.js";
 import { normalize } from "../fs/sandbox.js";
-import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary } from "@cadre/protocol";
+import { pluginLevelOf, takeoverRefusal, type PluginAnchors, type SessionSummary } from "@kax/protocol";
 /**
  * The production {@link PluginHostRuntime}: what `main.tsx` installs into the seam at boot.
  */
@@ -112,13 +112,13 @@ export function pluginWorkspace(state: PluginWriteState, scope: PluginWriteScope
  * It read `status` until this, and that was the same defect `SessionPanel`'s `composerReason` was
  * fixed for -- see the note there. `status` is the liveness of a **binding**: for a *mirrored*
  * (human-started) conversation the daemon flips it to `ended` after five minutes with no growth
- * (`cadre-daemon-support`'s `DEFAULT_IDLE`), which is the resting state of any chat someone has
+ * (`kax-daemon-support`'s `DEFAULT_IDLE`), which is the resting state of any chat someone has
  * stopped typing into. Reading it here made an open, on-screen chat report itself as ended, and a
  * plugin section bound to that chat rendered "The chat this tab belonged to has ended." on a chat
  * nobody had ended -- the report against the git panel.
  *
  * So the axis is `state` (what is executing it *now*), plus what makes a dead chat genuinely over:
- * a subagent (which cannot be resumed independently of its parent) or a vendor CADRE cannot adopt.
+ * a subagent (which cannot be resumed independently of its parent) or a vendor KAX cannot adopt.
  * `alive` is a process of ours mid-turn; `dead` is a chat typing would restart in place at the same
  * id.
  */
@@ -195,7 +195,7 @@ export const PLUGIN_HOST_CALL_TIMEOUT_MS = 125_000;
 export const PLUGIN_WRITE_DENIED_MESSAGE = "the person did not allow this write";
 
 /** The `localStorage` key widget preferences lived under before they joined the GUI document. */
-export const LEGACY_WIDGET_PREFS_KEY = "cadre.pluginWidgets";
+export const LEGACY_WIDGET_PREFS_KEY = "kax.pluginWidgets";
 
 /**
  * Widget preferences live in `Settings.pluginWidgets` now (spec §5). Installs the workbench's
@@ -265,7 +265,7 @@ export interface PluginHostDeps {
   data?: Omit<PluginDataDeps, "getState" | "isPluginInstalled">;
   /**
    * The workbench's own "open a git diff in the session's Review tab", for
-   * `cadre-plugin-bridge.open`.
+   * `kax-plugin-bridge.open`.
    *
    * Forwarded rather than reimplemented, for `data`'s reason: the built-in git sections open a
    * commit or a changed file through the same `setReviewTarget` + `openReviewEditor` pair, so a
@@ -563,7 +563,7 @@ function hostConfirmNonce(): string {
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params, identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
+      return await client.call(identity, method, params, identity.pluginId === "kax.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     /*
       **The machine-write half of the delegation rule, gated here for `sendInput`'s reason.**
@@ -574,7 +574,7 @@ function hostConfirmNonce(): string {
       a gate per caller, and the fourth caller would not have one.
 
       A host that writes a file *for* a plugin is doing something the person did not watch, which is
-      the whole of what this rule is about; that the file lands under `.cadre/` rather than beside
+      the whole of what this rule is about; that the file lands under `.kax/` rather than beside
       the sources is what decides how alarming it is, not whether it was seen.
     */
     stage: async (identity, bytes, signal) => {

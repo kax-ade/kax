@@ -2,8 +2,8 @@
 #
 # The production Caddyfile beside this one terminates TLS for a public name and fronts three
 # upstreams. This one exists because a *second real machine* cannot enrol against the dev stack
-# without it: `cadre login --key` posts to `/enroll/machine` on cadre-api, the daemon's uplink
-# opens `/relay/v1` on cadre-relay, and `cadre ps` reads `/machines` on cadre-relay -- three paths
+# without it: `kax login --key` posts to `/enroll/machine` on kax-api, the daemon's uplink
+# opens `/relay/v1` on kax-relay, and `kax ps` reads `/machines` on kax-relay -- three paths
 # across two binaries, while the CLI stores exactly one relay URL per binding. On the dev stack
 # both services publish to 127.0.0.1 only and `caddy` sits behind the `proxy` profile, so there is
 # no single origin for that URL to name and the second machine has nothing to point at.
@@ -25,9 +25,9 @@
 #
 # Run it attached to the dev stack's network, since the upstream names below only exist there:
 #
-#   docker run -d --name cadre-lan-proxy --network cadre-dev_default -p 8799:8799 \
-#     -e NO_PROXY=cadre-api,cadre-relay,cadre-registry \
-#     -e no_proxy=cadre-api,cadre-relay,cadre-registry \
+#   docker run -d --name kax-lan-proxy --network kax-dev_default -p 8799:8799 \
+#     -e NO_PROXY=kax-api,kax-relay,kax-registry \
+#     -e no_proxy=kax-api,kax-relay,kax-registry \
 #     -v "$PWD/caddy/Caddyfile.lan:/etc/caddy/Caddyfile:ro" caddy:2-alpine
 #
 # NO_PROXY is not optional on a host with a system proxy: Docker Desktop injects HTTP_PROXY into
@@ -52,14 +52,14 @@ http://:8799 {
 	# private, so an unsigned request, a bucket listing included, is Garage's 403 (verified
 	# against Garage v2.4.1: listing, object GET, ListBuckets and PUT all answer 403 unsigned).
 	#
-	# `{$S3_REGISTRY_BUCKET:cadre-plugins}` is Caddyfile environment substitution, resolved when the
+	# `{$S3_REGISTRY_BUCKET:kax-plugins}` is Caddyfile environment substitution, resolved when the
 	# file is parsed, and compose passes caddy the same variable the registry and garage-init read.
 	#
 	# With the s3 profile off there is no `garage` host to dial. That is a 502 on this path at
 	# request time, not a config error: reverse_proxy resolves its upstream per request.
 	@registry_objects {
 		method GET HEAD
-		path /{$S3_REGISTRY_BUCKET:cadre-plugins}/*
+		path /{$S3_REGISTRY_BUCKET:kax-plugins}/*
 	}
 
 	# Readiness, one path per service (#749): 503 while Postgres or Redis is down. This is what
@@ -68,18 +68,18 @@ http://:8799 {
 	# answer it with different bodies.
 	handle /ready/api {
 		rewrite * /ready
-		reverse_proxy cadre-api:8788
+		reverse_proxy kax-api:8788
 	}
 	handle /ready/relay {
 		rewrite * /ready
-		reverse_proxy cadre-relay:8790
+		reverse_proxy kax-relay:8790
 	}
 	handle @api {
-		reverse_proxy cadre-api:8788
+		reverse_proxy kax-api:8788
 	}
 
 	handle @relay {
-		reverse_proxy cadre-relay:8790
+		reverse_proxy kax-relay:8790
 	}
 
 	# Kept in step with the production file per this file's header, and it earns its place on
@@ -87,7 +87,7 @@ http://:8799 {
 	# is a daemon-side fetch, so the second machine needs this prefix at the one origin the
 	# CLI stores.
 	handle @registry {
-		reverse_proxy cadre-registry:8792
+		reverse_proxy kax-registry:8792
 	}
 
 	# The sandbox is what keeps a publisher's content from running *as this origin*: an icon is

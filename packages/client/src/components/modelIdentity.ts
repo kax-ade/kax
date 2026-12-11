@@ -1,4 +1,4 @@
-import type { Vendor } from "@cadre/protocol";
+import type { Vendor } from "@kax/protocol";
 
 /**
  * Which advertised ids name the **same model** — a display concern, and only a display concern.
@@ -20,7 +20,7 @@ import type { Vendor } from "@cadre/protocol";
  * silently pin somebody who picked "Sonnet" to an old model — the opposite of what they asked for.
  * So the complete id is what a row is *called*, and the advertised string is what is *sent*.
  *
- * That is also why this module is in the client rather than in `@cadre/protocol`: the daemon and
+ * That is also why this module is in the client rather than in `@kax/protocol`: the daemon and
  * the relay have no use for it, and putting a display table on the wire's side of the fence invites
  * exactly the rewrite the paragraph above rules out.
  */
@@ -63,7 +63,7 @@ export function hasNativeLongContext(vendor: Vendor, id: string): boolean {
 
 /**
  * The advertised legacy 1M variant, when the model needs a separate variant at all.
- * Native-1M models and the default sentinel have no switch. CADRE never synthesizes a variant
+ * Native-1M models and the default sentinel have no switch. KAX never synthesizes a variant
  * from its built-in catalogue; older models must advertise the suffixed id themselves.
  */
 export function longContextIdFor(vendor: Vendor, id: string, advertised: readonly string[]): string | undefined {
@@ -90,7 +90,7 @@ export function splitModifier(id: string): ModelIdParts {
 }
 
 /**
- * The complete id for a base id: the id itself. CADRE keeps no alias table — what an alias runs is
+ * The complete id for a base id: the id itself. KAX keeps no alias table — what an alias runs is
  * the CLI's answer, read through {@link modelIdentityOf} where the CLI gave one.
  */
 export function completeModelId(_vendor: Vendor, base: string): string {

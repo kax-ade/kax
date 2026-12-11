@@ -1,4 +1,4 @@
-import type { PluginSettingFieldMsg } from "@cadre/protocol";
+import type { PluginSettingFieldMsg } from "@kax/protocol";
 
 /**
  * **Values a plugin setting can start from, found on the machine** (#1384).

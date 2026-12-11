@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 import { ProviderLabel } from "../ProviderIcon.js";
-import { providerCan, type Vendor } from "@cadre/protocol";
+import { providerCan, type Vendor } from "@kax/protocol";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { openDraftPane } from "../../workbench/openDraft.js";

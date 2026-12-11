@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import type { SessionSummary } from "@cadre/protocol";
+import type { SessionSummary } from "@kax/protocol";
 
 vi.mock("../editor/MonacoEditor.js", () => ({
   MonacoEditor: ({ value }: { value: string }) => <textarea aria-label="editor" defaultValue={value} />,
@@ -11,7 +11,7 @@ import { SessionPanel } from "./SessionPanel.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
-import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import type { NodeRuntimeResolutionMsg } from "@kax/protocol";
 
 /** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
 const NO_NODE: NodeRuntimeResolutionMsg = {
@@ -242,7 +242,7 @@ describe("SessionPanel take-over overlay for occupied running sessions", () => {
       sessionId: "s-1",
       change: "created",
       // A **named** occupant, so the button can promise to stop a specific process. Without one
-      // the copy says CADRE found something it cannot identify, and offers no such promise.
+      // the copy says KAX found something it cannot identify, and offers no such promise.
       summary: { ...summary("s-1", "occupied"), occupant: { kind: "process" as const, pid: 4821, cwd: "/x" } },
     });
     const controller = noopController();
@@ -262,7 +262,7 @@ describe("SessionPanel take-over overlay for occupied running sessions", () => {
     expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
   });
 
-  it("does not render a take-over button for a session CADRE is running", () => {
+  it("does not render a take-over button for a session KAX is running", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
       type: "session.lifecycle",

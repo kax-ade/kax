@@ -6,7 +6,7 @@
  *
  * Issue #754: "a packaged-app smoke on all three platforms after each release build". A build that
  * succeeds is not an app that runs — the failure mode this exists for is Tauri's own
- * `bundle.externalBin` (the `cadre` sidecar) landing next to the app on two platforms and in a
+ * `bundle.externalBin` (the `kax` sidecar) landing next to the app on two platforms and in a
  * `Resources/` directory nested one level deeper on the third, or an unsigned macOS bundle being
  * killed by Gatekeeper before it draws anything.
  *
@@ -17,9 +17,9 @@
  * 2. **A daemon comes up and answers `daemon.info`.** The app starts one itself through the
  *    sidecar, so this is a real end-to-end path: the bundled binary is executable, it is where the
  *    app looks for it, and it can bind a loopback socket and speak the protocol. Its `stateDir` is
- *    asserted to be the fresh `CADRE_CONFIG_DIR` this script handed the app - a daemon some
+ *    asserted to be the fresh `KAX_CONFIG_DIR` this script handed the app - a daemon some
  *    *other* process left behind would answer the probe and prove nothing about this bundle.
- *    (Not `startedBy`: the app starts its daemon through `cadre daemon start`, which reports
+ *    (Not `startedBy`: the app starts its daemon through `kax daemon start`, which reports
  *    `cli`.)
  * 3. **The daemon's own `logFile` exists.** A daemon that cannot write its log is one that will
  *    fail later, in a user's hands, in a way nobody can diagnose.
@@ -34,11 +34,11 @@
  * The window's contents. Driving the webview needs CDP on Windows and `tauri-driver` with a
  * second harness on macOS and Linux; `installer.yml` records what was measured about that. This
  * script is the half that works identically on all three without another driver, and the window
- * is covered by `pnpm --filter @cadre/client test:packaged` where a driver exists.
+ * is covered by `pnpm --filter @kax/client test:packaged` where a driver exists.
  *
  * # Usage
  *
- *     node scripts/smoke-packaged.mjs --app <path to the executable> [--cli <path to its cadre>]
+ *     node scripts/smoke-packaged.mjs --app <path to the executable> [--cli <path to its kax>]
  *
  * Exit 0 means the app started, a daemon the app started answered, and both were shut down clean.
  */
@@ -74,7 +74,7 @@ function arg(name) {
 }
 
 /**
- * The `cadre` binary the app should have shipped, found the way `paths.rs` finds it: beside the
+ * The `kax` binary the app should have shipped, found the way `paths.rs` finds it: beside the
  * app on Windows and Linux, and in `Contents/Resources` in a macOS `.app`. Reported rather than
  * asserted here — the daemon answering is what proves the sidecar was reachable, and a path this
  * script guessed wrong about would be a false alarm.
@@ -84,9 +84,9 @@ function sidecarCandidates(appPath) {
   // names the CLI inside explicitly.
   const explicit = arg("--cli");
   if (explicit) return [explicit];
-  const candidates = [join(appPath, "..", process.platform === "win32" ? "cadre.exe" : "cadre")];
+  const candidates = [join(appPath, "..", process.platform === "win32" ? "kax.exe" : "kax")];
   if (process.platform === "darwin") {
-    candidates.push(join(appPath, "..", "..", "Resources", "cadre"));
+    candidates.push(join(appPath, "..", "..", "Resources", "kax"));
   }
   return candidates;
 }
@@ -149,7 +149,7 @@ const DEFAULT_PORT = 7878;
   if (!free) {
     await fail(
       `127.0.0.1:${DEFAULT_PORT} is already in use. Run this on a clean runner; it must not share a ` +
-        `machine with another CADRE daemon.`,
+        `machine with another KAX daemon.`,
     );
   }
 }
@@ -159,16 +159,16 @@ for (const candidate of sidecarCandidates(appPath)) {
   console.log(`  sidecar candidate: ${candidate} ${existsSync(candidate) ? "(present)" : "(absent)"}`);
 }
 
-// `CADRE_CONFIG_DIR` into a temp directory, so this cannot disturb a real profile and a probe
+// `KAX_CONFIG_DIR` into a temp directory, so this cannot disturb a real profile and a probe
 // cannot be answered by a daemon a developer already has running. It is inherited by the daemon
 // the app spawns, which is what makes that isolation hold on the daemon side too.
-const configDir = join(tmpdir(), `cadre-smoke-${process.pid}`);
+const configDir = join(tmpdir(), `kax-smoke-${process.pid}`);
 rmSync(configDir, { recursive: true, force: true });
 
 const app = spawn(appPath, [], {
-  // `CADRE_CLAUDE_HOST` is dropped: a runner that had one would let the daemon find a host this
+  // `KAX_CLAUDE_HOST` is dropped: a runner that had one would let the daemon find a host this
   // installer did not ship, and the #1366 check below would pass for the wrong reason.
-  env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "CADRE_CLAUDE_HOST")), CADRE_CONFIG_DIR: configDir },
+  env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "KAX_CLAUDE_HOST")), KAX_CONFIG_DIR: configDir },
   stdio: ["ignore", "pipe", "pipe"],
   detached: process.platform !== "win32",
 });
@@ -222,7 +222,7 @@ cleanup = async () => {
 /**
  * Wait for the app to write a lock record naming a live daemon, then ask the **bundled CLI** about
  * it — not the app's own window, and not a socket this script opens itself. Using the shipped
- * `cadre` binary is what makes this a packaged test rather than a protocol test.
+ * `kax` binary is what makes this a packaged test rather than a protocol test.
  */
 async function waitForDaemon() {
   const until = Date.now() + DAEMON_DEADLINE_MS;
@@ -285,7 +285,7 @@ if (!info.stateDir || !samePath(info.stateDir, configDir)) {
       `this app started. A leftover daemon proves nothing about this bundle.`,
   );
 }
-if (!info.cadreVersion) await fail("daemon.info carried no cadreVersion");
+if (!info.kaxVersion) await fail("daemon.info carried no kaxVersion");
 if (!Number.isSafeInteger(info.pid) || info.pid <= 0) await fail(`daemon.info carried invalid pid ${info.pid}`);
 const daemon = await daemonProcess(info.pid);
 if (processExited(daemon)) await fail(`daemon.info named pid ${info.pid}, which has already exited`);
@@ -316,7 +316,7 @@ if (hostCandidates.length > 0 && !hostCandidates.some((path) => existsSync(path)
 }
 
 console.log(
-  `smoke-packaged: ok - ${info.cadreVersion}, pid ${info.pid}, port ${info.port}, ` +
+  `smoke-packaged: ok - ${info.kaxVersion}, pid ${info.pid}, port ${info.port}, ` +
     `startedBy ${info.startedBy}, log ${info.logFile}`,
 );
 console.log(`  packaged CLI: ${cli}`);
@@ -328,7 +328,7 @@ const stop = spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], {
   timeout: 30_000,
 });
 if (stop.status !== 0) {
-  await fail(`\`cadre daemon stop\` exited ${stop.status}: ${(stop.stderr || stop.stdout || "").slice(0, 400)}`);
+  await fail(`\`kax daemon stop\` exited ${stop.status}: ${(stop.stderr || stop.stdout || "").slice(0, 400)}`);
 }
 const lock = join(configDir, "daemon.lock");
 const deadline = Date.now() + SHUTDOWN_GRACE_MS;

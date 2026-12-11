@@ -14,7 +14,7 @@ import {
   type Vendor,
   PROVIDERS,
   providerCan,
-} from "@cadre/protocol";
+} from "@kax/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
@@ -60,27 +60,27 @@ import { PROVIDER_INSTALL_URLS, RECOMMENDED_CLI_VERSIONS, recommendsCliUpdate } 
 
 /**
  * The three ways a session can authenticate, **in the order a person picks between them**: the file
- * the vendor already keeps, the login its CLI already has, then a configuration CADRE owns.
+ * the vendor already keeps, the login its CLI already has, then a configuration KAX owns.
  *
  * Not the enum's order, and not a per-vendor list any more. Every agent is offered all three,
  * because a choice that is present on one page and absent from the next reads as a bug -- and where
  * one of them cannot work it is *disabled with the reason on the row*, which says strictly more than
- * hiding it. Gemini is the case: CADRE reads no gemini configuration, so `settings-file` there would
+ * hiding it. Gemini is the case: KAX reads no gemini configuration, so `settings-file` there would
  * be `cli` under another name, and shipping that is the exact defect this change exists to end.
  */
 const MODES: readonly ProviderAuthMode[] = ["cli", "profile"];
 
 /**
- * Which vendors CADRE actually reads a settings file for.
+ * Which vendors KAX actually reads a settings file for.
  *
- * The client half of `cadred::providers::ProvidersStore::reads_a_settings_file`. Duplicated rather
+ * The client half of `kaxd::providers::ProvidersStore::reads_a_settings_file`. Duplicated rather
  * than put on the wire because it is a fact about which files exist, not about a machine -- and the
  * daemon's copy is the one that decides, so a client that got this wrong would disable a working
  * choice or offer a dead one rather than break anything.
  */
 const READS_A_SETTINGS_FILE = (vendor: Vendor): boolean => providerCan(vendor, "readsSettingsFile");
 
-/** The label and hint for a mode CADRE knows. An unknown one is named as itself instead. */
+/** The label and hint for a mode KAX knows. An unknown one is named as itself instead. */
 const MODE_KEYS: Record<string, { label: MessageKey; hint: MessageKey }> = {
   cli: { label: "machine.providers.auth.modeCli", hint: "machine.providers.auth.modeCliHint" },
   "settings-file": {
@@ -108,7 +108,7 @@ interface Loaded {
 
 /**
  * One model, as a person reads it: a complete id, every advertised string that folds into it, and
- * where CADRE learned about it.
+ * where KAX learned about it.
  */
 export interface ModelRow {
   /** The complete id, which is what the row is *called*. See `modelIdentity.ts` on why. */
@@ -128,7 +128,7 @@ export interface ModelRow {
    * Upstream, beside the ids the profile's "Ask the endpoint" listed: it is the same endpoint.
    */
   probed: boolean;
-  /** The user added it to `~/.cadre/config.json`. Mutually exclusive with the two above. */
+  /** The user added it to `~/.kax/config.json`. Mutually exclusive with the two above. */
   custom: boolean;
   /** The vendor offered a `[1m]` sibling of this model, so a 1M-context variant exists. */
   longContext: boolean;
@@ -144,7 +144,7 @@ export interface ModelRow {
  * be several rows per model, folded two different ways:
  *
  * - `opus[1m]` and the endpoint's `claude-opus-5-5` are one model under two spellings — an alias
- *   and what it runs. Only the CLI knows that, and says so (`MachineModel.resolvedModel`); CADRE
+ *   and what it runs. Only the CLI knows that, and says so (`MachineModel.resolvedModel`); KAX
  *   keeps no table of its own (`modelIdentityOf`).
  * - `sonnet` and `sonnet[1m]` are one model under two *context windows*. `[1m]` is a **modifier**,
  *   so it belongs on a switch beside the composer rather than as a second row here.
@@ -153,14 +153,14 @@ export interface ModelRow {
  *
  * A current daemon stamps `origin` on what the vendor reported — `cli` for the command line's own
  * list, `endpoint` for what the provider endpoint listed in a refresh — and that answer decides. A
- * row with no origin on such a daemon is the `default` row CADRE adds, which names no source, and
+ * row with no origin on such a daemon is the `default` row KAX adds, which names no source, and
  * one whose origin this build does not know gets no source tag rather than a borrowed one. A daemon
  * that stamps nothing is an older one, whose list was only ever the command line's.
  */
 export function modelRows(
   models: readonly MachineModel[],
   vendor: Vendor,
-  // Kept for the callers: which vendors have answered no longer changes a row, now that CADRE adds
+  // Kept for the callers: which vendors have answered no longer changes a row, now that KAX adds
   // no rows of its own beside theirs.
   _harvest?: readonly MachineModelHarvest[],
 ): { offered: ModelRow[]; custom: ModelRow[] } {
@@ -197,7 +197,7 @@ export function modelRows(
     const { identity, longContext } = modelIdentityOf(vendor, model);
     // Which side listed it, when the daemon says (see the header); an older daemon's list is the CLI's.
     const probed = model.origin === "endpoint";
-    // `default` without an origin is the row CADRE adds, which no source listed — see `modelSourceTagOf`.
+    // `default` without an origin is the row KAX adds, which no source listed — see `modelSourceTagOf`.
     const named = model.origin === "cli" || (!stamped && model.origin === undefined && model.id !== DEFAULT_MODEL_ID);
     const existing = byIdentity.get(identity);
     if (existing === undefined) {
@@ -429,10 +429,10 @@ export function harvestNotice(
  *
  * # The rule this page keeps
  *
- * **CADRE reads vendor configuration and never writes it.** The read-only card at the top of each
+ * **KAX reads vendor configuration and never writes it.** The read-only card at the top of each
  * tab is a display of `~/.claude.json` or `~/.codex/config.toml`; every editable control below it
- * writes only to CADRE's own `~/.cadre/providers.json`. The two reasons are in
- * `crates/cadred/src/providers.rs`, and the fence is a test there rather than a promise here.
+ * writes only to KAX's own `~/.kax/providers.json`. The two reasons are in
+ * `crates/kaxd/src/providers.rs`, and the fence is a test there rather than a promise here.
  *
  * # What a write costs
  *
@@ -485,7 +485,7 @@ function ProviderDetail(props: {
   probePending?: boolean;
 }) {
   const vendor = props.vendor;
-  const plugin = useSessionState((s) => s.machines.get(props.machineId)?.plugins?.find((p) => p.manifest.id === `cadre.${vendor}`));
+  const plugin = useSessionState((s) => s.machines.get(props.machineId)?.plugins?.find((p) => p.manifest.id === `kax.${vendor}`));
   const controller = useController();
   const writable = useMachineWritable(props.machineId);
   const online = useSessionState((s) => s.machines.get(props.machineId)?.online !== false);
@@ -717,7 +717,7 @@ function EnabledProvidersSection({
     if (snapshot === undefined || offline || refreshing !== undefined) return;
     /*
       **This section's own vendor, and nothing else.** The first version of this looped over every
-      vendor CADRE reads a settings file for, and a test caught what that means: this component is
+      vendor KAX reads a settings file for, and a test caught what that means: this component is
       rendered per vendor (`vendor` is a prop), so the loop harvested `codex` and `gemini` while the
       reader was looking at claude — two vendor processes for lists that are not on screen, from a
       page nobody asked anything of.
@@ -1230,9 +1230,9 @@ export function executableStillChecking(executable: ProviderExecutable | undefin
  *
  * The same radio list the auth modes use, so the two choices on this page read as one kind of thing:
  *
- * - **Auto-detect** searches `PATH`, and ignores `CADRE_*_PATH` — choosing it means *search*;
+ * - **Auto-detect** searches `PATH`, and ignores `KAX_*_PATH` — choosing it means *search*;
  * - **Path** launches one file, typed or chosen with {@link BrowsePath};
- * - **Environment variable** launches what the daemon's `CADRE_*_PATH` names, and only that.
+ * - **Environment variable** launches what the daemon's `KAX_*_PATH` names, and only that.
  *
  * The picker browses **the machine being configured**, using the native dialog only for paths
  * on the desktop's own machine.
@@ -1338,7 +1338,7 @@ function ExecutableSection({
               keys === undefined
                 ? t("machine.providers.executable.methodUnknown", { method: candidate })
                 : t(keys.label);
-            const envName = executable?.envVar ?? `CADRE_${vendor.toUpperCase()}_PATH`;
+            const envName = executable?.envVar ?? `KAX_${vendor.toUpperCase()}_PATH`;
             const hint =
               keys === undefined ? null : t(keys.hint, { command, name: envName });
             return (
@@ -1440,7 +1440,7 @@ function ExecutableSection({
  *
  * Three conditions, each a reason the link would otherwise lie:
  *
- * - **the page is about this box.** Restart is `cadre daemon restart`, a loopback control of the
+ * - **the page is about this box.** Restart is `kax daemon restart`, a loopback control of the
  *   process on the computer this window runs on. Offered on a remote machine's page it would restart
  *   *this* daemon and leave the machine being configured exactly as it was. `useLocalMachineId`
  *   answers conservatively — a missing link on a multi-bound box is the smaller wrong.
@@ -1462,13 +1462,13 @@ function useRestartableDaemon(machineId: string): LocalDaemonControls | undefine
 /**
  * The variable method's "restart the daemon" link, and the confirmation it opens.
  *
- * **Why a restart is needed at all:** the daemon reads `CADRE_*_PATH` from its own environment,
+ * **Why a restart is needed at all:** the daemon reads `KAX_*_PATH` from its own environment,
  * which is fixed when the process starts — so setting or changing the variable does nothing until
  * the daemon is started again.
  *
  * **And what a restart from here can and cannot deliver**, which the copy says out loud: the new
- * daemon is spawned by `cadre daemon restart`, which inherits *the app's* environment
- * (`crates/cadre-cli/src/control.rs`, `spawn_detached`, adds only `CADRE_STARTED_BY`). An app opened
+ * daemon is spawned by `kax daemon restart`, which inherits *the app's* environment
+ * (`crates/kax-cli/src/control.rs`, `spawn_detached`, adds only `KAX_STARTED_BY`). An app opened
  * from the Dock or the Start menu never reads a shell's rc files, so a variable exported in a
  * terminal after launch does not reach it — the app has to be started with the variable too. That
  * is why the page re-reads afterwards (see `ProvidersSection`) and shows what the new daemon actually
@@ -1646,7 +1646,7 @@ function ExecutableStatus({ vendor, executable }: { vendor: Vendor; executable: 
   );
 }
 
-/** One vendor's auth: what its CLI already has, how sessions authenticate, and CADRE's profiles. */
+/** One vendor's auth: what its CLI already has, how sessions authenticate, and KAX's profiles. */
 function AuthGroup({
   vendor,
   machineId,
@@ -1770,7 +1770,7 @@ function AuthGroup({
     /*
       **Choosing `profile` chooses a profile**, in the same write.
 
-      Reachable and easy: add the first profile while still on CLI login, then pick "CADRE profile".
+      Reachable and easy: add the first profile while still on CLI login, then pick "KAX profile".
       Without this the machine stores `mode: profile` with no selection — a state nobody asked for,
       that names nothing, and that the page can only render as a mode pointing at emptiness. The
       first profile is the only defensible default, and it is the one the user just created.
@@ -1941,10 +1941,10 @@ function AuthGroup({
           /*
             Two refusals, each offered-and-explained rather than hidden.
 
-            - "CADRE config" with no profile to point at would store a mode that names nothing.
-            - "Settings file" on a vendor CADRE reads no file for would store a mode that *does*
+            - "KAX config" with no profile to point at would store a mode that names nothing.
+            - "Settings file" on a vendor KAX reads no file for would store a mode that *does*
               nothing, which is worse: it is the no-op an independent review of #408 named, and the
-              whole reason this page and `cadred::providers` were changed together. The daemon's copy
+              whole reason this page and `kaxd::providers` were changed together. The daemon's copy
               of this table is `ProvidersStore::reads_a_settings_file`.
           */
           const blocked =
@@ -2215,7 +2215,7 @@ function AuthGroup({
         only state the sentence is true of. It used to be the opposite note ("stored, but not yet in
         use") on a wider condition, because #408 shipped the storage without the injection; the
         daemon now merges the active profile's base URL and token into the vendor child's
-        environment (`cadred::adapters::BridgedAdapter::start`), so the disclaimer would be a lie.
+        environment (`kaxd::adapters::BridgedAdapter::start`), so the disclaimer would be a lie.
 
         The narrower condition is deliberate. On `cli` or `settings-file` the daemon injects
         nothing, and a note saying credentials are in use beside a mode that does not use them is
@@ -2230,7 +2230,7 @@ function AuthGroup({
         The same statement for the other mode that now injects something. It used to be true of
         neither and is the point of the change: `settings-file` stored a word and did nothing, so
         selecting it was `cli` under a different label. It is worded to name the *limit* as well as
-        the effect, because "CADRE reads your settings file" is exactly the sentence somebody would
+        the effect, because "KAX reads your settings file" is exactly the sentence somebody would
         otherwise read as "and therefore obeys the permissions in it".
       */}
       {mode === "settings-file" && READS_A_SETTINGS_FILE(vendor) && fileSupplies ? (
@@ -2246,7 +2246,7 @@ function AuthGroup({
  * **Does this mode actually put a credential in a session's environment?** — the three predicates
  * the panel and the "In use" notes must agree about.
  *
- * `cadred::providers::ProvidersStore::session_env` returns an **empty map** for a settings file with
+ * `kaxd::providers::ProvidersStore::session_env` returns an **empty map** for a settings file with
  * no `env` block, for a profile with neither a URL nor a token, and for `profile` mode pointing at
  * nothing. In all three the vendor signs in as itself, so anything on this page claiming otherwise
  * is describing auth nobody uses. Shared functions rather than an expression in each place,
@@ -2294,12 +2294,12 @@ function AuthFact({ term, value }: { term: string; value: string }) {
  * block sitting directly above the mode picker is read. The two coincide **only** under CLI login,
  * so somebody who switched to Settings file was shown an account their sessions would not touch.
  *
- * So it follows the mode. `cadred::providers::ProvidersStore::session_env` is the authority on what
+ * So it follows the mode. `kaxd::providers::ProvidersStore::session_env` is the authority on what
  * each mode injects, and this is that function's three arms rendered:
  *
  * - **`cli`** — nothing is injected, so the vendor resolves its own login. The reference card, which
  *   is exactly what that login is.
- * - **`settings-file`** — the endpoint and credential CADRE lifts out of the vendor's own files,
+ * - **`settings-file`** — the endpoint and credential KAX lifts out of the vendor's own files,
  *   reported by the daemon as `settingsFile` and **derived there from the very environment map it
  *   would inject**, so this cannot promise auth a session will not get.
  * - **`profile`** — the selected profile, which is the only one `session_env` looks at.
@@ -2477,7 +2477,7 @@ function FallsBackToCli({ vendor, provider }: { vendor: Vendor; provider: Machin
   );
 }
 
-/** The read-only card: what the vendor's own installation says, and where CADRE read it. */
+/** The read-only card: what the vendor's own installation says, and where KAX read it. */
 function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider: MachineProvider | undefined }) {
   const t = useT();
   const label = VENDOR_LABELS[vendor];
@@ -2525,10 +2525,10 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
 }
 
 /**
- * One vendor's models: one row per model, badged with where CADRE learned about it.
+ * One vendor's models: one row per model, badged with where KAX learned about it.
  *
  * **One list rather than a group per provenance**, which is what {@link modelRows} makes possible:
- * a model that is both in CADRE's floor and in the vendor's own answer is one row wearing two
+ * a model that is both in KAX's floor and in the vendor's own answer is one row wearing two
  * badges, where two groups would have to put it in one of them and be wrong either way.
  *
  * Its own component because the add field is per-vendor *state*.
@@ -2651,7 +2651,7 @@ function ModelsGroup({
    * a snapshot when the reader chose the pointer — the exact rewrite that module refuses — so the
    * value is `advertisedIds[0]`, which is what the machine actually said.
    *
-   * `default` is filtered out because it is CADRE's sentinel rather than a model: it is what the
+   * `default` is filtered out because it is KAX's sentinel rather than a model: it is what the
    * *empty* choice already means, and the daemon stores it as no default anyway.
    *
    * **A row whose stored default is one of its *other* spellings takes that spelling as its value**,
@@ -2700,7 +2700,7 @@ function ModelsGroup({
       pointedly *not* against a row's display id.
 
       The strings are what the daemon compares: an id the vendor already reported is one it would
-      drop from the custom list anyway (`crates/cadred/src/models.rs`), so adding it would look like
+      drop from the custom list anyway (`crates/kaxd/src/models.rs`), so adding it would look like
       a change that silently did nothing. A display id is a different thing — `claude-sonnet-5` is
       what this page *calls* the row the vendor advertised as `sonnet`, and refusing it would refuse
       exactly the pin somebody wants: an alias is a pointer that can be repointed, and writing the
@@ -2997,7 +2997,7 @@ function ModelsGroup({
           What the setting *does*, and pointedly not a promise that it works — the id is not
           validated here, on the machine, or anywhere else. Two sentences because the second is the
           non-obvious half: this is the machine's own answer, so it applies to a session somebody
-          else starts on it and to `cadre run` in a terminal, not only to this app's composer.
+          else starts on it and to `kax run` in a terminal, not only to this app's composer.
         */}
         <p className="text-xs text-muted-foreground">
           {defaultModel === ""

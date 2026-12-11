@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
+import type { OrgWorkspaceNode, WorkspaceRole } from "@kax/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeLocale } from "../../i18n/index.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
@@ -341,7 +341,7 @@ describe("WorkspaceSettingsPage invites", () => {
     expect(screen.getByLabelText("invite code").textContent).toBe("wsinv_7Q2K4M9XA3TB");
     // Both halves of one shape: the link shown here has to be the link the Join box reads back.
     expect(screen.getByLabelText("invite link").textContent).toBe(
-      "cadre://join?code=wsinv_7Q2K4M9XA3TB&relay=http%3A%2F%2Frelay.example",
+      "kax://join?code=wsinv_7Q2K4M9XA3TB&relay=http%3A%2F%2Frelay.example",
     );
     expect(invite.textContent).toContain("single use");
     expect(invite.textContent).toContain("expires in 15 minutes");
@@ -350,7 +350,7 @@ describe("WorkspaceSettingsPage invites", () => {
   });
 
   /*
-   * #138: no `cadre:` scheme is registered with the OS, so "open the link" sends a teammate to a
+   * #138: no `kax:` scheme is registered with the OS, so "open the link" sends a teammate to a
    * click that does nothing. The instruction has to name the one place the link does work.
    */
   it("tells the inviter the link is pasted into + → Join, never opened", () => {

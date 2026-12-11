@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
+	"github.com/kax-ade/kax/services/api/internal/tokens"
 )
 
 // keyFromSeed builds a published key set from a sentence, matching testKey's convention in
@@ -150,7 +150,7 @@ func TestRemoteKeySetRefusesAnUnreachableEndpointAtBoot(t *testing.T) {
 	}
 }
 
-// The capability this whole type exists to restore: rotating CADRE_API_SIGNING_KEY is picked up
+// The capability this whole type exists to restore: rotating KAX_API_SIGNING_KEY is picked up
 // without recreating the relay container. An unknown kid is what a rotation looks like here.
 func TestRemoteKeySetPicksUpARotatedKeyWithoutARestart(t *testing.T) {
 	t.Parallel()
@@ -169,7 +169,7 @@ func TestRemoteKeySetPicksUpARotatedKeyWithoutARestart(t *testing.T) {
 }
 
 // A forged kid must not cost one outbound request each: that turns any unauthenticated peer
-// into a request amplifier against cadre-api, on the socket handshake path.
+// into a request amplifier against kax-api, on the socket handshake path.
 func TestRemoteKeySetDoesNotFetchOncePerUnknownKid(t *testing.T) {
 	t.Parallel()
 	jwks := keyFromSeed(t, "remote key set unit seed v1")
@@ -317,7 +317,7 @@ func mustMarshalKeys(t *testing.T, jwks tokens.JWKS) string {
 }
 
 // A refresh that fails must not disarm the relay: the keys already held are still the keys
-// cadre-api published, and dropping them would turn a blip at the endpoint into a total outage.
+// kax-api published, and dropping them would turn a blip at the endpoint into a total outage.
 func TestRemoteKeySetKeepsServingWhenARefreshFails(t *testing.T) {
 	t.Parallel()
 	jwks := keyFromSeed(t, "remote key set unit seed v1")
@@ -337,7 +337,7 @@ func TestRemoteKeySetKeepsServingWhenARefreshFails(t *testing.T) {
 // for the in-process one and every claim rule in verify.go applies unchanged.
 func TestVerifierAcceptsARemoteKeySet(t *testing.T) {
 	t.Parallel()
-	seed := sha256.Sum256([]byte("cadre-api verifier unit test seed v1"))
+	seed := sha256.Sum256([]byte("kax-api verifier unit test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
 	if err != nil {
 		t.Fatalf("signer: %v", err)

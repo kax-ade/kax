@@ -8,10 +8,10 @@ const info = {
   pid: 4242,
   port: 7878,
   url: "ws://127.0.0.1:7878",
-  stateDir: "C:/Users/u/.cadre",
-  logFile: "C:/Users/u/.cadre/logs/daemon.log",
+  stateDir: "C:/Users/u/.kax",
+  logFile: "C:/Users/u/.kax/logs/daemon.log",
   nonce: "boot-abc123",
-  cadreVersion: "0.0.0",
+  kaxVersion: "0.0.0",
   protocolVersion: "1",
   nodeVersion: "v26.2.0",
   startedBy: "app",
@@ -47,7 +47,7 @@ describe("daemon control messages", () => {
   });
 
   // `login` is the fourth origin: an OS mechanism started it, so a client must not offer Stop —
-  // a supervisor puts it straight back, and `cadre daemon disable` is the real action.
+  // a supervisor puts it straight back, and `kax daemon disable` is the real action.
   it("accepts login as an origin", () => {
     expect(DaemonInfoResult.safeParse({ ...info, startedBy: "login" }).success).toBe(true);
   });
@@ -84,7 +84,7 @@ describe("daemon control messages", () => {
 
   /**
    * The local daemon answers "how do I read your paths?" too, and for the same reason a relayed one
-   * does: the client addresses every machine through one `cadre://` provider, so reading the field
+   * does: the client addresses every machine through one `kax://` provider, so reading the field
    * for remote machines and `navigator.platform` for the local one would be the #33 bug with a
    * branch in front of it.
    */
@@ -99,7 +99,7 @@ describe("daemon control messages", () => {
   });
 
   /**
-   * The build identity, which is the whole point of #451: `cadreVersion` and `protocolVersion` are
+   * The build identity, which is the whole point of #451: `kaxVersion` and `protocolVersion` are
    * both the static `0.1.0` and have never been bumped, so a daemon built three weeks ago is
    * byte-identical to one built a minute ago on every field this message already carried.
    *

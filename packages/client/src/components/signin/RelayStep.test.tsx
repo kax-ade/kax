@@ -30,7 +30,7 @@ function stubFetch(routes: Record<string, unknown>): { fetch: typeof fetch; call
   return { fetch: impl, calls };
 }
 
-const CADRE = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+const KAX = { product: "kax", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
 
 function typeAndContinue(address: string): void {
   fireEvent.change(screen.getByLabelText("invite link or address"), { target: { value: address } });
@@ -40,7 +40,7 @@ function typeAndContinue(address: string): void {
 describe("RelayStep over http", () => {
   it("warns instead of refusing, and does not resolve on the first click", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
+    const { fetch } = stubFetch({ "http://relay.test/version": KAX });
     render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://relay.test");
@@ -55,7 +55,7 @@ describe("RelayStep over http", () => {
 
   it("joins on the second click, and hands on the cleartext origin unchanged", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
+    const { fetch } = stubFetch({ "http://relay.test/version": KAX });
     render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://relay.test");
@@ -68,7 +68,7 @@ describe("RelayStep over http", () => {
    * The reason the second click re-probes rather than resolving the URL it was already holding.
    *
    * The first probe returns at the cleartext check, before the body is read, so at the moment
-   * the warning is on screen nothing has established that the origin is a CADRE relay. Waving
+   * the warning is on screen nothing has established that the origin is a KAX relay. Waving
    * the user through from there would join them to whatever answered.
    */
   it("still rejects a cleartext origin that is not a relay, after the user says yes", async () => {
@@ -79,7 +79,7 @@ describe("RelayStep over http", () => {
     typeAndContinue("http://impostor.test");
     fireEvent.click(await screen.findByRole("button", { name: "Continue anyway" }));
 
-    await screen.findByText("impostor.test answered, but it isn't a CADRE relay.");
+    await screen.findByText("impostor.test answered, but it isn't a KAX relay.");
     expect(onResolved).not.toHaveBeenCalled();
   });
 
@@ -102,7 +102,7 @@ describe("RelayStep over http", () => {
         ok: true,
         status: 200,
         url: String(input),
-        json: async () => CADRE,
+        json: async () => KAX,
       } as unknown as Response;
     }) as unknown as typeof fetch;
     render(<RelayStep fetchImpl={impl} onResolved={onResolved} />);
@@ -127,7 +127,7 @@ describe("RelayStep over http", () => {
    * about the address on screen") is asserted one level up, where changing relay now happens.
    */
   it("drops a standing warning when the address is edited", async () => {
-    const { fetch } = stubFetch({ "http://relay.test/version": CADRE });
+    const { fetch } = stubFetch({ "http://relay.test/version": KAX });
     render(<RelayStep fetchImpl={fetch} onResolved={vi.fn()} />);
 
     typeAndContinue("http://relay.test");
@@ -144,7 +144,7 @@ describe("RelayStep over http", () => {
   // warning in front of a user who typed a perfectly ordinary address.
   it("says nothing at all about an https relay", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "https://relay.test/version": CADRE });
+    const { fetch } = stubFetch({ "https://relay.test/version": KAX });
     render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("https://relay.test");
@@ -156,7 +156,7 @@ describe("RelayStep over http", () => {
   // Loopback is every dev relay, and it never had the refusal in the first place.
   it("does not warn about loopback", async () => {
     const onResolved = vi.fn();
-    const { fetch } = stubFetch({ "http://localhost:7878/version": CADRE });
+    const { fetch } = stubFetch({ "http://localhost:7878/version": KAX });
     render(<RelayStep fetchImpl={fetch} onResolved={onResolved} />);
 
     typeAndContinue("http://localhost:7878");
@@ -171,7 +171,7 @@ describe("RelayStep progress", () => {
   it("announces that it is checking while the request is in flight", async () => {
     let release!: () => void;
     const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => {
-      release = () => resolve(new Response(JSON.stringify(CADRE), { status: 200, headers: { "content-type": "application/json" } }));
+      release = () => resolve(new Response(JSON.stringify(KAX), { status: 200, headers: { "content-type": "application/json" } }));
     })) as unknown as typeof fetch;
     const onResolved = vi.fn();
     render(<RelayStep fetchImpl={fetchImpl} onResolved={onResolved} />);

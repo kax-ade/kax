@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { GitFork, X } from "lucide-react";
-import { relayAuthenticate, type MachineKeyPinStore } from "@cadre/transport/client";
-import { boxSeal, convertPublicKey, convertSecretKey } from "@cadre/crypto";
-import type { ArchiveForkRequest, KeyGrant } from "@cadre/protocol";
+import { relayAuthenticate, type MachineKeyPinStore } from "@kax/transport/client";
+import { boxSeal, convertPublicKey, convertSecretKey } from "@kax/crypto";
+import type { ArchiveForkRequest, KeyGrant } from "@kax/protocol";
 import {
   ArchiveReadError,
   isPureRawArchive,

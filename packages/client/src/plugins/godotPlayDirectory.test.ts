@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { MachinePluginStateMsg } from "@cadre/protocol";
+import type { MachinePluginStateMsg } from "@kax/protocol";
 import manifest from "../../../../plugins/godot-play/manifest.json";
 import { createSessionStore } from "../store/store.js";
 import { resetPluginRegistry } from "../workbench/pluginRegistry.js";
@@ -7,12 +7,12 @@ import { chooseGodotPlayDirectory } from "./godotPlayDirectory.js";
 import type { OpenPluginDeps } from "../components/openPlugin.js";
 import { resetPluginHostRuntime, setPluginHostRuntime } from "./hostRuntime.js";
 
-const identity = { machineId: "mac", workspacePath: "/current", contextId: "local", pluginId: "cadre.godot-play", contributionId: "cadre.godot-play.editor" };
+const identity = { machineId: "mac", workspacePath: "/current", contextId: "local", pluginId: "kax.godot-play", contributionId: "kax.godot-play.editor" };
 function setup() {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "mac", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
   store.getState().setMachinePlugins("mac", [{ enabled: true, manifest } as MachinePluginStateMsg], true);
-  store.getState().setPluginInstalled("cadre.godot-play", true);
+  store.getState().setPluginInstalled("kax.godot-play", true);
   const open = vi.fn(async (_ref: Parameters<NonNullable<OpenPluginDeps["open"]>>[0], _machineId: string) => {}), choose = vi.fn(async () => "/repo/games/猫咪");
   const controller = {
     addDaemonProject: vi.fn(async () => {

@@ -35,10 +35,10 @@ describe("decodeDaemonEvent", () => {
 });
 
 const manifest = (over: Record<string, unknown> = {}) => ({
-  id: "cadre.asset-studio",
+  id: "kax.asset-studio",
   name: "Asset Studio",
   version: "1.0.0",
-  engines: { cadre: "*" },
+  engines: { kax: "*" },
   permissions: [],
   contributions: [{ kind: "editor", id: "a.editor", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }],
   ...over,
@@ -69,7 +69,7 @@ describe("decodeDaemonEventTolerant", () => {
       { manifest: manifest(), enabled: true },
       {
         manifest: manifest({
-          id: "cadre.git",
+          id: "kax.git",
           name: "Git",
           contributions: [{ kind: "editor", id: "g.editor", title: "G", entry: "frame/g.html", scope: { min: "app", max: "app" } }],
         }),
@@ -77,7 +77,7 @@ describe("decodeDaemonEventTolerant", () => {
       },
       {
         manifest: manifest({
-          id: "cadre.from-the-future",
+          id: "kax.from-the-future",
           name: "From The Future",
           // The arm a newer build adds: this one is not in the union, so the package cannot be read.
           contributions: [{ kind: "timeline", id: "f.timeline", title: "F" }],
@@ -88,9 +88,9 @@ describe("decodeDaemonEventTolerant", () => {
 
     expect(event).not.toBeNull();
     // Not a shorter list with nothing said: the two readable packages are there...
-    expect(idsOf(event)).toEqual(["cadre.asset-studio", "cadre.git"]);
-    // ...and the third is named, with the category that says a newer CADRE would read it.
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.from-the-future", name: "From The Future", reason: "unknown-contribution" }]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio", "kax.git"]);
+    // ...and the third is named, with the category that says a newer KAX would read it.
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.from-the-future", name: "From The Future", reason: "unknown-contribution" }]);
   });
 
   /**
@@ -113,10 +113,10 @@ describe("decodeDaemonEventTolerant", () => {
       },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
     const kept = (event as { plugins: { manifest: { contributions: { kind: string }[] } }[] }).plugins[0].manifest.contributions;
     expect(kept.map((c) => c.kind)).toEqual(["editor"]);
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "unknown-contribution" }]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.asset-studio", name: "Asset Studio", reason: "unknown-contribution" }]);
   });
 
   it("names an entry whose manifest is malformed, and keeps the entries beside it", () => {
@@ -124,17 +124,17 @@ describe("decodeDaemonEventTolerant", () => {
       { manifest: manifest(), enabled: true },
       // Readable as JSON and refused as a manifest: `engines` is required, and the version is not semver.
       { manifest: manifest({ engines: undefined }), enabled: true },
-      { manifest: manifest({ id: "cadre.bad-version", version: "not-a-version" }), enabled: true },
+      { manifest: manifest({ id: "kax.bad-version", version: "not-a-version" }), enabled: true },
       { manifest: "not an object", enabled: true },
-      { manifest: manifest({ id: "cadre.good-again" }), enabled: true },
+      { manifest: manifest({ id: "kax.good-again" }), enabled: true },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio", "cadre.good-again"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio", "kax.good-again"]);
     // The three bad ones are all reported, none of them silently vanished. The first two carry the
     // identity their manifest got far enough to give; the third is not an object and cannot.
     expect(unreadableOf(event)).toEqual([
-      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
-      { pluginId: "cadre.bad-version", name: "Asset Studio", reason: "malformed-manifest" },
+      { pluginId: "kax.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+      { pluginId: "kax.bad-version", name: "Asset Studio", reason: "malformed-manifest" },
       { reason: "malformed-manifest" },
     ]);
   });
@@ -157,10 +157,10 @@ describe("decodeDaemonEventTolerant", () => {
       { manifest: manifest(), enabled: true },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
     expect(unreadableOf(event)).toEqual([
-      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "other" },
-      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+      { pluginId: "kax.asset-studio", name: "Asset Studio", reason: "other" },
+      { pluginId: "kax.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
     ]);
   });
 
@@ -168,7 +168,7 @@ describe("decodeDaemonEventTolerant", () => {
    * `unknown-contribution` is for a kind, and only for a kind.
    *
    * A contribution with no `kind` at all is a manifest that forgot a required field, not one from a
-   * newer build, and labelling it "your CADRE is too old" would send a person looking for an update
+   * newer build, and labelling it "your KAX is too old" would send a person looking for an update
    * that is not the answer. A known kind that fails for some *other* reason is the same: the arm is
    * one this build has, so the package is broken.
    */
@@ -189,7 +189,7 @@ describe("decodeDaemonEventTolerant", () => {
     // named **once** per category, not once per arm: two broken arms are one fact about one package.
     expect(idsOf(event)).toEqual([]);
     expect(unreadableOf(event)).toEqual([
-      { pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
+      { pluginId: "kax.asset-studio", name: "Asset Studio", reason: "malformed-manifest" },
     ]);
   });
 
@@ -203,7 +203,7 @@ describe("decodeDaemonEventTolerant", () => {
    */
   it("clamps a daemon refusal that runs past its bound rather than losing the roster to it", () => {
     const event = decodeDaemonEventTolerant(roster(
-      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
+      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "kax.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
       { broken: [
         { directory: "huge/1.0.0", reason: `id ${"x".repeat(2_100)} is not a plugin id`, category: "malformed-manifest" },
         { directory: "fine/1.0.0", reason: "manifest.json could not be read" },
@@ -211,7 +211,7 @@ describe("decodeDaemonEventTolerant", () => {
       ] },
     ));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
     const broken = (event as { broken: { directory: string; reason: string; category?: string }[] }).broken;
     expect(broken.map((entry) => entry.directory)).toEqual(["huge/1.0.0", "fine/1.0.0"]);
     expect(broken[0]!.reason).toHaveLength(2_000);
@@ -226,7 +226,7 @@ describe("decodeDaemonEventTolerant", () => {
    * leave the same roster behind for the next one.
    */
   it("leaves exactly one trace for any number of dropped diagnosis rows", () => {
-    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    const future = { manifest: manifest({ id: "kax.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
     const traces = (event: unknown) => unreadableOf(event).filter((row) => row.reason === "other" && row.pluginId === undefined).length;
 
     expect(traces(decodeDaemonEventTolerant(roster([future], { broken: [{ directory: "fine/1.0.0", reason: "unreadable manifest" }] })))).toBe(0);
@@ -242,7 +242,7 @@ describe("decodeDaemonEventTolerant", () => {
     // The whole answer, not a count of one kind of row: the named diagnostic is kept beside the trace.
     expect((flood as { broken: unknown[] }).broken).toEqual([]);
     expect(unreadableOf(flood)).toEqual([
-      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+      { pluginId: "kax.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
       { reason: "other" },
     ]);
   });
@@ -254,7 +254,7 @@ describe("decodeDaemonEventTolerant", () => {
    */
   it("cuts an unreadable list at its bound and says so", () => {
     const packages = Array.from({ length: 500 }, (_, n) => ({
-      manifest: manifest({ id: `cadre.future-${n}`, contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }),
+      manifest: manifest({ id: `kax.future-${n}`, contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }),
       enabled: true,
     }));
     const event = decodeDaemonEventTolerant(roster(packages));
@@ -267,7 +267,7 @@ describe("decodeDaemonEventTolerant", () => {
   });
 
   it("keeps a list at exactly its bound untouched, and cuts one past it in order", () => {
-    const carried = (count: number) => Array.from({ length: count }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const carried = (count: number) => Array.from({ length: count }, (_, n) => ({ pluginId: `kax.carried-${n}`, reason: "missing-file" }));
     const base = [{ manifest: manifest(), enabled: true }];
 
     const atBound = decodeDaemonEventTolerant(roster(base, { unreadable: carried(MACHINE_PLUGINS_UNREADABLE_MAX) }));
@@ -302,18 +302,18 @@ describe("decodeDaemonEventTolerant", () => {
   });
 
   it("cuts a carried list of valid rows at its bound too", () => {
-    const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `cadre.carried-${n}`, reason: "missing-file" }));
+    const carried = Array.from({ length: 1_000 }, (_, n) => ({ pluginId: `kax.carried-${n}`, reason: "missing-file" }));
     const event = decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }], { unreadable: carried }));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
     const rows = unreadableOf(event);
     expect(rows).toHaveLength(MACHINE_PLUGINS_UNREADABLE_MAX);
     expect(rows.at(-1)).toEqual({ reason: "other" });
   });
 
   it("leaves a trace for a dropped carried row on its own, with no broken list involved", () => {
-    const event = decodeDaemonEventTolerant(roster([], { unreadable: [{ pluginId: "cadre.kept", reason: "missing-file" }, null] }));
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+    const event = decodeDaemonEventTolerant(roster([], { unreadable: [{ pluginId: "kax.kept", reason: "missing-file" }, null] }));
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.kept", reason: "missing-file" }, { reason: "other" }]);
   });
 
   /**
@@ -328,11 +328,11 @@ describe("decodeDaemonEventTolerant", () => {
       unreadable: [
         { name: "", reason: "missing-file" },
         { pluginId: "Not.A.Plugin", reason: "missing-file" },
-        { pluginId: "cadre.kept", reason: "missing-file" },
+        { pluginId: "kax.kept", reason: "missing-file" },
       ],
     }));
     expect((event as { broken: unknown[] }).broken).toEqual([]);
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.kept", reason: "missing-file" }, { reason: "other" }]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.kept", reason: "missing-file" }, { reason: "other" }]);
     // And a second reader takes the first one's answer as it stands: one trace, not two.
     expect(decodeDaemonEventTolerant(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
@@ -343,7 +343,7 @@ describe("decodeDaemonEventTolerant", () => {
    * envelope this reader does not recognise, and swapping it for `[]` would invent a clean roster.
    */
   it("refuses a roster whose diagnostic lists are the wrong shape, rather than replacing them", () => {
-    const future = { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
+    const future = { manifest: manifest({ id: "kax.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }), enabled: true };
     for (const field of ["unreadable", "broken"]) {
       for (const value of ["bad", 7, { not: "a list" }, null]) {
         expect(decodeDaemonEventTolerant(roster([future], { [field]: value })), `${field}: ${JSON.stringify(value)}`).toBeNull();
@@ -360,18 +360,18 @@ describe("decodeDaemonEventTolerant", () => {
   it("reads a manifest with a vast number of unreadable arms without throwing, naming it once", () => {
     const flood = Array.from({ length: 200_000 }, () => null);
     const event = decodeDaemonEventTolerant(roster([
-      { manifest: manifest({ id: "cadre.flood", contributions: [...flood, { kind: "editor", id: "a.e", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }] }), enabled: true },
+      { manifest: manifest({ id: "kax.flood", contributions: [...flood, { kind: "editor", id: "a.e", title: "A", entry: "frame/a.html", scope: { min: "app", max: "app" } }] }), enabled: true },
       { manifest: manifest(), enabled: true },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.flood", "cadre.asset-studio"]);
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+    expect(idsOf(event)).toEqual(["kax.flood", "kax.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
   it("repairs a refused container when its parser exceeds the argument limit", () => {
     const parse = vi.spyOn(DaemonEvent, "safeParse").mockImplementationOnce(() => { throw new RangeError("Maximum call stack size exceeded"); });
     try {
-      expect(idsOf(decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }])))).toEqual(["cadre.asset-studio"]);
+      expect(idsOf(decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }])))).toEqual(["kax.asset-studio"]);
     } finally { parse.mockRestore(); }
   });
 
@@ -385,12 +385,12 @@ describe("decodeDaemonEventTolerant", () => {
 
   it("names an entirely unreadable flooded manifest while keeping its readable neighbour", () => {
     const event = decodeDaemonEventTolerant(roster([
-      { manifest: manifest({ id: "cadre.flood", contributions: Array.from({ length: 200_000 }, () => null) }), enabled: true },
+      { manifest: manifest({ id: "kax.flood", contributions: Array.from({ length: 200_000 }, () => null) }), enabled: true },
       { manifest: manifest(), enabled: true },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
   it("still refuses a malformed envelope after repairing flooded contributions", () => {
@@ -410,9 +410,9 @@ describe("decodeDaemonEventTolerant", () => {
       ] }), enabled: true },
     ]));
 
-    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(idsOf(event)).toEqual(["kax.asset-studio"]);
     expect(event).toMatchObject({plugins:[{manifest:{contributions:[manifest().contributions[0]]}}]});
-    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" }]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "kax.asset-studio", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
   /**
@@ -449,13 +449,13 @@ describe("decodeDaemonEventTolerant", () => {
    */
   it("carries forward an `unreadable` list a reader upstream already wrote", () => {
     const event = decodeDaemonEventTolerant(roster(
-      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "cadre.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
-      { unreadable: [{ pluginId: "cadre.earlier", reason: "missing-file" }] },
+      [{ manifest: manifest(), enabled: true }, { manifest: manifest({ id: "kax.from-the-future", contributions: [{ kind: "timeline", id: "f.t", title: "F" }] }) }],
+      { unreadable: [{ pluginId: "kax.earlier", reason: "missing-file" }] },
     ));
 
     expect(unreadableOf(event)).toEqual([
-      { pluginId: "cadre.earlier", reason: "missing-file" },
-      { pluginId: "cadre.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
+      { pluginId: "kax.earlier", reason: "missing-file" },
+      { pluginId: "kax.from-the-future", name: "Asset Studio", reason: "unknown-contribution" },
     ]);
   });
 });
@@ -464,7 +464,7 @@ describe("decodeDaemonEventTolerant", () => {
  * `#1119`: a **known** arm whose *member* comes from a newer build is `unknown-contribution`, not a
  * malformed manifest.
  *
- * The label is what the Store renders — "Made for a newer version of CADRE — update to read this
+ * The label is what the Store renders — "Made for a newer version of KAX — update to read this
  * package" against "this package is broken" — so the wrong one sends an author looking for a typo in
  * a document that has none. Each closed enum a contribution arm or a manifest can carry is driven at
  * least once, on an arm that **actually declares the field**: `icon` is on `panelSection`/`panelView`
@@ -472,7 +472,7 @@ describe("decodeDaemonEventTolerant", () => {
  * editor would be accepted and prove nothing.
  */
 /** The bundled Zero theme's own contribution: a theme every build reads, used as a base. */
-const ZERO_THEME: Record<string, unknown> = {"kind": "theme", "id": "cadre.zero-theme.zero", "name": "Gear Zero", "radius": "12px", "density": "comfortable", "light": {"bg": "#f0eee9", "surface": "#ffffff", "fg": "#1a1a1a", "muted": "#6a6a6a", "border": "#1a1a1a", "accent": "#2368c4", "accentFg": "#ffffff", "ok": "#1e7b48", "warn": "#8a6400", "err": "#b8323d"}, "dark": {"bg": "#1a1a1a", "surface": "#262626", "fg": "#f0eee9", "muted": "#a3a3a3", "border": "#e5e2da", "accent": "#5b9cf0", "accentFg": "#1a1a1a", "ok": "#4fc07f", "warn": "#e6b422", "err": "#ff7b86"}, "fonts": {"display": "Space Grotesk", "body": "Space Grotesk", "mono": "Space Mono"}, "surface": {"borderWidth": "2px", "popShadow": "4px"}};
+const ZERO_THEME: Record<string, unknown> = {"kind": "theme", "id": "kax.zero-theme.zero", "name": "Gear Zero", "radius": "12px", "density": "comfortable", "light": {"bg": "#f0eee9", "surface": "#ffffff", "fg": "#1a1a1a", "muted": "#6a6a6a", "border": "#1a1a1a", "accent": "#2368c4", "accentFg": "#ffffff", "ok": "#1e7b48", "warn": "#8a6400", "err": "#b8323d"}, "dark": {"bg": "#1a1a1a", "surface": "#262626", "fg": "#f0eee9", "muted": "#a3a3a3", "border": "#e5e2da", "accent": "#5b9cf0", "accentFg": "#1a1a1a", "ok": "#4fc07f", "warn": "#e6b422", "err": "#ff7b86"}, "fonts": {"display": "Space Grotesk", "body": "Space Grotesk", "mono": "Space Mono"}, "surface": {"borderWidth": "2px", "popShadow": "4px"}};
 
 describe("a newer member of a closed enum is reported as coming from the future", () => {
   const newerMembers: [string, Record<string, unknown>][] = [
@@ -528,7 +528,7 @@ describe("a newer member of a closed enum is reported as coming from the future"
  * The other half of `#1119`, and the half a careless fix would break: a document this build *does*
  * read, and this one breaks, stays `malformed-manifest`.
  *
- * Each case is one way the distinction could be lost. A person reading the "update CADRE" label goes
+ * Each case is one way the distinction could be lost. A person reading the "update KAX" label goes
  * looking for an update; if the document simply has a typo, that label is a wild goose chase, which
  * is the defect in the other direction.
  */

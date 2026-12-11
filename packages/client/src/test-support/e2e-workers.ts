@@ -53,13 +53,13 @@
  * been observed on. What it still does is keep a pathologically small container — plenty of cores, a
  * gigabyte of RAM — from launching eight browsers. If a future machine really is memory-bound, the
  * evidence should be a browser crash with an OOM exit code in `_fixtures.ts`'s report rather than a
- * `freemem()` reading; until then, `CADRE_E2E_WORKERS` is the honest override.
+ * `freemem()` reading; until then, `KAX_E2E_WORKERS` is the honest override.
  *
  * **One caveat this arithmetic cannot see.** `totalmem()` reports the host's RAM, not a cgroup
  * limit, on some container/Node combinations, and it fails in the dangerous direction by
  * overestimating capacity. It is *verified* correct on the runner this was written for:
  * `_fixtures.ts` reports the same 4,917 MiB. A future runner where the two disagree needs
- * `CADRE_E2E_WORKERS`.
+ * `KAX_E2E_WORKERS`.
  */
 
 /** The shape of the machine, in the two units that bound a browser. */

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AlayaGear/gear-cadre/services/api/internal/cuid"
+	"github.com/kax-ade/kax/services/api/internal/cuid"
 )
 
 // inviteLinkCodeLength is 16 symbols from the 32-symbol Crockford-ish alphabet (~80 bits of

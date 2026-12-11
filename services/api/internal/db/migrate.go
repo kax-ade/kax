@@ -3,25 +3,25 @@ package db
 import (
 	"context"
 
-	"github.com/AlayaGear/gear-cadre/services/api/migrations"
+	"github.com/kax-ade/kax/services/api/migrations"
 )
 
-// GooseTableName is the unqualified name of goose's own version table, for `cadre-api`'s set.
+// GooseTableName is the unqualified name of goose's own version table, for `kax-api`'s set.
 //
-// It is created inside the schema `cadre-api` owns, never in `public`. That is not tidiness:
+// It is created inside the schema `kax-api` owns, never in `public`. That is not tidiness:
 // a `goose_db_version` table in `public` is a table Prisma's drift detection would see, and
 // the `prisma migrate dev` at deploy/README.md:640 would offer to reset the database over it.
 // The version table is the one object goose creates without being asked, so it is the one
 // most easily left in the wrong schema.
 //
-// One name per migration *set*, not one per process: `cadre-registry` records its own set under
+// One name per migration *set*, not one per process: `kax-registry` records its own set under
 // its own name through MigrateFS, because two sets sharing a version table would each read the
 // other's applied versions as their own.
 const GooseTableName = "goose_db_version"
 
-// Migrate applies every pending migration in `cadre-api`'s embedded set, in the owned schema.
+// Migrate applies every pending migration in `kax-api`'s embedded set, in the owned schema.
 //
-// This is MigrateFS with `cadre-api`'s two values filled in -- its embedded set and its version
+// This is MigrateFS with `kax-api`'s two values filled in -- its embedded set and its version
 // table -- and it is deliberately the whole of the difference: a second service migrating a
 // second schema goes through MigrateFS rather than through a second copy of this body.
 //
@@ -49,7 +49,7 @@ func (d *DB) migrate(ctx context.Context, upTo int64) error {
 	return d.migrateFS(ctx, migrations.FS, GooseTableName, upTo)
 }
 
-// MigrationVersion reports `cadre-api`'s applied version, for the startup log line.
+// MigrationVersion reports `kax-api`'s applied version, for the startup log line.
 //
 // MigrationVersionFS with the same two values Migrate uses, for the same reason.
 func (d *DB) MigrationVersion(ctx context.Context) (int64, error) {

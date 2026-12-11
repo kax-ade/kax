@@ -26,7 +26,7 @@ describe("ApproveSignInDialog", () => {
         deviceKind: "desktop" as const,
         devicePublicKey: REQUESTING_PUBKEY,
         requestedFrom: "203.0.113.42",
-        userAgent: "CadreDesktop/0.3 (Windows)",
+        userAgent: "KaxDesktop/0.3 (Windows)",
         createdAt: "2026-12-08T00:00:00.000Z",
         expiresAt: "2026-12-08T00:10:00.000Z",
       },
@@ -60,7 +60,7 @@ describe("ApproveSignInDialog", () => {
     expect(screen.getByTestId("approve-signin-device-kind").textContent).toBe("Desktop app");
     expect(screen.getByTestId("approve-signin-fingerprint").textContent).toMatch(/^\d{3}-\d{3}$/);
     expect(screen.getByTestId("approve-signin-from").textContent).toBe("203.0.113.42");
-    expect(screen.getByTestId("approve-signin-ua").textContent).toBe("CadreDesktop/0.3 (Windows)");
+    expect(screen.getByTestId("approve-signin-ua").textContent).toBe("KaxDesktop/0.3 (Windows)");
     expect(screen.getByTestId("approve-signin-code").textContent).toBe("ABCD-2345");
 
     fireEvent.click(screen.getByRole("button", { name: "Approve sign-in" }));

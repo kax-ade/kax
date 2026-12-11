@@ -56,13 +56,13 @@ printf 'wrong horse battery staple!!\n' > "$work/wrong"
 # .env files - an inline comment, and a CRLF line ending - which compose accepts, so this must.
 cat > "$work/env" <<ENV
 POSTGRES_PASSWORD=\$(touch $work/sourced)
-CADRE_OFFSITE_TARGET="rsync:$remote"
-CADRE_OFFSITE_KEEP=5    # remote copies to keep
+KAX_OFFSITE_TARGET="rsync:$remote"
+KAX_OFFSITE_KEEP=5    # remote copies to keep
 ENV
-printf 'CADRE_OFFSITE_S3_REGION=eu-west-1\r\n' >> "$work/env"
+printf 'KAX_OFFSITE_S3_REGION=eu-west-1\r\n' >> "$work/env"
 
 run_offsite() {
-  env -u CADRE_OFFSITE_TARGET CADRE_ENV_FILE="$work/env" CADRE_BACKUP_DIR="$backups" "$@"
+  env -u KAX_OFFSITE_TARGET KAX_ENV_FILE="$work/env" KAX_BACKUP_DIR="$backups" "$@"
 }
 
 # --- plaintext round trip ------------------------------------------------------------------
@@ -91,11 +91,11 @@ check "--list shows backups only" '[ "$(printf "%s\n" "$listing" | wc -l | tr -d
 
 # --- an unavailable destination is different from an empty inventory -----------------------
 mkdir "$work/empty-remote"
-out="$(CADRE_OFFSITE_TARGET="rsync:$work/empty-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
+out="$(KAX_OFFSITE_TARGET="rsync:$work/empty-remote" KAX_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
 check "an empty destination lists successfully with no rows" '[ $? -eq 0 ] && [ -z "$out" ]'
-out="$(CADRE_OFFSITE_TARGET="rsync:$work/missing-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
+out="$(KAX_OFFSITE_TARGET="rsync:$work/missing-remote" KAX_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
 check "--list fails when it cannot read the destination" '[ $? -ne 0 ] && [[ "$out" == *"could not list offsite backups"* ]]'
-out="$(CADRE_OFFSITE_TARGET="rsync:$work/missing-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" 2>&1)"
+out="$(KAX_OFFSITE_TARGET="rsync:$work/missing-remote" KAX_ENV_FILE="$work/env" "$here/backup-fetch.sh" 2>&1)"
 check "newest fetch reports a failed listing as such" '[ $? -ne 0 ] && [[ "$out" == *"could not list offsite backups"* ]]'
 
 # The Docker shim exercises the exact AWS CLI request without contacting a bucket.
@@ -122,8 +122,8 @@ esac
 SHIM
 chmod +x "$work/bin/docker"
 list_s3() {
-  PATH="$work/bin:$PATH" OFFSITE_TEST_S3="$1" CADRE_OFFSITE_TARGET='s3://backup-bucket/some path/' \
-    CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list
+  PATH="$work/bin:$PATH" OFFSITE_TEST_S3="$1" KAX_OFFSITE_TARGET='s3://backup-bucket/some path/' \
+    KAX_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list
 }
 out="$(list_s3 empty 2>&1)"
 check "an empty S3 prefix lists successfully with no rows" '[ $? -eq 0 ] && [ -z "$out" ]'
@@ -134,7 +134,7 @@ check "a failed S3 listing emits no partial inventory" '[ $? -ne 0 ] && [ -z "$o
 
 # --- encrypted round trip ------------------------------------------------------------------
 rm -rf "$remote" && mkdir -p "$remote"
-out="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
+out="$(KAX_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
 check "an encrypted upload succeeds" '[ $? -eq 0 ] && [ -f "$remote/$stamp.tar.enc" ]'
 check "nothing unencrypted is stored beside it" '[ ! -e "$remote/$stamp.tar" ]'
 check "the stored object is not a readable tar" '! tar -tf "$remote/$stamp.tar.enc" >/dev/null 2>&1'
@@ -142,28 +142,28 @@ check "the manifest's plaintext does not appear in the stored object" '! grep -q
 
 run_offsite "$here/backup-fetch.sh" -o "$work/fetch3" >/dev/null 2>&1
 check "fetching an encrypted backup without the passphrase fails" '[ $? -ne 0 ] && [ ! -e "$work/fetch3/$stamp" ]'
-CADRE_OFFSITE_PASSPHRASE_FILE="$work/wrong" run_offsite "$here/backup-fetch.sh" -o "$work/fetch4" >/dev/null 2>&1
+KAX_OFFSITE_PASSPHRASE_FILE="$work/wrong" run_offsite "$here/backup-fetch.sh" -o "$work/fetch4" >/dev/null 2>&1
 check "the wrong passphrase fails" '[ $? -ne 0 ] && [ ! -e "$work/fetch4/$stamp/manifest.json" ]'
-fetched="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-fetch.sh" -o "$work/fetch5" 2>/dev/null)"
+fetched="$(KAX_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-fetch.sh" -o "$work/fetch5" 2>/dev/null)"
 check "the right passphrase restores the exact bytes" 'cmp -s "$backups/$stamp/postgres.dump" "$fetched/postgres.dump"'
 
 # --- the env parser, directly ------------------------------------------------------------------
-parsed="$(env -u CADRE_OFFSITE_KEEP -u CADRE_OFFSITE_S3_REGION bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s|%s" "$CADRE_OFFSITE_KEEP" "$CADRE_OFFSITE_S3_REGION"' _ "$here" "$work/env")"
+parsed="$(env -u KAX_OFFSITE_KEEP -u KAX_OFFSITE_S3_REGION bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s|%s" "$KAX_OFFSITE_KEEP" "$KAX_OFFSITE_S3_REGION"' _ "$here" "$work/env")"
 check "an inline comment and a CRLF are stripped as compose strips them" '[ "$parsed" = "5|eu-west-1" ]'
-printf 'CADRE_OFFSITE_TARGET=s3://b/p#not-a-comment\n' > "$work/hash-env"
-parsed="$(env -u CADRE_OFFSITE_TARGET bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s" "$CADRE_OFFSITE_TARGET"' _ "$here" "$work/hash-env")"
+printf 'KAX_OFFSITE_TARGET=s3://b/p#not-a-comment\n' > "$work/hash-env"
+parsed="$(env -u KAX_OFFSITE_TARGET bash -c '. "$1/offsite-lib.sh"; offsite_load_env "$2"; printf "%s" "$KAX_OFFSITE_TARGET"' _ "$here" "$work/hash-env")"
 check "a # with no space before it is part of the value" '[ "$parsed" = "s3://b/p#not-a-comment" ]'
 
 # --- refusals --------------------------------------------------------------------------------
 : > "$work/empty-env"
-out="$(env -u CADRE_OFFSITE_TARGET CADRE_ENV_FILE="$work/empty-env" CADRE_BACKUP_DIR="$backups" "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
-check "no target is refused by name" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q CADRE_OFFSITE_TARGET'
-out="$(CADRE_OFFSITE_TARGET=ftp://x CADRE_ENV_FILE="$work/empty-env" CADRE_BACKUP_DIR="$backups" "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
+out="$(env -u KAX_OFFSITE_TARGET KAX_ENV_FILE="$work/empty-env" KAX_BACKUP_DIR="$backups" "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
+check "no target is refused by name" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q KAX_OFFSITE_TARGET'
+out="$(KAX_OFFSITE_TARGET=ftp://x KAX_ENV_FILE="$work/empty-env" KAX_BACKUP_DIR="$backups" "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
 check "an unknown scheme is refused" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q "s3:// or rsync:"'
-out="$(CADRE_OFFSITE_KEEP=ten run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
+out="$(KAX_OFFSITE_KEEP=ten run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
 check "a non-numeric KEEP is refused" '[ $? -ne 0 ] && printf "%s" "$out" | grep -q KEEP'
 printf 'short\nthe second line is long but openssl never reads it\n' > "$work/short"
-out="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/short" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
+out="$(KAX_OFFSITE_PASSPHRASE_FILE="$work/short" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
 check "a passphrase whose first line is under 16 characters is refused" '[ $? -ne 0 ]'
 out="$(run_offsite "$here/backup-offsite.sh" --upload-only "$backups/20260924T031500Z" 2>&1)"
 check "a directory with no manifest is not uploaded" '[ $? -ne 0 ] && [ ! -e "$remote/20260924T031500Z.tar" ]'

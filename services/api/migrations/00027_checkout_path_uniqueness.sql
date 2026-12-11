@@ -13,7 +13,7 @@
 -- Following 00019's pattern (`User_email_lower_key`), a database that already holds duplicate
 -- `("machineId", "path", "workspaceId")` rows must NOT fail migration on boot: which checkout row
 -- to keep is an operator/user decision. Colliding row IDs are left unchanged, reported via
--- `RAISE WARNING` here and on every `cadre-api` startup (`org.Repository.CheckoutPathCollisions`),
+-- `RAISE WARNING` here and on every `kax-api` startup (`org.Repository.CheckoutPathCollisions`),
 -- and excluded from the unique index predicate so every non-colliding row is immediately guarded.
 -- Service-level `org.Session.CreateCheckout` also refuses creating any additional duplicate on a
 -- colliding `(machineId, path, workspaceId)` path.
@@ -54,7 +54,7 @@ BEGIN
     EXECUTE 'CREATE UNIQUE INDEX "ProjectCheckout_machineId_path_workspaceId_key" '
          || 'ON public."ProjectCheckout" USING btree ("machineId", "path", "workspaceId")';
   ELSE
-    RAISE WARNING 'cadre #203: % excess duplicate checkouts share (machineId, path, workspaceId) with an older checkout. They are left unchanged and excluded from "ProjectCheckout_machineId_path_workspaceId_key" until an operator resolves them (remediation: delete duplicate checkouts via DELETE /checkouts/{id} and recreate the unique index without WHERE): %', excess_count, excess;
+    RAISE WARNING 'kax #203: % excess duplicate checkouts share (machineId, path, workspaceId) with an older checkout. They are left unchanged and excluded from "ProjectCheckout_machineId_path_workspaceId_key" until an operator resolves them (remediation: delete duplicate checkouts via DELETE /checkouts/{id} and recreate the unique index without WHERE): %', excess_count, excess;
     EXECUTE 'CREATE UNIQUE INDEX "ProjectCheckout_machineId_path_workspaceId_key" '
          || 'ON public."ProjectCheckout" USING btree ("machineId", "path", "workspaceId") '
          || 'WHERE "id" NOT IN (' || excess || ')';
