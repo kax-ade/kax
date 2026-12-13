@@ -49,7 +49,7 @@ export interface TranscriptRound {
 
 export type TranscriptDisplayItem =
   | { kind: "time_divider"; id: string; label: string }
-  | { kind: "response"; id: string; prompt: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
+  | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
@@ -688,11 +688,22 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded || !rounds.length) return { items, rounds, roundDisplayIndices };
+  if (!expanded) return { items, rounds, roundDisplayIndices };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
   const visible = items.slice(0, roundDisplayIndices[0]);
+  // A bounded replay can begin in the middle of a response. Use the first
+  // agent row as its anchor, without fabricating a user turn or a duration.
+  const first = visible.find(row => row.kind === "tool_run" ||
+    (row.kind === "entry" && (row.entry.kind === "assistant" || row.entry.kind === "thought")));
+  const anchor = first?.kind === "tool_run" ? first.calls[0] : first?.kind === "entry" ? first.entry : undefined;
+  if (first && anchor) {
+    visible.splice(visible.indexOf(first), 0, {
+      kind: "response", id: `response-${anchor.id}`, anchor,
+      latest: rounds.length === 0, collapsible: false, expanded: true,
+    });
+  }
   const indices: number[] = [];
   for (const [i, start] of roundDisplayIndices.entries()) {
     const prompt = items[start];
@@ -712,7 +723,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
       const keep = (row: TranscriptDisplayItem) => row === final ||
         (row.kind === "entry" && (row.entry.kind === "error" || row.entry.kind === "tool_result"));
       visible.push({
-        kind: "response", id: `response-${prompt.id}`, prompt: prompt.entry, end: roundEnds[i],
+        kind: "response", id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
         latest: i === rounds.length - 1, collapsible: body.some(row => !keep(row)), expanded: open,
       });
       for (const row of body) {

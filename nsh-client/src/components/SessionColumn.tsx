@@ -73,7 +73,9 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   });
   const label = () => {
     const sess = store.activeSession();
-    const ms = elapsedMs(row.prompt.ts, running() ? new Date(clock()).toISOString() : row.end);
+    const ms = row.anchor.kind === "user"
+      ? elapsedMs(row.anchor.ts, running() ? new Date(clock()).toISOString() : row.end)
+      : undefined;
     const parts = [sess?.vendor ? providerLabel(sess.vendor) : "Assistant", sess?.model];
     if (ms !== undefined) {
       const p = elapsedParts(ms);
@@ -85,9 +87,9 @@ function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplay
   };
   return (
     <View class="mx-1 pt-4 pb-2 border-b border-border/50">
-      <Button testID={`${props.pinned ? "pinned-" : ""}round-header-${row.prompt.id}`} disabled={!row.collapsible}
+      <Button testID={`${props.pinned ? "pinned-" : ""}round-header-${row.anchor.id}`} disabled={!row.collapsible}
         class="group flex-row items-center gap-1.5"
-        onPress={() => store.toggleRound(row.prompt)}>
+        onPress={() => store.toggleRound(row.anchor)}>
         <ProviderIcon vendor={store.activeSession()?.vendor ?? ""} working={running()} />
         <Text class="text-muted-foreground text-xs group-hover:text-foreground shrink truncate">{label()}</Text>
         {row.collapsible ? <Text class="text-muted-foreground text-xs opacity-60">{row.expanded ? "▾" : "▸"}</Text> : null}
@@ -256,11 +258,13 @@ export function SessionColumn(props: { store: KaxStore }) {
   });
   const pinnedResponse = computed(() => {
     const display = store.activeTranscriptDisplay();
-    const prompt = display.roundDisplayIndices[activeRoundIndex()];
-    if (prompt === undefined || firstVisible() <= prompt) return;
-    if (display.items[firstVisible()]?.kind === "time_divider") return;
-    const row = display.items[prompt + 1];
-    return row?.kind === "response" ? row : undefined;
+    // Derive the header from the viewport, even while the nav selection
+    // is catching up after a jump or a new chunk of replay.
+    for (let i = firstVisible(); i >= 0; i--) {
+      const row = display.items[i];
+      if (!row || row.kind === "time_divider" || (row.kind === "entry" && row.entry.kind === "user")) return;
+      if (row.kind === "response") return i > 0 || firstVisible() > 0 ? row : undefined;
+    }
   });
   const measuredPaneWidth = signal<number>(0);
   const titleDraft = signal<string>("");
@@ -752,7 +756,7 @@ export function SessionColumn(props: { store: KaxStore }) {
                 initialScrollAtEnd
                 onViewableItemsChange={(e) => {
                   const indices = store.activeTranscriptDisplay().roundDisplayIndices;
-                  if (indices.length === 0 || e.viewableItems.length === 0) {
+                  if (e.viewableItems.length === 0) {
                     firstVisible.set(0);
                     return;
                   }

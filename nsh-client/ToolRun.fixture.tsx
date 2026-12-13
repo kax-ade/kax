@@ -16,6 +16,7 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
+      <Button testID="fragment" onPress={() => push("assistant_text", { text: "Partial answer.\n\n".repeat(28) })}><Text>Fragment</Text></Button>
       <Button testID="essay" onPress={() => {
         push("user_message", { text: "Explain" });
         push("assistant_text", { text: "A long paragraph.\n\n".repeat(80) });

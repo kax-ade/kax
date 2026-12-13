@@ -473,6 +473,19 @@ test("response header sticks to the transcript while scrolling a long answer", a
   expect(header.y - list.y).toBe(20);
 });
 
+test("a replay starting inside a response keeps its header without inventing a prompt", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 650 });
+  await app.press("id:fragment");
+  await app.scroll("id:transcript-list", 600);
+  expect(app.texts()).toContain("Assistant");
+  expect(app.texts().includes("You")).toBe(false);
+  expect(app.layout("id:pinned-round-header-tc-1")!.y - app.layout("id:transcript-list")!.y).toBe(20);
+  await app.press("id:essay");
+  await app.scroll("id:transcript-list", 1800);
+  expect(app.layout("id:pinned-round-header-tc-1")).toBeNull();
+  expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
+});
+
 test("a completed turn stays idle across metadata replay", () => {
   let state = emptyTranscriptState();
   for (const phase of ["turn/started", "turn/completed", "thread_settings_applied"]) {
