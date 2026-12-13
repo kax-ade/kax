@@ -1,4 +1,5 @@
 import { batch, computed, openUrl, signal } from "nsh";
+import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
   LocalDaemon,
@@ -39,6 +40,7 @@ import type {
   SettingsSection,
   ShellInfo,
   SidebarTab,
+  TranscriptEntry,
   VendorName,
   WorkspacePageId,
 } from "./types";
@@ -63,6 +65,12 @@ import {
 } from "./workspace";
 
 type TerminalSink = (data: string, isSnapshot: boolean) => void;
+
+export function listedSessions(rows: SessionSummary[], show: boolean) {
+  const { visible } = partitionAutomated(rows, { show });
+  const roster = new Map(visible.map(row => [row.sessionId, row]));
+  return visible.filter(row => isListedRow(row, roster));
+}
 
 export function createKaxStore() {
   const localClient = new KaxClient();
@@ -211,12 +219,11 @@ export function createKaxStore() {
     return session.done === true || archivedSessionIds().includes(session.sessionId);
   }
 
+  const listed = computed(() => listedSessions(sessions(), settingsStore.settings().showAutomatedSessions));
   const filteredSessions = computed<SessionSummary[]>(() => {
     const filter = machineFilter();
     const q = sessionSearch().trim().toLowerCase();
-    return sessions().filter((s) => {
-      // Child subagent sessions are inspected via Reference Column tabs rather than cluttering top list.
-      if (s.parentSessionId) return false;
+    return listed().filter((s) => {
       if (isSessionArchived(s)) return false;
       if (filter === "local" && s.origin !== "local") return false;
       if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
@@ -228,9 +235,8 @@ export function createKaxStore() {
 
   const archivedSessions = computed<SessionSummary[]>(() => {
     const filter = machineFilter();
-    return sessions()
+    return listed()
       .filter((s) => {
-        if (s.parentSessionId) return false;
         if (!isSessionArchived(s)) return false;
         if (filter === "local" && s.origin !== "local") return false;
         if (filter !== "all" && filter !== "local" && s.machineId !== filter) return false;
@@ -246,7 +252,7 @@ export function createKaxStore() {
   const recentFolders = computed<string[]>(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const s of sessions()) {
+    for (const s of listed()) {
       if (s.cwd && !seen.has(s.cwd)) {
         seen.add(s.cwd);
         out.push(s.cwd);
@@ -282,7 +288,16 @@ export function createKaxStore() {
     return transcripts()[id] ?? emptyTranscriptState();
   });
 
-  const activeTranscriptDisplay = computed(() => buildTranscriptDisplay(activeTranscript()));
+  const expandedRounds = new WeakSet<TranscriptEntry>();
+  const roundRevision = signal(0);
+  function toggleRound(prompt: TranscriptEntry) {
+    if (!expandedRounds.delete(prompt)) expandedRounds.add(prompt);
+    roundRevision.update(value => value + 1);
+  }
+  const activeTranscriptDisplay = computed(() => {
+    roundRevision();
+    return buildTranscriptDisplay(activeTranscript(), expandedRounds);
+  });
 
   const activeSummaryHasContent = computed<boolean>(() => {
     const tr = activeTranscript();
@@ -407,6 +422,34 @@ export function createKaxStore() {
     }));
   }
 
+  // A replay may deliver hundreds of frames in one native callback. Fold them
+  // in wire order, publishing one snapshot per tick instead of rebuilding the
+  // sidebar, search results and transcript after each individual event.
+  const pendingEvents: { ev: RawSessionEvent; cwd?: string }[] = [];
+  let publishTimer: number | undefined;
+  function publishEvents() {
+    if (!pendingEvents.length) return;
+    clearTimeout(publishTimer);
+    const events = pendingEvents.splice(0);
+    transcripts.update(prev => {
+      let next = prev;
+      for (const { ev, cwd } of events) {
+        const before = next[ev.sessionId] ?? emptyTranscriptState();
+        let after: SessionTranscriptState;
+        try {
+          after = reduceSessionEvent(before, ev, cwd);
+        } catch {
+          console.warn("Skipping invalid session event", ev.sessionId, ev.seq);
+          continue;
+        }
+        if (before === after) continue;
+        if (next === prev) next = { ...prev };
+        next[ev.sessionId] = after;
+      }
+      return next;
+    });
+  }
+
   function handleIncomingEvent(origin: "local" | "relay", raw: string) {
     let msg: Record<string, unknown>;
     try {
@@ -416,6 +459,7 @@ export function createKaxStore() {
     }
 
     const type = typeof msg.type === "string" ? msg.type : "";
+    if (type !== "session.event") publishEvents();
     switch (type) {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
@@ -550,7 +594,8 @@ export function createKaxStore() {
             });
           }
           const current = selectedSessionId();
-          const activeTopLevel = list.filter((s) => !s.parentSessionId && !isSessionArchived(s));
+          const activeTopLevel = listedSessions(list, settingsStore.settings().showAutomatedSessions)
+            .filter((s) => !isSessionArchived(s));
           if (
             (!current || !sessions().some((s) => s.sessionId === current)) &&
             !draftMode() &&
@@ -582,6 +627,8 @@ export function createKaxStore() {
         const change = typeof msg.change === "string" ? msg.change : "";
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
         if (change === "created" && sid) {
+          const summary = msg.summary as SessionSummary | undefined;
+          if (summary?.parentSessionId || (summary && isAutomatedSession(summary))) break;
           const queued = pendingFirstPrompt();
           batch(() => {
             draftMode.set(false);
@@ -608,12 +655,8 @@ export function createKaxStore() {
         const ev = msg as unknown as RawSessionEvent;
         if (!ev.sessionId) break;
         const sessCwd = sessions().find((s) => s.sessionId === ev.sessionId)?.cwd;
-        transcripts.update((prev) => {
-          const cur = prev[ev.sessionId] ?? emptyTranscriptState();
-          const next = reduceSessionEvent(cur, ev, sessCwd);
-          if (next === cur) return prev;
-          return { ...prev, [ev.sessionId]: next };
-        });
+        pendingEvents.push({ ev, cwd: sessCwd });
+        if (pendingEvents.length === 1) publishTimer = setTimeout(publishEvents, 16);
         break;
       }
 
@@ -652,9 +695,11 @@ export function createKaxStore() {
   }
 
   async function disconnect() {
+    publishEvents();
     try {
       await localClient.disconnect();
     } finally {
+      publishEvents();
       connectionState.set("disconnected");
     }
   }
@@ -738,9 +783,11 @@ export function createKaxStore() {
   }
 
   async function disconnectRelay() {
+    publishEvents();
     try {
       await relayClient.disconnect();
     } finally {
+      publishEvents();
       batch(() => {
         relayState.set("disconnected");
         remoteMachines.set([]);
@@ -772,6 +819,7 @@ export function createKaxStore() {
   // -------------------------------------------------------------------------
 
   function selectSession(sessionId: string) {
+    publishEvents();
     const prevId = selectedSessionId();
     batch(() => {
       activeWorkspacePage.set(null);
@@ -1052,6 +1100,7 @@ export function createKaxStore() {
     decision: "allow" | "deny",
     scope: "once" | "session",
   ) {
+    publishEvents();
     const sess = sessions().find((s) => s.sessionId === approval.sessionId);
     try {
       if (sess?.origin === "relay" && relayState() === "connected") {
@@ -1356,6 +1405,7 @@ export function createKaxStore() {
 
   /** Phase 3: Inspect a child subagent session beside the parent chat. */
   function openSubagentInReference(sessionId: string, title?: string, vendor?: string) {
+    publishEvents();
     const child = sessions().find((s) => s.sessionId === sessionId);
     const tab: SubagentReferenceTab = {
       kind: "subagent",
@@ -1572,6 +1622,7 @@ export function createKaxStore() {
     sessionSearch,
     projects,
     sessions,
+    listed,
     filteredSessions,
     archivedSessions,
     recentFolders,
@@ -1580,6 +1631,7 @@ export function createKaxStore() {
     activeSessionSubagents,
     activeTranscript,
     activeTranscriptDisplay,
+    toggleRound,
     activeSummaryHasContent,
     activeApprovals,
     totalPendingApprovals,

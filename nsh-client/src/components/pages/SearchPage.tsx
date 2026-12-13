@@ -67,8 +67,7 @@ export function SearchPage(props: { store: KaxStore }) {
     const parsed = parseSearchQuery(query());
     const matches: { session: SessionSummary; snippet: string; score: number }[] = [];
 
-    for (const s of store.sessions()) {
-      if (s.parentSessionId) continue;
+    for (const s of store.listed()) {
       if (parsed.vendor && s.vendor.toLowerCase() !== parsed.vendor) continue;
       const machineLabel = store.machineDisplayName(s.machineId, s.origin).toLowerCase();
       if (
@@ -78,7 +77,8 @@ export function SearchPage(props: { store: KaxStore }) {
       ) {
         continue;
       }
-      const tr = store.transcripts()[s.sessionId];
+      const tr = parsed.status === "approval" || parsed.terms.length
+        ? store.transcripts()[s.sessionId] : undefined;
       if (parsed.status === "approval" && (!tr || tr.approvals.length === 0)) continue;
       if (parsed.status === "archived" && !store.isSessionArchived(s)) continue;
 

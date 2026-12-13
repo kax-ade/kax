@@ -37,7 +37,8 @@ export function KaxApp() {
   // Below 1200px workspace width, Reference stacks ABOVE Session.
   const isStacked = computed(() => {
     const sbW = store.sidebarHidden() ? 0 : sidebarWidth();
-    const wsWidth = Math.max(0, windowSize().width - RAIL_WIDTH - sbW);
+    const wsWidth = Math.max(0, windowSize().width - RAIL_WIDTH - sbW
+      - (isMaximized() ? 6 : 12) - 6 - (sbW ? 6 : 0));
     return shouldStackReference(wsWidth);
   });
 
@@ -101,15 +102,18 @@ export function KaxApp() {
         >
           <ResizablePanel
             size={sidebarWidth()}
-            minSize={220}
-            maxSize={460}
+            minSize={240}
+            maxSize={560}
             fixed
             onResize={(e) => store.updateSettings({ sidebarWidth: e.size })}
           >
             <Sidebar store={store} />
           </ResizablePanel>
 
-          <ResizablePanel minSize={380}>{workspaceArea()}</ResizablePanel>
+          <ResizablePanel minSize={380}>
+            {/* The native splitter occupies one pixel of the six-pixel gutter. */}
+            <View class="flex-1 pl-[5px]">{workspaceArea()}</View>
+          </ResizablePanel>
         </ResizablePanelGroup>
       )}
 

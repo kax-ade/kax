@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoRegisterFolders: true,
   summaryCardDefaultOpen: false,
   railAutoHide: false,
+  pinnedSessions: [],
+  showAutomatedSessions: false,
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -55,7 +57,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       : DEFAULT_SETTINGS.defaultDiffLayout,
     sidebarWidth:
       typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
-        ? clamp(raw.sidebarWidth, 220, 420)
+        ? clamp(Math.round(raw.sidebarWidth), 240, 560)
         : DEFAULT_SETTINGS.sidebarWidth,
     autoRegisterFolders:
       typeof raw.autoRegisterFolders === "boolean"
@@ -65,6 +67,10 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       typeof raw.summaryCardDefaultOpen === "boolean"
         ? raw.summaryCardDefaultOpen
         : DEFAULT_SETTINGS.summaryCardDefaultOpen,
+    pinnedSessions: Array.isArray(raw.pinnedSessions)
+      ? raw.pinnedSessions.filter(key => typeof key === "string")
+      : [],
+    showAutomatedSessions: raw.showAutomatedSessions === true,
     railAutoHide:
       typeof raw.railAutoHide === "boolean"
         ? raw.railAutoHide

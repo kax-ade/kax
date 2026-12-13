@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { listedSessions } from "./src/store";
 import { KaxClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
@@ -233,13 +234,15 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     theme: "dark",
     themePreset: "quiet-editorial",
     editorFontSize: 18,
-    sidebarWidth: 220,
+    sidebarWidth: 240,
     editorSoftWrap: true,
     defaultDiffLayout: "unified",
     notificationsEnabled: false,
     autoRegisterFolders: false,
     summaryCardDefaultOpen: false,
     railAutoHide: true,
+    pinnedSessions: [],
+    showAutomatedSessions: false,
   });
 
   expect(nextThemePreference("system")).toBe("dark");
@@ -394,6 +397,155 @@ test("1:1 Visual Parity pure helpers: ToolRun grouping, RunningPlan, Outputs, Ro
   ).toBe(`${p1}\n${p2}`);
 });
 
+test("tool rows classify vendor commands, MCP and titled JavaScript without substring guesses", () => {
+  const call = { id: "a", seq: 1, kind: "tool_call" as const, ts: "", text: "{}" };
+  expect(describeToolCall({ ...call, toolName: "mcp__git__read" }).verb).toBe("Called");
+  expect(describeToolCall({ ...call, toolName: "js", text: '{"title":"Inspecting layout"}' }).title).toBe("Inspecting layout");
+  expect(describeToolCall({ ...call, toolName: "exec_command", text: '{"cmd":"git diff"}' }).command).toBe("git diff");
+});
+
+test("streaming tool runs grow, settle, and retain manual expansion", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 800, height: 500 });
+  expect(app.texts()).toContain("git status");
+  await app.press("id:append");
+  expect(app.texts()).toContain("git diff");
+  await app.press("id:tool-run-toggle-tc-1");
+  await app.press("id:tool-run-toggle-tc-1");
+  await app.press("id:tool-toggle-tc-1");
+  await app.press("id:finish");
+  expect(app.texts()).toContain("clean");
+  expect(app.texts()).toContain("Exit code 0");
+});
+
+test("streaming tool runs preserve full output and stop on an interrupted turn", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 980 });
+  await app.press("id:tool-toggle-tc-1");
+  expect(app.texts()).toContain("Running command");
+  await app.press("id:stop");
+  expect(app.texts()).toContain("Ran command");
+  await app.press("id:long");
+  await app.press("id:tool-output-tc-1");
+  expect(app.texts()).toContain("Show less");
+  await app.press("id:append");
+  expect(app.texts()).toContain("Show less");
+});
+
+test("tool steps replace pending Codex wrappers and keep reused ids separate", () => {
+  let state = emptyTranscriptState();
+  function push(kind: string, data: Record<string, unknown>) {
+    state = reduceSessionEvent(state, {
+      type: "session.event", sessionId: "s", seq: state.lastSeq + 1, event: { kind, data },
+    });
+  }
+  push("tool_call", { toolCallId: "cell", name: "exec", input: "tools.exec_command({cmd: 'cargo test'})" });
+  push("status", { phase: "codex_command_completed", detail: { id: "native", command: ["cargo", "test"], output: "ok" } });
+  push("tool_call", { toolCallId: "other", name: "Bash", subagentId: "child" });
+  const runs = () => buildTranscriptDisplay(state).items.filter(row => row.kind === "tool_run");
+  expect(runs()[0].calls.map(c => c.toolName)).toEqual(["commandExecution"]);
+  state = emptyTranscriptState();
+  for (const name of ["one", "two"]) {
+    push("tool_call", { toolCallId: "reused", name: "Read", input: { file_path: name } });
+    push("tool_result", { toolCallId: "reused", output: name });
+  }
+  const run = runs()[0];
+  expect(run.calls.map(c => run.results[c.toolCallId!].text)).toEqual(["one", "two"]);
+});
+
+test("agent runs are hidden without hiding interactive chats or takeovers", () => {
+  const base = { machineId: "m", vendor: "codex", cwd: ".", lastSeq: 0 };
+  const rows = [
+    { ...base, sessionId: "child", parentSessionId: "job" },
+    { ...base, sessionId: "job", automated: true },
+    { ...base, sessionId: "legacy", spawnSource: "codex-exec" as const },
+    { ...base, sessionId: "owned", tracked: true, automated: true },
+    { ...base, sessionId: "chat" },
+  ];
+  expect(listedSessions(rows, false).map(s => s.sessionId)).toEqual(["owned", "chat"]);
+  expect(listedSessions(rows, true).map(s => s.sessionId)).toEqual(["job", "legacy", "owned", "chat"]);
+});
+
+test("response header sticks to the transcript while scrolling a long answer", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 650 });
+  await app.press("id:essay");
+  await app.scroll("id:transcript-list", 600);
+  const list = app.layout("id:transcript-list")!;
+  const header = app.layout("id:pinned-round-header-u-2")!;
+  expect(header.y - list.y).toBe(20);
+});
+
+test("a completed turn stays idle across metadata replay", () => {
+  let state = emptyTranscriptState();
+  for (const phase of ["turn/started", "turn/completed", "thread_settings_applied"]) {
+    state = reduceSessionEvent(state, {
+      type: "session.event", sessionId: "fixture", seq: state.lastSeq + 1, event: { kind: "status", data: { phase } },
+    });
+  }
+  expect(state.activity).toBe(null);
+  expect(state.entries).toEqual([]);
+});
+
+test("response header folds the work while retaining the answer", async () => {
+  const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 800 });
+  await app.press("id:round");
+  await app.press("id:error");
+  expect(app.texts()).toContain("Late error");
+  expect(app.texts()).toContain("One change");
+  await app.hover("id:round-dot-0");
+  await app.wait(550);
+  expect(app.texts()).toContain("Final answer");
+  expect(app.texts().filter(text => text === "One change").length).toBe(2);
+  expect(app.texts().includes("git log")).toBe(false);
+  await app.press("id:round-header-u-2");
+  expect(app.texts()).toContain("git log");
+  expect(app.texts()).toContain("One change");
+});
+
+test("draft controls fit the narrow column and select provider with model", async () => {
+  const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 430, height: 800 });
+  const card = app.layout("id:draft-card")!;
+  expect([card.width, card.height]).toEqual([382, 156]);
+  expect(app.layout("id:draft-folder-btn")!.y < app.layout("id:draft-prompt-input")!.y).toBe(true);
+  expect(app.layout("id:draft-model-btn")!.y).toBe(app.layout("id:spawn-submit-btn")!.y);
+  await app.press("id:draft-model-btn");
+  await app.press("id:draft-model-codex-example");
+  expect(app.texts()).toContain("Example");
+});
+
+test("sidebar hover swaps status for provider and time for actions", async () => {
+  const app = await open("./Controls.fixture.tsx", { platform: "windows", width: 800, height: 600 });
+  const opacity = (id: string) => app.viewStyle("id:session-" + id + "-fixture")?.effectiveOpacity;
+  const row = () => ["status", "provider", "time", "menu"].map(opacity);
+  expect(row()).toEqual([1, 0, 1, 0]);
+  await app.hover("id:session-row-fixture");
+  expect(row()).toEqual([0, 1, 0, 1]);
+  expect(opacity("pin")).toBe(1);
+  await app.press("id:session-pin-fixture");
+  await app.press("id:session-menu-fixture");
+  expect(app.texts()).toContain("Unpin session");
+  await app.press("id:session-menu-pin-fixture");
+  await app.hover("id:draft-attach-btn");
+  expect(row()).toEqual([1, 0, 1, 0]);
+});
+
+test("desktop panels fit and center in the available window", async () => {
+  for (const [width, height] of [[1440, 880], [800, 500]]) {
+    const app = await open("./App.tsx", { platform: "windows", width, height });
+    for (const [trigger, dialog, close] of [
+      ["rail-settings-btn", "settings-rail", "settings-close-btn"],
+      ["nav-machine-settings-btn", "machine-settings-header", "machine-settings-close-btn"],
+    ]) {
+      await app.press("id:" + trigger);
+      const panel = app.layout("id:" + dialog)!;
+      // Dialog itself is the overlay. Measure the visible panel via its first child.
+      const border = dialog === "settings-rail" ? 0 : 1;
+      expect([panel.x - border, panel.y - border]).toEqual(width === 1440 ? [310, 160] : [40, 50]);
+      if (dialog === "settings-rail") expect(panel.height).toBe(height === 880 ? 560 : 400);
+      else expect(panel.width).toBe(width === 1440 ? 818 : 718);
+      await app.press("id:" + close);
+    }
+  }
+});
+
 test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPanel, dual-pane Settings & Machine dialogs", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
@@ -402,6 +554,7 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   });
 
   // 1. Sidebar collapse & restore
+  expect(app.layout("id:workspace-session-column")?.x).toBe(386);
   await app.press("id:sidebar-collapse-btn");
   await app.press("id:header-restore-sidebar-btn");
 
@@ -418,6 +571,7 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   // 2b. Centered Tauri DraftPanel ("What are we working on?") + real attachment picker
   app.onPick(() => [{ name: "architecture.md", data: new Uint8Array([35, 32, 75]) }]);
   await app.press("id:new-chat-btn");
+  expect(app.layout("id:draft-card")?.width).toBe(672);
   expect(app.texts()).toContain("What are we working on?");
   await app.press("id:draft-attach-btn");
   expect(app.texts()).toContain("architecture.md");
@@ -429,8 +583,9 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
 
   // 3. Rail Settings gear -> dual-pane SettingsModal (breadcrumb + palette swatches + About)
   await app.press("id:rail-settings-btn");
-  expect(app.texts()).toContain("APPEARANCE");
+  expect(app.texts()).toContain("Theme");
   expect(app.texts()).toContain("Alaya Lab");
+  await app.press("id:settings-palette");
   await app.press("id:settings-preset-quiet-editorial");
   await app.press("id:settings-font-inc");
   expect(app.texts()).toContain("14px");

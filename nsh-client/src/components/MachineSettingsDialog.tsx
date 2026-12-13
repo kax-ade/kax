@@ -3,6 +3,7 @@ import { Button, Dialog } from "nsh/base";
 import type { KaxStore } from "../store";
 import type { MachineSettingsSection } from "../types";
 import { Icon, type IconName } from "../ui/icons";
+import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
 import {
   EYEBROW,
   ICON_BTN_24,
@@ -75,7 +76,7 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
       }}
     >
       {/* Top Bar matching MachineSettingsDialog.tsx */}
-      <View class="h-11 px-4 border-b border-divider flex-row items-center justify-between gap-2">
+      <View testID="machine-settings-header" class="h-11 px-4 border-b border-divider flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <Icon name="monitor" size={14} tone="muted" />
           <Text testID="machine-settings-title" class="text-foreground text-sm font-semibold">
@@ -234,8 +235,9 @@ export function MachineSettingsDialog(props: { store: KaxStore }) {
                       <Text class="text-foreground text-xs font-medium">{m.label}</Text>
                       <Text class="text-muted-foreground text-[11px] font-mono">{m.id}</Text>
                     </View>
-                    <View class="px-1.5 py-0.5 rounded bg-accent">
-                      <Text class="text-muted-foreground text-[11px]">{m.vendor}</Text>
+                    <View class="px-1.5 py-0.5 rounded bg-accent flex-row items-center gap-1.5">
+                      <ProviderIcon vendor={m.vendor} />
+                      <Text class="text-muted-foreground text-[11px]">{providerLabel(m.vendor)}</Text>
                     </View>
                   </View>
                 ))}

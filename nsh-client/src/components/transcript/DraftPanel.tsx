@@ -5,10 +5,12 @@ import {
   pickAndStageAttachments,
   type StagedAttachment,
 } from "../../attachments";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName, VendorName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
+import { ProviderIcon } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -24,7 +26,7 @@ import { basenameOf } from "../../workspace";
 const VENDORS: { id: VendorName; label: string }[] = [
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
-  { id: "gemini", label: "Gemini" },
+  { id: "gemini", label: "Antigravity" },
 ];
 
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
@@ -35,24 +37,16 @@ export function DraftPanel(props: { store: KaxStore }) {
   const attachments = signal<StagedAttachment[]>([]);
   const attachError = signal<string | null>(null);
 
-  const folderLabel = () => {
-    const cwd = store.spawnCwd().trim();
-    if (!cwd) return "Choose folder";
-    return basenameOf(cwd);
+  const folderLabel = () => store.spawnCwd().trim() || "Choose folder";
+  const models = (vendor: VendorName) => {
+    const rows = store.machineModels().filter(m => m.vendor === vendor);
+    return rows.some(m => m.id === "default") ? rows : [{ id: "default", label: "Default", vendor }, ...rows];
   };
-
-  const vendorLabel = () =>
-    VENDORS.find((v) => v.id === store.spawnVendor())?.label ?? store.spawnVendor();
-
-  const modelsForVendor = () => {
-    const v = store.spawnVendor();
-    const list = store.machineModels().filter((m) => m.vendor === v);
-    return list.length > 0 ? list : [{ id: "default", vendor: v, label: "Default" }];
-  };
-
+  const chosenLabel = () => models(store.spawnVendor()).find(m => m.id === store.draftModel())?.label || store.draftModel();
+  const alternatives = () => store.recentFolders().filter(path => path !== store.spawnCwd());
   const canSend = () =>
     (store.connectionState() === "connected" || store.relayState() === "connected") &&
-    store.spawnCwd().trim().length > 0;
+    store.spawnCwd().trim().length > 0 && (!!store.draftText().trim() || attachments().length > 0);
 
   async function pickAttachments() {
     attachError.set(null);
@@ -81,14 +75,74 @@ export function DraftPanel(props: { store: KaxStore }) {
 
   return (
     <View testID="draft-session-pane" class="flex-1 items-center justify-center p-6">
-      <View class="w-full max-w-[680px] items-center gap-4">
+      <View class="w-full max-w-[672px] items-center gap-5">
         {/* Centered display prompt heading (`spawn-draft-recent-folders.png`) */}
         <Text class="text-foreground text-2xl font-semibold tracking-tight text-center">
           What are we working on?
         </Text>
 
         {/* Single Unified COMPOSER_CARD (`composer-chrome.ts`) */}
-        <View class={`w-full ${COMPOSER_CARD}`}>
+        <View testID="draft-card" class={`w-full ${COMPOSER_CARD}`}>
+          <View class="flex-row items-center px-2 pt-2">
+              {/* Folder picker pill (`DraftFolderPicker`) */}
+              <Menu
+                placement="bottom"
+                align="start"
+                offset={4}
+                popupClass={`w-72 ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-folder-btn" class={COMPOSER_PILL}>
+                    <Icon name="folderOpen" size={13} tone="muted" />
+                    <Text class="text-foreground text-xs truncate max-w-[244px]">
+                      {folderLabel()}
+                    </Text>
+                    {!store.spawnCwd() ? <Icon name="chevronDown" size={12} tone="muted" /> : null}
+                  </Button>
+                }
+              >
+                {store.recentFolders().map((folder) => {
+                  const selected = store.spawnCwd() === folder;
+                  return (
+                    <MenuItem
+                      class={MENU_ITEM_CLASS}
+                      onSelect={() => {
+                        store.spawnCwd.set(folder);
+                        customFolderOpen.set(false);
+                      }}
+                    >
+                      <MenuCheck selected={selected} />
+                      <View class="flex-1 flex-col">
+                        <Text class="text-popover-foreground text-xs font-medium truncate">
+                          {basenameOf(folder)}
+                        </Text>
+                        <Text
+                          style={{ fontFamily: FONT_MONO }}
+                          class="text-muted-foreground text-[10px] truncate"
+                        >
+                          {folder}
+                        </Text>
+                      </View>
+                    </MenuItem>
+                  );
+                })}
+                {store.recentFolders().length > 0 ? (
+                  <MenuSeparator class={MENU_SEP_CLASS} />
+                ) : null}
+                <MenuItem
+                  testID="draft-custom-folder-item"
+                  class={MENU_ITEM_CLASS}
+                  onSelect={() => customFolderOpen.set(true)}
+                >
+                  <Icon name="pencil" size={13} tone="muted" />
+                  <Text class="text-popover-foreground text-xs">Enter folder path...</Text>
+                </MenuItem>
+              </Menu>
+              {store.spawnCwd() ? (
+                <Button class="w-5 h-5 items-center justify-center rounded hover:bg-accent" accessibilityLabel="Remove folder" onPress={() => store.spawnCwd.set("")}>
+                  <Icon name="x" size={12} tone="muted" />
+                </Button>
+              ) : null}
+          </View>
           {/* Removable attachment chips (`AttachmentChips` parity) */}
           {attachments().length > 0 ? (
             <View class="px-3 pt-2.5 flex-row flex-wrap gap-1.5">
@@ -114,7 +168,7 @@ export function DraftPanel(props: { store: KaxStore }) {
             <Input
               testID="draft-prompt-input"
               class="w-full bg-transparent text-foreground text-sm"
-              style={{ minHeight: 72, maxHeight: 192 }}
+              style={{ minHeight: 66, maxHeight: 192 }}
               multiline
               submitBehavior="submit"
               placeholder="Ask anything"
@@ -165,117 +219,6 @@ export function DraftPanel(props: { store: KaxStore }) {
                 <Icon name="paperclip" size={14} tone="muted" />
               </Button>
 
-              {/* Folder picker pill (`DraftFolderPicker`) */}
-              <Menu
-                placement="top"
-                align="start"
-                offset={4}
-                popupClass={`w-72 ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-folder-btn" class={COMPOSER_PILL}>
-                    <Icon name="folder" size={13} tone="muted" />
-                    <Text class="text-foreground text-xs truncate max-w-[160px]">
-                      {folderLabel()}
-                    </Text>
-                    <Icon name="chevronDown" size={12} tone="muted" />
-                  </Button>
-                }
-              >
-                {store.recentFolders().map((folder) => {
-                  const selected = store.spawnCwd() === folder;
-                  return (
-                    <MenuItem
-                      class={MENU_ITEM_CLASS}
-                      onSelect={() => {
-                        store.spawnCwd.set(folder);
-                        customFolderOpen.set(false);
-                      }}
-                    >
-                      <MenuCheck selected={selected} />
-                      <View class="flex-1 flex-col">
-                        <Text class="text-popover-foreground text-xs font-medium truncate">
-                          {basenameOf(folder)}
-                        </Text>
-                        <Text
-                          style={{ fontFamily: FONT_MONO }}
-                          class="text-muted-foreground text-[10px] truncate"
-                        >
-                          {folder}
-                        </Text>
-                      </View>
-                    </MenuItem>
-                  );
-                })}
-                {store.recentFolders().length > 0 ? (
-                  <MenuSeparator class={MENU_SEP_CLASS} />
-                ) : null}
-                <MenuItem
-                  testID="draft-custom-folder-item"
-                  class={MENU_ITEM_CLASS}
-                  onSelect={() => customFolderOpen.set(true)}
-                >
-                  <Icon name="pencil" size={13} tone="muted" />
-                  <Text class="text-popover-foreground text-xs">Enter folder path...</Text>
-                </MenuItem>
-              </Menu>
-
-              {/* Provider picker pill */}
-              <Menu
-                placement="top"
-                align="start"
-                offset={4}
-                popupClass={`w-40 ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-provider-btn" class={COMPOSER_PILL}>
-                    <Icon name="cpu" size={13} tone="muted" />
-                    <Text class="text-muted-foreground text-xs">{vendorLabel()}</Text>
-                    <Icon name="chevronDown" size={12} tone="muted" />
-                  </Button>
-                }
-              >
-                {VENDORS.map((vendor) => (
-                  <MenuItem
-                    testID={`draft-vendor-${vendor.id}`}
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => {
-                      store.spawnVendor.set(vendor.id);
-                      store.draftModel.set("default");
-                    }}
-                  >
-                    <MenuCheck selected={store.spawnVendor() === vendor.id} />
-                    <Text class="text-popover-foreground text-xs">{vendor.label}</Text>
-                  </MenuItem>
-                ))}
-              </Menu>
-
-              {/* Model picker pill */}
-              <Menu
-                placement="top"
-                align="start"
-                offset={4}
-                popupClass={`w-52 ${MENU_POPUP_CLASS}`}
-                trigger={
-                  <Button testID="draft-model-btn" class={COMPOSER_PILL}>
-                    <Text class="text-muted-foreground text-xs truncate max-w-[120px]">
-                      {store.draftModel() === "default" ? "Model" : store.draftModel()}
-                    </Text>
-                    <Icon name="chevronDown" size={12} tone="muted" />
-                  </Button>
-                }
-              >
-                {modelsForVendor().map((m) => (
-                  <MenuItem
-                    class={MENU_ITEM_CLASS}
-                    onSelect={() => store.draftModel.set(m.id)}
-                  >
-                    <MenuCheck selected={store.draftModel() === m.id} />
-                    <Text class="text-popover-foreground text-xs truncate flex-1">
-                      {m.label || m.id}
-                    </Text>
-                  </MenuItem>
-                ))}
-              </Menu>
-
               {/* Permission mode pill */}
               <Menu
                 placement="top"
@@ -285,10 +228,10 @@ export function DraftPanel(props: { store: KaxStore }) {
                 trigger={
                   <Button testID="draft-permission-btn" class={COMPOSER_PILL}>
                     <Icon name="shield" size={13} tone="muted" />
-                    <Text class="text-muted-foreground text-xs capitalize">
-                      {store.draftPermissionMode()}
+                    <Text class="text-foreground text-xs">
+                      {session.permissions[store.draftPermissionMode()]}
                     </Text>
-                    <Icon name="chevronDown" size={12} tone="muted" />
+                    <Icon name="chevronUp" size={12} tone="muted" />
                   </Button>
                 }
               >
@@ -298,9 +241,40 @@ export function DraftPanel(props: { store: KaxStore }) {
                     onSelect={() => store.draftPermissionMode.set(mode)}
                   >
                     <MenuCheck selected={store.draftPermissionMode() === mode} />
-                    <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
+                    <Text class="text-popover-foreground text-xs">{session.permissions[mode]}</Text>
                   </MenuItem>
                 ))}
+              </Menu>
+              <View class="flex-1" />
+              <Menu
+                placement="top"
+                align="end"
+                offset={4}
+                popupClass={`w-[300px] ${MENU_POPUP_CLASS}`}
+                trigger={
+                  <Button testID="draft-model-btn" class={`${COMPOSER_PILL} shrink min-w-0`}>
+                    <ProviderIcon vendor={store.spawnVendor()} />
+                    <Text class="text-foreground text-xs shrink truncate max-w-[140px]">{chosenLabel()}</Text>
+                    <Icon name="chevronUp" size={12} tone="muted" />
+                  </Button>
+                }
+              >
+                {VENDORS.map(vendor => models(vendor.id).map(model => (
+                  <MenuItem
+                    testID={`draft-model-${vendor.id}-${model.id}`}
+                    class={MENU_ITEM_CLASS}
+                    onSelect={() => {
+                      store.spawnVendor.set(vendor.id);
+                      store.draftModel.set(model.id);
+                    }}
+                  >
+                    <MenuCheck selected={store.spawnVendor() === vendor.id && store.draftModel() === model.id} />
+                    <ProviderIcon vendor={vendor.id} />
+                    <Text class="text-popover-foreground text-xs truncate flex-1">
+                      {`${vendor.label} · ${model.label || model.id}`}
+                    </Text>
+                  </MenuItem>
+                )))}
               </Menu>
             </View>
 
@@ -327,15 +301,11 @@ export function DraftPanel(props: { store: KaxStore }) {
         ) : null}
 
         {/* Centered RecentFolders pill chips (`spawn-draft-recent-folders.png`) */}
-        {store.recentFolders().length > 0 ? (
+        {alternatives().length > 0 ? (
           <View class="flex-row flex-wrap items-center justify-center gap-1.5 pt-1">
-            {store.recentFolders().map((folder) => (
+            {alternatives().map((folder) => (
               <Button
-                class={
-                  store.spawnCwd() === folder
-                    ? "px-3 py-1 rounded-full bg-accent border border-input/60"
-                    : "px-3 py-1 rounded-full bg-transparent border border-border hover:bg-accent"
-                }
+                class="px-3 py-1 rounded-full bg-transparent border border-border hover:bg-accent"
                 onPress={() => store.spawnCwd.set(folder)}
               >
                 <Text class="text-foreground text-xs">{basenameOf(folder)}</Text>

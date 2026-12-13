@@ -1,5 +1,6 @@
 {
   "name": "Kax",
+  "icon": "icon.png",
   "id": "dev.kax.desktop",
   "version": "0.2.25",
   "build": 1,

@@ -1,4 +1,4 @@
-import type { MessageKey } from "../../i18n/index.js";
+import type { MessageKey } from "../../i18n/messageKey.js";
 
 /**
  * Severity for the transcript's machinery rows — the one place that decides what is noise.

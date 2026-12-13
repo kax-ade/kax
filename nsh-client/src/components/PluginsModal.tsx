@@ -49,7 +49,7 @@ export function PluginsModal(props: { store: KaxStore }) {
       animation="fade"
       accessibilityLabel="Kax Plugins"
       backdropClass="bg-black/50"
-      class="w-[620px] max-w-[92%] max-h-[84%] rounded-xl border border-border bg-card shadow-lg overflow-hidden flex-col"
+      class="m-auto w-[620px] max-w-[92%] max-h-[84%] rounded-xl border border-border bg-card shadow-lg overflow-hidden flex-col"
       onOpenChange={(e) => store.pluginsOpen.set(e.open)}
     >
       {/* Header */}

@@ -13,8 +13,7 @@ export function ProjectsPage(props: { store: KaxStore }) {
   const { store } = props;
 
   function sessionCountFor(projectRoot: string, projectId?: string): number {
-    return store.sessions().filter((s) => {
-      if (s.parentSessionId) return false;
+    return store.listed().filter((s) => {
       if (projectId && s.projectId === projectId) return true;
       return Boolean(projectRoot && s.cwd === projectRoot);
     }).length;

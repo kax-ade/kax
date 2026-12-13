@@ -151,8 +151,7 @@ export function CommandPalette(props: { store: KaxStore }) {
       },
     ];
 
-    for (const sess of store.sessions()) {
-      if (sess.parentSessionId) continue;
+    for (const sess of store.listed()) {
       const title = sess.title || sess.name || sess.sessionId.slice(0, 12);
       const machine = store.machineDisplayName(sess.machineId, sess.origin);
       list.push({
@@ -262,7 +261,7 @@ export function CommandPalette(props: { store: KaxStore }) {
       animation="fade"
       accessibilityLabel="Command Palette"
       backdropClass="bg-black/50"
-      class="w-[560px] max-w-[90%] rounded-xl border border-border bg-card shadow-lg overflow-hidden"
+      class="m-auto w-[560px] max-w-[90%] max-h-[90%] rounded-xl border border-border bg-card shadow-lg overflow-hidden"
       onOpenChange={(e) => store.commandPaletteOpen.set(e.open)}
     >
       <Command

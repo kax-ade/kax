@@ -1,5 +1,5 @@
 import { openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Switch } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem, Switch } from "nsh/base";
 import {
   checkForUpdate,
   downloadUpdate,
@@ -10,27 +10,27 @@ import {
 import type { KaxStore } from "../store";
 import { KAX_THEME_LIST } from "../theme";
 import type { DiffLayoutPreference, SettingsSection, ThemePreference } from "../types";
-import { Icon, type IconName } from "../ui/icons";
+import { Icon, MenuCheck } from "../ui/icons";
 import {
   ICON_BTN_24,
-  navRowClass,
+  MENU_ITEM_CLASS, MENU_POPUP_CLASS,
   SECTION_LABEL,
   SETTINGS_DIALOG_SIZE,
 } from "../ui/tokens";
 
-const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
-  { id: "appearance", label: "Appearance", icon: "sliders" },
-  { id: "notifications", label: "Notifications", icon: "bell" },
-  { id: "keybindings", label: "Keybindings", icon: "key" },
-  { id: "account", label: "Account", icon: "user" },
-  { id: "experiments", label: "Experiments", icon: "flask" },
-  { id: "about", label: "About", icon: "info" },
+const SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "appearance", label: "Appearance" },
+  { id: "notifications", label: "Notifications" },
+  { id: "keybindings", label: "Keybindings" },
+  { id: "account", label: "Account" },
+  { id: "experiments", label: "Experiments" },
+  { id: "about", label: "About" },
 ];
 
 const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
   { id: "system", label: "System" },
-  { id: "dark", label: "Dark" },
   { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
 ];
 
 const DIFF_LAYOUT_OPTIONS: { id: DiffLayoutPreference; label: string }[] = [
@@ -54,7 +54,7 @@ const KEYBINDINGS_LIST: { action: string; chord: string }[] = [
 
 /**
  * Dual-pane 820×560 App Settings dialog mirroring `packages/client/src/components/SettingsModal.tsx`
- * (`w-44 bg-accent` navigation rail on left + breadcrumb header & scrollable body on right).
+ * (`w-44 bg-accent` navigation rail on left + section header & scrollable body on right).
  */
 export function SettingsModal(props: { store: KaxStore }) {
   const { store } = props;
@@ -129,32 +129,21 @@ export function SettingsModal(props: { store: KaxStore }) {
       animation="fade"
       accessibilityLabel="Kax Settings"
       backdropClass="bg-black/50"
-      class={`${SETTINGS_DIALOG_SIZE} rounded-lg border border-border bg-background shadow-lg overflow-hidden flex-row`}
+      class={`${SETTINGS_DIALOG_SIZE} rounded-xl bg-background shadow-lg overflow-hidden flex-row`}
       onOpenChange={(e) => store.settingsOpen.set(e.open)}
     >
       {/* 176px (w-44) Left Settings Rail (`bg-accent`, matching SettingsModal.tsx) */}
-      <View class="w-44 bg-accent p-2 flex-col gap-0.5 border-r border-divider">
+      <View testID="settings-rail" class="w-44 bg-accent p-2 flex-col gap-0.5">
         <View class="px-2 pt-1 pb-2">
           <Text class="text-foreground text-sm font-semibold">Settings</Text>
         </View>
         {SECTIONS.map((s) => (
           <Button
             testID={`settings-nav-${s.id}`}
-            class={navRowClass(activeSection() === s.id)}
+            class={activeSection() === s.id ? "h-6 justify-center px-2 rounded-md bg-background" : "h-6 justify-center px-2 rounded-md hover:bg-background/60"}
             onPress={() => store.settingsSection.set(s.id)}
           >
-            <Icon
-              name={s.icon}
-              size={14}
-              tone={activeSection() === s.id ? "foreground" : "muted"}
-            />
-            <Text
-              class={
-                activeSection() === s.id
-                  ? "text-foreground text-xs font-semibold"
-                  : "text-muted-foreground text-xs"
-              }
-            >
+            <Text class="text-foreground text-xs font-medium">
               {s.label}
             </Text>
           </Button>
@@ -173,10 +162,8 @@ export function SettingsModal(props: { store: KaxStore }) {
 
       {/* Right Content Pane */}
       <View class="flex-1 flex-col bg-background">
-        <View class="h-11 px-4 border-b border-divider flex-row items-center justify-between gap-2">
+        <View class="h-[52px] px-4 flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5">
-            <Text class="text-muted-foreground text-sm">Settings</Text>
-            <Text class="text-muted-foreground text-sm">/</Text>
             <Text testID="settings-section-title" class="text-foreground text-sm font-medium">
               {activeLabel()}
             </Text>
@@ -193,91 +180,37 @@ export function SettingsModal(props: { store: KaxStore }) {
         <Scroll class="flex-1" contentClass="p-4 gap-4">
           {activeSection() === "appearance" ? (
             <View class="gap-4">
-              <View class="gap-2">
-                <Text class={SECTION_LABEL}>APPEARANCE</Text>
-                <View class="p-3.5 rounded-md bg-card border border-border gap-3">
-                  <View class="flex-row items-center justify-between gap-3">
-                    <View class="flex-1">
-                      <Text class="text-foreground text-xs font-medium">Color Scheme</Text>
-                      <Text class="text-muted-foreground text-[11px]">
-                        Follow OS appearance or lock Dark / Light mode
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center gap-1">
-                      {THEME_OPTIONS.map((opt) => (
-                        <Button
-                          testID={`settings-theme-${opt.id}`}
-                          class={
-                            store.settings().theme === opt.id
-                              ? "px-2.5 py-1 rounded-md bg-primary"
-                              : "px-2.5 py-1 rounded-md bg-muted hover:bg-row-hover"
-                          }
-                          onPress={() => store.updateSettings({ theme: opt.id })}
-                        >
-                          <Text
-                            class={
-                              store.settings().theme === opt.id
-                                ? "text-primary-foreground text-xs font-medium"
-                                : "text-foreground text-xs"
-                            }
-                          >
-                            {opt.label}
-                          </Text>
-                        </Button>
-                      ))}
-                    </View>
-                  </View>
-
-                  <View class="h-[1px] bg-divider" />
-
-                  <View class="gap-2">
-                    <View>
-                      <Text class="text-foreground text-xs font-medium">Theme Palette</Text>
-                      <Text class="text-muted-foreground text-[11px]">
-                        Built-in Kax palettes mirrored 1:1 from the Tauri desktop client
-                      </Text>
-                    </View>
-                    <View class="flex-row flex-wrap gap-2">
-                      {KAX_THEME_LIST.map((preset) => {
-                        const selected = store.settings().themePreset === preset.id;
-                        const dark = preset.theme.cssVars.dark ?? {};
-                        return (
-                          <Button
-                            testID={`settings-preset-${preset.id}`}
-                            class={
-                              selected
-                                ? "px-3 py-2 rounded-lg bg-accent border border-ring flex-row items-center gap-2"
-                                : "px-3 py-2 rounded-lg bg-background border border-border hover:bg-accent flex-row items-center gap-2"
-                            }
-                            onPress={() => store.updateSettings({ themePreset: preset.id })}
-                          >
-                            <View class="flex-row items-center gap-1">
-                              <View
-                                class="w-3 h-3 rounded-full border border-border"
-                                style={{ backgroundColor: String(dark.background || "#131d20") }}
-                              />
-                              <View
-                                class="w-3 h-3 rounded-full border border-border"
-                                style={{ backgroundColor: String(dark.primary || "#80eaff") }}
-                              />
-                            </View>
-                            <Text
-                              class={
-                                selected
-                                  ? "text-foreground text-xs font-semibold"
-                                  : "text-foreground text-xs"
-                              }
-                            >
-                              {preset.name}
-                            </Text>
-                          </Button>
-                        );
-                      })}
-                    </View>
-                  </View>
+              <View class="gap-1">
+                <Text class="text-muted-foreground text-xs">Theme</Text>
+                <Menu placement="bottom" align="start" offset={4}
+                  popupClass={`w-64 ${MENU_POPUP_CLASS}`}
+                  trigger={
+                    <Button testID="settings-palette" class="h-8 rounded-sm px-2 border border-input hover:bg-accent flex-row items-center justify-between">
+                      <Text class="text-foreground text-sm">{KAX_THEME_LIST.find(p => p.id === store.settings().themePreset)?.name}</Text>
+                      <Icon name="chevronDown" size={14} />
+                    </Button>
+                  }>
+                  {KAX_THEME_LIST.map(preset => (
+                    <MenuItem testID={`settings-preset-${preset.id}`} class={MENU_ITEM_CLASS}
+                      onSelect={() => store.updateSettings({ themePreset: preset.id })}>
+                      <MenuCheck selected={store.settings().themePreset === preset.id} />
+                      <Text class="text-popover-foreground text-sm">{preset.name}</Text>
+                    </MenuItem>
+                  ))}
+                </Menu>
+              </View>
+              <View class="gap-1">
+                <Text class="text-muted-foreground text-xs">Mode</Text>
+                <View class="flex-row gap-1">
+                  {THEME_OPTIONS.map(opt => (
+                    <Button testID={`settings-theme-${opt.id}`}
+                      class={store.settings().theme === opt.id ? "h-8 px-3 justify-center rounded-md bg-primary" : "h-8 px-3 justify-center rounded-md bg-accent hover:bg-row-selected"}
+                      onPress={() => store.updateSettings({ theme: opt.id })}>
+                      <Text class={store.settings().theme === opt.id ? "text-primary-foreground text-xs font-medium" : "text-foreground text-xs font-medium"}>{opt.label}</Text>
+                    </Button>
+                  ))}
                 </View>
               </View>
-
               <View class="gap-2">
                 <Text class={SECTION_LABEL}>EDITOR & DIFF</Text>
                 <View class="p-3.5 rounded-md bg-card border border-border gap-3">

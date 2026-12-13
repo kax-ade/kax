@@ -19,7 +19,10 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
   - `RelayAccounts` & `RelayFleetClient`: OS-vault-hydrated account discovery (`kaxd::paths::read_accounts`, private keys never leave Rust), Ed25519 challenge/verify auth (`RelayRest`), remote machine roster (`GET /machines`), E2E-encrypted multi-machine transport (`MultiMachineTransport` + `RelayTransportClient` + `FileMachineKeyPins`), remote `vcs.status` / `vcs.diff`, and remote `machine.plugins.read`.
   - `LocalGit`: `-z` porcelain git status & unified diffs (including untracked patch synthesis) for `nsh/base` `<DiffView>`.
   - `NativePlugins`: inspects local `~/.kax/plugins` daemon manifests and `.nshpkg` native UI extension bundles.
-- **`src/` & `App.tsx`** — Zero-npm `nsh` TSX UI:
+- **`src/` & `App.tsx`** — Native `nsh` TSX UI. The transcript converter, tool descriptions, command parsing and English tool labels are shared with `packages/client`; its Acorn dependency parses Codex wrapper scripts without executing them.
+  - Script and agent sessions are hidden by default. Choose **Workspace settings → Show sessions started by scripts and agents** to include them. Sessions you take over in Kax stay visible.
+  - Hover a session for its provider, model, machine and folder. Pin and Archive appear in the time slot. Hover a project for its folders, a round dot for the question and final answer, or a tool's file target for its full path.
+  - The response header stays at the top of long answers. Click it to inspect intermediate work. Click a tool group and then a step to inspect its input and output.
   - `src/workspace.ts`: pure Session + Reference layout & memory state machine (I1–I4).
   - `src/links.ts`: file URL / `:line` & tool-call file path parser.
   - `src/ui/tokens.ts` & `src/ui/icons.tsx`: Semantic design-system tokens (`EYEBROW`, `SECTION_LABEL`, `PAGE_TITLE`, `COMPOSER_CARD`, `SETTINGS_DIALOG_SIZE`, zero raw Tailwind palette colors), vector `KaxLogo`, and tinted Lucide-equivalent SVG icons.
@@ -37,6 +40,8 @@ Kax uses one default Session + Reference layout with no separate Workstation/Wor
 ## Commands
 
 ```powershell
+pnpm install --frozen-lockfile  # Install the workspace parser dependencies first
+pnpm --filter @kax/protocol build  # Types used by the shared parser
 cd nsh-client
 
 nsh check                  # Rust cargo check + TypeScript 7 typecheck

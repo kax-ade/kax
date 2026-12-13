@@ -59,6 +59,8 @@ export interface AppSettings {
   autoRegisterFolders: boolean;
   summaryCardDefaultOpen: boolean;
   railAutoHide: boolean;
+  pinnedSessions: string[];
+  showAutomatedSessions: boolean;
 }
 
 export interface MachinePluginContribution {
@@ -162,6 +164,9 @@ export interface SessionSummary {
   modifiedAt?: string;
   projectId?: string;
   parentSessionId?: string;
+  automated?: boolean;
+  tracked?: boolean;
+  spawnSource?: import("../../packages/protocol/src/events").SessionSummary["spawnSource"];
   done?: boolean;
   /** Transport origin: `"local"` loopback daemon or `"relay"` E2E remote machine. */
   origin?: "local" | "relay";
@@ -218,6 +223,8 @@ export interface TranscriptEntry {
   text: string;
   toolName?: string;
   toolCallId?: string;
+  providerMetadata?: unknown;
+  disclosureKey?: object;
   filePath?: string;
   fileLine?: number;
   subagentSessionId?: string;

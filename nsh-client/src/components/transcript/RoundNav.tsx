@@ -1,5 +1,6 @@
-import { Scroll, View } from "nsh";
-import { Button } from "nsh/base";
+import { reduceMotion, Scroll, Text, View } from "nsh";
+import { Button, Tooltip } from "nsh/base";
+import { formatTurnTimestamp } from "../../ui/tokens";
 import type { TranscriptRound } from "../../transcript";
 
 /**
@@ -20,29 +21,36 @@ export function RoundNav(props: {
       {rounds().length > 0 ? (
         <View
           testID="round-nav-rail"
-          class="w-7 h-full py-3 items-center"
+          class="w-7 h-full py-3 items-center justify-center"
         >
-          <Scroll class="flex-1 w-full" contentClass="items-center gap-2 py-1">
+          <Scroll class="max-h-full w-full" contentClass="items-center gap-1.5 py-3">
             {rounds().map((round, idx) => {
               const isLast = idx === rounds().length - 1;
               const active = () => activeRoundIndex() === round.index;
               const dotClass = () => {
-                if (round.hasError) {
-                  return active() ? "w-2.5 h-2.5 rounded-full bg-destructive" : "w-2 h-2 rounded-full bg-destructive/70";
-                }
-                if (isLast && running()) {
-                  return "w-2.5 h-2.5 rounded-full bg-primary";
-                }
-                if (active()) {
-                  return "w-2.5 h-2.5 rounded-full bg-foreground";
-                }
-                return "w-1.5 h-1.5 rounded-full bg-muted-foreground/45";
+                const fill = isLast && running() ? (reduceMotion() ? "bg-muted-foreground" : "bg-muted-foreground animate-pulse")
+                  : round.hasError ? "bg-destructive" : active() ? "bg-foreground/70" : "bg-muted-foreground/40";
+                return `${active() ? "w-2 h-2" : "w-1.5 h-1.5"} rounded-full ${fill} group-hover:bg-foreground`;
               };
 
               return (
                 <Button
                   testID={`round-dot-${round.index}`}
-                  class="w-6 h-5 rounded-md items-center justify-center hover:bg-row-hover"
+                  accessibilityLabel={round.label}
+                  tooltip={<Tooltip placement="right" class="w-80 px-3 py-2 gap-1.5 rounded-md bg-popover border border-border shadow-md">
+                    {round.ts ? <Text class="text-xs text-muted-foreground">{formatTurnTimestamp(round.ts)}</Text> : null}
+                    <View>
+                      <Text class="text-[11px] text-muted-foreground font-medium">Question</Text>
+                      <Text class="text-popover-foreground text-xs leading-4 max-h-12 overflow-hidden">{round.prompt || round.label}</Text>
+                    </View>
+                    <View>
+                      <Text class="text-[11px] text-muted-foreground font-medium">Final answer</Text>
+                      {round.answer ? (
+                        <Text class="text-popover-foreground text-xs leading-4 max-h-20 overflow-hidden">{round.answer}</Text>
+                      ) : <Text class="text-muted-foreground text-xs italic">{isLast && running() ? "Still working…" : "No final answer"}</Text>}
+                    </View>
+                  </Tooltip>}
+                  class="group w-full h-4 rounded-sm items-center justify-center"
                   onPress={() => onSelectRound(round.index)}
                 >
                   <View class={dotClass()} />

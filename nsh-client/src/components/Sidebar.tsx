@@ -328,7 +328,7 @@ export function Sidebar(props: { store: KaxStore }) {
       </View>
 
       {/* Row 5: Scrollable project-grouped ChatList */}
-      <Scroll class="flex-1" contentClass="px-2 pb-3 gap-2">
+      <Scroll class="flex-1" contentClass="px-1 pb-2">
         <ChatList store={store} />
       </Scroll>
     </View>

@@ -8,14 +8,26 @@ import type {
   TranscriptEntry,
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
+import { eventsToMessages } from "../../packages/client/src/components/transcript/convert";
+import { isSubagentEvent } from "../../packages/client/src/store/subagents";
+
+type WireEvent = Parameters<typeof eventsToMessages>[0][number];
+interface EventNode { event: WireEvent; previous?: EventNode }
+
+const endPhases = new Set([
+  "result", "idle", "ready", "done", "exited", "stopped", "turn_duration",
+  "away_summary", "task_complete", "turn_complete", "turn_aborted", "turn/completed",
+]);
 
 export interface ToolResultDetail {
   text: string;
   isError: boolean;
   exitCode?: number;
+  durationMs?: number;
 }
 
 export interface SessionTranscriptState {
+  history?: EventNode;
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
   plan: PlanStep[];
@@ -29,12 +41,15 @@ export interface TranscriptRound {
   id: string;
   index: number;
   label: string;
+  prompt?: string;
+  answer?: string;
   ts: string;
   hasError: boolean;
 }
 
 export type TranscriptDisplayItem =
   | { kind: "time_divider"; id: string; label: string }
+  | { kind: "response"; id: string; prompt: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
   | { kind: "tool_run"; id: string; calls: TranscriptEntry[]; results: Record<string, ToolResultDetail> };
 
@@ -133,6 +148,8 @@ export function reduceSessionEvent(
   }
 
   const ts = ev.ts ?? "";
+  const wire = { ...ev, ts } as WireEvent;
+  if (isSubagentEvent(wire)) return { ...prev, lastSeq: Math.max(prev.lastSeq, seq) };
   const kind = ev.event?.kind ?? "";
   const data = (ev.event?.data ?? {}) as Record<string, unknown>;
   let entries = prev.entries;
@@ -333,7 +350,8 @@ export function reduceSessionEvent(
       if (pairKey) {
         toolResults = {
           ...toolResults,
-          [pairKey]: { text: trimmed, isError, exitCode },
+          [pairKey]: { text: trimmed, isError, exitCode,
+            durationMs: typeof data.durationMs === "number" ? data.durationMs : undefined },
         };
       }
 
@@ -450,39 +468,19 @@ export function reduceSessionEvent(
 
     case "status": {
       const phase = asString(data.phase).toLowerCase();
-      const statusText = extractText(data) || asString(data.status) || phase;
-      const lower = statusText.toLowerCase();
-
-      // Match Tauri `convert.ts` & `activity.ts`: internal lifecycle / thinking /
-      // metadata phases update the live activity indicator only — never emit raw
-      // centered strings like "spawned", "session_metadata", or "thinking" into
-      // the conversation transcript.
-      if (
-        phase === "result" ||
-        phase === "idle" ||
-        phase === "done" ||
-        phase === "exited" ||
-        phase === "stopped" ||
-        lower.includes("idle") ||
-        lower.includes("ready")
-      ) {
-        activity = null;
-      } else if (phase === "thinking" || phase === "thinking_heartbeat") {
-        activity = "Thinking...";
-      } else if (phase === "responding") {
-        activity = "Responding...";
-      } else if (
-        phase === "spawned" ||
-        phase === "session_metadata" ||
-        phase === "metadata" ||
-        phase === "connected" ||
-        phase === "attached" ||
-        phase === "usage_update" ||
-        phase === "state_update"
-      ) {
-        // Silent machinery phase — never rendered in transcript
-      } else if (statusText) {
-        activity = statusText;
+      // Only lifecycle signals can start the live indicator. Metadata such as
+      // thread_settings_applied is often replayed *after* a completed turn.
+      const reported = asString(data.status).toLowerCase();
+      const status = endPhases.has(reported) ? reported : phase || reported;
+      if (endPhases.has(status)) activity = null;
+      switch (status) {
+        case "thinking": case "thinking_heartbeat": case "thinking_tokens":
+        case "task_started": case "turn/started":
+          activity = "Thinking...";
+          break;
+        case "responding":
+          activity = "Responding...";
+          break;
       }
 
       // Only surface genuine error/warning notices if structured prose was sent.
@@ -526,6 +524,7 @@ export function reduceSessionEvent(
   }
 
   return {
+    history: { event: wire, previous: prev.history },
     entries,
     approvals,
     plan,
@@ -536,6 +535,69 @@ export function reduceSessionEvent(
   };
 }
 
+// Use the same wire-to-tool projection as the Tauri client. A single displayed
+// call can span several wire events (native commands, polls, and task results).
+// Keep the native prompt/markdown rows and their stable disclosure identities.
+function projectTools(state: SessionTranscriptState, roundEnds: string[]) {
+  if (!state.history) return state;
+  const events: WireEvent[] = [];
+  for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
+  events.reverse();
+  let round = -1;
+  for (const { event, ts } of events) {
+    if (event.kind === "user_message" && extractText((event.data ?? {}) as Record<string, unknown>)) {
+      round++;
+      continue;
+    }
+    if (!ts || round < 0) continue;
+    const phase = (event.data as { phase?: string } | undefined)?.phase;
+    if (event.kind === "status" && phase !== "codex_command_completed" && !endPhases.has(phase ?? "")) continue;
+    if (["status", "assistant_text", "agent_thought_chunk", "tool_call", "tool_result", "error", "turn_complete", "done"].includes(event.kind)) {
+      roundEnds[round] = ts;
+    }
+  }
+  const sources = new Map(state.entries.map(entry => [entry.seq, entry]));
+  const entries = state.entries.filter(entry => entry.kind !== "tool_call" && entry.kind !== "tool_result");
+  const toolResults: Record<string, ToolResultDetail> = Object.create(null);
+  const frames = new Map(events.map(event => [event.seq, event]));
+  for (const message of eventsToMessages(events, "native")) {
+    if (message.role === "tool") {
+      toolResults[message.toolCallId] = {
+        text: formatJsonPreview(message.result), isError: message.isError === true,
+      };
+      continue;
+    }
+    if (message.role !== "assistant" || !Array.isArray(message.content) || !message.id) continue;
+    const seq = Number(message.id.split(":")[1]);
+    const event = frames.get(seq);
+    if (!event) continue;
+    const source = sources.get(seq);
+    for (const part of message.content) {
+      if (part.type !== "tool-call") continue;
+      if (source?.kind === "tool_result") {
+        entries.push(source);
+        continue;
+      }
+      const key = part.toolCallId;
+      const meta = part.providerMetadata?.kax;
+      entries.push({
+        ...source, seq, ts: event.ts, id: `tc-${seq}`, kind: "tool_call",
+        toolName: part.toolName, text: part.argsText ?? "", toolCallId: key,
+        providerMetadata: part.providerMetadata, disclosureKey: event,
+      });
+      if (part.result !== undefined) {
+        toolResults[key] = {
+          text: formatJsonPreview(part.result), isError: part.isError === true,
+          exitCode: typeof meta?.exitCode === "number" ? meta.exitCode : undefined,
+          durationMs: typeof meta?.durationMs === "number" ? meta.durationMs : undefined,
+        };
+      }
+    }
+  }
+  entries.sort((a, b) => a.seq - b.seq);
+  return { entries, toolResults };
+}
+
 /**
  * Transforms raw transcript entries into Kax's 1:1 visual display stream:
  * - Centered time dividers above human turns (`docs/design-system.md`)
@@ -543,7 +605,7 @@ export function reduceSessionEvent(
  * - Consecutive tool_calls grouped into a single quiet `tool_run` block
  * - Round index metadata for `RoundNav` dot rail
  */
-export function buildTranscriptDisplay(state: SessionTranscriptState): {
+export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">): {
   items: TranscriptDisplayItem[];
   rounds: TranscriptRound[];
   roundDisplayIndices: number[];
@@ -551,12 +613,14 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
   const roundDisplayIndices: number[] = [];
+  const roundEnds: string[] = [];
+  const projection = projectTools(state, roundEnds);
   let pendingTools: TranscriptEntry[] = [];
 
   // Track which tool call IDs are actually rendered in this transcript so an orphan
   // `tool_result` without a matching `tool_call` is never silently dropped.
   const renderedCallIds = new Set<string>();
-  for (const entry of state.entries) {
+  for (const entry of projection.entries) {
     if (entry.kind === "tool_call") {
       renderedCallIds.add(entry.toolCallId || entry.id);
     }
@@ -566,14 +630,14 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
     if (pendingTools.length === 0) return;
     items.push({
       kind: "tool_run",
-      id: `run-${pendingTools[0].id}-${pendingTools.length}`,
+      id: `run-${pendingTools[0].id}`,
       calls: pendingTools,
-      results: state.toolResults,
+      results: projection.toolResults,
     });
     pendingTools = [];
   }
 
-  for (const entry of state.entries) {
+  for (const entry of projection.entries) {
     if (entry.kind === "tool_call") {
       pendingTools.push(entry);
       continue;
@@ -584,7 +648,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
       entry.kind === "tool_result" &&
       entry.toolCallId &&
       renderedCallIds.has(entry.toolCallId) &&
-      state.toolResults[entry.toolCallId]
+      !state.history && state.toolResults[entry.toolCallId]
     ) {
       if (entry.isError && rounds.length > 0) {
         rounds[rounds.length - 1].hasError = true;
@@ -604,6 +668,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
         id: entry.id,
         index: roundIdx,
         label: entry.text.trim().slice(0, 60) || `Round ${roundIdx + 1}`,
+        prompt: entry.text.trim().slice(0, 360),
         ts: entry.ts,
         hasError: false,
       });
@@ -612,6 +677,9 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
       continue;
     }
 
+    if (entry.kind === "assistant" && rounds.length > 0 && entry.text.trim()) {
+      rounds[rounds.length - 1].answer = entry.text.trim().slice(0, 600);
+    }
     if (entry.kind === "error" && rounds.length > 0) {
       rounds[rounds.length - 1].hasError = true;
     }
@@ -620,5 +688,38 @@ export function buildTranscriptDisplay(state: SessionTranscriptState): {
   }
 
   flushTools();
-  return { items, rounds, roundDisplayIndices };
+  if (!expanded || !rounds.length) return { items, rounds, roundDisplayIndices };
+
+  // Fold after pairing results, so a hidden tool's output never becomes an
+  // orphan. Navigation indexes must refer to the visible list, not raw events.
+  const visible = items.slice(0, roundDisplayIndices[0]);
+  const indices: number[] = [];
+  for (const [i, start] of roundDisplayIndices.entries()) {
+    const prompt = items[start];
+    if (prompt.kind !== "entry") continue;
+    indices.push(visible.length);
+    visible.push(prompt);
+    const end = roundDisplayIndices[i + 1] ?? items.length;
+    const divider = items[end - 1]?.kind === "time_divider";
+    const body = items.slice(start + 1, end - Number(divider));
+    const tail = body.at(-1);
+    if (tail) {
+      const open = expanded.has(prompt.entry);
+      // Errors and unmatched results stay visible even if they arrive after
+      // the answer. A closing thought shouldn't displace the answer either.
+      const final = body.findLast(row => row.kind === "tool_run" ||
+        (row.kind === "entry" && row.entry.kind === "assistant")) ?? tail;
+      const keep = (row: TranscriptDisplayItem) => row === final ||
+        (row.kind === "entry" && (row.entry.kind === "error" || row.entry.kind === "tool_result"));
+      visible.push({
+        kind: "response", id: `response-${prompt.id}`, prompt: prompt.entry, end: roundEnds[i],
+        latest: i === rounds.length - 1, collapsible: body.some(row => !keep(row)), expanded: open,
+      });
+      for (const row of body) {
+        if (open || keep(row)) visible.push(row);
+      }
+    }
+    if (divider) visible.push(items[end - 1]);
+  }
+  return { items: visible, rounds, roundDisplayIndices: indices };
 }

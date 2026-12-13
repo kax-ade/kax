@@ -5,10 +5,12 @@ import {
   pickAndStageAttachments,
   type StagedAttachment,
 } from "../../attachments";
+import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
 import { FONT_MONO } from "../../fonts";
 import type { KaxStore } from "../../store";
 import type { PermissionModeName } from "../../types";
 import { Icon, MenuCheck } from "../../ui/icons";
+import { ProviderIcon } from "../../ui/ProviderIcon";
 import {
   COMPOSER_CARD,
   COMPOSER_ICON_BTN,
@@ -18,6 +20,11 @@ import {
   MENU_POPUP_CLASS,
   TOOLTIP_CLASS,
 } from "../../ui/tokens";
+
+function permissionLabel(mode?: string) {
+  if (mode === "auto" || mode === "plan" || mode === "bypass") return session.permissions[mode];
+  return mode && mode !== "ask" ? mode : session.permissions.ask;
+}
 
 const PERMISSION_MODES: PermissionModeName[] = ["ask", "auto", "plan", "bypass"];
 
@@ -116,16 +123,14 @@ export function ComposerCard(props: { store: KaxStore }) {
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
     !store.sending();
 
+  const vendorLabel = () => store.activeSession()?.vendor || "claude";
   const modelLabel = () => {
-    const sess = store.activeSession();
-    if (!sess) return "Model";
-    return sess.model || "Model";
+    const model = store.activeSession()?.model || "default";
+    return store.activeVendorModels().find(m => m.id === model)?.label || (model === "default" ? "Default" : model);
   };
 
-  const vendorLabel = () => store.activeSession()?.vendor || "claude";
-
   return (
-    <View class="relative px-4 pb-3 pt-1.5 bg-card items-center">
+    <View class="relative px-4 pb-2 pt-1.5 bg-background items-center">
       <View class="relative w-full max-w-[800px]">
         {/* Floating Slash Command Menu (`SlashCommandMenu.tsx` parity, does not shift layout) */}
         {slashMatches().length > 0 ? (
@@ -204,7 +209,7 @@ export function ComposerCard(props: { store: KaxStore }) {
             <Input
               testID="composer-input"
               class="w-full bg-transparent text-foreground text-sm"
-              style={{ minHeight: 38, maxHeight: 160 }}
+              style={{ minHeight: 46, maxHeight: 160 }}
               multiline
               submitBehavior="submit"
               placeholder={
@@ -240,19 +245,49 @@ export function ComposerCard(props: { store: KaxStore }) {
 
               {store.activeSession() ? (
                 <>
-                  {/* Model picker pill (`ComposerModelPicker`) */}
+                  {/* Permission mode picker pill */}
                   <Menu
                     placement="top"
                     align="start"
                     offset={4}
+                    popupClass={`w-40 ${MENU_POPUP_CLASS}`}
+                    trigger={
+                      <Button testID="composer-permission-btn" class={COMPOSER_PILL}>
+                        <Icon name="shield" size={13} tone="muted" />
+                        <Text class="text-foreground text-xs">
+                          {permissionLabel(store.activeSession()?.permissionMode)}
+                        </Text>
+                        <Icon name="chevronUp" size={12} tone="muted" />
+                      </Button>
+                    }
+                  >
+                    {PERMISSION_MODES.map((mode) => {
+                      const active = (store.activeSession()?.permissionMode || "ask") === mode;
+                      return (
+                        <MenuItem
+                          class={MENU_ITEM_CLASS}
+                          onSelect={() => store.setSessionPermissionMode(mode)}
+                        >
+                          <MenuCheck selected={active} />
+                          <Text class="text-popover-foreground text-xs">{session.permissions[mode]}</Text>
+                        </MenuItem>
+                      );
+                    })}
+                  </Menu>
+                  <View class="flex-1" />
+                  {/* Model picker pill (`ComposerModelPicker`) */}
+                  <Menu
+                    placement="top"
+                    align="end"
+                    offset={4}
                     popupClass={`w-56 ${MENU_POPUP_CLASS}`}
                     trigger={
-                      <Button testID="composer-model-btn" class={COMPOSER_PILL}>
-                        <Icon name="cpu" size={13} tone="muted" />
-                        <Text class="text-muted-foreground text-xs truncate max-w-[140px]">
-                          {`${vendorLabel()} · ${modelLabel()}`}
+                      <Button testID="composer-model-btn" class={`${COMPOSER_PILL} shrink min-w-0`}>
+                        <ProviderIcon vendor={vendorLabel()} working={isRunning()} />
+                        <Text class="text-foreground text-xs shrink truncate max-w-[140px]">
+                          {modelLabel()}
                         </Text>
-                        <Icon name="chevronDown" size={12} tone="muted" />
+                        <Icon name="chevronUp" size={12} tone="muted" />
                       </Button>
                     }
                   >
@@ -270,36 +305,6 @@ export function ComposerCard(props: { store: KaxStore }) {
                           <Text class="text-popover-foreground text-xs flex-1 truncate">
                             {m.label || m.id}
                           </Text>
-                        </MenuItem>
-                      );
-                    })}
-                  </Menu>
-
-                  {/* Permission mode picker pill */}
-                  <Menu
-                    placement="top"
-                    align="start"
-                    offset={4}
-                    popupClass={`w-40 ${MENU_POPUP_CLASS}`}
-                    trigger={
-                      <Button testID="composer-permission-btn" class={COMPOSER_PILL}>
-                        <Icon name="shield" size={13} tone="muted" />
-                        <Text class="text-muted-foreground text-xs capitalize">
-                          {store.activeSession()?.permissionMode || "ask"}
-                        </Text>
-                        <Icon name="chevronDown" size={12} tone="muted" />
-                      </Button>
-                    }
-                  >
-                    {PERMISSION_MODES.map((mode) => {
-                      const active = (store.activeSession()?.permissionMode || "ask") === mode;
-                      return (
-                        <MenuItem
-                          class={MENU_ITEM_CLASS}
-                          onSelect={() => store.setSessionPermissionMode(mode)}
-                        >
-                          <MenuCheck selected={active} />
-                          <Text class="text-popover-foreground text-xs capitalize">{mode}</Text>
                         </MenuItem>
                       );
                     })}

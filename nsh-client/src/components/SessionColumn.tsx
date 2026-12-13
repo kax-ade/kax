@@ -5,6 +5,8 @@ import type { KaxStore } from "../store";
 import type { TranscriptDisplayItem } from "../transcript";
 import type { PermissionModeName, PresenceViewer } from "../types";
 import { Icon, MenuCheck } from "../ui/icons";
+import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
+import { elapsedMs, elapsedParts } from "../../../packages/client/src/components/transcript/elapsed";
 import {
   ICON_BTN_24,
   MENU_ITEM_CLASS,
@@ -59,14 +61,50 @@ function QuietThoughtRow(props: { text: string }) {
   );
 }
 
+function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplayItem, { kind: "response" }>; pinned?: boolean }) {
+  const { store, row } = props;
+  const running = () => row.latest && !!store.activeTranscript().activity;
+  const clock = signal(Date.now());
+  effect(() => {
+    if (!running()) return;
+    clock.set(Date.now());
+    const timer = setInterval(() => clock.set(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const label = () => {
+    const sess = store.activeSession();
+    const ms = elapsedMs(row.prompt.ts, running() ? new Date(clock()).toISOString() : row.end);
+    const parts = [sess?.vendor ? providerLabel(sess.vendor) : "Assistant", sess?.model];
+    if (ms !== undefined) {
+      const p = elapsedParts(ms);
+      const duration = p.unit === "hours" ? `${p.hours}h ${p.minutes}m` :
+        p.unit === "minutes" ? `${p.minutes}m ${p.seconds}s` : `${p.seconds}s`;
+      parts.push(`${running() ? "cooking" : "cooked"} for ${duration}`);
+    }
+    return parts.filter(Boolean).join(" · ");
+  };
+  return (
+    <View class="mx-1 pt-4 pb-2 border-b border-border/50">
+      <Button testID={`${props.pinned ? "pinned-" : ""}round-header-${row.prompt.id}`} disabled={!row.collapsible}
+        class="group flex-row items-center gap-1.5"
+        onPress={() => store.toggleRound(row.prompt)}>
+        <ProviderIcon vendor={store.activeSession()?.vendor ?? ""} working={running()} />
+        <Text class="text-muted-foreground text-xs group-hover:text-foreground shrink truncate">{label()}</Text>
+        {row.collapsible ? <Text class="text-muted-foreground text-xs opacity-60">{row.expanded ? "▾" : "▸"}</Text> : null}
+      </Button>
+    </View>
+  );
+}
+
 function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem }) {
   const { store, item } = props;
 
   return (
-    <View class="px-4 py-1 w-full items-center">
+    <View class={item().kind === "response" ? "px-4 py-1 w-full items-center bg-background" : "px-4 py-1 w-full items-center"}>
       <View class="w-full max-w-[800px]">
         {(() => {
           const cur = item();
+          if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {
             return (
               <View class="py-2 items-center">
@@ -77,7 +115,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 
           if (cur.kind === "tool_run") {
             return (
-              <ToolRunBlock store={store} calls={cur.calls} results={cur.results} />
+              <ToolRunBlock store={store} calls={() => cur.calls} results={() => cur.results} />
             );
           }
 
@@ -210,6 +248,20 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
 export function SessionColumn(props: { store: KaxStore }) {
   const { store } = props;
   const activeRoundIndex = signal<number>(0);
+  const firstVisible = signal(0);
+  effect(() => {
+    store.selectedSessionId();
+    firstVisible.set(0);
+    activeRoundIndex.set(0);
+  });
+  const pinnedResponse = computed(() => {
+    const display = store.activeTranscriptDisplay();
+    const prompt = display.roundDisplayIndices[activeRoundIndex()];
+    if (prompt === undefined || firstVisible() <= prompt) return;
+    if (display.items[firstVisible()]?.kind === "time_divider") return;
+    const row = display.items[prompt + 1];
+    return row?.kind === "response" ? row : undefined;
+  });
   const measuredPaneWidth = signal<number>(0);
   const titleDraft = signal<string>("");
   const titleFocused = signal<boolean>(false);
@@ -296,7 +348,7 @@ export function SessionColumn(props: { store: KaxStore }) {
   return (
     <View
       testID="workspace-session-column"
-      class="relative flex-1 bg-card rounded-lg flex-col overflow-hidden"
+      class="relative flex-1 bg-background rounded-lg flex-col overflow-hidden"
       onLayout={(e) => {
         if (e.bounds.size.width > 0) {
           measuredPaneWidth.set(e.bounds.size.width);
@@ -304,7 +356,7 @@ export function SessionColumn(props: { store: KaxStore }) {
       }}
     >
       {/* Hoisted 40px SessionHeader matching `packages/client/src/components/SessionHeader.tsx` */}
-      <View class="h-10 pl-3 border-b border-divider bg-card flex-row items-center gap-1 overflow-hidden">
+      <View class="h-10 pl-3 bg-background flex-row items-center gap-1 overflow-hidden">
         {store.sidebarHidden() ? (
           <Button
             testID="header-restore-sidebar-btn"
@@ -687,7 +739,7 @@ export function SessionColumn(props: { store: KaxStore }) {
               onSelectRound={(idx) => jumpToRound(idx)}
             />
 
-            <View class="flex-1 flex-col">
+            <View class="relative flex-1 flex-col">
               <List
                 testID="transcript-list"
                 ref={(node) => {
@@ -700,8 +752,12 @@ export function SessionColumn(props: { store: KaxStore }) {
                 initialScrollAtEnd
                 onViewableItemsChange={(e) => {
                   const indices = store.activeTranscriptDisplay().roundDisplayIndices;
-                  if (indices.length === 0 || e.viewableItems.length === 0) return;
+                  if (indices.length === 0 || e.viewableItems.length === 0) {
+                    firstVisible.set(0);
+                    return;
+                  }
                   const topIdx = e.viewableItems[0].index;
+                  firstVisible.set(topIdx);
                   let matched = 0;
                   for (let r = 0; r < indices.length; r++) {
                     if (indices[r] <= topIdx) matched = r;
@@ -738,12 +794,22 @@ export function SessionColumn(props: { store: KaxStore }) {
               >
                 {(item) => <DisplayRow store={store} item={item} />}
               </List>
+              {pinnedResponse() ? (
+                <View class="absolute top-0 left-0 right-0 px-4 py-1 items-center bg-background">
+                  <View class="w-full max-w-[800px]">
+                    <ResponseHeader store={store} row={pinnedResponse()!} pinned />
+                  </View>
+                </View>
+              ) : null}
 
               {/* Inline RunningPlan & ActivityLine docked directly above ComposerCard */}
-              <RunningPlan
-                steps={() => store.activeTranscript().plan}
-                activity={() => store.activeTranscript().activity}
-              />
+              {sessionRunning() ? (
+                <RunningPlan
+                  steps={() => store.activeTranscript().plan}
+                  activity={() => store.activeTranscript().activity}
+                />
+              ) : null}
+              <ComposerCard store={store} />
             </View>
 
             {/* Pinned 288px SummaryCard at >= 1144px measured pane width */}
@@ -757,8 +823,6 @@ export function SessionColumn(props: { store: KaxStore }) {
             </View>
           ) : null}
 
-          {/* Unified Docked ComposerCard */}
-          <ComposerCard store={store} />
         </View>
       )}
     </View>

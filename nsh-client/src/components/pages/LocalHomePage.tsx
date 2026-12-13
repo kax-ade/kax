@@ -140,6 +140,17 @@ export function LocalHomePage(props: { store: KaxStore }) {
               onChange={(e) => store.updateSettings({ autoRegisterFolders: e.checked })}
             />
           </View>
+          <View class="flex-row items-center justify-between gap-3">
+            <Text class="text-sm text-foreground flex-1">Show sessions started by scripts and agents</Text>
+            <Switch
+              testID="show-automated-sessions"
+              checked={store.settings().showAutomatedSessions}
+              accessibilityLabel="Show sessions started by scripts and agents"
+              trackClass="w-10 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+              thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-5"
+              onChange={(e) => store.updateSettings({ showAutomatedSessions: e.checked })}
+            />
+          </View>
 
           <View class="flex-row flex-wrap gap-2">
             <Button

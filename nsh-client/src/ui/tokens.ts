@@ -18,7 +18,7 @@ export const SECTION_LABEL = "text-xs font-bold uppercase tracking-wide text-mut
 export const PAGE_TITLE = "text-lg font-semibold tracking-tight text-foreground";
 
 /** Exact `SETTINGS_DIALOG_SIZE` from `packages/client/src/components/settings/dialogSize.ts`. */
-export const SETTINGS_DIALOG_SIZE = "w-[820px] max-w-[92%] h-[560px] max-h-[85%]";
+export const SETTINGS_DIALOG_SIZE = "m-auto w-[820px] max-w-[90%] h-[560px] max-h-[80%]";
 
 /** Unified composer card chrome shared by DraftPanel and live SessionColumn (`composer-chrome.ts`). */
 export const COMPOSER_CARD =

@@ -1,6 +1,6 @@
 import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@kax/protocol";
-import type { ThreadMessageLike } from "@kax/assistant-ui-base";
-import type { MessageKey } from "../../i18n/index.js";
+import type { ThreadMessageLike } from "@kax/assistant-ui-base/messages";
+import type { MessageKey } from "../../i18n/messageKey.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { commandInput, commandMetadata, linkCodexCommands, readCodexCommand, type CodexCommand } from "./codexCommands.js";
 import { foldCodexCellWaits } from "./codexCellWaits.js";
