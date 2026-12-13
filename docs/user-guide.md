@@ -2630,6 +2630,11 @@ by scripts and agents applies across machines.
 relay, **Connect** uses that same account. If the account is unavailable or another account
 is active, use **Choose account**.
 
+In a shared workspace, settings open on **General**. Check your role, the workspace's
+trust mode and its visibility here. Owners and admins can rename the workspace or edit its
+description and visibility. **Public** lets signed-in users request access. A workspace
+marked private for end-to-end encryption cannot be made public.
+
 ### Seeing who is in a workspace
 
 Open **Workspace settings…** from the machine switcher. **Local settings** apply only to this

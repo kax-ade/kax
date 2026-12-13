@@ -60,6 +60,12 @@ pub struct RelayAccounts;
 
 #[module]
 impl RelayAccounts {
+    /// A stable identity for local discovery pins across equivalent relay URLs.
+    pub fn trust_endpoint(raw: String) -> Result<String, String> {
+        let parsed = url::Url::parse(raw.trim()).map_err(|_| "Invalid relay URL".to_owned())?;
+        Ok(parsed.as_str().trim_end_matches('/').to_owned())
+    }
+
     /// Lists saved relay accounts without exposing private keys.
     pub fn list_accounts(state_dir: Option<String>) -> String {
         let dir = resolve_state_dir(state_dir.as_deref());
@@ -223,6 +229,31 @@ impl RelayFleetClient {
     #[getter]
     pub fn relay_user_id(&self) -> Option<String> {
         self.active.as_ref().map(|a| a.user_id.clone())
+    }
+
+    /// Change only the fields belonging to the submitted workspace form.
+    pub async fn update_workspace(
+        this: Instance<Self>, id: String, name: Option<String>, visibility: Option<String>,
+        description: Option<String>, expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        let matches = this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user));
+        if !matches {
+            return Err("The active relay account changed.".into());
+        }
+        let body = match (name, visibility.as_deref()) {
+            (Some(name), None) if !name.trim().is_empty() && description.is_none() =>
+                serde_json::json!({"name":name.trim()}),
+            (None, Some(mode @ ("private" | "public"))) => {
+                let text = description.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                if text.is_some_and(|s| s.encode_utf16().count() > 500) {
+                    return Err("Description must be at most 500 characters.".into());
+                }
+                serde_json::json!({"visibility":mode,"description":text})
+            }
+            _ => return Err("Invalid workspace update.".into()),
+        };
+        Self::org_request(this, "PATCH", format!("/workspaces/{}", route_id(&id)?), Some(body)).await
     }
 
     /// Read the workspace directory for inherited roles.

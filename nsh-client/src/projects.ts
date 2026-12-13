@@ -1,7 +1,11 @@
 import type { ProjectInfo, SessionSummary } from "./types";
 import type { OrgWorkspaceNode } from "../../packages/protocol/src/relay";
 
-export type SharedWorkspace = Pick<OrgWorkspaceNode, "name" | "role" | "workspaceId" | "projects">;
+export type SharedWorkspace = Omit<OrgWorkspaceNode, "createdAt"> & {
+  createdAt?: string;
+  pinnedPrivate?: boolean;
+  trustUnknown?: boolean;
+};
 export const writable = (workspace: SharedWorkspace) => ["owner","admin","member"].includes(workspace.role);
 
 /** Keep the workspace project even when no machines have checked it out yet. */

@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { createKaxStore, listedSessions } from "./src/store";
 import { sessionList } from "./src/sessionView";
+import { discoveryLocked, resolveWorkspaceTrust } from "./src/workspaceTrust";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
@@ -614,7 +615,7 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   const workspace = { workspaceId:"w", name:"Team", role:"member", projects:[] };
   const shared = sharedProjectStore({
     machineAccess:async () => JSON.stringify([{machineId:"a",permission:"write"}]), deleteCheckout:async () => "", unregisterFolder:async () => {},
-    relayUserId:"me",
+    relayUserId:"me",relayUrl:null,updateWorkspace:async()=>"",
     workspaceMembers:async () => "[]", projectMembers:async () => "[]", renameOrgProject:async () => "",
     deleteOrgProject:async () => "",setProjectRole:async () => "",transferProjectOwnership:async () => "",
     orgTree: async () => JSON.stringify({workspaces:[workspace]}),
@@ -666,7 +667,7 @@ test("a read-only machine blocks edits and a failed relay retraction reports the
   let permission = "read";
   let currentTree = "";
   const shared = sharedProjectStore({
-    relayUserId:"owner",
+    relayUserId:"owner",relayUrl:null,updateWorkspace:async()=>"",
     workspaceMembers:async () => "[]", projectMembers:async () => "[]",
     renameOrgProject:async () => "", deleteOrgProject:async () => "",
     setProjectRole:async () => "", transferProjectOwnership:async () => "",
@@ -868,6 +869,71 @@ test("workspace chat list options keep connection bound to the relay account whe
   expect(app.texts()).toContain("wss://server.test");
   await app.press("id:workspace-toggle-connection");
   expect(app.texts()).toContain("dial alice");
+});
+
+test("workspace general rejects later public visibility after a private report and scopes pins by relay", async () => {
+  const workspace = {workspaceId:"pinned",name:"Team",role:"admin" as const,projects:[]};
+  const pins = new Map<string,string>();
+  const storage = {
+    getItem:async (key:string)=>pins.get(key) ?? null,
+    setItem:async (key:string,value:string)=>{pins.set(key,value);},
+  };
+  await resolveWorkspaceTrust("HTTPS://One.invalid:443///", {...workspace,trustMode:"private"},storage);
+  expect(pins.size).toBe(1);
+  const pinned = await resolveWorkspaceTrust("https://one.invalid",{...workspace,trustMode:"trusted"},storage);
+  expect(discoveryLocked(pinned)).toBe(true);
+  expect(discoveryLocked(await resolveWorkspaceTrust("https://two.invalid",workspace,storage))).toBe(false);
+  const failed = await resolveWorkspaceTrust("https://two.invalid",workspace,
+    {...storage,getItem:async()=>{throw new Error("Storage unavailable");}});
+  expect(discoveryLocked(failed)).toBe(true);
+});
+
+test("workspace general blocks writes after role revocation and discards stale success after reconnect", async () => {
+  let resolve!: (s:string)=>void;
+  let requests=0;
+  const workspace = {workspaceId:"north",name:"Team",role:"admin" as const,projects:[]};
+  const shared = sharedProjectStore({
+    relayUserId:"me",relayUrl:"https://test.invalid",
+    updateWorkspace:async()=>{requests++;return new Promise<string>(done=>{resolve=done;});},
+  } as unknown as RelayFleetClient,()=>[]);
+  shared.selected.set("north");
+  shared.workspaces.set([workspace]);
+  const editor = shared.workspaceEditor("north");
+  const result = editor.update({name:"New"}).catch(err=>String(err));
+  shared.clear();
+  shared.selected.set("north");
+  shared.workspaces.set([{...workspace,role:"viewer"}]);
+  resolve(JSON.stringify({...workspace,name:"New"}));
+  expect(await result).toContain("no longer editable");
+  expect(shared.workspaces()[0].name).toBe("Team");
+  const next = shared.workspaceEditor("north");
+  expect(await next.update({name:"New"}).catch(err=>String(err))).toContain("no longer editable");
+  shared.workspaces.set([{...workspace,pinnedPrivate:true}]);
+  expect(await next.update({visibility:"public",description:""}).catch(err=>String(err))).toContain("cannot be made public");
+  shared.workspaces.set([{...workspace,visibility:"public",trustUnknown:true}]);
+  expect(await next.update({visibility:"private",description:"test"}).catch(err=>String(err))).toContain("unavailable");
+  expect(requests).toBe(1);
+});
+
+test("workspace general defaults to the active workspace and sends only the intended metadata", async () => {
+  const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:900});
+  expect(app.texts()).toContain("Your role");
+  await app.type("id:workspace-name"," Star");
+  await app.press("id:workspace-rename");
+  expect(app.texts()).toContain('["studio","North Star",null,null]');
+  expect(app.texts()).toContain("Renamed.");
+  await app.press("id:workspace-public");
+  await app.type("id:workspace-description","  Studio notes  ");
+  await app.press("id:workspace-save-discovery");
+  expect(app.texts()).toContain('["studio",null,"public","Studio notes"]');
+  await app.press("id:private");
+  expect(app.texts()).toContain("Private (end-to-end encrypted) workspaces cannot be made public.");
+  await app.press("id:revoke");
+  expect(app.texts()).toContain("You can watch sessions in this workspace but not drive them.");
+  await app.press("id:switch");
+  await app.type("id:workspace-name"," Star");
+  await app.press("id:workspace-rename");
+  expect(app.texts()).toContain('["second","South Star",null,null]');
 });
 
 test("shared Start offers role-aware creation and empty search without local machine actions", async () => {

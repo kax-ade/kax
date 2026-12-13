@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
 import { workspace } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { session } from "../../../../packages/client/src/i18n/catalogs/en/session";
@@ -7,6 +7,7 @@ import { settings } from "../../../../packages/client/src/i18n/catalogs/en/setti
 import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionView } from "../../../../packages/client/src/store/machineSessionView";
 import type { KaxStore } from "../../store";
 import { chatView } from "../../sessionView";
+import { WorkspaceGeneral } from "./WorkspaceGeneral";
 
 const labels = workspace.section;
 const choices = project.machineSwitcher;
@@ -123,20 +124,39 @@ function Connection(props:{store:KaxStore}) {
 export function WorkspaceSettingsPage(props:{store:KaxStore}) {
   const store = props.store;
   const compact = signal(false);
-  const section = signal<"view"|"connection">("view");
+  const active = () => {
+    const target = store.workspaceTarget();
+    if (!target.workspace || target.workspace !== store.shared.selected() ||
+        target.accountId !== store.relayAccountId() || target.url !== store.relayUrl()) return;
+    return store.shared.workspaces().find(w => w.workspaceId === target.workspace);
+  };
+  type Section = "view"|"connection"|"general";
+  const chosen = signal<Section | null>(null);
+  const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
+  const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
+  function item(id: Section) {
+    return <Button testID={"workspace-nav-"+id}
+      class={"h-7 px-2 justify-center rounded-md "+(section()===id?"bg-background":"hover:bg-background/60")}
+      onPress={()=>chosen.set(id)}>
+      <Text class="text-xs font-medium text-foreground">{labels[id]}</Text>
+    </Button>;
+  }
   return <View class="flex-1 flex-row" onLayout={e=>compact.set(e.bounds.size.width<640)}>
     <Scroll class={(compact()?"w-28":"w-44")+" bg-accent"} contentClass="p-2 gap-1">
-      <Text class="truncate px-2 pb-2 text-sm font-semibold text-foreground">{store.workspaceTarget().name}</Text>
+      <Text class="truncate px-2 pb-2 text-sm font-semibold text-foreground">{active()?.name ?? store.workspaceTarget().name}</Text>
       <Text class="text-xs text-muted-foreground px-2">{labels.local}</Text>
-      {(["view","connection"] as const).map(id=><Button testID={"workspace-nav-"+id}
-        class={"h-7 px-2 justify-center rounded-md "+(section()===id?"bg-background":"hover:bg-background/60")}
-        onPress={()=>section.set(id)}>
-        <Text class="text-xs font-medium text-foreground">{labels[id]}</Text>
-      </Button>)}
+      {item("view")}
+      {item("connection")}
+      {active() ? <View class="border-t border-divider pt-2 mt-2 gap-1">
+        <Text class="text-xs text-muted-foreground px-2">{labels.remote}</Text>
+        {item("general")}
+      </View> : null}
     </Scroll>
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
-      {section()==="view" ? <Scroll class="flex-1" contentClass="p-4"><ViewSettings store={store}/></Scroll> :
+      {generalTarget() ? <Scroll class="flex-1" contentClass="p-4">
+        <WorkspaceGeneral store={store}/>
+      </Scroll> : section()==="view" ? <Scroll class="flex-1" contentClass="p-4"><ViewSettings store={store}/></Scroll> :
         <Scroll class="flex-1" contentClass="p-4"><Connection store={store}/></Scroll>}
     </View>
   </View>;

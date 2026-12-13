@@ -22,7 +22,7 @@ mount(() => {
   let withdraw = false;
   const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
   const fake = sharedProjectStore({
-    relayUserId:"me",
+    relayUserId:"me",relayUrl:null,updateWorkspace:async()=>"",
     workspaceMembers:async () => JSON.stringify(directory),
     projectMembers:async () => JSON.stringify(members),
     renameOrgProject:async (projectId,name) => JSON.stringify({projectId,name,workspaceId:"studio"}),

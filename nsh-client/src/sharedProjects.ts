@@ -5,13 +5,14 @@ import { addFolder } from "../../packages/client/src/components/addFolder";
 import { RelayOrgError } from "../../packages/client/src/relay/orgError";
 import { writable, type SharedWorkspace } from "./projects";
 import type { ProjectInfo, RemoteMachineInfo } from "./types";
+import { canManageWorkspace, discoveryLocked, resolveWorkspaceTrust } from "./workspaceTrust";
 
 export type ConfirmMove = (holder:string) => Promise<boolean>;
 type Project = SharedWorkspace["projects"][number];
 type Registration = { machineId: string; finish: (p?: ProjectInfo, error?: string) => void };
 
 type Client = Pick<RelayFleetClient, "orgTree" | "createOrgProject" | "registerFolder" | "createCheckout" | "refreshSessions" |
-  "relayUserId" | "workspaceMembers" | "projectMembers" | "renameOrgProject" | "deleteOrgProject" |
+  "relayUserId" | "relayUrl" | "updateWorkspace" | "workspaceMembers" | "projectMembers" | "renameOrgProject" | "deleteOrgProject" |
   "setProjectRole" | "transferProjectOwnership" | "deleteCheckout" | "unregisterFolder" | "machineAccess">;
 
 export function sharedProjectStore(client: Client, machines: () => RemoteMachineInfo[], registrations: () => ProjectInfo[] = () => []) {
@@ -61,12 +62,45 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
       const tree = JSON.parse(await client.orgTree());
       if (rev !== revision || epoch !== generation) return;
       if (!Array.isArray(tree.workspaces)) throw new Error("Invalid workspace list.");
-      workspaces.set(tree.workspaces);
+      const url = client.relayUrl;
+      const resolved = url ? await Promise.all(tree.workspaces.map((w:SharedWorkspace) => resolveWorkspaceTrust(url,w))) : tree.workspaces;
+      if (rev !== revision || epoch !== generation) return;
+      workspaces.set(resolved);
       if (selected() && !workspaces().some(w => w.workspaceId === selected())) selected.set("");
       error.set("");
     } catch (err) {
       if (epoch === generation && rev === revision) error.set(String(err));
     }
+  }
+
+  function workspaceEditor(id: string) {
+    const epoch = generation;
+    const url = client.relayUrl;
+    const user = client.relayUserId;
+    function current() {
+      const w = workspaces().find(w => w.workspaceId === id);
+      if (!w || selected() !== id || epoch !== generation || !url || !user ||
+          url !== client.relayUrl || user !== client.relayUserId || !canManageWorkspace(w)) {
+        throw new Error("This workspace is no longer editable.");
+      }
+      return w;
+    }
+    async function update(patch: {name:string} | {visibility:"private"|"public"; description:string}) {
+      const w = current();
+      if ("visibility" in patch && w.trustUnknown) throw new Error("Workspace trust settings are unavailable.");
+      if ("visibility" in patch && patch.visibility === "public" && discoveryLocked(w)) {
+        throw new Error("This workspace cannot be made public.");
+      }
+      const result = JSON.parse(await client.updateWorkspace(id, "name" in patch ? patch.name.trim() : null,
+        "visibility" in patch ? patch.visibility : null, "description" in patch ? patch.description.trim() || null : null,
+        url!, user!));
+      current();
+      if (result.workspaceId !== id || !result.name) throw new Error("Invalid workspace response.");
+      revision++;
+      workspaces.update(rows => rows.map(row => row.workspaceId !== id ? row : "name" in patch
+        ? {...row,name:result.name} : {...row,visibility:result.visibility,description:result.description ?? undefined}));
+    }
+    return {update};
   }
 
   function edit(id: string, projectId: string) {
@@ -276,5 +310,5 @@ export function sharedProjectStore(client: Client, machines: () => RemoteMachine
     catch (err) { error.set("Checkout saved. Could not refresh chats: " + String(err)); }
     return result.path;
   }
-  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,writableMachine,loadAccess,permissions,accessError};
+  return {workspaces,selected,error,clear,refresh,create,add,settle,edit,workspaceEditor,writableMachine,loadAccess,permissions,accessError};
 }
