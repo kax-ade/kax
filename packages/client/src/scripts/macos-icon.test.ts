@@ -5,10 +5,7 @@
  * Dock draws. A full-bleed icon, which is what `tauri icon` writes, sits visibly larger and
  * square-cornered beside them.
  *
- * And every platform's icon must be the engraved Gear Zero gear, slate on white, drawn from
- * `src-tauri/app-icon.svg` (#1030). A deprecated dark, AI-generated tile shipped on macOS because
- * the old raster master was never replaced when the other platforms moved to the Gear mark; the
- * palette and hash checks below fail on it.
+ * Every platform should show the same split K as src-tauri/app-icon.svg (#1030).
  *
  * Regenerate everything with `pnpm icons` (from packages/client).
  *
@@ -16,7 +13,6 @@
  * done here with `node:zlib` alone so that the check needs no image dependency.
  */
 
-import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -237,15 +233,12 @@ function icnsEntries(file: Buffer): Map<string, Buffer> {
 type Region = { from: number; to: number };
 const WHOLE: Region = { from: 0, to: 1 };
 
-/** Gear Zero's slate mark on light ground, from its current brand guide. */
-const INK = [0x13, 0x1d, 0x20] as const;
+const INK = [19, 29, 32];
+const TEAL = [0, 141, 168];
 
-/**
- * Shares of the opaque pixels in `region` that are white, that are brand ink, and that lie on
- * the white-to-ink blend at all (anti-aliased edges and resampling produce only such blends).
- */
+/** Check the two inks and their antialiased edges on the white tile. */
 function palette(image: Rgba, region: Region) {
-  let [opaque, white, ink, blend] = [0, 0, 0, 0];
+  let [opaque, white, ink, teal, blend] = [0, 0, 0, 0, 0];
   const lo = Math.floor(region.from * image.width);
   const hi = Math.ceil(region.to * image.width);
   for (let y = lo; y < hi; y++) {
@@ -256,13 +249,17 @@ function palette(image: Rgba, region: Region) {
       opaque++;
       if (Math.min(r, g, b) >= 240) white++;
       if (Math.abs(r - INK[0]) + Math.abs(g - INK[1]) + Math.abs(b - INK[2]) <= 60) ink++;
-      // The blend at fraction t of ink: each channel moves linearly from 255 towards INK.
-      const t = (255 - r) / (255 - INK[0]);
-      const expect = (c: number) => 255 - t * (255 - c);
-      if (Math.abs(g - expect(INK[1])) <= 24 && Math.abs(b - expect(INK[2])) <= 24) blend++;
+      if (Math.abs(r - TEAL[0]) + Math.abs(g - TEAL[1]) + Math.abs(b - TEAL[2]) <= 60) teal++;
+      const onEdge = (color: number[]) => {
+        const t = (255 - r) / (255 - color[0]);
+        return Math.abs(g - 255 + t * (255 - color[1])) <= 24 && Math.abs(b - 255 + t * (255 - color[2])) <= 24;
+      };
+      // At the crossing the two inks also blend directly into each other.
+      const t = (g - INK[1]) / (TEAL[1] - INK[1]);
+      if (onEdge(INK) || onEdge(TEAL) || (r < 40 && t >= 0 && t <= 1 && Math.abs(b - INK[2] - t * (TEAL[2] - INK[2])) <= 24)) blend++;
     }
   }
-  return { white: white / opaque, ink: ink / opaque, blend: blend / opaque };
+  return { white: white / opaque, ink: ink / opaque, teal: teal / opaque, blend: blend / opaque };
 }
 
 /**
@@ -296,11 +293,11 @@ const hashHex = (hash: boolean[]) =>
 const differing = (a: boolean[], b: boolean[]) => a.filter((bit, i) => bit !== b[i]).length;
 
 /**
- * The average hash of the Kax coordination gear master. A different master, however it got
+ * The average hash of the Kax split K master. A different master, however it got
  * there, changes it; if the artwork is being changed on purpose, update this with the new value
  * that the failing test prints.
  */
-const APPROVED_MASTER_HASH = "018003c01ff83ffc1ff87c3e7812f813381428144c3277ee381c09900e700000";
+const APPROVED_MASTER_HASH = "000000003c3c3c783cf83df03be033c027e00fe01ff03ef83c7c383e00000000";
 
 describe("native mobile app icons", () => {
   const client = join(TAURI, "..");
@@ -332,36 +329,16 @@ describe("app icon artwork (#1030)", () => {
   }
   const masterHash = averageHash(master, WHOLE);
 
-  it("the master is the engraved Gear Zero gear in slate on white", () => {
-    // 16x16 here: the finer hash is what pins this one master, where 8x8 compares sizes.
-    const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    expect(svg).toMatch(/<rect width="1024" height="1024" fill="#FFFFFF"\/>/);
-    expect(svg).toContain('fill="#131d20" color="#131d20"');
-    const shares = palette(master, WHOLE);
-    expect(shares.white).toBeGreaterThan(0.2);
-    expect(shares.ink).toBeGreaterThan(0.15);
-    expect(shares.blend).toBeGreaterThan(0.98);
-    expect(hashHex(averageHash(master, WHOLE, 16)), "app-icon.svg differs from the Kax coordination gear design").toBe(APPROVED_MASTER_HASH);
-  });
-
-  it("preserves Gear Zero's original gear outline", () => {
-    const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    const gear = svg.match(/<clipPath id="kax-gear-boundary">\s*<path d="([^"]+)"/);
-    expect(gear).not.toBeNull();
-    expect(createHash("sha256").update(gear![1]).digest("hex")).toBe("a03daabde5d7cd19566e2e51eeaa80c9b72d070a5506a18cf87724c68bb9cc1a");
-  });
-
-  it("engraves a coordination hub into the gear surface without any orbits", () => {
-    const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    expect(svg).not.toMatch(/<ellipse|rotate\(/);
-    expect(svg).toContain('mask="url(#kax-surface)"');
-    for (const [x, y] of [[-41, -46], [0, -67], [41, -46]]) {
-      const px = Math.floor((x + 106) / 212 * master.width);
-      const py = Math.floor((y + 106) / 212 * master.height);
-      expect(master.rgba[(py * master.width + px) * 4], "surface node is cut out of the ink").toBeGreaterThan(240);
-    }
-    const crown = (Math.floor(16 / 212 * master.height) * master.width + Math.floor(master.width / 2)) * 4;
-    expect(master.rgba[crown], "the gear tooth remains solid").toBeLessThan(128);
+  it("the master shows the split K with an unbroken rising teal stroke", () => {
+    const at = (x: number, y: number) => {
+      const i = (Math.floor(y * master.height) * master.width + Math.floor(x * master.width)) * 4;
+      return [...master.rgba.slice(i, i + 3)];
+    };
+    expect(at(0.25, 0.3)).toEqual(INK);
+    expect(at(0.25, 0.53)).toEqual([255, 255, 255]);
+    expect(at(0.74, 0.8)).toEqual(INK);
+    for (const x of [0.23, 0.5, 0.77]) expect(at(x, 1 - x)).toEqual(TEAL);
+    expect(hashHex(averageHash(master, WHOLE, 16))).toBe(APPROVED_MASTER_HASH);
   });
 
   it("fills the icon canvas so the mark stays legible at taskbar size", () => {
@@ -375,11 +352,11 @@ describe("app icon artwork (#1030)", () => {
         }
       }
     }
-    expect((right - left) / master.width).toBeGreaterThan(0.88);
-    expect((bottom - top) / master.height).toBeGreaterThan(0.9);
-    // The original gear contour stays centered in its compact square.
-    expect(Math.abs(left - (master.width - right))).toBeLessThanOrEqual(8);
-    expect(Math.abs(top - (master.height - bottom))).toBeLessThanOrEqual(20);
+    expect((right - left) / master.width).toBeGreaterThan(0.78);
+    expect((bottom - top) / master.height).toBeGreaterThan(0.75);
+    // The stem carries more weight, so the mark sits slightly right of geometric center.
+    expect(Math.abs(left - (master.width - right))).toBeLessThanOrEqual(22);
+    expect(Math.abs(top - (master.height - bottom))).toBeLessThanOrEqual(2);
   });
 
   it("keeps maskable icon artwork inside the circular safe zone", () => {
@@ -444,30 +421,7 @@ describe("app icon artwork (#1030)", () => {
       expect(image.rgba[at(0, 0) + 3], `corner at ${image.width}px`).toBe(0);
       // At 16px the subpixel margin picks up a faint antialiased tile edge.
       expect(image.rgba[at(0.5, 0) + 3], `top margin at ${image.width}px`).toBeLessThanOrEqual(image.width === 16 ? 20 : 0);
-      const center = at(0.5, 0.5);
-      expect([...image.rgba.slice(center, center + 4)], `white counter at ${image.width}px`).toEqual([255, 255, 255, 255]);
-      if (image.width >= 64) {
-        expect(image.rgba[at(0.5, 0.07) + 3], `tile fills the taskbar slot at ${image.width}px`).toBe(255);
-        const tooth = at(0.5, (68.32 + 887.36 * 16 / 212) / 1024);
-        expect(image.rgba[tooth], `slate gear at ${image.width}px`).toBeLessThan(40);
-        expect(image.rgba[tooth + 3]).toBe(255);
-        const engraving = at(0.5, (68.32 + 887.36 * 39 / 212) / 1024);
-        expect(image.rgba[engraving], `white engraving at ${image.width}px`).toBeGreaterThan(240);
-        expect(image.rgba[engraving + 3]).toBe(255);
-      }
-    }
-  });
-
-  it("keeps the macOS surface pattern visible inside the gear", () => {
-    for (const [, png] of icnsPngs(icns)) {
-      const image = pngRgba(png);
-      if (image.width < 128) continue;
-      for (const [x, y] of [[-41, -46], [0, -67], [41, -46]]) {
-        const pixel = (v: number) => Math.floor((100 + 824 * (0.09 + 0.82 * ((v + 106) / 212))) * image.width / 1024);
-        const at = (pixel(y) * image.width + pixel(x)) * 4;
-        expect(image.rgba[at + 3], `surface alpha at ${image.width}px`).toBeGreaterThan(250);
-        expect(image.rgba[at], `surface cutout at ${image.width}px`).toBeGreaterThan(200);
-      }
+      expect(image.rgba[at(0.5, 0.07) + 3], `tile fills the taskbar slot at ${image.width}px`).toBe(255);
     }
   });
 
@@ -478,22 +432,22 @@ describe("app icon artwork (#1030)", () => {
 
   it.each(paletteSized.map((a) => [a.name, a] as const))("%s is white and brand ink, nothing else", (_, asset) => {
     const shares = palette(asset.image, asset.palette);
-    // Mostly white background, a real amount of ink, and no third colour: the deprecated tile
-    // was near-black with green and grey, which fails all three.
     expect(shares.white).toBeGreaterThan(0.2);
-    expect(shares.ink).toBeGreaterThan(0.03);
+    expect(shares.ink).toBeGreaterThan(0.05);
+    expect(shares.teal).toBeGreaterThan(0.05);
     expect(shares.blend).toBeGreaterThan(0.98);
   });
 
   it.each(assets.map((a) => [a.name, a] as const))("%s shows the master's artwork", (_, asset) => {
     // Small Dock frames have only 10-43 artwork pixels; pin their raster silhouettes directly.
     if (asset.name.startsWith("icon.icns") && asset.image.width <= 64) {
-      expect(hashHex(averageHash(asset.image, asset.hash, 4))).toBe("6a80");
+      const approved: Record<number, string> = { 16: "aee0", 32: "8e60", 64: "0e62" };
+      expect(hashHex(averageHash(asset.image, asset.hash, 4))).toBe(approved[asset.image.width]);
       return;
     }
     // Small Windows frames are sensitive to subpixel placement; pin the inspected silhouettes.
     if (asset.name.startsWith("icon.ico") && asset.image.width <= 64) {
-      const approved: Record<number, string> = { 16: "e884", 24: "6e84", 32: "6880", 48: "6a80", 64: "6a80" };
+      const approved: Record<number, string> = { 16: "ae60", 24: "0e60", 32: "8e62", 48: "0e62", 64: "0e62" };
       expect(hashHex(averageHash(asset.image, asset.hash, 4))).toBe(approved[asset.image.width]);
       return;
     }

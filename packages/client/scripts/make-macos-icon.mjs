@@ -14,7 +14,7 @@
  * `make-icons.mjs` regenerates those and then runs this.
  *
  * `src/scripts/macos-icon.test.ts` fails if the committed `.icns` loses the grid's margin or
- * stops being the Gear art.
+ * stops being the Kax art.
  *
  * Usage (from packages/client): node scripts/make-macos-icon.mjs
  */

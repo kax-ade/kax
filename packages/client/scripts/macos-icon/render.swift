@@ -3,7 +3,7 @@
 // Usage: swift render.swift <master.png> <out-1024.png>
 //
 // The master (`src-tauri/app-icon.svg`, rasterised to a 1024 px PNG by `make-macos-icon.mjs`) is
-// the Gear mark on a full-bleed white square. Windows uses an inset white tile; every macOS
+// the Kax mark on a full-bleed white square. Windows uses an inset white tile; every macOS
 // app in the Dock follows Apple's icon grid instead: an 824x824 continuous-corner ("squircle")
 // body centred on the 1024 canvas, with the ~100 px margin left transparent apart from a soft drop
 // shadow. A full-bleed icon therefore renders visibly larger and square-cornered beside its
