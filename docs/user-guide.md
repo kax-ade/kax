@@ -2286,6 +2286,12 @@ If the daemon refuses a message, NSH shows the reason and the original prompt. C
 **Send again** after resolving the problem, or **Dismiss**. Retrying leaves newer text
 in the composer untouched.
 
+In NSH, tool requests appear above the composer. **Allow** applies once and becomes
+available after a short delay; **Deny** works immediately. Agent questions appear
+above tool requests. Select answers, add notes where offered, or choose **Skip**.
+If several questions are open, the newest appears first. You can type a normal
+message again once all questions have been answered, skipped or withdrawn.
+
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 

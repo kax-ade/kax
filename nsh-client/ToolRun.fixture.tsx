@@ -2,16 +2,21 @@ import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { createKaxStore } from "./src/store";
 import { SessionColumn } from "./src/components/SessionColumn";
-import { emptyTranscriptState, reduceSessionEvent } from "./src/transcript";
+import type { KaxClient } from "kax-native";
 
 mount(() => {
-  const store = createKaxStore();
+  let emit!: (raw:string) => void;
+  const store = createKaxStore({onEvent(fn:typeof emit) {emit = fn;}} as unknown as KaxClient);
   store.selectedSessionId.set("fixture");
+  const roster = JSON.stringify({type:"session.list.result",sessions:[
+    {sessionId:"fixture",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0}]});
+  emit(roster);
+  let seq = 0;
   function push(kind: string, data: Record<string, unknown>) {
-    const previous = store.transcripts().fixture ?? emptyTranscriptState();
-    store.transcripts.set({ fixture: reduceSessionEvent(previous, {
-      type: "session.event", sessionId: "fixture", seq: previous.lastSeq + 1, ts: "", event: { kind, data },
-    }) });
+    emit(JSON.stringify({
+      type: "session.event", sessionId: "fixture", seq: ++seq, ts: "", event: { kind, data },
+    }));
+    emit(roster);
   }
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (

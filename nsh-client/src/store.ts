@@ -7,6 +7,8 @@ import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, 
 import { sharedProjectStore } from "./sharedProjects";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
+import { permissionBarState } from "../../packages/client/src/components/permissionBar";
+import { agentQuestionState } from "../../packages/client/src/components/agentQuestions";
 import { localWorktrees } from "./worktrees";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
@@ -273,7 +275,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const modelPickerOpen = signal<boolean>(false);
 
   // Transcripts & composer
-  const transcripts = signal<Record<string, SessionTranscriptState>>({});
+  const transcriptCache = signal<Record<string, SessionTranscriptState>>({});
+  const transcriptKey = (s: Pick<SessionSummary,"origin"|"machineId"|"sessionId">) =>
+    JSON.stringify([s.origin, s.machineId, s.sessionId]);
   const chatKey = () => {
     const sess = activeSession();
     return JSON.stringify([sess?.origin, sess?.machineId, selectedSessionId()]);
@@ -424,12 +428,24 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const sessions = computed<SessionSummary[]>(() => {
     const byId = new Map<string, SessionSummary>();
     for (const s of relaySessions()) {
-      byId.set(s.sessionId, { ...s, origin: "relay" });
+      if (!byId.has(s.sessionId)) byId.set(s.sessionId, { ...s, origin: "relay" });
     }
     for (const s of localSessions()) {
       byId.set(s.sessionId, { ...s, origin: "local" });
     }
     return [...byId.values()];
+  });
+
+  // Existing views index by session id. A roster change must never reattribute
+  // a transcript (including open prompts or replay cursors) to a different host.
+  const transcripts = computed(() => {
+    const cache = transcriptCache();
+    const visible: Record<string, SessionTranscriptState> = Object.create(null);
+    for (const s of sessions()) {
+      const value = cache[transcriptKey(s)];
+      if (value) visible[s.sessionId] = value;
+    }
+    return visible;
   });
 
   function isSessionArchived(session: SessionSummary): boolean {
@@ -543,6 +559,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   });
 
   const activeApprovals = computed<PendingApproval[]>(() => activeTranscript().approvals);
+  const permission = computed(()=>permissionBarState(activeTranscript().promptEvents ?? []));
+  const question = computed(()=>agentQuestionState(activeTranscript().promptEvents ?? []));
 
   const totalPendingApprovals = computed<number>(() => {
     let count = 0;
@@ -656,16 +674,16 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   // A replay may deliver hundreds of frames in one native callback. Fold them
   // in wire order, publishing one snapshot per tick instead of rebuilding the
   // sidebar, search results and transcript after each individual event.
-  const pendingEvents: { ev: RawSessionEvent; cwd?: string }[] = [];
+  const pendingEvents: { key: string; ev: RawSessionEvent; cwd?: string }[] = [];
   let publishTimer: number | undefined;
   function publishEvents() {
     if (!pendingEvents.length) return;
     clearTimeout(publishTimer);
     const events = pendingEvents.splice(0);
-    transcripts.update(prev => {
+    transcriptCache.update(prev => {
       let next = prev;
-      for (const { ev, cwd } of events) {
-        const before = next[ev.sessionId] ?? emptyTranscriptState();
+      for (const { key, ev, cwd } of events) {
+        const before = next[key] ?? emptyTranscriptState();
         let after: SessionTranscriptState;
         try {
           after = reduceSessionEvent(before, ev, cwd);
@@ -675,7 +693,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         }
         if (before === after) continue;
         if (next === prev) next = { ...prev };
-        next[ev.sessionId] = after;
+        next[key] = after;
       }
       return next;
     });
@@ -887,7 +905,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "session.list.result": {
         const list = Array.isArray(msg.sessions)
-          ? (msg.sessions as SessionSummary[]).map((s) => ({ ...s, origin }))
+          ? (msg.sessions as SessionSummary[]).filter(s=>origin === "local" || s.machineId === msg.sourceMachineId)
+              .map((s) => ({ ...s, origin }))
           : [];
         batch(() => {
           if (origin === "local") {
@@ -899,9 +918,13 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
             if (!registryReady && list.length) return;
           } else {
             relaySessions.update((prev) => {
-              const next = new Map<string, SessionSummary>();
-              for (const s of prev) if (s.machineId !== msg.sourceMachineId) next.set(s.sessionId, s);
-              for (const s of list) next.set(s.sessionId, s);
+              // Keep both inventories, preserving the first owner's position on refresh.
+              const next = new Map(prev.map(s => [transcriptKey(s),s]));
+              const incoming = new Set(list.map(transcriptKey));
+              for (const [key,s] of next) {
+                if (s.machineId === msg.sourceMachineId && !incoming.has(key)) next.delete(key);
+              }
+              for (const s of list) next.set(transcriptKey(s),s);
               return [...next.values()];
             });
           }
@@ -1007,8 +1030,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           break;
         }
         if (!ev.sessionId) break;
-        const sessCwd = sessions().find((s) => s.sessionId === ev.sessionId)?.cwd;
-        pendingEvents.push({ ev, cwd: sessCwd });
+        // Early replay can precede the roster. Cache by transport attribution;
+        // only a matching roster entry makes these events visible or actionable.
+        const roster = origin === "local" ? localSessions() : relaySessions();
+        const owner = roster.find(s => s.sessionId === ev.sessionId &&
+          (origin === "local" || s.machineId === msg.sourceMachineId));
+        const machineId = origin === "local" ? owner?.machineId ?? daemonInfo()?.machineId : msg.sourceMachineId;
+        if (typeof machineId !== "string" || !machineId) break;
+        const key = transcriptKey({origin, machineId, sessionId:ev.sessionId});
+        pendingEvents.push({ key, ev, cwd: owner?.cwd });
         if (pendingEvents.length === 1) publishTimer = setTimeout(publishEvents, 16);
         break;
       }
@@ -1574,7 +1604,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   localClient.onEvent((raw) => handleIncomingEvent("local", raw));
   relayClient.onEvent((raw) => handleIncomingEvent("relay", raw));
 
-  const composerBlock = computed(() => writeBlock(activeSession()));
+  const composerBlock = computed(() => writeBlock(activeSession()) ??
+    (question().blocking ? session.question.composerBlocked : null));
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
 
   function writeSession(
@@ -1638,12 +1669,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
 
   function resendFailed() {
+    publishEvents();
+    if (question().blocking) return;
     const failure = sendFailure();
     const sess = activeSession();
     if (failure && sess && writeSession(sess, () => dispatchInput(sess, failure.text))) dismissFailure(failure);
   }
 
   async function sendMessage(explicitText?: string) {
+    publishEvents();
     const base = (explicitText ?? composerDraft()).trim();
     const files = composerFiles();
     const sess = activeSession();
@@ -1657,8 +1691,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
         ? await attachFiles(sess.origin, sess.machineId, sess.cwd, files, base, () =>
           chatKey() === target && activeSession()?.cwd === sess.cwd && !composerBlock() && composerFiles() === files)
         : base;
+      publishEvents();
       const current = activeSession();
-      if (!current || chatKey() !== target || current.cwd !== sess.cwd || files !== composerFiles() || original !== composerDraft()) {
+      if (!current || composerBlock() || chatKey() !== target || current.cwd !== sess.cwd || files !== composerFiles() || original !== composerDraft()) {
         throw new Error("The chat or message changed. Review your draft and try again.");
       }
       const sent = writeSession(current, () => dispatchInput(current, text));
@@ -1692,27 +1727,58 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       remote ? relayClient.setPermissionMode(id, mode) : localClient.setPermissionMode(id, mode, null));
   }
 
-  function decidePermission(
-    approval: PendingApproval,
-    decision: "allow" | "deny",
-    scope: "once" | "session",
-  ) {
+  const decisionBlock = computed(()=>{
+    const s = activeSession();
+    if (s?.state === "occupied") return session.sessionPanel.decisionOccupied;
+    if (!s || s.status !== "running") return session.sessionPanel.decisionSessionEnded;
+    const reason = writeBlock(s);
+    return reason === session.sessionPanel.composerObserver ? session.sessionPanel.decisionObserver : reason;
+  });
+  function promptIdentity(p: ReturnType<typeof permission> | ReturnType<typeof question>) {
+    const s = activeSession();
+    if (!s || !p.requestId || !p.pending || p.resolution || p.withdrawal) return null;
+    return JSON.stringify([s.origin,s.machineId,s.sessionId,p.pending.event.kind,p.requestId,p.pending.seq]);
+  }
+  const questionIdentity = computed(()=>promptIdentity(question()));
+  const permissionTarget = computed(()=>draftMode() || decisionBlock() ? null : promptIdentity(permission()));
+  const questionTarget = computed(()=>draftMode() || decisionBlock() ? null : questionIdentity());
+  const sentPrompts = signal(new Set<string>());
+  function decidePermission(target:string|null,decision:"allow"|"deny") {
     publishEvents();
-    const sess = sessions().find((s) => s.sessionId === approval.sessionId);
-    if (!writeSession(sess, (id, remote) => remote
-      ? relayClient.decidePermission(id, approval.requestId, decision, scope)
-      : localClient.decidePermission(id, approval.requestId, decision, scope, null))) return;
-    transcripts.update((prev) => {
-      const cur = prev[approval.sessionId];
-      if (!cur) return prev;
-      return {
-        ...prev,
-        [approval.sessionId]: {
-          ...cur,
-          approvals: cur.approvals.filter((a) => a.requestId !== approval.requestId),
-        },
-      };
-    });
+    if (!target || target !== permissionTarget() || sentPrompts().has(target)) return;
+    const {requestId} = permission();
+    const owner = activeSession();
+    if (!owner || !writeSession(owner, (id, remote) => remote
+      ? relayClient.decidePermission(owner.machineId,id,requestId,decision,"once")
+      : localClient.decidePermission(id,requestId,decision,"once",null))) return;
+    waitForReply(target);
+  }
+
+  function answerQuestion(target:string|null, reply:{
+    outcome:"answered"|"skipped";
+    answers:{questionId:string;optionIds:string[];other?:string}[];
+    notes?:string;
+  }) {
+    publishEvents();
+    const owner = activeSession();
+    if (!owner || !target || target !== questionTarget() || sentPrompts().has(target)) return;
+    const {requestId} = question();
+    const payload = JSON.stringify(reply);
+    if (!writeSession(owner, (id, remote) => remote
+      ? relayClient.answerQuestion(owner.machineId,id,requestId,payload)
+      : localClient.answerQuestion(id,requestId,payload))) return;
+    waitForReply(target);
+  }
+
+  function waitForReply(target:string) {
+    sentPrompts.update(previous=>new Set(previous).add(target));
+    // A lost command must not leave a still-open request stuck on Sending.
+    // Re-enable manual action only; never resend on a timer.
+    setTimeout(()=>sentPrompts.update(previous=>{
+      const next = new Set(previous);
+      next.delete(target);
+      return next;
+    }),10000);
   }
 
   // -------------------------------------------------------------------------
@@ -2351,6 +2417,8 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     setSessionModel,
     setSessionPermissionMode,
     decidePermission,
+    permission, permissionTarget, decisionBlock, sentPrompts,
+    question, questionIdentity, questionTarget, answerQuestion,
     openPreviewPlaceholder,
     selectReferenceTab,
     closeTab,

@@ -917,6 +917,7 @@ impl RelayFleetClient {
     /// Answers a permission request on a remote session.
     pub fn decide_permission(
         &self,
+        machine_id: String,
         session_id: String,
         request_id: String,
         decision: String,
@@ -933,17 +934,35 @@ impl RelayFleetClient {
             "session" => PermissionDecisionScope::Session,
             other => return Err(format!("invalid permission scope: {other}")),
         };
-        SessionTransport::send(
-            pool.as_ref(),
-            &ClientCommand::PermissionDecision(PermissionDecision {
+        if !pool.decide_permission_on(
+            &machine_id,
+            PermissionDecision {
                 decision: parsed_decision,
                 request_id,
                 scope: parsed_scope,
                 session_id,
                 r#type: PermissionDecision::TYPE.to_owned(),
                 user_id,
-            }),
-        );
+            },
+        ) {
+            return Err("The selected machine is offline.".into());
+        }
+        Ok(())
+    }
+
+    /// Reply to a structured question on the originating relay machine only.
+    pub fn answer_question(
+        &self,
+        machine_id: String,
+        session_id: String,
+        request_id: String,
+        payload: String,
+    ) -> Result<(), String> {
+        let (pool, user_id) = self.pool()?;
+        let answer = super::question_answer(session_id, request_id, user_id, &payload)?;
+        if !pool.answer_question_on(&machine_id, answer) {
+            return Err("The selected machine is offline.".into());
+        }
         Ok(())
     }
 

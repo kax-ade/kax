@@ -14,6 +14,32 @@ mod plugins;
 mod relay;
 mod tool_batch;
 
+/// Identity and command type come from this connection, never the editable answer.
+fn question_answer(
+    session_id: String,
+    request_id: String,
+    user_id: String,
+    payload: &str,
+) -> Result<kax_protocol::generated::QuestionAnswer, String> {
+    use kax_protocol::generated::{QuestionAnswer, QuestionAnswerAnswersItem, QuestionAnswerOutcome};
+    #[derive(Deserialize)]
+    struct Reply {
+        outcome: QuestionAnswerOutcome,
+        answers: Vec<QuestionAnswerAnswersItem>,
+        notes: Option<String>,
+    }
+    let reply: Reply = serde_json::from_str(payload).map_err(|err| err.to_string())?;
+    Ok(QuestionAnswer {
+        session_id,
+        request_id,
+        user_id,
+        r#type: QuestionAnswer::TYPE.to_owned(),
+        outcome: reply.outcome,
+        answers: reply.answers,
+        notes: reply.notes,
+    })
+}
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1149,6 +1175,18 @@ impl KaxClient {
             r#type: PermissionDecision::TYPE.to_owned(),
             user_id: user_id.unwrap_or_else(|| "local-nsh".to_owned()),
         }));
+        Ok(())
+    }
+
+    /// Reply to a structured question on the loopback daemon.
+    pub fn answer_question(
+        &self,
+        session_id: String,
+        request_id: String,
+        payload: String,
+    ) -> Result<(), String> {
+        let answer = question_answer(session_id, request_id, "local-nsh".to_owned(), &payload)?;
+        self.active_transport()?.send(&ClientCommand::QuestionAnswer(answer));
         Ok(())
     }
 

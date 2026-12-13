@@ -506,7 +506,7 @@ test("a replay starting inside a response keeps its header without inventing a p
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 900, height: 650 });
   await app.press("id:fragment");
   await app.scroll("id:transcript-list", 600);
-  expect(app.texts()).toContain("Assistant");
+  expect(app.texts()).toContain("Codex");
   expect(app.texts().includes("You")).toBe(false);
   expect(app.layout("id:pinned-round-header-tc-1")!.y - app.layout("id:transcript-list")!.y).toBe(20);
   await app.press("id:essay");
@@ -1056,7 +1056,8 @@ function connectedStore() {
       setModel() { calls.push(origin + ":model"); },
       resumeSession(id:string) {calls.push(origin+":resume:"+id); return "resume-1";},
       setPermissionMode() { calls.push(origin + ":mode"); },
-      decidePermission() { calls.push(origin + ":decide"); },
+      decidePermission(machine:string) { calls.push(origin + ":decide:" + machine); },
+      answerQuestion(machine:string,id:string,req:string) {calls.push([origin,machine,id,req].join(":"));},
       interruptSession() { calls.push(origin + ":interrupt"); },
       takeoverSession(_id: string,kill: boolean) { calls.push(origin + (kill ? ":force" : ":normal")); return "take-" + calls.length; },
       sendShellInput() { calls.push(origin + ":shell"); },
@@ -1146,6 +1147,136 @@ test("an unresolved message never widens to the whole chat", () => {
   store.branch.open({id:"synthetic",seq:2,kind:"assistant",text:"Unindexed",ts:""});
   store.branch.submit();
   expect(store.branch.error()).toContain("cannot be branched");
+  expect(calls).toEqual([]);
+});
+
+test("question replies recheck the newest request, observer access and the owning machine before dispatch", async () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  const flush = () => roster({status:"running"});
+  const emit = (seq:number,kind:string,requestId:string) => relay.emit({type:"session.event",sourceMachineId:"a",
+    sessionId:"chat",seq,event:{kind,data:{requestId,reason:"Expired",name:"Lee",origin:"local",outcome:"skipped"}}});
+  const skip = {outcome:"skipped" as const,answers:[]};
+  flush();
+  emit(1,"agent_question","one");
+  expect(await store.sendMessage("ordinary message")).toBe(false);
+  const first = store.questionTarget();
+  emit(2,"agent_question","two");
+  store.answerQuestion(first,skip);
+  const second = store.questionTarget();
+  emit(3,"permission_withdrawn","two");
+  store.answerQuestion(second,skip);
+  expect(store.questionTarget()).toBe(first);
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
+  store.answerQuestion(first,skip);
+  expect(calls).toEqual([]);
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[]});
+  store.answerQuestion(first,skip);
+  store.answerQuestion(first,skip);
+  expect(calls).toEqual(["relay:a:chat:one"]);
+  emit(4,"question_answered","one");
+  flush();
+  expect(store.question().withdrawal?.reason).toBe("Expired");
+  expect(store.composerBlock()).toBe(null);
+  emit(5,"question_answered","two");
+  flush();
+  expect(store.question().resolution?.local).toBe(true);
+});
+
+test("agent questions keep permissions visible, block composing, and send only the selected answers", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:1100,height:1000,clock:{}});
+  await app.press("id:ask");
+  await app.wait(40);
+  expect(app.texts()).toContain("Ask is asking you");
+  expect(app.texts()).toContain("Permission requested: Read");
+  expect(app.enabled("id:composer-input")).toBe(false);
+  expect(app.enabled("id:question-skip")).toBe(false);
+  expect(app.enabled("id:question-send")).toBe(false);
+  await app.wait(400);
+  expect(app.enabled("id:question-skip")).toBe(true);
+  await app.press("id:pick-target-a");
+  await app.press("id:pick-target-b");
+  await app.press("id:pick-extras-a");
+  await app.press("id:pick-extras-b");
+  await app.type("id:other-extras"," Else ");
+  await app.type("id:question-notes"," Ready ");
+  await app.press("id:observe");
+  expect(app.enabled("id:composer-input")).toBe(false);
+  await app.press("id:write");
+  await app.press("id:question-send");
+  expect(app.texts()).toContain('q:{"outcome":"answered","answers":[{"questionId":"target","optionIds":["b"]},{"questionId":"extras","optionIds":["a","b"],"other":"Else"}],"notes":"Ready"}');
+  expect(app.enabled("id:question-send")).toBe(false);
+  await app.wait(10001);
+  await app.press("id:question-skip");
+  expect(app.texts()).toContain('q:{"outcome":"skipped","answers":[]}');
+});
+
+test("Allow arms independently for the newest open prompt, Deny is immediate and both wait for the daemon", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:1100,height:850,clock:{}});
+  await app.press("id:request-one");
+  await app.wait(450);
+  expect(app.enabled("id:approve-once-btn")).toBe(true);
+  await app.press("id:request-two");
+  await app.wait(40);
+  expect(app.texts()).toContain("Permission requested: Edit");
+  expect(app.enabled("id:approve-once-btn")).toBe(false);
+  expect(app.enabled("id:deny-approval-btn")).toBe(true);
+  expect(app.texts().includes("Allow for session")).toBe(false);
+  await app.press("id:deny-approval-btn");
+  expect(app.texts()).toContain("two:deny:once");
+  expect(app.texts()).toContain("Sending…");
+  expect(app.enabled("id:deny-approval-btn")).toBe(false);
+  await app.wait(10001);
+  expect(app.enabled("id:deny-approval-btn")).toBe(true);
+  expect(app.texts()).toContain("two:deny:once");
+  await app.press("id:withdraw-two");
+  await app.wait(450);
+  await app.press("id:approve-once-btn");
+  expect(app.texts()).toContain("one:allow:once");
+});
+
+test("only the machine that owns a known chat can request or receive approval", () => {
+  const {store,relay,calls,roster,summary} = connectedStore();
+  store.draftMode.set(false);
+  const prompt = (sourceMachineId:string,seq:number) => relay.emit({type:"session.event",sourceMachineId,
+    sessionId:"chat",seq,event:{kind:"permission_request",data:{requestId:sourceMachineId,tool:"Read"}}});
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[]});
+  prompt("b",1);
+  roster({status:"running"});
+  store.selectedSessionId.set("chat");
+  store.draftMode.set(false);
+  prompt("b",2);
+  roster({status:"running"});
+  expect(store.permissionTarget()).toBe(null);
+  prompt("a",3);
+  relay.emit({type:"session.list.result",sourceMachineId:"b",sessions:[{...summary,machineId:"b",status:"running"}]});
+  store.decidePermission(store.permissionTarget(),"allow");
+  expect(calls).toEqual(["relay:decide:a"]);
+  relay.emit({type:"session.list.result",sourceMachineId:"a",sessions:[]});
+  expect(store.activeSession()?.machineId).toBe("b");
+  expect(store.permission().requestId).toBe("b");
+  expect(store.permissionTarget()).toBe(null);
+});
+
+test("a pending withdrawal or a replacement request cannot inherit the last approval click", () => {
+  const {store,relay,calls,roster} = connectedStore();
+  store.draftMode.set(false);
+  roster({status:"running"});
+  const emit = (seq:number,kind:string,requestId:string) => relay.emit({type:"session.event",sourceMachineId:"a",
+    sessionId:"chat",seq,event:{kind,data:{requestId,tool:"Edit",reason:"Expired"}}});
+  emit(1,"permission_request","one");
+  roster({status:"running"});
+  const first = store.permissionTarget();
+  emit(2,"permission_request","two");
+  store.decidePermission(first,"allow");
+  const second = store.permissionTarget();
+  emit(3,"permission_withdrawn","two");
+  store.decidePermission(second,"allow");
+  expect(calls).toEqual([]);
+  expect(store.permissionTarget()).toBe(first);
+  emit(4,"permission_withdrawn","one");
+  store.decidePermission(first,"allow");
+  expect(store.permission().withdrawal?.reason).toBe("Expired");
   expect(calls).toEqual([]);
 });
 
@@ -1267,16 +1398,20 @@ test("cross-machine branch pins prompt, model and target; only a matching export
 });
 
 test("losing the relay cannot send chat actions or terminal input to loopback", () => {
-  const {store, calls, relay} = connectedStore();
+  const {store, calls, relay,roster} = connectedStore();
+  store.draftMode.set(false);
+  relay.emit({type:"session.event",sessionId:"chat",sourceMachineId:"a",seq:1,
+    event:{kind:"permission_request",data:{requestId:"first",tool:"Read"}}});
+  roster({status:"running"});
+  const permission = store.permissionTarget();
+  expect(!!permission).toBe(true);
   store.composerDraft.set("private");
   relay.emit({type:"nsh.relay.state",state:"disconnected"});
   store.sendMessage();
   store.setSessionModel("model");
   store.setSessionPermissionMode("auto");
   store.interruptActiveSession();
-  for (const sessionId of ["chat","missing"]) {
-    store.decidePermission({sessionId, requestId:"id", toolName:"Read", summary:"", ts:""}, "allow","once");
-  }
+  store.decidePermission(permission,"allow");
   store.sendTerminalInput("relay","tty","secret");
   expect(calls.join()).toBe("");
   expect(store.composerDraft()).toBe("private");

@@ -270,8 +270,54 @@ fn binary_frame(header: BinaryFrameHeader, payload: &[u8]) -> BinaryFrameMessage
 // Routing
 // ---------------------------------------------------------------------------------------------
 
-/// A command that names a machine goes to that machine, and to no other.
-///
+/// A newer list from a different host can overwrite the route learned by session id.
+/// An approval or question answer must still go only to the host that asked.
+#[tokio::test]
+async fn prompt_replies_are_pinned_even_when_another_machine_claims_the_session() {
+    use kax_protocol::generated::{
+        PermissionDecision, PermissionDecisionDecision, PermissionDecisionScope, QuestionAnswer,
+        QuestionAnswerOutcome,
+    };
+    let a = FakeTransport::new("m-a");
+    let b = FakeTransport::new("m-b");
+    let pool = pool_over(vec![Arc::clone(&a), Arc::clone(&b)]);
+    pool.add_machine("m-a").await;
+    pool.add_machine("m-b").await;
+    a.emit(&list_result_for("chat"));
+    b.emit(&list_result_for("chat"));
+    let before_a = a.sent().len();
+    let before_b = b.sent().len();
+    let decision = PermissionDecision {
+        decision: PermissionDecisionDecision::Allow,
+        request_id: "approval".into(),
+        scope: PermissionDecisionScope::Once,
+        session_id: "chat".into(),
+        r#type: PermissionDecision::TYPE.into(),
+        user_id: "me".into(),
+    };
+    let answer = QuestionAnswer {
+        answers: vec![],
+        notes: Some("test".into()),
+        outcome: QuestionAnswerOutcome::Answered,
+        request_id: "question".into(),
+        session_id: "chat".into(),
+        r#type: QuestionAnswer::TYPE.into(),
+        user_id: "me".into(),
+    };
+    assert!(pool.decide_permission_on("m-a", decision.clone()));
+    assert!(pool.answer_question_on("m-a", answer.clone()));
+    assert!(!pool.decide_permission_on("missing", decision.clone()));
+    assert!(!pool.answer_question_on("missing", answer.clone()));
+    assert_eq!(b.sent().len(), before_b);
+    assert_eq!(
+        a.sent()[before_a..],
+        [
+            ClientCommand::PermissionDecision(decision),
+            ClientCommand::QuestionAnswer(answer),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn removing_a_registration_reaches_only_the_selected_machine() {
     let a = FakeTransport::new("m-a");

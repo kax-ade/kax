@@ -1048,6 +1048,33 @@ impl SessionTransport for MultiMachineTransport {
 }
 
 impl MultiMachineTransport {
+    /// Reply only to the prompt's source. A later inventory may have changed the
+    /// route learned by session id, and these commands carry no machine id.
+    pub fn decide_permission_on(
+        &self,
+        machine_id: &str,
+        decision: kax_protocol::generated::PermissionDecision,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::PermissionDecision(decision));
+        true
+    }
+
+    /// Pin question replies (including free text) to the host that asked.
+    pub fn answer_question_on(
+        &self,
+        machine_id: &str,
+        answer: kax_protocol::generated::QuestionAnswer,
+    ) -> bool {
+        let Some(client) = self.member(machine_id) else {
+            return false;
+        };
+        client.send(&ClientCommand::QuestionAnswer(answer));
+        true
+    }
+
     /// Remove one registration on a known host. The legacy command has no machine id,
     /// so using the generic send path would broadcast the removal across the fleet.
     /// A true result means dispatched; wait for project.lifecycle to confirm removal.

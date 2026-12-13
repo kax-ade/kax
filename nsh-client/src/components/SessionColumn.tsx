@@ -1,3 +1,5 @@
+import { PermissionPrompt } from "./transcript/PermissionPrompt";
+import { AgentQuestionCard } from "./transcript/AgentQuestionCard";
 import { Clipboard, computed, effect, List, signal, Text, View, type ListRef } from "nsh";
 import { session } from "../../../packages/client/src/i18n/catalogs/en/session";
 import { BranchDialog } from "./transcript/BranchDialog";
@@ -343,6 +345,7 @@ export function SessionColumn(props: { store: KaxStore }) {
     }
   });
   const measuredPaneWidth = signal<number>(0);
+  const paneHeight = signal(720);
   const titleDraft = signal<string>("");
   const titleFocused = signal<boolean>(false);
   let transcriptListRef: ListRef | undefined;
@@ -431,6 +434,7 @@ export function SessionColumn(props: { store: KaxStore }) {
       onLayout={(e) => {
         if (e.bounds.size.width > 0) {
           measuredPaneWidth.set(e.bounds.size.width);
+          if (e.bounds.size.height > 0) paneHeight.set(e.bounds.size.height);
         }
       }}
     >
@@ -750,80 +754,6 @@ export function SessionColumn(props: { store: KaxStore }) {
             </View>
           ) : null}
 
-          {/* Pending Approval Queue Bar */}
-          {store.activeApprovals().length > 0 ? (
-            <View class="mx-4 mt-2 p-3 rounded-lg bg-warn/10 border border-warn/40 gap-2">
-              <View class="flex-row items-center justify-between gap-2">
-                <View class="flex-row items-center gap-1.5">
-                  <Icon name="shield" size={14} tone="warn" />
-                  <Text class="text-warn text-xs font-semibold">
-                    {`Approval required · ${store.activeApprovals()[0].toolName}`}
-                  </Text>
-                </View>
-                {store.activeApprovals().length > 1 ? (
-                  <Text class="text-warn text-[11px]">
-                    {`+${store.activeApprovals().length - 1} queued`}
-                  </Text>
-                ) : null}
-              </View>
-              <Text class="text-foreground text-xs">
-                {store.activeApprovals()[0].summary}
-              </Text>
-              {store.activeApprovals()[0].rawInput ? (
-                <Text
-                  style={{ fontFamily: FONT_MONO }}
-                  class="text-muted-foreground text-xs line-clamp-4"
-                >
-                  {store.activeApprovals()[0].rawInput}
-                </Text>
-              ) : null}
-              <View class="flex-row items-center gap-2 pt-0.5">
-                <Button
-                  testID="approve-once-btn"
-                  disabled={!!store.composerBlock()}
-                  class="px-3 py-1 rounded-md bg-ok hover:bg-ok/90"
-                  onPress={() =>
-                    store.decidePermission(
-                      store.activeApprovals()[0],
-                      "allow",
-                      "once",
-                    )
-                  }
-                >
-                  <Text class="text-primary-foreground text-xs font-semibold">Allow once</Text>
-                </Button>
-                <Button
-                  testID="approve-session-btn"
-                  disabled={!!store.composerBlock()}
-                  class="px-3 py-1 rounded-md bg-accent hover:bg-row-selected"
-                  onPress={() =>
-                    store.decidePermission(
-                      store.activeApprovals()[0],
-                      "allow",
-                      "session",
-                    )
-                  }
-                >
-                  <Text class="text-foreground text-xs font-medium">Allow for session</Text>
-                </Button>
-                <Button
-                  testID="deny-approval-btn"
-                  disabled={!!store.composerBlock()}
-                  class="px-3 py-1 rounded-md bg-destructive hover:bg-destructive/90"
-                  onPress={() =>
-                    store.decidePermission(
-                      store.activeApprovals()[0],
-                      "deny",
-                      "once",
-                    )
-                  }
-                >
-                  <Text class="text-destructive-foreground text-xs font-semibold">Deny</Text>
-                </Button>
-              </View>
-            </View>
-          ) : null}
-
           {/* Center Transcript Row: RoundNav + Virtualized List + optional pinned SummaryCard */}
           <View class="flex-1 flex-row">
             <RoundNav
@@ -886,13 +816,14 @@ export function SessionColumn(props: { store: KaxStore }) {
                 </View>
               ) : null}
 
-              {/* Inline RunningPlan & ActivityLine docked directly above ComposerCard */}
               {sessionRunning() ? (
                 <RunningPlan
                   steps={() => store.activeTranscript().plan}
                   activity={() => store.activeTranscript().activity}
                 />
               ) : null}
+              <AgentQuestionCard store={store} maxHeight={paneHeight()/2}/>
+              <PermissionPrompt store={store}/>
               <ComposerCard store={store} />
             </View>
 

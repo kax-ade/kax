@@ -28,6 +28,7 @@ export interface ToolResultDetail {
 }
 
 export interface SessionTranscriptState {
+  promptEvents?: WireEvent[];
   history?: EventNode;
   entries: TranscriptEntry[];
   approvals: PendingApproval[];
@@ -528,6 +529,8 @@ export function reduceSessionEvent(
 
   return {
     history: { event: wire, previous: prev.history },
+    promptEvents: ["permission_request","permission_withdrawn","approval_resolved","agent_question","question_answered"].includes(kind)
+      ? [...(prev.promptEvents ?? []),wire] : prev.promptEvents,
     entries,
     approvals,
     plan,

@@ -15,6 +15,8 @@ mount(() => {
     vcsStatus:async()=>"{}",
     branchSession() {last.set("Branched"); return "fork";},
     resumeSession() {last.set("Resume requested"); return "resume";},
+    decidePermission(_id:string,req:string,decision:string,scope:string) {last.set([req,decision,scope].join(":"));},
+    answerQuestion(_id:string,req:string,payload:string) {last.set(req+":"+payload);},
     takeoverSession(_id:string, kill:boolean) {
       last.set(kill ? "Forced" : "Asked");
       return "stop";
@@ -23,9 +25,33 @@ mount(() => {
   store.connectionState.set("connected");
   store.localProjects.set([{machineId:"local",projectId:"p",name:"Repo",path:"/repo"}]);
   store.selectedSessionId.set("chat");
+  let seq = 0;
+  function request(requestId:string,tool:string) {
+    emit(JSON.stringify({type:"session.list.result",sessions:[
+      {sessionId:"chat",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",status:"running",lastSeq:seq}]}));
+    emit(JSON.stringify({type:"session.event",sessionId:"chat",seq:++seq,event:{kind:"permission_request",data:{requestId,tool}}}));
+  }
   emit(JSON.stringify({type:"session.list.result",sessions:[{sessionId:"chat",machineId:"local",state:"occupied",
     vendor:"codex",cwd:"/repo",lastSeq:0,occupant:{kind:"process",pid:123,processName:"Writer"}}]}));
   return <View class="flex-1">
+    <View class="flex-row gap-2">
+      <Button testID="observe" onPress={()=>emit(JSON.stringify({type:"presence",sessionId:"chat",viewers:[{userId:"local-nsh",role:"observer"}]}))}><Text>Observe</Text></Button>
+      <Button testID="write" onPress={()=>emit(JSON.stringify({type:"presence",sessionId:"chat",viewers:[]}))}><Text>Write</Text></Button>
+    </View>
+    <Button testID="ask" onPress={()=>{
+      request("one","Read");
+      const options = [{id:"a",label:"Alpha"},{id:"b",label:"Beta"}];
+      emit(JSON.stringify({type:"session.event",sessionId:"chat",seq:++seq,event:{kind:"agent_question",
+        data:{requestId:"q",vendorTool:"Ask",allowNotes:true,questions:[
+          {id:"target",prompt:"Which platform?",kind:"select",options},
+          {id:"extras",prompt:"Include extras?",kind:"multi_select",options,allowOther:true},
+          {id:"unknown",prompt:"Unknown",kind:"future",options},
+        ]}}}));
+    }}><Text>Ask</Text></Button>
+    <Button testID="request-one" onPress={()=>request("one","Read")}><Text>Request one</Text></Button>
+    <Button testID="request-two" onPress={()=>request("two","Edit")}><Text>Request two</Text></Button>
+    <Button testID="withdraw-two" onPress={()=>emit(JSON.stringify({type:"session.event",sessionId:"chat",seq:++seq,
+      event:{kind:"permission_withdrawn",data:{requestId:"two",reason:"Deadline passed"}}}))}><Text>Withdraw</Text></Button>
     <Button testID="origin" onPress={()=>emit(JSON.stringify({type:"session.list.result",sessions:[
       {sessionId:"chat",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",lastSeq:0,
         branchedFrom:{sessionId:"original",machineId:"local",title:"Original",vendor:"claude",method:"seeded",truncated:true}},
