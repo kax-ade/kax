@@ -5,6 +5,7 @@ import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, Rela
 import { bytesToBase64, foldAttachmentPaths } from "./src/attachments";
 import { parseSearchQuery } from "./src/components/pages/SearchPage";
 import { describeToolCall } from "./src/components/transcript/ToolRun";
+import { elapsedLabel } from "./src/components/transcript/RunningPlan";
 import {
   approvalNotificationId,
   parseApprovalNotificationSessionId,
@@ -517,6 +518,54 @@ test("a replay starting inside a response keeps its header without inventing a p
   expect(app.layout("id:pinned-round-header-u-3")!.y - app.layout("id:transcript-list")!.y).toBe(20);
 });
 
+test("Escape dismisses the command menu before interrupting a running turn in the composer", async () => {
+  const app = await open("./Occupied.fixture.tsx",{platform:"windows",width:1100,height:900});
+  await app.press("id:work");
+  await app.wait(50);
+  expect(app.texts()).toContain("esc to interrupt");
+  await app.paste("id:composer-input",{text:"/new"});
+  expect(app.layout("id:slash-command-menu")!.hidden).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.texts().includes("Interrupted")).toBe(false);
+  expect(app.layout("id:slash-command-menu")).toBeNull();
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("Interrupted");
+});
+
+test("an untracked Gemini mirror can have a live plan without offering a managed interrupt", () => {
+  const s = {sessionId:"mirror",machineId:"local",vendor:"gemini",cwd:"/repo",state:"dead",status:"running",lastSeq:2};
+  const running = reduceSessionEvent(emptyTranscriptState(), {type:"session.event",sessionId:s.sessionId,seq:1,
+    event:{kind:"state_update",data:{state:"running"}}});
+  const state = reduceSessionEvent(running,{type:"session.event",sessionId:s.sessionId,seq:2,
+    event:{kind:"plan",data:{entries:[{content:"Review",status:"in_progress"}]}}});
+  const mirror = buildTranscriptDisplay(state,new Set(),s);
+  expect(mirror.roundOpen).toBe(true);
+  expect(mirror.plan?.[0].content).toBe("Review");
+  expect(mirror.activity.kind).toBe("idle");
+  expect(buildTranscriptDisplay(state,new Set(),{...s,tracked:true}).roundOpen).toBe(false);
+});
+
+test("activity clock handles future, missing and multi-minute timestamps", () => {
+  const now = Date.parse("2026-05-24T12:02:01Z");
+  expect(elapsedLabel(now,"2026-05-24T12:02:04Z")).toBe("0s");
+  expect(elapsedLabel(now,"")).toBe("");
+  expect(elapsedLabel(now,"2026-05-24T12:00:00Z")).toBe("2:01");
+});
+
+test("an inline plan survives the gap between tools but leaves the transcript on idle", async () => {
+  const app = await open("./ToolRun.fixture.tsx", {platform:"windows", width:1100, height:870});
+  await app.press("id:plan");
+  expect(app.texts()).toContain("Plan 1/2");
+  expect(app.texts()).toContain("Read files");
+  await app.press("id:running-plan-toggle");
+  expect(app.texts().includes("Read files")).toBe(false);
+  expect(app.texts()).toContain("Run checks");
+  expect(app.layout("id:activity-line")!.y).toBeLessThan(app.layout("id:composer-input")!.y);
+  await app.press("id:settle");
+  expect(app.layout("id:running-plan")).toBeNull();
+  expect(app.layout("id:activity-line")).toBeNull();
+});
+
 test("a completed turn stays idle across metadata replay", () => {
   let state = emptyTranscriptState();
   for (const phase of ["turn/started", "turn/completed", "thread_settings_applied"]) {
@@ -531,6 +580,8 @@ test("a completed turn stays idle across metadata replay", () => {
 test("response header folds the work while retaining the answer", async () => {
   const app = await open("./ToolRun.fixture.tsx", { platform: "windows", width: 1100, height: 800 });
   await app.press("id:round");
+  expect(app.texts()).toContain("git log");
+  await app.press("id:settle");
   await app.press("id:error");
   expect(app.texts()).toContain("Late error");
   expect(app.texts()).toContain("One change");

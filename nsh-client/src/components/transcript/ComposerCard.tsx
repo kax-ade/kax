@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import { OccupiedNotice } from "./OccupiedNotice";
 import { SuspensionNotice } from "./SuspensionNotice";
@@ -116,7 +116,18 @@ export function ComposerCard(props: { store: KaxStore }) {
     void store.sendMessage(base);
   }
 
-  const isRunning = () => store.activeTranscript().activity !== null;
+  const isRunning = () => store.activeTranscriptDisplay().activity.kind === "running";
+  const inputFocused = signal(false);
+  effect(() => {
+    if (!inputFocused() || store.draftMode() || store.branch.intent() || store.settingsOpen() ||
+        store.pluginsOpen() || store.commandPaletteOpen() || store.activeWorkspacePage()) return;
+    const menu = slashMatches().length || mentionMatches().length;
+    if (!menu && (!isRunning() || store.decisionBlock())) return;
+    return keymap.bind("escape", () => {
+      if (slashMatches().length || mentionMatches().length) menuDismissed.set(true);
+      else if (isRunning() && !store.decisionBlock()) store.interruptActiveSession();
+    }, {when:"always",forFocus:true});
+  });
   const canSend = () =>
     !store.composerBlock() &&
     (store.composerDraft().trim().length > 0 || attachments().length > 0) &&
@@ -235,6 +246,7 @@ export function ComposerCard(props: { store: KaxStore }) {
           {store.activeSession()?.suspension ? <SuspensionNotice store={store}/> : <View class="px-3 pt-3 pb-1">
             <Input
               testID="composer-input" disabled={store.sending() || !!store.composerBlock()}
+              onFocus={()=>inputFocused.set(true)} onBlur={()=>inputFocused.set(false)}
               class="w-full bg-transparent text-foreground text-sm"
               style={{ minHeight: 46, maxHeight: 160 }}
               multiline

@@ -545,7 +545,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }
   const activeTranscriptDisplay = computed(() => {
     roundRevision();
-    return buildTranscriptDisplay(activeTranscript(), expandedRounds);
+    return buildTranscriptDisplay(activeTranscript(), expandedRounds, activeSession());
   });
 
   const activeSummaryHasContent = computed<boolean>(() => {

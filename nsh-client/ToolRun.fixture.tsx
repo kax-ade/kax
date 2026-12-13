@@ -21,6 +21,12 @@ mount(() => {
   push("tool_call", { id: "1", name: "Bash", input: { command: "git status" } });
   return (
     <View class="flex-1">
+      <Button testID="plan" onPress={()=>{
+        push("state_update",{state:"running"});
+        push("plan",{entries:[{content:"Read files",status:"completed"},{content:"Run checks",status:"in_progress"}]});
+        push("tool_result",{id:"1",output:"clean"});
+      }}><Text>Plan</Text></Button>
+      <Button testID="settle" onPress={()=>push("state_update",{state:"idle"})}><Text>Settle</Text></Button>
       <Button testID="batch" onPress={() => {
         push("user_message", { text: "Check branches" });
         push("tool_call", { toolCallId: "cell", name: "exec", input:

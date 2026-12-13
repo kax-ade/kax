@@ -68,7 +68,7 @@ function QuietThoughtRow(props: { text: string }) {
 
 function ResponseHeader(props: { store: KaxStore; row: Extract<TranscriptDisplayItem, { kind: "response" }>; pinned?: boolean }) {
   const { store, row } = props;
-  const running = () => row.latest && !!store.activeTranscript().activity;
+  const running = () => row.latest && store.activeTranscriptDisplay().roundOpen;
   const clock = signal(Date.now());
   effect(() => {
     if (!running()) return;
@@ -172,6 +172,7 @@ function DisplayRow(props: { store: KaxStore; item: () => TranscriptDisplayItem 
       <View class="w-full max-w-[800px]">
         {(() => {
           const cur = item();
+          if (cur.kind === "activity") return <RunningPlan store={store}/>;
           if (cur.kind === "response") return <ResponseHeader store={store} row={cur} />;
           if (cur.kind === "time_divider") {
             return (
@@ -408,14 +409,7 @@ export function SessionColumn(props: { store: KaxStore }) {
       !isWideForPinnedSummary(),
   );
 
-  const sessionRunning = () => {
-    const st = (store.activeSession()?.status || "").toLowerCase();
-    return (
-      st.includes("busy") ||
-      st.includes("stream") ||
-      store.activeTranscript().activity !== null
-    );
-  };
+  const sessionRunning = () => store.activeTranscriptDisplay().activity.kind !== "idle";
 
   const compactHeader = computed(
     () => measuredPaneWidth() > 0 && measuredPaneWidth() < 560,
@@ -759,7 +753,7 @@ export function SessionColumn(props: { store: KaxStore }) {
             <RoundNav
               rounds={() => store.activeTranscriptDisplay().rounds}
               visibleRounds={visibleRounds}
-              running={() => sessionRunning()}
+              running={() => store.activeTranscriptDisplay().roundOpen}
               onSelectRound={(idx) => jumpToRound(idx)}
             />
 
@@ -816,12 +810,6 @@ export function SessionColumn(props: { store: KaxStore }) {
                 </View>
               ) : null}
 
-              {sessionRunning() ? (
-                <RunningPlan
-                  steps={() => store.activeTranscript().plan}
-                  activity={() => store.activeTranscript().activity}
-                />
-              ) : null}
               <AgentQuestionCard store={store} maxHeight={paneHeight()/2}/>
               <PermissionPrompt store={store}/>
               <ComposerCard store={store} />

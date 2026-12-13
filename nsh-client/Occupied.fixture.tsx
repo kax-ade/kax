@@ -15,6 +15,7 @@ mount(() => {
     vcsStatus:async()=>"{}",
     branchSession() {last.set("Branched"); return "fork";},
     resumeSession() {last.set("Resume requested"); return "resume";},
+    interruptSession() {last.set("Interrupted");},
     decidePermission(_id:string,req:string,decision:string,scope:string) {last.set([req,decision,scope].join(":"));},
     answerQuestion(_id:string,req:string,payload:string) {last.set(req+":"+payload);},
     takeoverSession(_id:string, kill:boolean) {
@@ -35,6 +36,12 @@ mount(() => {
     vendor:"codex",cwd:"/repo",lastSeq:0,occupant:{kind:"process",pid:123,processName:"Writer"}}]}));
   return <View class="flex-1">
     <View class="flex-row gap-2">
+      <Button testID="work" onPress={()=>{
+        emit(JSON.stringify({type:"session.list.result",sessions:[
+          {sessionId:"chat",machineId:"local",vendor:"codex",cwd:"/repo",state:"alive",status:"running",lastSeq:seq}]}));
+        emit(JSON.stringify({type:"session.event",sessionId:"chat",seq:++seq,ts:new Date().toISOString(),
+          event:{kind:"state_update",data:{state:"running"}}}));
+      }}><Text>Work</Text></Button>
       <Button testID="observe" onPress={()=>emit(JSON.stringify({type:"presence",sessionId:"chat",viewers:[{userId:"local-nsh",role:"observer"}]}))}><Text>Observe</Text></Button>
       <Button testID="write" onPress={()=>emit(JSON.stringify({type:"presence",sessionId:"chat",viewers:[]}))}><Text>Write</Text></Button>
     </View>

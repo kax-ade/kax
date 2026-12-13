@@ -4,11 +4,14 @@ import type {
   PlanStep,
   PlanStepStatus,
   RawSessionEvent,
+  SessionSummary,
   SessionOutputItem,
   TranscriptEntry,
 } from "./types";
 import { formatTurnTimestamp } from "./ui/tokens";
 import { eventsToMessages } from "../../packages/client/src/components/transcript/convert";
+import { lifecycleKnown, sessionActivity } from "../../packages/client/src/components/transcript/activity";
+import { runningPlan } from "../../packages/client/src/components/transcript/board";
 import { isSubagentEvent } from "../../packages/client/src/store/subagents";
 
 type WireEvent = Parameters<typeof eventsToMessages>[0][number];
@@ -50,6 +53,7 @@ export interface TranscriptRound {
 }
 
 export type TranscriptDisplayItem =
+  | { kind:"activity"; id:string }
   | { kind: "time_divider"; id: string; label: string }
   | { kind: "response"; id: string; anchor: TranscriptEntry; end?: string; latest: boolean; collapsible: boolean; expanded: boolean }
   | { kind: "entry"; id: string; entry: TranscriptEntry; roundIndex?: number }
@@ -544,11 +548,8 @@ export function reduceSessionEvent(
 // Use the same wire-to-tool projection as the Tauri client. A single displayed
 // call can span several wire events (native commands, polls, and task results).
 // Keep the native prompt/markdown rows and their stable disclosure identities.
-function projectTools(state: SessionTranscriptState, roundEnds: string[]) {
+function projectTools(state: SessionTranscriptState, roundEnds: string[], events: WireEvent[]) {
   if (!state.history) return state;
-  const events: WireEvent[] = [];
-  for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
-  events.reverse();
   let round = -1;
   for (const { event, ts } of events) {
     if (event.kind === "user_message" && extractText((event.data ?? {}) as Record<string, unknown>)) {
@@ -611,16 +612,27 @@ function projectTools(state: SessionTranscriptState, roundEnds: string[]) {
  * - Consecutive tool_calls grouped into a single quiet `tool_run` block
  * - Round index metadata for `RoundNav` dot rail
  */
-export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">): {
-  items: TranscriptDisplayItem[];
-  rounds: TranscriptRound[];
-  roundDisplayIndices: number[];
-} {
+export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?: Pick<ReadonlySet<TranscriptEntry>, "has">,
+  session?: SessionSummary|null) {
   const items: TranscriptDisplayItem[] = [];
   const rounds: TranscriptRound[] = [];
   const roundDisplayIndices: number[] = [];
   const roundEnds: string[] = [];
-  const projection = projectTools(state, roundEnds);
+  const events: WireEvent[] = [];
+  for (let node: EventNode | undefined = state.history; node; node = node.previous) events.push(node.event);
+  events.reverse();
+  const projection = projectTools(state, roundEnds, events);
+  const dead = session?.state === "dead";
+  const mirrorRunning = dead && session.tracked !== true && session.vendor === "gemini" && session.status === "running";
+  const live = !!session && (!dead || mirrorRunning);
+  // A running, unprobed mirror can have an open turn without a process
+  // managed by us. Keep its plan and work visible but omit the activity controls.
+  const turn = live ? sessionActivity(events) : {kind:"idle" as const};
+  const activity = dead ? {kind:"idle" as const} : turn;
+  const unsettled = live && !lifecycleKnown(events);
+  const roundOpen = live && (turn.kind !== "idle" || unsettled);
+  const plan = live && (turn.kind !== "idle" || (session.state !== "alive" && unsettled))
+    ? runningPlan(events) : undefined;
   let pendingTools: TranscriptEntry[] = [];
 
   // Track which tool call IDs are actually rendered in this transcript so an orphan
@@ -694,7 +706,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
   }
 
   flushTools();
-  if (!expanded) return { items, rounds, roundDisplayIndices };
+  if (!expanded) return { items, rounds, roundDisplayIndices, activity, plan, roundOpen };
 
   // Fold after pairing results, so a hidden tool's output never becomes an
   // orphan. Navigation indexes must refer to the visible list, not raw events.
@@ -721,7 +733,8 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     const body = items.slice(start + 1, end - Number(divider));
     const tail = body.at(-1);
     if (tail) {
-      const open = expanded.has(prompt.entry);
+      const active = i === rounds.length - 1 && roundOpen;
+      const open = active || expanded.has(prompt.entry);
       // Errors and unmatched results stay visible even if they arrive after
       // the answer. A closing thought shouldn't displace the answer either.
       const final = body.findLast(row => row.kind === "tool_run" ||
@@ -730,7 +743,7 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
         (row.kind === "entry" && (row.entry.kind === "error" || row.entry.kind === "tool_result"));
       visible.push({
         kind: "response", id: `response-${prompt.id}`, anchor: prompt.entry, end: roundEnds[i],
-        latest: i === rounds.length - 1, collapsible: body.some(row => !keep(row)), expanded: open,
+        latest: i === rounds.length - 1, collapsible: !active && body.some(row => !keep(row)), expanded: open,
       });
       for (const row of body) {
         if (open || keep(row)) visible.push(row);
@@ -738,5 +751,6 @@ export function buildTranscriptDisplay(state: SessionTranscriptState, expanded?:
     }
     if (divider) visible.push(items[end - 1]);
   }
-  return { items: visible, rounds, roundDisplayIndices: indices };
+  if (plan || activity.kind !== "idle") visible.push({kind:"activity",id:"activity"});
+  return { items: visible, rounds, roundDisplayIndices: indices, activity, plan, roundOpen };
 }

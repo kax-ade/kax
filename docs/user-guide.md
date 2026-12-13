@@ -2292,6 +2292,11 @@ above tool requests. Select answers, add notes where offered, or choose **Skip**
 If several questions are open, the newest appears first. You can type a normal
 message again once all questions have been answered, skipped or withdrawn.
 
+While the agent works, the current plan and activity appear at the end of the transcript.
+Collapse the plan to see just the current step and completion count. In the NSH
+composer, **Esc** closes an open command or mention menu first. With no menu open,
+it interrupts the running turn.
+
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
 
