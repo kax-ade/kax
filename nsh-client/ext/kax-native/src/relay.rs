@@ -150,6 +150,7 @@ impl RelayFleetClient {
 
     async fn org_request(
         this: Instance<Self>,
+        method: &'static str,
         route: String,
         body: Option<serde_json::Value>,
     ) -> Result<String, String> {
@@ -159,7 +160,7 @@ impl RelayFleetClient {
         })?;
         let bearer = rest.authenticate().await.map_err(|err| err.to_string())?;
         let response = http.send(HttpRequest {
-            method: if body.is_some() { "POST" } else { "GET" },
+            method,
             url: format!("{}{}", url.trim_end_matches('/'), route),
             headers: vec![
                 ("authorization".into(), format!("Bearer {bearer}")),
@@ -196,12 +197,12 @@ impl RelayFleetClient {
 
     /// Read the authenticated account's workspaces, projects and checkouts.
     pub async fn org_tree(this: Instance<Self>) -> Result<String, String> {
-        Self::org_request(this, "/org".into(), None).await
+        Self::org_request(this, "GET", "/org".into(), None).await
     }
 
     /// Create one named workspace project, even before it has a checkout.
     pub async fn create_org_project(this: Instance<Self>, workspace_id: String, name: String) -> Result<String, String> {
-        Self::org_request(this, format!("/workspaces/{}/projects", route_id(&workspace_id)?),
+        Self::org_request(this, "POST", format!("/workspaces/{}/projects", route_id(&workspace_id)?),
             Some(serde_json::json!({"name":name}))).await
     }
 
@@ -209,8 +210,59 @@ impl RelayFleetClient {
     pub async fn create_checkout(
         this: Instance<Self>, project_id: String, machine_id: String, path: String, daemon_project_id: String,
     ) -> Result<String, String> {
-        Self::org_request(this, format!("/projects/{}/checkouts", route_id(&project_id)?),
+        Self::org_request(this, "POST", format!("/projects/{}/checkouts", route_id(&project_id)?),
             Some(serde_json::json!({"machineId":machine_id,"path":path,"daemonProjectId":daemon_project_id}))).await
+    }
+
+    /// Account identity used for project permissions.
+    #[getter]
+    pub fn relay_user_id(&self) -> Option<String> {
+        self.active.as_ref().map(|a| a.user_id.clone())
+    }
+
+    /// Read the workspace directory for inherited roles.
+    pub async fn workspace_members(this: Instance<Self>, id: String) -> Result<String, String> {
+        Self::org_request(this, "GET", format!("/workspaces/{}/members", route_id(&id)?), None).await
+    }
+
+    /// Read explicit project owners and role overrides.
+    pub async fn project_members(this: Instance<Self>, id: String) -> Result<String, String> {
+        Self::org_request(this, "GET", format!("/projects/{}/members", route_id(&id)?), None).await
+    }
+
+    /// Rename a project without modifying its checkouts.
+    pub async fn rename_org_project(
+        this: Instance<Self>, id: String, name: String,
+    ) -> Result<String, String> {
+        Self::org_request(this, "PATCH", format!("/projects/{}", route_id(&id)?),
+            Some(serde_json::json!({ "name": name }))).await
+    }
+
+    /// Delete only the relay project and its associations.
+    pub async fn delete_org_project(this: Instance<Self>, id: String) -> Result<String, String> {
+        Self::org_request(this, "DELETE", format!("/projects/{}", route_id(&id)?), None).await
+    }
+
+    /// Set a role override, or remove it to inherit workspace access.
+    pub async fn set_project_role(
+        this: Instance<Self>, id: String, user_id: String, role: Option<String>,
+    ) -> Result<String, String> {
+        let path = format!("/projects/{}/members", route_id(&id)?);
+        match role.as_deref() {
+            None => Self::org_request(this, "DELETE",
+                format!("{path}/{}", route_id(&user_id)?), None).await,
+            Some("viewer" | "member" | "admin") => Self::org_request(this, "POST", path,
+                Some(serde_json::json!({ "userId": user_id, "role": role }))).await,
+            _ => Err("Invalid project role".to_owned()),
+        }
+    }
+
+    /// Transfer project ownership to another workspace member.
+    pub async fn transfer_project_ownership(
+        this: Instance<Self>, id: String, user_id: String,
+    ) -> Result<String, String> {
+        Self::org_request(this, "POST", format!("/projects/{}/transfer-ownership", route_id(&id)?),
+            Some(serde_json::json!({ "userId": user_id }))).await
     }
 
     /// Send project.add only to the selected machine. Its lifecycle event acknowledges the request.
@@ -819,6 +871,32 @@ impl RelayFleetClient {
             }),
         );
         Ok(())
+    }
+
+    /// Return only the locations the remote daemon makes available to the file picker.
+    pub async fn browse_roots(this: Instance<Self>, machine_id: String) -> Result<String, String> {
+        use kax_protocol::generated::FsRootsCmd;
+        let (pool, _) = this.with(|c| c.pool())?;
+        let request_id = format!("roots-{}", uuid::Uuid::new_v4());
+        let cmd = FsRootsCmd {
+            machine_id: machine_id.clone(),
+            request_id: request_id.clone(),
+            r#type: FsRootsCmd::TYPE.to_owned(),
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let _subscription = pool.on_machine_event(move |source, event| {
+            if let DaemonEvent::FsRootsResult(result) = event {
+                if source == machine_id && result.request_id == request_id {
+                    let _ = tx.try_send(result.clone());
+                }
+            }
+        });
+        SessionTransport::send(pool.as_ref(), &ClientCommand::FsRootsCmd(cmd));
+        let roots = tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), rx.recv())
+            .await
+            .map_err(|_| "remote fs.roots timed out".to_owned())?
+            .ok_or("remote fs.roots cancelled")?;
+        serde_json::to_string(&roots).map_err(|err| err.to_string())
     }
 
     /// Lists a directory on a remote machine via `fs.listDir`.

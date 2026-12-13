@@ -558,6 +558,9 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   let requestId = "";
   const workspace = { workspaceId:"w", name:"Team", role:"member", projects:[] };
   const shared = sharedProjectStore({
+    relayUserId:"me",
+    workspaceMembers:async () => "[]", projectMembers:async () => "[]", renameOrgProject:async () => "",
+    deleteOrgProject:async () => "",setProjectRole:async () => "",transferProjectOwnership:async () => "",
     orgTree: async () => JSON.stringify({workspaces:[workspace]}),
     createOrgProject: async (workspaceId, name) => JSON.stringify({workspaceId,name,projectId:"p"}),
     registerFolder: (machine, path, id) => { requestId = id; calls.push(machine + path); },
@@ -584,6 +587,72 @@ test("checkout waits for the targeted daemon, deduplicates retries and cancels o
   ack("a");
   expect(await cancelled).toContain("disconnected");
   expect(calls.join(",")).toBe("a/app,daemon-a,a/other");
+});
+
+test("remote Browse stages the selected folder on its machine without registering it until Create", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Example");
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  await app.press("id:project-browse");
+  await app.wait(50);
+  expect(app.texts()).toContain("Browse Beta");
+  await app.press("id:open-dir-code");
+  await app.wait(50);
+  await app.press("id:select-folder");
+  expect(app.texts()).toContain("/b/code");
+  expect(app.texts().includes("create:Example")).toBe(false);
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("create:Example,b:/b/code");
+});
+
+test("shared settings rename, change and inherit roles, then transfer to a non-owner", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
+  await app.press("id:shared");
+  await app.type("id:new-project-name", "Studio");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:edit-p");
+  await app.press("id:project-nav-General");
+  await app.type("id:project-name", " West");
+  await app.press("id:project-rename");
+  await app.wait(50);
+  expect(app.texts()).toContain("Renamed.");
+  await app.press("id:project-nav-Permissions");
+  await app.press("id:project-role-other");
+  await app.press("id:role-viewer");
+  await app.wait(50);
+  expect(app.texts()).toContain("Viewer");
+  await app.press("id:project-role-other");
+  await app.press("id:role-inherit");
+  await app.wait(50);
+  expect(app.texts()).toContain("Workspace role (Member)");
+  await app.press("id:project-nav-General");
+  await app.press("id:project-transfer");
+  await app.press("id:new-owner");
+  await app.press("id:recipient-other");
+  await app.press("id:confirm-transfer");
+  await app.wait(50);
+  expect(app.texts()).toContain("Taylor");
+  expect(app.texts().includes("Transfer ownership")).toBe(false);
+});
+
+test("shared delete only runs on confirmation and leaves machine registrations alone", async () => {
+  const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
+  await app.press("id:shared");
+  await app.type("id:new-project-name", "Studio");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  await app.press("id:edit-p");
+  await app.press("id:project-nav-General");
+  await app.press("id:project-delete");
+  expect(app.texts()).toContain("1 project");
+  await app.press("id:confirm-project-change");
+  await app.wait(50);
+  expect(app.texts()).toContain("No projects yet.");
+  expect(app.texts()).toContain("create:Studio,delete:p");
 });
 
 test("a shared project created without folders accepts a checkout from Edit", async () => {

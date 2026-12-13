@@ -5,6 +5,7 @@ import { WorkspacePageHost } from "./src/components/pages/WorkspacePageHost";
 import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import type { ProjectInfo } from "./src/types";
 import { createKaxStore } from "./src/store";
+import { sharedProjectStore } from "./src/sharedProjects";
 import { sharedFolders } from "./src/projects";
 
 mount(() => {
@@ -13,7 +14,26 @@ mount(() => {
   const manage = signal(false);
   const projects = signal<ProjectInfo[]>([]);
   const actions = signal<string[]>([]);
-  const fake = store.shared;
+  const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
+  let members = [{...directory[0],role:"owner"}];
+  const fake = sharedProjectStore({
+    relayUserId:"me",
+    workspaceMembers:async () => JSON.stringify(directory),
+    projectMembers:async () => JSON.stringify(members),
+    renameOrgProject:async (projectId,name) => JSON.stringify({projectId,name,workspaceId:"studio"}),
+    deleteOrgProject:async id => { actions.update(a => [...a,"delete:"+id]); return ""; },
+    setProjectRole:async (_,id,role) => {
+      members = members.filter(m => m.userId !== id);
+      if (role) members.push({...directory.find(m => m.userId === id)!,role});
+      return "";
+    },
+    transferProjectOwnership:async (_,id) => {
+      members = [{...directory.find(m => m.userId === id)!,role:"owner"}];
+      return "";
+    },
+    orgTree: async () => "", createOrgProject:async () => "", createCheckout:async () => "",
+    registerFolder:() => {},refreshSessions:() => {},
+  }, store.remoteMachines);
   const workspace = {name:"Studio", workspaceId:"studio", role:"owner" as const, projects:[]};
   const stamp = "2026-12-01T00:00:00Z";
   const detected = ["Alpha", "Beta"].map(name => ({
@@ -25,6 +45,7 @@ mount(() => {
   }));
   store.daemonInfo.set({machineId:"m"});
   const managed: typeof store = { ...store, localProjects:projects,
+      switchWorkspace: (filter,id) => { fake.selected.set(id || ""); store.switchWorkspace(filter,id); },
       projects: () => fake.selected() ? sharedFolders(fake.workspaces()[0]) : projects(),
       shared:{...fake,
         create: async (id,name) => {
@@ -38,6 +59,8 @@ mount(() => {
           fake.workspaces.update(ws => ws.map(w => ({...w,projects:w.projects.map(p => ({...p,checkouts:[...p.checkouts,
             {checkoutId:machineId,projectId,machineId,path,daemonProjectId:"d-"+machineId,createdAt:stamp}]}))})));
         }},
+      browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
+        {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
       previewFolder: async path => path,
       importableFolders: signal(detected),
       changeProject: async action => {

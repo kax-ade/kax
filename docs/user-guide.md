@@ -2235,9 +2235,12 @@ daemon's access checks.
   folder locally does not make it a shared project or list its chats under a project there.
 
 In the **NSH client**, choose a shared workspace in the sidebar or on **New project** after
-connecting a saved relay account. Select an online machine and type the path for each checkout.
-To add a checkout later, open **Projects → Edit → Folders**. For local projects, **Name** is
-optional and changes only the display name; **Browse…** opens the system folder picker.
+connecting a saved relay account. Select an online machine, then type a path or use **Browse…**
+to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
+Under **General**, managers can rename or delete a shared project and owners can transfer it.
+Under **Permissions**, choose a project role or restore the inherited workspace role.
+For local projects, **Name** is optional and changes only the display name; **Browse…** opens
+the system folder picker.
 
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.

@@ -1947,6 +1947,12 @@ export function createKaxStore() {
     disconnectRelay,
     refreshRelayMachines,
     selectSession,
+    async browseRemote(machineId: string, path?: string) {
+      if (!remoteMachines().some(m => m.machineId === machineId && m.online)) throw new Error("Machine is offline.");
+      const listing = JSON.parse(await (path ? relayClient.listDir(machineId,path) : relayClient.browseRoots(machineId)));
+      if (listing.error) throw new Error(listing.error);
+      return listing as {home?: string; roots?: {name:string;path:string}[]; path?:string; parent?:string; entries?:FsEntry[]; truncated?:boolean};
+    },
     switchWorkspace,
     openNewChatDraft,
     cancelDraft,

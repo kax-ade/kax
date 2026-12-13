@@ -2,9 +2,10 @@ import { Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
 import type { KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
-import { pathKey, projectEntries, projectKey, registeredProject, writable } from "../../projects";
+import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
 import { Icon } from "../../ui/icons";
 import { formatRelativeTime, ICON_BTN_24, MENU_ITEM_CLASS, MENU_POPUP_CLASS, SECTION_LABEL, SETTINGS_DIALOG_SIZE, TOOLTIP_CLASS } from "../../ui/tokens";
+import { OwnerSection, ProjectAccessStatus, ProjectPermissions } from "./ProjectPermissions";
 import { field, FolderAdder, ProjectMachine, smallButton } from "./NewProjectPage";
 
 const sections = ["General", "Folders", "Permissions"] as const;
@@ -22,6 +23,9 @@ export function ProjectSettings(props: {store: KaxStore}) {
   const online = () => store.remoteMachines().filter(m => m.online);
   const chosen = signal(online()[0]?.machineId ?? "");
   const machine = () => online().find(m => m.machineId === chosen()) ?? (!chosen() ? online()[0] : undefined);
+  const editor = root().sharedId ? store.shared.edit(root().workspaceId!,root().sharedId!) : undefined;
+  if (editor) void editor.load();
+  const canManage = () => local() || editor?.access().canManage;
   const path = signal("");
   const name = signal(root().name);
   const query = signal("");
@@ -50,16 +54,22 @@ export function ProjectSettings(props: {store: KaxStore}) {
     catch (err) { error.set(err instanceof Error ? err.message : String(err)); }
     finally { busy.set(false); }
   }
+  const changed = () => !!name().trim() && name().trim() !== root().name;
   function rename() {
-    if (!name().trim() || !local()) return;
-    store.updateSettings({projectNames: {...store.settings().projectNames, [entry().key]: name().trim()}});
-    notice.set("Saved");
+    if (!canManage() || !changed()) return;
+    void run(async () => {
+      const value = name().trim();
+      if (editor) await editor.rename(value);
+      else store.updateSettings({projectNames: {...store.settings().projectNames, [entry().key]: value}});
+      name.set(value);
+      notice.set("Renamed.");
+    });
   }
   function add(folder: string) {
     if (!current() || !folder) return;
     const {sharedId,workspaceId} = root();
     const target = machine();
-    if (sharedId && workspaceId && target) {
+    if (sharedId && workspaceId && target && editor?.access().canWrite) {
       void run(async () => {
         await store.shared.add(workspaceId,sharedId,target.machineId,folder);
         path.set("");
@@ -115,6 +125,16 @@ export function ProjectSettings(props: {store: KaxStore}) {
   }
   function removeAll() {
     const old = entry();
+    if (!canManage()) return;
+    if (editor) {
+      confirm.set({text:"Delete " + old.root.name + "? The project, its folder list and its members are deleted for everyone in " + workspace()?.name +
+        ". No machine’s folders are unregistered, and no file is touched.", label:"Delete project",
+        run: async () => {
+          await editor.remove();
+          if (store.projectDialog() === route) store.projectDialog.set(null);
+        }});
+      return;
+    }
     confirm.set({text:"Remove " + old.root.name + " and unregister all its folders? Files and chats stay on disk.",label:"Remove project",
       run: async () => {
         for (const p of [...old.folders].reverse()) await store.changeProject({remove:p.projectId!});
@@ -192,14 +212,22 @@ export function ProjectSettings(props: {store: KaxStore}) {
         <Scroll class="flex-1" contentClass="p-4">
           <View class="border-t border-divider pt-4 gap-3">
             {section() === "General" ? <>
-              <Text class={SECTION_LABEL}>Project name</Text>
+              <Text class="text-xs font-medium text-foreground">Name</Text>
               <View class="flex-row gap-2">
-                <Input testID="project-name" class={field + " flex-1"} value={name()} onChange={e => name.set(e.value)} onSubmit={rename} />
-                <Button class={smallButton} disabled={!local() || !name().trim()} onPress={rename}><Text class="text-foreground text-xs">Save</Text></Button>
+                <Input testID="project-name" accessibilityLabel="Project name" class={field + " flex-1 max-w-xs"} value={name()}
+                  disabled={busy() || !canManage()} onChange={e => {name.set(e.value); notice.set(""); error.set("");}} onSubmit={rename} />
+                <Button testID="project-rename" class={smallButton} disabled={busy() || !canManage() || !changed()} onPress={rename}><Text class="text-foreground text-xs">Rename</Text></Button>
               </View>
-              <Text class="text-muted-foreground text-xs">Changing the name here does not rename any folder on disk.</Text>
-              {local() ? <Button class={smallButton + " self-start"} onPress={removeAll}><Text class="text-destructive text-xs">Remove project</Text></Button> : null}
-            </> : section() === "Permissions" ? <Text class="text-sm text-muted-foreground">Project permissions are available in a shared workspace.</Text> : <>
+              {editor?.roster() && !canManage() ? <Text class="text-xs text-muted-foreground">Only workspace owners, admins or project managers can rename or delete this project.</Text> : null}
+              {editor ? <OwnerSection editor={editor} busy={busy()} run={run}/> : null}
+              <View class="gap-2 border-t border-divider pt-4">
+                <Text class={SECTION_LABEL}>Delete project</Text>
+                <Text class="text-xs text-muted-foreground">{editor ? "Deletes " + root().name + " for everyone in " + workspace()?.name + ". Its folders stay on their machines and on disk, and its chats are kept." :
+                  "Deletes " + root().name + " from this machine’s projects. Its folders and their files stay on disk, and its chats are kept."}</Text>
+                <Button testID="project-delete" disabled={busy() || !canManage()} class={smallButton + " self-start"} onPress={removeAll}><Text class="text-destructive text-xs">Delete project…</Text></Button>
+              </View>
+            </> : section() === "Permissions" ? editor ? <ProjectPermissions editor={editor} busy={busy()} run={run}/> :
+              <Text class="text-sm text-muted-foreground">No user permissions for local projects.</Text> : <>
               <View class="gap-1">
                 <Text class={SECTION_LABEL}>Folders</Text>
                 <Text class="text-xs text-muted-foreground">Where this project lives. Folders on this machine can be added and removed here; other machines are listed so you can see the whole project.</Text>
@@ -224,9 +252,10 @@ export function ProjectSettings(props: {store: KaxStore}) {
                   <Icon name="folderOpen" size={14} /><Text class="text-xs text-foreground font-medium">Choose from detected folders…</Text>
                 </Button>
               </> : null}
-              {root().sharedId && workspace() && writable(workspace()!) ? <View class="gap-2">
+              {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
+              {editor?.access().canWrite ? <View class="gap-2">
                 <ProjectMachine store={store} shared machine={machine()} disabled={busy() || (!!machine() && !!path().trim())} choose={id => chosen.set(id)} />
-                <FolderAdder remote value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !machine()} />
+                <FolderAdder remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !machine()} />
               </View> : null}
               <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>
               {local() ? <Text class="text-muted-foreground text-xs">This project has no folders on any other machine.</Text>
