@@ -6,10 +6,25 @@ import { createKaxStore } from "./src/store";
 
 mount(() => {
   const log = signal("");
+  const users = ["Alex","Bao","Cam"].map(displayName=>({displayName,userId:displayName,createdAt:"2026-01-01T00:00:00Z"}));
+  let members = [{...users[0],role:"owner"},{...users[1],role:"member"}];
   const workspace = {workspaceId:"studio", name:"North", role:"owner" as const,
     createdAt:"2026-01-01T12:00:00Z", trustMode:"trusted" as const, projects:[]};
   const store = createKaxStore({onEvent:()=>{}} as unknown as KaxClient, {
     onEvent:()=>{},
+    workspaceMembers:async()=>JSON.stringify(members),
+    relayDirectory:async()=>JSON.stringify(users),
+    machinePermissions:async(machineId:string)=>{
+      if (machineId === "other") return "null";
+      if (machineId === "offline") throw new Error("unavailable");
+      return JSON.stringify({machineId,users:[{userId:"Bao",effective:"read"}]});
+    },
+    changeWorkspaceMember:async(id:string,person:string,role:string|null,adding:boolean)=>{
+      log.set([id,person,role || "remove",adding?"add":"existing"].join(":"));
+      members = members.filter(m=>m.userId!==person);
+      if (role) members.push({...users.find(u=>u.userId===person)!,role});
+      return "";
+    },
     relayUserId:"me", relayUrl:"https://workspace.invalid",
     updateWorkspace: async (id:string, name:string|null, visibility:string|null, description:string|null) => {
       log.set(JSON.stringify([id,name,visibility,description]));
@@ -19,6 +34,7 @@ mount(() => {
   store.relayUrl.set("https://workspace.invalid");
   store.relayAccountId.set("alice");
   store.relayState.set("connected");
+  store.remoteMachines.set(["Desktop","other","offline"].map(machineId=>({machineId,name:machineId,online:true,capabilities:[]})));
   store.shared.workspaces.set([workspace]);
   store.shared.selected.set(workspace.workspaceId);
   store.openWorkspacePage("workspaceSettings");

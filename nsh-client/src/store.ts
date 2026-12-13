@@ -5,6 +5,7 @@ import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
+import { memberRoster } from "./workspaceMembers";
 import { takeoverState } from "./takeover";
 import { branchState } from "./branch";
 import { permissionBarState } from "../../packages/client/src/components/permissionBar";
@@ -145,6 +146,15 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   }>({remote:false, name:"Local", workspace:"", filter:"local", accountId:null, url:null});
   const remoteMachines = signal<RemoteMachineInfo[]>([]);
   const shared = sharedProjectStore(relayClient, remoteMachines, () => relayProjects());
+  function workspaceMembers() {
+    const target = workspaceTarget();
+    return memberRoster(relayClient, () => {
+      if (target !== workspaceTarget() || relayState() !== "connected" ||
+          target.accountId !== relayAccountId() || target.url !== relayUrl() ||
+          target.workspace !== shared.selected()) return;
+      return shared.workspaces().find(w => w.workspaceId === target.workspace);
+    }, remoteMachines, shared.refresh);
+  }
   const dialFailures = signal<Record<string, MachineDialFailure>>({});
   const machineFilter = signal<string>("all"); // "all" | "local" | <machineId>
 
@@ -2313,6 +2323,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     relayAccountLabel,
     relayAccountId,
     workspaceTarget,
+    workspaceMembers,
     remoteMachines,
     dialFailures,
     machineFilter,

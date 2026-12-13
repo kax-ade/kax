@@ -8,6 +8,7 @@ import { MACHINE_SESSION_PAGE_SIZES, type MachineSessionView } from "../../../..
 import type { KaxStore } from "../../store";
 import { chatView } from "../../sessionView";
 import { WorkspaceGeneral } from "./WorkspaceGeneral";
+import { WorkspaceMembers } from "./WorkspaceMembers";
 
 const labels = workspace.section;
 const choices = project.machineSwitcher;
@@ -130,10 +131,11 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
         target.accountId !== store.relayAccountId() || target.url !== store.relayUrl()) return;
     return store.shared.workspaces().find(w => w.workspaceId === target.workspace);
   };
-  type Section = "view"|"connection"|"general";
+  type Section = "view"|"connection"|"general"|"members";
   const chosen = signal<Section | null>(null);
   const section = computed(() => !active() && chosen() !== "connection" ? "view" : chosen() ?? "general");
   const generalTarget = computed(() => section() === "general" ? store.workspaceTarget() : null);
+  const memberTarget = computed(() => section() === "members" ? store.workspaceTarget() : null);
   function item(id: Section) {
     return <Button testID={"workspace-nav-"+id}
       class={"h-7 px-2 justify-center rounded-md "+(section()===id?"bg-background":"hover:bg-background/60")}
@@ -150,11 +152,15 @@ export function WorkspaceSettingsPage(props:{store:KaxStore}) {
       {active() ? <View class="border-t border-divider pt-2 mt-2 gap-1">
         <Text class="text-xs text-muted-foreground px-2">{labels.remote}</Text>
         {item("general")}
+        {item("members")}
       </View> : null}
     </Scroll>
     <View class="flex-1 min-w-0">
       <Text class="text-sm font-medium text-foreground px-4 py-2">{labels[section()]}</Text>
-      {generalTarget() ? <Scroll class="flex-1" contentClass="p-4">
+      {memberTarget() ? <Scroll class="flex-1" contentClass="p-4">
+        {store.relayState() === "connected" ? <WorkspaceMembers store={store}/> :
+          <Text class="text-xs text-muted-foreground">Reconnect to view workspace members.</Text>}
+      </Scroll> : generalTarget() ? <Scroll class="flex-1" contentClass="p-4">
         <WorkspaceGeneral store={store}/>
       </Scroll> : section()==="view" ? <Scroll class="flex-1" contentClass="p-4"><ViewSettings store={store}/></Scroll> :
         <Scroll class="flex-1" contentClass="p-4"><Connection store={store}/></Scroll>}

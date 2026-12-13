@@ -175,6 +175,11 @@ impl RelayFleetClient {
             body: body.map(|value| value.to_string().into_bytes()),
         }).await.map_err(|err| err.to_string())?;
         if !response.ok() {
+            // Permission reads distinguish the relay's owner-only refusal
+            // from a temporarily unreadable machine. Neither means no grants.
+            if method == "GET" && route.ends_with("/permissions") && response.status == 401 {
+                return Ok("null".into());
+            }
             let detail = serde_json::from_slice::<serde_json::Value>(&response.body).unwrap_or_default();
             // Keep the relay's attributed collision for the shared move dialog.
             if response.status == 409 && route.ends_with("/checkouts") && method == "POST" {
@@ -259,6 +264,40 @@ impl RelayFleetClient {
     /// Read the workspace directory for inherited roles.
     pub async fn workspace_members(this: Instance<Self>, id: String) -> Result<String, String> {
         Self::org_request(this, "GET", format!("/workspaces/{}/members", route_id(&id)?), None).await
+    }
+
+    /// Read users known to the authenticated relay.
+    pub async fn relay_directory(this: Instance<Self>) -> Result<String, String> {
+        Self::org_request(this, "GET", "/users".into(), None).await
+    }
+
+    /// Read effective grants; a null report indicates the owner-only refusal.
+    pub async fn machine_permissions(this: Instance<Self>, id: String) -> Result<String, String> {
+        Self::org_request(this, "GET", format!("/machines/{}/permissions", route_id(&id)?), None).await
+    }
+
+    /// Add, change, or remove a non-owner workspace membership.
+    pub async fn change_workspace_member(
+        this: Instance<Self>, id: String, person: String, role: Option<String>, adding: bool,
+        expected_url: String, expected_user: String,
+    ) -> Result<String, String> {
+        if !this.with(|c| c.active.as_ref().is_some_and(|fleet|
+            fleet.relay_url == expected_url && fleet.user_id == expected_user)) {
+            return Err("The active relay account changed.".into());
+        }
+        let path = format!("/workspaces/{}/members", route_id(&id)?);
+        let user = route_id(&person)?;
+        match (adding, role.as_deref()) {
+            (false, None) =>
+                Self::org_request(this, "DELETE", format!("{path}/{user}"), None).await,
+            (true, Some("admin" | "member" | "viewer")) =>
+                Self::org_request(this, "POST", path,
+                    Some(serde_json::json!({"userId":user,"role":role}))).await,
+            (false, Some("admin" | "member" | "viewer")) =>
+                Self::org_request(this, "PATCH", format!("{path}/{user}"),
+                    Some(serde_json::json!({"role":role}))).await,
+            _ => Err("Invalid workspace member role.".into()),
+        }
     }
 
     /// Read explicit project owners and role overrides.

@@ -2643,6 +2643,11 @@ and shared with workspace members: **General**, **Invite**, **Machines**, and **
 **Members** to see who is in the workspace, their roles, and which of your machines they can reach.
 Workspace owners and admins can change roles or remove members there.
 
+In NSH, **Members** also lets owners and admins add someone from the server directory.
+The machines listed under each person come from permission reports you can read. If a
+machine belongs to someone else or a report could not be loaded, the page tells you how
+many were omitted.
+
 ### Sharing a machine
 
 Being in a workspace does not, by itself, let somebody use your machines. Sharing is explicit:

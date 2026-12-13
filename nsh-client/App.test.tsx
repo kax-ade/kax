@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { createKaxStore, listedSessions } from "./src/store";
 import { sessionList } from "./src/sessionView";
+import { memberRoster } from "./src/workspaceMembers";
 import { discoveryLocked, resolveWorkspaceTrust } from "./src/workspaceTrust";
 import { sharedProjectStore } from "./src/sharedProjects";
 import { KaxClient, RelayFleetClient, LocalDaemon, LocalGit, NativePlugins, RelayAccounts } from "kax-native";
@@ -869,6 +870,59 @@ test("workspace chat list options keep connection bound to the relay account whe
   expect(app.texts()).toContain("wss://server.test");
   await app.press("id:workspace-toggle-connection");
   expect(app.texts()).toContain("dial alice");
+});
+
+test("workspace members ignore stale rosters and refuse owner and revoked writes", async () => {
+  const current = {workspaceId:"team",role:"admin" as const,name:"Team",projects:[]};
+  let viewer = false;
+  const member = {userId:"owner",displayName:"One",role:"owner",createdAt:"2026-01-01"};
+  let resolve!: (s:string)=>void;
+  let requests = 0;
+  let changes = 0;
+  let directories = 0;
+  const roster = memberRoster({
+    relayUrl:"https://test.invalid",relayUserId:"me",
+    workspaceMembers:async()=>++requests===1 ? new Promise<string>(done=>{resolve=done;}) :
+      JSON.stringify([member,{...member,userId:"two",role:"member"}]),
+    machinePermissions:async()=>"null",
+    relayDirectory:async()=>{directories++;return "[]";},
+    changeWorkspaceMember:async()=>{changes++;return "";},
+  },()=>viewer ? {...current,role:"viewer"} : current,()=>[],async()=>{});
+  const stale = roster.load();
+  await roster.load();
+  resolve("[]");
+  await stale;
+  expect(roster.rows()?.length).toBe(2);
+  await roster.change("owner",null);
+  viewer=true;
+  await roster.change("two","admin");
+  await roster.load();
+  expect(changes).toBe(0);
+  expect(directories).toBe(2);
+  roster.close();
+});
+
+test("workspace members distinguish missing permission reports and refresh after role changes, removal and additions", async () => {
+  const app = await open("./Workspace.fixture.tsx",{platform:"windows",width:1000,height:900});
+  await app.press("id:workspace-nav-members");
+  expect(app.texts()).toContain("Bao");
+  expect(app.texts().some(s=>s.includes("Desktop (read)"))).toBe(true);
+  expect(app.texts().some(s=>s.includes("1 machine you don't own"))).toBe(true);
+  expect(app.texts().some(s=>s.includes("1 machine couldn't be read"))).toBe(true);
+  await app.press("id:member-role-Bao");
+  await app.press("id:member-role-Bao-assign-viewer");
+  expect(app.texts()).toContain("studio:Bao:viewer:existing");
+  await app.press("id:remove-member-Bao");
+  expect(app.texts()).toContain("studio:Bao:remove:existing");
+  expect(app.texts().includes("Bao")).toBe(false);
+  await app.press("id:add-member-who");
+  await app.press("id:member-choice-Cam");
+  await app.press("id:workspace-add-member");
+  expect(app.texts()).toContain("studio:Cam:member:add");
+  expect(app.texts()).toContain("Cam");
+  await app.press("id:revoke");
+  expect(app.texts()).toContain("Only the workspace owner and admins can change roles or remove people.");
+  expect(app.texts().includes("Add someone already on this server")).toBe(false);
 });
 
 test("workspace general rejects later public visibility after a private report and scopes pins by relay", async () => {
