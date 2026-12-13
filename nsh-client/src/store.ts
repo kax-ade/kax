@@ -5,6 +5,7 @@ import { session } from "../../packages/client/src/i18n/catalogs/en/session";
 import { recentChips } from "../../packages/client/src/components/draft/recentChips";
 import { projectEntries, registeredProject, projectKey, pathKey, sharedFolders, type ProjectEntry } from "./projects";
 import { sharedProjectStore } from "./sharedProjects";
+import { takeoverState } from "./takeover";
 import { localWorktrees } from "./worktrees";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
@@ -881,7 +882,9 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       }
 
       case "session.lifecycle": {
-        if (origin === "local") {
+        if (origin === "relay") {
+          try { relayClient.refreshSessions(); } catch { /* Offline; retain the last snapshot. */ }
+        } else {
           try {
             localClient.refresh();
           } catch {
@@ -940,6 +943,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
 
       case "session.event": {
         const ev = msg as unknown as RawSessionEvent;
+        if (ev.event.kind === "error" && msg.requestId) {
+          const target = sessions().find(s => s.sessionId === ev.sessionId && s.origin === origin &&
+            (origin === "local" || s.machineId === msg.sourceMachineId));
+          if (target && takeover.refused(target, msg.requestId, ev.event.data ?? undefined)) break;
+        }
         if (ev.event.kind === "error" && handleDelivery(origin, msg)) break;
         if (matchesSpawn(origin, msg) && ev.event.kind === "error") {
           finishSpawn(String(ev.event.data?.message ?? "Could not start chat."));
@@ -1443,6 +1451,12 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     if (sess.state === "occupied") return session.sessionPanel.composerOccupied;
     return sess.state === "alive" || sess.state === "dead" ? null : session.sessionPanel.composerNotLoaded;
   }
+
+  const takeover = takeoverState(activeSession, s => writeBlock(s) === session.sessionPanel.composerOccupied,
+    (s, kill) => (s.origin === "relay" ? relayClient : localClient).takeoverSession(s.sessionId,kill),
+    s => s.origin === "relay" ? relayClient.refreshSessions() : localClient.refresh(),
+    message => workspaceNotice.set(message));
+  effect(() => takeover.reconcile(sessions()));
 
   const composerBlock = computed(() => writeBlock(activeSession()));
   const draftBlock = computed(() => machineWriteBlock(spawnOrigin(), spawnMachineId()));
@@ -2160,6 +2174,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftAttachError,
     sending,
     composerBlock,
+    takeover,
     draftBlock,
     spawning,
     draftError,

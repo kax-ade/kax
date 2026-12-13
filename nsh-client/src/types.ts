@@ -159,6 +159,7 @@ export interface ProjectInfo {
 }
 
 export interface SessionSummary {
+  occupant?: {kind:"process" | "unnamed"; pid?:number; processName?:string; procStart?:string; cwd?:string};
   worktreeId?: string;
   sessionId: string;
   machineId: string;

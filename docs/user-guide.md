@@ -2258,6 +2258,11 @@ then uploads them to `.kax/attachments` in the chat's working folder on the sele
 machine. Each file can be up to 32 MB. If a write fails, your message stays in the
 composer. Files already written may remain in that folder.
 
+If another program is running the conversation, close it there and choose **Retry**.
+**Take over** asks you to confirm before requesting that the program stop. If that
+fails, **Force stop** may be offered for the same process. It can interrupt a write
+and lose the last reply, so it requires a separate confirmation.
+
 Unsent messages and staged files stay with their chat while the app is open.
 New-chat drafts are separate for each workspace and machine. If the relay disconnects,
 remote conversations become read-only. If starting a chat times out, check the machine's

@@ -45,6 +45,8 @@ export type IconName =
   | "sendHorizontal"
   | "paperclip"
   | "stop"
+  | "lock"
+  | "takeover"
   | "refresh"
   | "command"
   | "shield"
@@ -119,6 +121,8 @@ const ICON_PATHS: Record<IconName, string> = {
   paperclip:
     '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4M12 16v2"/>',
+  takeover: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>',
   refresh:
     '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   command:

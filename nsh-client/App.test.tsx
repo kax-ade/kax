@@ -982,6 +982,7 @@ function connectedStore() {
       setPermissionMode() { calls.push(origin + ":mode"); },
       decidePermission() { calls.push(origin + ":decide"); },
       interruptSession() { calls.push(origin + ":interrupt"); },
+      takeoverSession(_id: string,kill: boolean) { calls.push(origin + (kill ? ":force" : ":normal")); return "take-" + calls.length; },
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
       spawnSession() { calls.push(origin + ":spawn"); return "start"; },
@@ -1295,4 +1296,76 @@ test("a late attachment upload cannot send to another chat or clear the original
   store.selectedSessionId.set("chat");
   expect(store.composerDraft()).toBe("notes");
   expect(store.composerFiles().length).toBe(1);
+});
+
+test("force stop requires a correlated failed graceful takeover of the same occupant", () => {
+  const {store, relay, roster, calls} = connectedStore();
+  const occupied = (pid:number) => roster({state:"occupied",occupant:{kind:"process",pid,processName:"Agent"}});
+  occupied(12);
+  const first = store.takeover.target()!;
+  store.takeover.confirm(first,true);
+  expect(calls.length).toBe(0);
+  store.takeover.confirm(first,false);
+  store.takeover.confirm(first,false);
+  expect(calls.join()).toBe("relay:normal");
+  const stopFailed = {type:"session.event",sessionId:"chat",sourceMachineId:"a",requestId:"take-1",
+    event:{kind:"error",data:{message:"Still running",takeover:"stopFailed"}}};
+  relay.emit({...stopFailed,sourceMachineId:"b"});
+  store.takeover.confirm(first,true);
+  expect(calls.length).toBe(1);
+  relay.emit(stopFailed);
+  expect(store.takeover.canForce()).toBe(true);
+  occupied(13);
+  store.takeover.confirm(first,true);
+  expect(calls.length).toBe(1);
+  expect(store.takeover.canForce()).toBe(false);
+  const next = store.takeover.target()!;
+  store.takeover.confirm(next,false);
+  relay.emit({...stopFailed,requestId:"take-2"});
+  store.takeover.confirm(next,true);
+  relay.emit({...stopFailed,requestId:"take-3"});
+  expect(calls.join()).toBe("relay:normal,relay:normal,relay:force");
+  expect(store.takeover.canForce()).toBe(false);
+});
+
+test("an observer cannot take over even with a confirmation opened before access changed", () => {
+  const {store, relay, roster, calls} = connectedStore();
+  roster({state:"occupied",occupant:{kind:"unnamed"}});
+  const target = store.takeover.target()!;
+  relay.emit({type:"presence",sourceMachineId:"a",sessionId:"chat",viewers:[{userId:"me",role:"observer"}]});
+  store.takeover.confirm(target,false);
+  expect(calls.length).toBe(0);
+});
+
+test("occupied composer names the process before a stop and asks again before escalation", async () => {
+  const app = await open("./Occupied.fixture.tsx", {platform:"windows",width:900,height:720});
+  expect(app.texts()).toContain("This session is running in another program.");
+  await app.press("id:occupied-retry");
+  expect(app.texts()).toContain("Checked");
+  await app.press("id:occupied-takeover");
+  expect(app.texts()).toContain("It is being run by Writer, process 123.");
+  await app.press("id:takeover-cancel");
+  expect(app.texts()).toContain("Checked");
+  await app.press("id:occupied-takeover");
+  await app.press("id:takeover-confirm");
+  expect(app.texts()).toContain("Asked");
+  await app.press("id:refuse");
+  await app.press("id:occupied-takeover");
+  expect(app.texts()).toContain("Force stop this process?");
+  await app.press("id:takeover-confirm");
+  expect(app.texts()).toContain("Forced");
+  await app.press("id:refuse");
+  expect(app.texts().includes("Force stop")).toBe(false);
+});
+
+test("an unnamed lock cannot be force-stopped and read-only child sessions never offer takeover", () => {
+  const {store, relay, roster, calls} = connectedStore();
+  roster({state:"occupied",occupant:{kind:"unnamed"}});
+  store.takeover.confirm(store.takeover.target()!,false);
+  relay.emit({type:"session.event",sourceMachineId:"a",sessionId:"chat",requestId:"take-1",
+    event:{kind:"error",data:{message:"No PID",takeover:"stopFailed"}}});
+  expect(store.takeover.canForce()).toBe(false);
+  roster({state:"occupied",parentSessionId:"parent"});
+  expect(store.takeover.target()).toBeNull();
+  expect(calls.join()).toBe("relay:normal");
 });

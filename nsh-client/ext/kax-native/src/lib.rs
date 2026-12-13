@@ -991,6 +991,15 @@ impl KaxClient {
         Ok(())
     }
 
+    /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
+    pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
+        let client = self.active_transport()?;
+        let user_id = "local-nsh".to_owned();
+        let (client_msg_id, command) = crate::takeover_command(session_id, user_id, kill);
+        client.send(&command);
+        Ok(client_msg_id)
+    }
+
     /// Switches the model for `session_id`.
     pub fn set_model(&self, session_id: String, model: String) -> Result<(), String> {
         let client = self.active_transport()?;
@@ -1335,6 +1344,20 @@ impl KaxClient {
     }
 }
 
+fn takeover_command(session_id: String, user_id: String, kill: bool) -> (String, ClientCommand) {
+    use kax_protocol::generated::SessionTakeover;
+    let id = format!("takeover-{}", uuid::Uuid::new_v4());
+    let command = ClientCommand::SessionTakeover(SessionTakeover {
+        session_id,
+        client_msg_id: id.clone(),
+        user_id,
+        force: false,
+        kill,
+        r#type: SessionTakeover::TYPE.to_owned(),
+    });
+    (id, command)
+}
+
 pub(crate) fn parse_vendor(vendor: &str) -> Result<Vendor, String> {
     match vendor.to_ascii_lowercase().as_str() {
         "claude" => Ok(Vendor::Claude),
@@ -1392,6 +1415,18 @@ pub(crate) fn assemble_read_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn occupied_takeover_never_forces_a_keyboard_lease() {
+        for kill in [false, true] {
+            let (id, command) = super::takeover_command("chat".into(), "reader".into(), kill);
+            let wire = serde_json::to_value(command).unwrap();
+            assert_eq!(wire["type"], "session.takeover");
+            assert_eq!(wire["clientMsgId"], id);
+            assert_eq!(wire["kill"], kill);
+            assert_eq!(wire["force"], false);
+        }
+    }
+
     use super::*;
     use crate::git::{parse_porcelain_z, synthesize_untracked_patch};
 

@@ -812,6 +812,14 @@ impl RelayFleetClient {
         Ok(())
     }
 
+    /// Request takeover of a confirmed occupied session, without overriding a keyboard lease.
+    pub fn takeover_session(&self, session_id: String, kill: bool) -> Result<String, String> {
+        let (pool, user_id) = self.pool()?;
+        let (client_msg_id, command) = crate::takeover_command(session_id, user_id, kill);
+        SessionTransport::send(pool.as_ref(), &command);
+        Ok(client_msg_id)
+    }
+
     /// Switches the model for a remote session.
     pub fn set_model(&self, session_id: String, model: String) -> Result<(), String> {
         let (pool, _) = self.pool()?;
