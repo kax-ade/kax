@@ -8,6 +8,7 @@ import { PluginsModal } from "./src/components/PluginsModal";
 import { ReferenceColumn } from "./src/components/ReferenceColumn";
 import { SessionColumn } from "./src/components/SessionColumn";
 import { SettingsModal } from "./src/components/SettingsModal";
+import { ProjectSettings } from "./src/components/pages/ProjectSettings";
 import { Sidebar } from "./src/components/Sidebar";
 import { WorkspaceRail } from "./src/components/WorkspaceRail";
 import { setupDesktopIntegration } from "./src/desktop";
@@ -120,6 +121,7 @@ export function KaxApp() {
       {/* Native Dialog Overlays */}
       <CommandPalette store={store} />
       <SettingsModal store={store} />
+      {store.projectDialog() ? <ProjectSettings store={store} /> : null}
       <MachineSettingsDialog store={store} />
       <PluginsModal store={store} />
     </View>

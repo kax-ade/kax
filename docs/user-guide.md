@@ -2238,8 +2238,8 @@ If a folder cannot be added, the panel stops at that folder and shows why. The f
 it stay added. Press **Create** again to add the rest to the same project.
 
 With **Auto register** on (the setup's Import sessions step, or the switch under Projects on this
-machine's page; on for a new install), every folder a local
-session ran in becomes a project by itself once setup has been offered. With it off, your **local
+machine's page), eligible folders where local sessions ran become individual projects. In the
+native client this starts off; folders marked for review require manual selection. With it off, your **local
 workspace** starts with no projects, and the **Projects** page says so. A conversation
 KAX finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. The sidebar does not show a project-specific empty message when there is no project on

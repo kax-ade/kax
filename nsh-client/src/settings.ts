@@ -13,9 +13,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultDiffLayout: "split",
   sidebarWidth: 308,
   autoRegisterFolders: false,
+  autoRegisterChosen: false,
+  autoRegisteredFolders: [],
   summaryCardDefaultOpen: false,
   railAutoHide: false,
   pinnedSessions: [],
+  pinnedProjects: [],
+  projectNames: {},
   showAutomatedSessions: false,
 };
 
@@ -59,10 +63,10 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
       typeof raw.sidebarWidth === "number" && Number.isFinite(raw.sidebarWidth)
         ? clamp(Math.round(raw.sidebarWidth), 240, 560)
         : DEFAULT_SETTINGS.sidebarWidth,
-    autoRegisterFolders:
-      typeof raw.autoRegisterFolders === "boolean"
-        ? raw.autoRegisterFolders
-        : DEFAULT_SETTINGS.autoRegisterFolders,
+    autoRegisterFolders: raw.autoRegisterChosen === true && raw.autoRegisterFolders === true,
+    autoRegisterChosen: raw.autoRegisterChosen === true,
+    autoRegisteredFolders: Array.isArray(raw.autoRegisteredFolders)
+      ? raw.autoRegisteredFolders.filter(s => typeof s === "string") : [],
     summaryCardDefaultOpen:
       typeof raw.summaryCardDefaultOpen === "boolean"
         ? raw.summaryCardDefaultOpen
@@ -70,6 +74,10 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     pinnedSessions: Array.isArray(raw.pinnedSessions)
       ? raw.pinnedSessions.filter(key => typeof key === "string")
       : [],
+    pinnedProjects: Array.isArray(raw.pinnedProjects)
+      ? raw.pinnedProjects.filter(key => typeof key === "string") : [],
+    projectNames: Object.fromEntries(Object.entries(raw.projectNames ?? {})
+      .filter(([, value]) => typeof value === "string" && value.trim())),
     showAutomatedSessions: raw.showAutomatedSessions === true,
     railAutoHide:
       typeof raw.railAutoHide === "boolean"
@@ -127,6 +135,7 @@ export function createSettingsStore() {
   }
 
   function update(patch: Partial<AppSettings>): AppSettings {
+    if (patch.autoRegisterFolders !== undefined) patch = {...patch,autoRegisterChosen:true};
     const prev = settings();
     const next = normalizeSettings({ ...prev, ...patch });
     settings.set(next);

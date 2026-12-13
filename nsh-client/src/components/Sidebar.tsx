@@ -317,11 +317,11 @@ export function Sidebar(props: { store: KaxStore }) {
           accessibilityLabel="Add project"
           tooltip={
             <Tooltip placement="bottom" offset={6} class={TOOLTIP_CLASS}>
-              <Text class="text-popover-foreground text-xs">Manage projects</Text>
+              <Text class="text-popover-foreground text-xs">Add project</Text>
             </Tooltip>
           }
           class={ICON_BTN_24}
-          onPress={() => store.openWorkspacePage("projects")}
+          onPress={() => store.openWorkspacePage("newProject")}
         >
           <Icon name="plus" size={14} tone="muted" />
         </Button>

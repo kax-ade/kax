@@ -96,7 +96,7 @@ export function DraftPanel(props: { store: KaxStore }) {
                     <Text class="text-foreground text-xs truncate max-w-[244px]">
                       {folderLabel()}
                     </Text>
-                    {!store.spawnCwd() ? <Icon name="chevronDown" size={12} tone="muted" /> : null}
+                    {!store.spawnCwd() || store.draftProject() ? <Icon name="chevronDown" size={12} tone="muted" /> : null}
                   </Button>
                 }
               >

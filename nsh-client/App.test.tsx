@@ -239,9 +239,13 @@ test("Phase 5 settings normalization, theme cycling, and approval notification r
     defaultDiffLayout: "unified",
     notificationsEnabled: false,
     autoRegisterFolders: false,
+    autoRegisterChosen: false,
+    autoRegisteredFolders: [],
     summaryCardDefaultOpen: false,
     railAutoHide: true,
     pinnedSessions: [],
+    pinnedProjects: [],
+    projectNames: {},
     showAutomatedSessions: false,
   });
 
@@ -552,14 +556,34 @@ test("folder discovery offers counts without sessions; create files both folders
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 930, height: 850 });
   await app.press("id:manage");
   await app.press("id:projects-create");
-  expect(app.texts()).toContain("C:/work/Beta");
+  expect(app.texts()).toContain("Beta");
   await app.press("id:folder-0");
   await app.press("id:folder-1");
+  expect(app.texts()).toContain("names the project");
+  expect(app.texts()).toContain("Create with 2 folders");
   await app.press("id:projects-submit");
   await app.wait(40);
   expect(app.texts()).toContain("Alpha");
   expect(app.texts()).toContain("2 folders · 0 sessions");
   expect(app.texts()).not.toContain("Beta");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  expect(app.texts()).toContain("C:/work/Alpha");
+  expect(app.texts()).toContain("C:/work/Beta");
+  await app.press("id:unfile-Beta");
+  await app.press("id:confirm-project-change");
+  await app.wait(40);
+  await app.press("id:project-close");
+  expect(app.texts()).toContain("2 projects");
+  await app.press("id:edit-Alpha");
+  await app.press("id:project-nav-Folders");
+  await app.press("id:choose-detected");
+  await app.press("id:add-to-project-C:/work/Beta");
+  expect(app.texts()).toContain("Move C:/work/Beta from Beta to Alpha?");
+  await app.press("id:confirm-project-change");
+  await app.wait(40);
+  await app.press("id:project-close");
+  expect(app.texts()).toContain("2 folders · 0 sessions");
 });
 
 test("project registration gates the sidebar and more chats reveals a batch at a time", async () => {
@@ -633,7 +657,8 @@ test("1:1 Visual Parity Headless UI: Sidebar collapse, Workspace Pages, DraftPan
   expect(app.texts()).toContain("Search conversations");
   await app.press("id:search-facet-vendor:claude");
   await app.press("id:add-project-btn");
-  expect(app.texts()).toContain("Projects");
+  expect(app.texts()).toContain("New project");
+  expect(app.texts()).toContain("One machine, as many folders as you like");
   await app.press("id:nav-archived-btn");
   expect(app.texts()).toContain("Archived");
   await app.press("id:workspace-page-close-btn");

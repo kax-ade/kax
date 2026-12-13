@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, Menu, MenuItem, MenuSeparator, Tooltip } from "nsh/base";
 import type { KaxStore } from "../store";
-import { projectRoot, registeredProject } from "../projects";
+import { projectEntries, projectKey, registeredProject, type ProjectEntry } from "../projects";
 import type { SessionSummary } from "../types";
 import { Icon } from "../ui/icons";
 import { ProviderIcon, providerLabel } from "../ui/ProviderIcon";
@@ -35,6 +35,7 @@ function pinKey(session: SessionSummary) {
 }
 
 interface ProjectGroup {
+  entry: ProjectEntry;
   key: string;
   id: string;
   label: string;
@@ -204,33 +205,26 @@ export function ChatList(props: { store: KaxStore }) {
   const isPinned = (s: SessionSummary) => store.settings().pinnedSessions.includes(pinKey(s));
   const batches = signal<Record<string, number>>({});
   const pinned = () => store.filteredSessions().filter(s => isPinned(s) && registeredProject(s, store.projects()));
+  const projectPinned = (group: ProjectGroup) => store.settings().pinnedProjects.includes(group.key);
+  function togglePin(group: ProjectGroup) {
+    const ids = store.settings().pinnedProjects;
+    store.updateSettings({pinnedProjects: projectPinned(group) ? ids.filter(id => id !== group.key) : [...ids, group.key]});
+  }
   const groups = (): ProjectGroup[] => {
     const map = new Map<string, ProjectGroup>();
-    // Seed registered projects first so empty projects still appear like Tauri
-    for (const proj of store.projects()) {
-      if (projectRoot(proj, store.projects()) !== proj) continue;
-      const pid = proj.projectId || proj.id || "";
-      const root = proj.path || proj.repoRoot || "";
-      if (!pid && !root) continue;
-      const key = JSON.stringify([proj.machineId, pid || root]);
-      if (!map.has(key)) {
-        map.set(key, {
-          key,
-          id: pid || root,
-          label: proj.name || basenameOf(root) || "Project",
-          cwd: root,
-          sessions: [],
-        });
-      }
+    for (const entry of projectEntries(store.projects())) {
+      const {root, key} = entry;
+      const cwd = root.path || root.repoRoot || "";
+      map.set(key, {entry, key, id: root.projectId || root.id || cwd, label: root.name || basenameOf(cwd), cwd, sessions: []});
     }
     for (const s of store.filteredSessions()) {
       if (isPinned(s)) continue;
       const project = registeredProject(s, store.projects());
       if (!project) continue;
-      const key = JSON.stringify([project.machineId, project.projectId || project.id || project.path || project.repoRoot]);
+      const key = projectKey(project);
       map.get(key)?.sessions.push(s);
     }
-    return [...map.values()];
+    return [...map.values()].sort((a,b) => Number(projectPinned(b)) - Number(projectPinned(a)));
   };
 
   return (
@@ -258,19 +252,30 @@ export function ChatList(props: { store: KaxStore }) {
           const shown = () => (batches()[group.key] ?? 1) * PAGE_SIZE;
           const remaining = () => group.sessions.length - shown();
           const more = () => remaining() === 1 ? "1 more chat" : `${remaining()} more chats`;
-          const folders = [...new Set([group.cwd, ...store.projects()
-            .filter(p => p.parentProjectId === group.id).map(p => p.path)].filter(Boolean))];
+          const {entry} = group;
+          const folders = entry.folders.map(p => p.path || p.repoRoot || "");
+          const edit = () => store.projectDialog.set({entry,section:"General"});
+          const local = entry.root.machineId === store.daemonInfo()?.machineId;
+          const newChat = (folder: string) => store.openNewChatDraft(folder, entry.root.machineId, entry);
+          const newChatButton = <Button testID={`group-new-chat-${group.key}`} accessibilityLabel={`New chat in ${group.label}`}
+            class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
+            onPress={folders.length > 1 ? undefined : () => newChat(group.cwd)}>
+            <Icon name="squarePen" size={14} />
+          </Button>;
           return (
             <View>
               <View class="group px-2 py-1 flex-row items-center gap-1">
                 <Button
                   testID={`project-header-${group.key}`}
                   tooltip={
-                    <Tooltip placement="right" align="start" offset={8} class="w-72 rounded-md border border-border bg-popover shadow-md">
+                    <Tooltip delay={0} placement="right" align="start" offset={8} class="w-72 rounded-md border border-border bg-popover shadow-md">
                       <View selectable class="gap-1.5 py-2 px-3">
                         <View class="flex-row items-center gap-2">
                           <Icon name="folder" size={14} />
                           <Text class="text-sm font-medium text-popover-foreground flex-1">{group.label}</Text>
+                          <Button class={ICON_BTN_24} accessibilityLabel={projectPinned(group) ? "Unpin project" : "Pin project"} onPress={() => togglePin(group)}>
+                            <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={13} />
+                          </Button>
                         </View>
                         <Text class="text-xs text-muted-foreground">{`${group.sessions.length} session${group.sessions.length === 1 ? "" : "s"}`}</Text>
                         {folders.map(folder => (
@@ -279,6 +284,9 @@ export function ChatList(props: { store: KaxStore }) {
                             <Text class="text-muted-foreground text-xs flex-1">{folder}</Text>
                           </View>
                         ))}
+                        <Button class="border-t border-divider pt-2 flex-row items-center gap-2" onPress={edit}>
+                          <Icon name="settings" size={14} /><Text class="text-xs font-medium text-popover-foreground">Edit project</Text>
+                        </Button>
                       </View>
                     </Tooltip>
                   }
@@ -295,20 +303,33 @@ export function ChatList(props: { store: KaxStore }) {
                   <Text class="text-muted-foreground text-xs font-bold truncate min-w-0 shrink">
                     {group.label}
                   </Text>
-                  {group.sessions.length > 0 ? (
+                  <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} size={12} />
+                  {projectPinned(group) ? <Icon name="pin" size={10} /> : null}
+                  {isCollapsed() && group.sessions.length > 0 ? (
                     <Text class="text-muted-foreground text-[11px]">
                       {`${group.sessions.length}`}
                     </Text>
                   ) : null}
                 </Button>
-                <Button
-                  testID={`group-new-chat-${group.key}`}
-                  accessibilityLabel={`New chat in ${group.label}`}
-                  class={`${ICON_BTN_24} opacity-0 group-hover:opacity-100 focus:opacity-100`}
-                  onPress={() => store.openNewChatDraft(group.cwd || undefined)}
-                >
-                  <Icon name="plus" size={13} tone="muted" />
-                </Button>
+                <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-56"}
+                  trigger={<Button testID={"project-menu-" + group.id} accessibilityLabel={"Project menu for " + group.label}
+                    class={ICON_BTN_24 + " opacity-0 group-hover:opacity-100 focus:opacity-100"}><Icon name="moreHorizontal" size={13} /></Button>}>
+                  <MenuItem class={MENU_ITEM_CLASS} onSelect={() => togglePin(group)}>
+                    <Icon name={projectPinned(group) ? "pinOff" : "pin"} size={14} />
+                    <Text class="text-sm text-popover-foreground">{projectPinned(group) ? "Unpin project" : "Pin project"}</Text>
+                  </MenuItem>
+                  {local ? <MenuItem class={MENU_ITEM_CLASS} onSelect={() => store.projectDialog.set({entry,section:"add"})}>
+                    <Icon name="folderOpen" size={14} /><Text class="text-sm text-popover-foreground">Add folder…</Text>
+                  </MenuItem> : null}
+                  <MenuItem class={MENU_ITEM_CLASS} onSelect={edit}>
+                    <Icon name="settings" size={14} /><Text class="text-sm text-popover-foreground">Edit project</Text>
+                  </MenuItem>
+                </Menu>
+                {folders.length > 1 ? <Menu placement="bottom" align="end" popupClass={MENU_POPUP_CLASS + " w-72"} trigger={newChatButton}>
+                  {folders.map(folder => <MenuItem class={MENU_ITEM_CLASS} onSelect={() => newChat(folder)}>
+                    <Icon name="folder" size={14} /><Text class="text-xs text-popover-foreground font-mono truncate flex-1">{folder}</Text>
+                  </MenuItem>)}
+                </Menu> : newChatButton}
               </View>
 
               {!isCollapsed()

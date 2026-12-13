@@ -161,6 +161,12 @@ export function LocalHomePage(props: { store: KaxStore }) {
               <Icon name="folder" size={13} tone="muted" />
               <Text class="text-foreground text-xs font-medium">Browse Projects</Text>
             </Button>
+            <Button class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover" onPress={() => store.openWorkspacePage("newProject")}>
+              <Text class="text-foreground text-xs font-medium">Create project</Text>
+            </Button>
+            <Button class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover" onPress={() => store.openWorkspacePage("importProjects")}>
+              <Text class="text-foreground text-xs font-medium">Import projects</Text>
+            </Button>
             <Button
               testID="home-open-plugins-btn"
               class="px-3 py-1.5 rounded-md bg-card border border-border hover:bg-row-hover flex-row items-center gap-1.5"

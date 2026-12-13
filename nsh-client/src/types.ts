@@ -12,7 +12,7 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type DiffLayoutPreference = "split" | "unified";
 
-export type WorkspacePageId = "home" | "search" | "projects" | "archived" | "plugins";
+export type WorkspacePageId = "home" | "search" | "projects" | "newProject" | "importProjects" | "archived" | "plugins";
 
 export type SettingsSection =
   | "appearance"
@@ -57,9 +57,13 @@ export interface AppSettings {
   defaultDiffLayout: DiffLayoutPreference;
   sidebarWidth: number;
   autoRegisterFolders: boolean;
+  autoRegisterChosen: boolean;
+  autoRegisteredFolders: string[];
   summaryCardDefaultOpen: boolean;
   railAutoHide: boolean;
   pinnedSessions: string[];
+  pinnedProjects: string[];
+  projectNames: Record<string, string>;
   showAutomatedSessions: boolean;
 }
 

@@ -9,12 +9,15 @@ import { ArchivedPage } from "./ArchivedPage";
 import { LocalHomePage } from "./LocalHomePage";
 import { PluginStorePage } from "./PluginStorePage";
 import { ProjectsPage } from "./ProjectsPage";
+import { NewProjectPage, ImportProjectsPage } from "./NewProjectPage";
 import { SearchPage } from "./SearchPage";
 
 const PAGE_LABELS: Record<WorkspacePageId, string> = {
   home: "Workspace settings",
   search: "Search",
   projects: "Projects",
+  newProject: "New project",
+  importProjects: "Import projects",
   archived: "Archived",
   plugins: "Plugins",
 };
@@ -66,6 +69,10 @@ export function WorkspacePageHost(props: { store: KaxStore }) {
               <LocalHomePage store={store} />
             ) : page() === "search" ? (
               <SearchPage store={store} />
+            ) : page() === "newProject" ? (
+              <NewProjectPage store={store} />
+            ) : page() === "importProjects" ? (
+              <ImportProjectsPage store={store} />
             ) : page() === "projects" ? (
               <ProjectsPage store={store} />
             ) : page() === "archived" ? (

@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 nsh-core = "0.9.0"
+rfd = "0.17.2"
 kax-protocol = { path = "../../../crates/kax-protocol" }
 kax-transport = { path = "../../../crates/kax-transport" }
 kax-archive = { path = "../../../crates/kax-archive" }

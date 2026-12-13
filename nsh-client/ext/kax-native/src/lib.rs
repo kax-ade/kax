@@ -134,6 +134,12 @@ pub struct LocalDaemon;
 
 #[module]
 impl LocalDaemon {
+    /// Browse for a local project directory. Cancelling keeps the current input.
+    pub async fn browse_folder() -> Option<String> {
+        let folder = rfd::AsyncFileDialog::new().pick_folder().await?;
+        Some(folder.path().to_string_lossy().into_owned())
+    }
+
     /// Match a code-mode batch to its emitted results without running transcript code.
     pub fn batch_results(output: String, count: u32, ordered: bool) -> String {
         tool_batch::decode(&output, count as usize, ordered)
@@ -707,6 +713,30 @@ impl KaxClient {
         if let Some(prev) = prev {
             prev.client.close().await;
         }
+        Ok(())
+    }
+
+    /// Preview the registration root before filing a folder under a project.
+    pub fn inspect_folder(&self, machine_id: String, path: String, request_id: String) -> Result<(), String> {
+        use kax_protocol::generated::ProjectInspectCmd;
+        self.active_transport()?.send(&ClientCommand::ProjectInspectCmd(ProjectInspectCmd {
+            machine_id,
+            path,
+            request_id,
+            r#type: ProjectInspectCmd::TYPE.to_owned(),
+        }));
+        Ok(())
+    }
+
+    /// Ask the daemon which detected folders are safe to offer for import.
+    pub fn vet_folders(&self, machine_id: String, paths: Vec<String>, request_id: String) -> Result<(), String> {
+        use kax_protocol::generated::ProjectVetFoldersCmd;
+        self.active_transport()?.send(&ClientCommand::ProjectVetFoldersCmd(ProjectVetFoldersCmd {
+            machine_id,
+            paths,
+            request_id,
+            r#type: ProjectVetFoldersCmd::TYPE.to_owned(),
+        }));
         Ok(())
     }
 

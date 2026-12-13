@@ -1,5 +1,5 @@
-import { batch, computed, openUrl, signal } from "nsh";
-import { registeredProject } from "./projects";
+import { batch, computed, effect, openUrl, signal } from "nsh";
+import { registeredProject, projectKey, pathKey, type ProjectEntry } from "./projects";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../../packages/client/src/store/automated";
 import {
   KaxClient,
@@ -84,6 +84,8 @@ export function createKaxStore() {
   const settingsSection = signal<SettingsSection>("appearance");
   const pluginsOpen = signal<boolean>(false);
   const activeWorkspacePage = signal<WorkspacePageId | null>(null);
+  const projectDialog = signal<{ entry: ProjectEntry; section: "General" | "Folders" | "Permissions" | "add" } | null>(null);
+  const draftProject = signal<ProjectEntry | null>(null);
   const machineSettingsTarget = signal<MachineSettingsRequest | null>(null);
   const sidebarHidden = signal<boolean>(false);
   const summaryOpen = signal<boolean>(false);
@@ -115,20 +117,61 @@ export function createKaxStore() {
   const sidebarTab = signal<SidebarTab>("sessions");
   const sessionSearch = signal<string>("");
   const localProjects = signal<ProjectInfo[]>([]);
-  const importableFolders = signal<{ name: string; path: string; sessionCount: number; lastActiveAt: string }[]>([]);
+  type Candidate = { name: string; path: string; sessionCount: number; lastActiveAt: string; caution?: string };
+  const importableFolders = signal<Candidate[]>([]);
+  const vetRequests = new Map<string, Candidate[]>();
+  function vetFolders(candidates: Candidate[]) {
+    vetRequests.clear();
+    importableFolders.set([]);
+    for (let start = 0; start < candidates.length; start += 500) {
+      const chunk = candidates.slice(start, start + 500);
+      const id = "vet-" + ++projectRequest;
+      vetRequests.set(id, chunk);
+      try {
+        localClient.vetFolders(daemonInfo()?.machineId || "local", chunk.map(f => f.path), id);
+      } catch (err) {
+        vetRequests.delete(id);
+        workspaceNotice.set(String(err));
+      }
+    }
+  }
   let registryReady = false;
   let projectRequest = 0;
+  const previews = new Map<string, (path?: string, error?: string) => void>();
+  function previewFolder(path: string) {
+    return new Promise<string>((resolve, reject) => {
+      const id = "inspect-" + ++projectRequest;
+      const timer = setTimeout(() => previews.get(id)?.(undefined, "Folder preview timed out."), 30000);
+      previews.set(id, (root, error) => {
+        clearTimeout(timer);
+        previews.delete(id);
+        if (root) resolve(root);
+        else reject(new Error(error || "Could not preview this folder."));
+      });
+      try { localClient.inspectFolder(daemonInfo()?.machineId || "local", path, id); }
+      catch (err) { previews.get(id)?.(undefined,String(err)); }
+    });
+  }
   let pendingProject: {
     requestId?: string;
     removing?: string;
+    removed?: ProjectInfo;
     finish: (project?: ProjectInfo, error?: string) => void;
   } | null = null;
 
-  function changeProject(action: { path: string; parent?: string } | { remove: string }) {
+  type Change = { path: string; parent?: string } | { remove: string };
+  let tail = Promise.resolve();
+  const changing = signal(false);
+  function changeProject(action: Change) {
+    const next = tail.then(() => dispatchProject(action));
+    tail = next.then(() => {}, () => {});
+    return next;
+  }
+  function dispatchProject(action: Change) {
     return new Promise<ProjectInfo>((resolve, reject) => {
       const machine = daemonInfo()?.machineId;
       if (!machine || connectionState() !== "connected") throw new Error("Connect to the local engine first.");
-      if (pendingProject) throw new Error("Another folder change is in progress.");
+      changing.set(true);
       const requestId = "path" in action ? `project-${Date.now()}-${++projectRequest}` : undefined;
       const timer = setTimeout(() => pendingProject?.finish(undefined, "Folder change timed out. Refresh to check its status."), 30000);
       pendingProject = {
@@ -137,6 +180,7 @@ export function createKaxStore() {
         finish(project, error) {
           clearTimeout(timer);
           pendingProject = null;
+          changing.set(false);
           if (project) resolve(project);
           else reject(new Error(error || "Could not update the project."));
         },
@@ -178,6 +222,33 @@ export function createKaxStore() {
   const referenceState = signal<ReferenceColumnState>({ tabs: [], activeTabId: null });
   const referenceMemory = signal<Record<string, SessionReferenceMemory>>({});
   const workspaceNotice = signal<string | null>(null);
+  // Auto registration was previously an inert switch, defaulting to true.
+  // Only an explicit choice in this version authorizes automatic registration.
+  const failedAuto = new Set<string>();
+  const allowRegistration = () => settingsStore.settings().autoRegisterFolders &&
+    settingsStore.settings().autoRegisterChosen && connectionState() === "connected" &&
+    !projectDialog() && !["importProjects","newProject"].includes(activeWorkspacePage() ?? "");
+  effect(() => {
+    if (!allowRegistration() || changing()) return;
+    const folders = importableFolders();
+    const timer = setTimeout(async () => {
+      if (changing() || !allowRegistration()) return;
+      for (const f of folders) {
+        const key = JSON.stringify([daemonInfo()?.machineId, pathKey(f.path)]);
+        const handled = settingsStore.settings().autoRegisteredFolders;
+        if (f.caution || handled.includes(key) || failedAuto.has(key)) continue;
+        try {
+          await changeProject({path:f.path});
+          settingsStore.update({autoRegisteredFolders:[...handled,key]});
+        } catch (err) {
+          failedAuto.add(key);
+          workspaceNotice.set(String(err));
+        }
+        break;
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  });
 
   // Sidebar Files & Git state
   const currentDir = signal<string>("");
@@ -234,9 +305,13 @@ export function createKaxStore() {
 
   const projects = computed<ProjectInfo[]>(() => {
     const filter = machineFilter();
-    if (filter === "local") return localProjects();
-    if (filter === "all") return [...localProjects(), ...relayProjects()];
-    return relayProjects().filter((p) => p.machineId === filter);
+    const local = localProjects().map(p => {
+      const name = settingsStore.settings().projectNames[projectKey(p)];
+      return name ? { ...p, name } : p;
+    });
+    if (filter === "local") return local;
+    if (filter === "all") return [...local, ...relayProjects()];
+    return relayProjects().filter(p => p.machineId === filter);
   });
 
   const sessions = computed<SessionSummary[]>(() => {
@@ -286,6 +361,8 @@ export function createKaxStore() {
   });
 
   const recentFolders = computed<string[]>(() => {
+    const entry = draftProject();
+    if (entry) return entry.folders.map(p => p.path || p.repoRoot || "").filter(Boolean);
     const seen = new Set<string>();
     const out: string[] = [];
     for (const s of listed()) {
@@ -500,6 +577,10 @@ export function createKaxStore() {
       case "nsh.connection": {
         if (origin === "local" && msg.state === "disconnected") {
           pendingProject?.finish(undefined, "Daemon disconnected.");
+          for (const finish of previews.values()) finish(undefined,"Daemon disconnected.");
+          failedAuto.clear();
+          vetRequests.clear();
+          importableFolders.set([]);
           registryReady = false;
           batch(() => {
             connectionState.set("disconnected");
@@ -604,6 +685,9 @@ export function createKaxStore() {
         const project = msg.project as ProjectInfo;
         if (!project?.projectId) break;
         const removed = msg.change === "removed";
+        if (!removed && project.path) {
+          importableFolders.update(rows => rows.filter(f => pathKey(f.path) !== pathKey(project.path!)));
+        }
         localProjects.update(prev => {
           const others = prev.filter(p => p.projectId !== project.projectId);
           return removed ? others : [...others, project];
@@ -611,18 +695,43 @@ export function createKaxStore() {
         if (pendingProject && (removed
           ? pendingProject.removing === project.projectId
           : pendingProject.requestId && pendingProject.requestId === msg.requestId)) {
-          pendingProject.finish(project);
+          // The removed event precedes the new root and its refiled children. Wait for the
+          // authoritative list so a caller cannot mistake an orphan for the promoted root.
+          if (removed) pendingProject.removed = project;
+          else pendingProject.finish(project);
         }
         localClient.refresh();
         break;
       }
 
+      case "project.inspect.result": {
+        const preview = msg.inspection as { registrationRoot?: string } | undefined;
+        if (origin === "local") previews.get(String(msg.requestId))?.(preview?.registrationRoot, msg.error as string | undefined);
+        break;
+      }
+      case "project.vetFolders.result": {
+        if (origin !== "local") break;
+        const request = String(msg.requestId);
+        const chunk = vetRequests.get(request);
+        if (!chunk || !Array.isArray(msg.folders)) break;
+        vetRequests.delete(request);
+        const verdicts = new Map(msg.folders.map(f => [pathKey(f.path),f]));
+        importableFolders.update(prev => [...prev, ...chunk.flatMap(folder => {
+          if (localProjects().some(p => p.path && pathKey(p.path) === pathKey(folder.path))) return [];
+          const verdict = verdicts.get(pathKey(folder.path));
+          return verdict && !verdict.refusal ? [{...folder,caution:verdict.caution}] : [];
+        })]);
+        break;
+      }
       case "project.list.result": {
         const list = Array.isArray(msg.projects) ? (msg.projects as ProjectInfo[]) : [];
         if (origin === "local") {
           registryReady = true;
-          importableFolders.set(Array.isArray(msg.importableFolders) ? msg.importableFolders : []);
           localProjects.set(list);
+          if (pendingProject?.removed && !list.some(p => p.projectId === pendingProject?.removing)) {
+            pendingProject.finish(pendingProject.removed);
+          }
+          vetFolders(Array.isArray(msg.importableFolders) ? msg.importableFolders : []);
           if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage()) {
             const first = filteredSessions()[0];
             if (first) selectSession(first.sessionId);
@@ -1069,8 +1178,9 @@ export function createKaxStore() {
     }
   }
 
-  function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string) {
+  function openNewChatDraft(explicitCwd?: string, explicitMachineId?: string, entry?: ProjectEntry) {
     batch(() => {
+      draftProject.set(entry ?? null);
       activeWorkspacePage.set(null);
       if (explicitCwd) {
         spawnCwd.set(explicitCwd);
@@ -1705,8 +1815,11 @@ export function createKaxStore() {
     sidebarTab,
     sessionSearch,
     projects,
+    projectDialog,
+    draftProject,
     importableFolders,
     changeProject,
+    previewFolder,
     sessions,
     listed,
     filteredSessions,
