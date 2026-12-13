@@ -18,6 +18,8 @@ mount(() => {
   const directory = [{userId:"me",role:"member",displayName:"Avery"},{userId:"other",role:"member",displayName:"Taylor"}];
   let members = [{...directory[0],role:"owner"}];
   const existing = signal(false);
+  let failNext = false;
+  let withdraw = false;
   const fixtureTree = ():string => JSON.stringify({workspaces:fake.workspaces()});
   const fake = sharedProjectStore({
     relayUserId:"me",
@@ -88,14 +90,21 @@ mount(() => {
         if (store.activeWorkspacePage() === "importProjects") {
           actions.update(prev=>[...prev,name]);
           if (name === "Alpha") await new Promise<void>(resolve=>{complete=resolve;});
+          if (failNext) {
+            failNext=false;
+            throw new Error("Folder unavailable");
+          }
         }
         const project = { projectId: name, name, machineId:"m", path: action.path, parentProjectId: action.parent };
         projects.update(ps => [...ps.filter(p => p.projectId !== name), project]);
         managed.importableFolders.set(detected.filter(f => !projects().some(p => p.path === f.path)));
+        if (withdraw) managed.importableFolders.set([]);
         return project;
       },
     };
   return <View class="flex-1">
+    <Button testID="withdraw" onPress={()=>{withdraw=true;complete?.();}}><Text>Withdraw</Text></Button>
+    <Button testID="fail-next" onPress={()=>{failNext=true;}}><Text>Fail next</Text></Button>
     <Button testID="complete" onPress={()=>complete?.()}><Text>Complete</Text></Button>
     <Button testID="import" onPress={()=>store.openWorkspacePage("importProjects")}><Text>Import</Text></Button>
     <Button testID="viewer" onPress={()=>fake.workspaces.update(rows=>rows.map(w=>({...w,role:"viewer"})))}>

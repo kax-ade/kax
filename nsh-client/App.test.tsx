@@ -650,13 +650,51 @@ test("reopening import cannot continue an abandoned multi-folder operation", asy
   await app.press("id:manage");
   await app.press("id:import");
   await app.press("Select all folders");
-  await app.press("Import selected folders");
+  await app.press("id:import-selected");
   await app.press("id:manage");
   await app.press("id:import");
   await app.press("id:complete");
   await app.wait(50);
   expect(app.texts()).toContain("C:/work/Beta");
   expect(app.texts().includes("Alpha,Beta")).toBe(false);
+});
+
+test("a folder withdrawn while registering another never reaches the daemon", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("Select all folders");
+  await app.press("id:import-selected");
+  await app.press("id:withdraw");
+  await app.wait(50);
+  expect(app.texts()).toContain("Not added: C:/work/Beta (This folder is no longer available to import.)");
+  expect(app.texts().includes("Alpha,Beta")).toBe(false);
+});
+
+test("a partial import keeps the failed folder selected and reports the successful one", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("Select all folders");
+  await app.press("id:fail-next");
+  await app.press("id:import-selected");
+  await app.press("id:complete");
+  await app.wait(50);
+  expect(app.texts()).toContain("Not added: C:/work/Alpha (Folder unavailable)");
+  expect(app.texts()).toContain("Imported folders: 1");
+  expect(app.texts()).toContain("Import selected folders (1)");
+});
+
+test("Auto register hides manual choices and restores them without selecting new folders", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:manage");
+  await app.press("id:import");
+  await app.press("id:import-folder-0");
+  expect(app.texts()).toContain("Import selected folders (1)");
+  await app.press("id:import-auto");
+  expect(app.texts().includes("Select all folders")).toBe(false);
+  await app.press("id:import-auto");
+  expect(app.texts()).toContain("Import selected folders (1)");
 });
 
 test("shared workspaces cannot expose the local import list or auto registration switch", async () => {
@@ -1024,6 +1062,7 @@ function connectedStore() {
       sendShellInput() { calls.push(origin + ":shell"); },
       attachSession() { calls.push(origin + ":attach"); },
       spawnSession() { calls.push(origin + ":spawn"); return "start"; },
+      vetFolders(_machine:string,_paths:string[],request:string) {calls.push(request);},
       branchSession(raw:string, exporting:boolean) {
         calls.push(origin + (exporting ? ":export" : ":branch"));
         branches.push(JSON.parse(raw));
@@ -1054,6 +1093,22 @@ function connectedStore() {
   store.selectedSessionId.set("chat");
   return {store, calls, local, relay, summary, roster, branches};
 }
+
+test("vetting keeps refusal reasons out of the importable list, ignores stale answers and orders cautions last", () => {
+  const {store,local,calls} = connectedStore();
+  const importableFolders = ["/tmp","/home","/repo"].map(path=>({name:path,path,sessionCount:1,lastActiveAt:""}));
+  const list = {type:"project.list.result",projects:[],importableFolders};
+  local.emit(list);
+  local.emit(list);
+  const answer = {type:"project.vetFolders.result",machineId:"local",
+    folders:[{path:"/tmp",caution:"temp"},{path:"/home",refusal:"home"},{path:"/repo"}]};
+  local.emit({...answer,requestId:calls[0]});
+  expect(store.importableFolders()).toEqual([]);
+  local.emit({...answer,requestId:calls[1]});
+  expect(store.importableFolders().map(f=>f.path)).toEqual(["/repo","/tmp"]);
+  expect(store.refusedFolders()).toEqual([{path:"/home",refusal:"home"}]);
+  expect(store.vetting()).toBe(false);
+});
 
 test("an unrelated local disconnect keeps the relay follow-up; shared targets require a checkout", () => {
   const {store,local} = connectedStore();

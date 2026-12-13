@@ -145,18 +145,48 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   const localProjects = signal<ProjectInfo[]>([]);
   type Candidate = { name: string; path: string; sessionCount: number; lastActiveAt: string; caution?: string };
   const importableFolders = signal<Candidate[]>([]);
-  const vetRequests = new Map<string, Candidate[]>();
-  function vetFolders(candidates: Candidate[]) {
+  const refusedFolders = signal<{path:string;refusal:string}[]>([]);
+  const vetting = signal(false);
+  const importing = signal(false);
+  const vetWaiters = new Set<()=>void>();
+  effect(()=>{
+    if (vetting()) return;
+    for (const resolve of vetWaiters) resolve();
+    vetWaiters.clear();
+  });
+  function awaitVetting() {
+    return vetting() ? new Promise<void>(resolve=>vetWaiters.add(resolve)) : Promise.resolve();
+  }
+  const vetRequests = new Map<string, {chunk:Candidate[];timer:ReturnType<typeof setTimeout>}>();
+  function resetVetting() {
+    for (const {timer} of vetRequests.values()) clearTimeout(timer);
     vetRequests.clear();
+    vetting.set(false);
+    refusedFolders.set([]);
     importableFolders.set([]);
+  }
+  function finishVetting(id:string) {
+    const job = vetRequests.get(id);
+    if (!job) return;
+    clearTimeout(job.timer);
+    vetRequests.delete(id);
+    vetting.set(vetRequests.size > 0);
+    return job.chunk;
+  }
+  function vetFolders(candidates: Candidate[]) {
+    resetVetting();
     for (let start = 0; start < candidates.length; start += 500) {
       const chunk = candidates.slice(start, start + 500);
       const id = "vet-" + ++projectRequest;
-      vetRequests.set(id, chunk);
+      const timer = setTimeout(()=>{
+        if (finishVetting(id)) workspaceNotice.set("Some folders could not be checked. Refresh the project list.");
+      },30000);
+      vetRequests.set(id, {chunk,timer});
+      vetting.set(true);
       try {
         localClient.vetFolders(daemonInfo()?.machineId || "local", chunk.map(f => f.path), id);
       } catch (err) {
-        vetRequests.delete(id);
+        finishVetting(id);
         workspaceNotice.set(String(err));
       }
     }
@@ -188,8 +218,11 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
   type Change = { path: string; parent?: string } | { remove: string };
   let tail = Promise.resolve();
   const changing = signal(false);
-  function changeProject(action: Change) {
-    const next = tail.then(() => dispatchProject(action));
+  function changeProject(action: Change, allowed?:()=>boolean) {
+    const next = tail.then(() => {
+      if (allowed && !allowed()) throw new Error("The folder selection changed. Review it before importing.");
+      return dispatchProject(action);
+    });
     tail = next.then(() => {}, () => {});
     return next;
   }
@@ -669,8 +702,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           pendingProject?.finish(undefined, "Daemon disconnected.");
           for (const finish of previews.values()) finish(undefined,"Daemon disconnected.");
           failedAuto.clear();
-          vetRequests.clear();
-          importableFolders.set([]);
+          resetVetting();
           registryReady = false;
           batch(() => {
             connectionState.set("disconnected");
@@ -808,15 +840,20 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
       case "project.vetFolders.result": {
         if (origin !== "local") break;
         const request = String(msg.requestId);
-        const chunk = vetRequests.get(request);
-        if (!chunk || !Array.isArray(msg.folders)) break;
-        vetRequests.delete(request);
-        const verdicts = new Map(msg.folders.map(f => [pathKey(f.path),f]));
-        importableFolders.update(prev => [...prev, ...chunk.flatMap(folder => {
-          if (localProjects().some(p => p.path && pathKey(p.path) === pathKey(folder.path))) return [];
-          const verdict = verdicts.get(pathKey(folder.path));
-          return verdict && !verdict.refusal ? [{...folder,caution:verdict.caution}] : [];
-        })]);
+        batch(()=>{
+          const chunk = finishVetting(request);
+          if (!chunk || !Array.isArray(msg.folders)) return;
+          const verdicts = new Map(msg.folders.map(f => [pathKey(f.path),f]));
+          refusedFolders.update(prev=>[...prev,...chunk.flatMap(f=>{
+            const refusal = verdicts.get(pathKey(f.path))?.refusal;
+            return refusal ? [{path:f.path,refusal}] : [];
+          })]);
+          importableFolders.update(prev => [...prev, ...chunk.flatMap(folder => {
+            if (localProjects().some(p => p.path && pathKey(p.path) === pathKey(folder.path))) return [];
+            const verdict = verdicts.get(pathKey(folder.path));
+            return verdict && !verdict.refusal ? [{...folder,caution:verdict.caution}] : [];
+          })].sort((a,b)=>Number(!!a.caution)-Number(!!b.caution)));
+        });
         break;
       }
       case "project.list.result": {
@@ -828,7 +865,7 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
           if (pendingProject?.removed && !list.some(p => p.projectId === pendingProject?.removing)) {
             pendingProject.finish(pendingProject.removed);
           }
-          vetFolders(Array.isArray(msg.importableFolders) ? msg.importableFolders : []);
+          batch(()=>vetFolders(Array.isArray(msg.importableFolders) ? msg.importableFolders : []));
           if (localSessions().length && !draftMode() && !selectedSessionId() && !activeWorkspacePage()) {
             const first = filteredSessions()[0];
             if (first) selectSession(first.sessionId);
@@ -2189,6 +2226,10 @@ export function createKaxStore(localClient = new KaxClient(), relayClient = new 
     draftFolder,
     chooseDraftLocation,
     importableFolders,
+    refusedFolders,
+    vetting,
+    importing,
+    awaitVetting,
     changeProject,
     previewFolder,
     sessions,

@@ -5,6 +5,7 @@ import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { LocalDaemon } from "kax-native";
 import type { KaxStore } from "../../store";
+import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
 import { Icon } from "../../ui/icons";
@@ -246,25 +247,61 @@ function LocalImport(props: {store: KaxStore}) {
   let mounted = true;
   effect(()=>()=>{mounted=false;});
   const selected = signal<string[]>([]);
-  const busy = signal(false);
+  const busy = store.importing;
   const error = signal("");
+  const labels = settingsLabels.quickSetup;
+  const auto = () => store.settings().autoRegisterFolders;
+  let revision = 0;
+  let context = "";
+  effect(()=>{
+    const next = JSON.stringify([store.connectionState(),store.daemonInfo()?.machineId,auto()]);
+    if (context !== next) {
+      context = next;
+      revision++;
+    }
+  });
   const paths = () => store.importableFolders().map(f => f.path);
-  const chosen = () => paths().filter(p => selected().includes(p));
+  const key = (path:string) => JSON.stringify([store.daemonInfo()?.machineId,pathKey(path)]);
+  const ticked = (path:string) => selected().includes(key(path));
+  const chosen = () => paths().filter(ticked);
   const all = () => paths().length > 0 && chosen().length === paths().length;
+  const added = signal(0);
+  const cautions = new Map([["missing",labels.cautionMissing],["temp",labels.cautionTemp],
+    ["install",labels.cautionInstall],["system",labels.cautionSystem],["scratch",labels.cautionScratch]]);
+  const refusals = new Map([["home",labels.refusedHome],["contains-home",labels.refusedContainsHome],
+    ["filesystem-root",labels.refusedRoot],["system",labels.refusedSystem]]);
+  function caution(code:string) {
+    const reason = cautions.get(code) ?? labels.cautionOther;
+    return auto() ? labels.autoSkipped.replace("{{reason}}",reason) : reason;
+  }
   async function submit() {
-    if (busy() || store.shared.selected()) return;
+    if (busy() || auto() || store.shared.selected()) return;
     const machine = store.daemonInfo()?.machineId;
-    const current = () => mounted && !store.shared.selected() && store.activeWorkspacePage() === "importProjects" &&
+    const started = revision;
+    const current = () => mounted && revision === started && !auto() && !store.shared.selected() && store.activeWorkspacePage() === "importProjects" &&
       store.daemonInfo()?.machineId === machine;
     busy.set(true);
     error.set("");
     try {
+      added.set(0);
       for (const path of chosen()) {
+        await store.awaitVetting();
         if (!current()) return;
-        await store.changeProject({path});
-        selected.update(rows => rows.filter(p => p !== path));
+        const id = key(path);
+        try {
+          const allowed = () => current() && !store.vetting() && paths().some(p => key(p) === id);
+          if (!allowed()) throw new Error("This folder is no longer available to import.");
+          await store.changeProject({path},allowed);
+          if (!current()) return;
+          selected.update(rows => rows.filter(p => p !== id));
+          added.update(n=>n+1);
+        } catch (e) {
+          if (!current()) return;
+          const failure = workspaceLabels.home.importFailed.replace("{{message}}",()=>e instanceof Error ? e.message : String(e))
+            .replace("{{path}}",()=>path);
+          error.update(prev=>prev ? prev+"\n"+failure : failure);
+        }
       }
-      if (current()) store.openWorkspacePage("projects");
     } catch (err) { error.set(String(err)); }
     finally { busy.set(false); }
   }
@@ -273,34 +310,47 @@ function LocalImport(props: {store: KaxStore}) {
       <View class="w-full max-w-[528px] gap-4">
         <View class="flex-row items-center gap-3">
           <View class="flex-1 gap-1">
-            <Text class="text-sm text-foreground font-medium">Auto register</Text>
-            <Text class="text-xs text-muted-foreground">{store.settings().autoRegisterFolders ? "Detected folders will be registered after you leave this page." : "Detected folders stay out of the workspace until you import them."}</Text>
+            <Text class="text-sm text-foreground font-medium">{labels.autoRegister}</Text>
+            <Text class="text-xs text-muted-foreground">{auto() ? workspaceLabels.page.importAutoOnHint : workspaceLabels.home.autoRegisterOffHint}</Text>
           </View>
-          <Switch checked={store.settings().autoRegisterFolders} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
+          <Switch testID="import-auto" disabled={busy()} accessibilityLabel={labels.autoRegister} checked={auto()} trackClass="w-9 h-5 rounded-full bg-muted checked:bg-primary p-0.5 justify-center"
             thumbClass="w-4 h-4 rounded-full bg-background checked:translate-x-4" onChange={e => store.updateSettings({autoRegisterFolders: e.checked})} />
         </View>
-        <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">If this machine is shared with a workspace, chats in imported folders can be seen there.</Text>
-        <Button class="flex-row items-center gap-3" disabled={busy()} onPress={() => selected.set(all() ? [] : paths())}>
-          <Tick checked={all()} /><Text class="text-foreground text-sm">Select all folders</Text>
-        </Button>
-        <View>{store.importableFolders().map(f =>
-          <Button class="flex-row gap-3 items-start border-t border-divider py-3" disabled={busy()}
-            onPress={() => selected.update(prev => prev.includes(f.path) ? prev.filter(p => p !== f.path) : [...prev, f.path])}>
-            <Tick checked={selected().includes(f.path)} />
+        <Text class="text-xs text-muted-foreground pt-4 border-t border-divider">{labels.importNotice}</Text>
+        {store.vetting() ? <Text class="text-xs text-muted-foreground">{labels.vetting}</Text> : null}
+        {!paths().length && !store.vetting() ? <Text class="text-sm text-muted-foreground">{workspaceLabels.home.importNone}</Text> : null}
+        {!auto() && paths().length ? <Button class="flex-row items-center gap-3" disabled={busy()}
+          onPress={() => selected.set(all() ? [] : paths().map(key))}>
+          <Tick checked={all()} /><Text class="text-foreground text-sm">{labels.selectAll}</Text>
+        </Button> : null}
+        <View>{store.importableFolders().map((f,i) =>
+          <Button testID={"import-folder-"+i} class="flex-row gap-3 items-start border-t border-divider py-3"
+            disabled={busy() || auto()} accessibilityLabel={f.path}
+            onPress={() => selected.update(prev => ticked(f.path) ? prev.filter(p => p !== key(f.path)) : [...prev,key(f.path)])}>
+            {!auto() ? <Tick checked={ticked(f.path)} /> : null}
             <View class="flex-1 gap-1">
-              <Text class="text-foreground text-sm font-medium">{f.name}</Text>
-              <Text class="font-mono text-muted-foreground text-xs">{f.path}</Text>
-              {f.caution ? <Text class="text-xs text-muted-foreground">{"Review before importing: " + f.caution}</Text> : null}
+              <Text class="text-sm font-medium text-foreground">{f.name}</Text>
+              <Text class="text-xs text-muted-foreground">{f.path}</Text>
+              {f.caution ? <Text class="text-xs text-warn">{caution(f.caution)}</Text> : null}
             </View>
-            <Text class="text-muted-foreground text-xs">{"Sessions: " + f.sessionCount}</Text>
+            <Text class="text-muted-foreground text-xs">{labels.sessions.replace("{{count}}",String(f.sessionCount))}</Text>
           </Button>
         )}</View>
+        {store.refusedFolders().length ? <View class="gap-2 border-t border-divider pt-3">
+          <Text class="text-xs text-muted-foreground font-medium">{labels.refusedHeading}</Text>
+          {store.refusedFolders().map(f=><View>
+            <Text class="text-xs text-muted-foreground">{f.path}</Text>
+            <Text class="text-xs text-muted-foreground">{refusals.get(f.refusal) ?? labels.refusedOther}</Text>
+          </View>)}
+        </View> : null}
+        {added() ? <Text class="text-sm text-ok">{labels.imported.replace("{{count}}",String(added()))}</Text> : null}
+        {error() ? <Text class="text-destructive text-xs">{error()}</Text> : null}
       </View>
     </Scroll>
     <View class="items-center p-4 border-t border-divider gap-2">
-      {error() ? <Text class="text-destructive text-xs">{error()}</Text> : null}
-      <Button class={primaryButton} disabled={busy() || !chosen().length} onPress={() => void submit()}>
-        <Text class="text-sm text-primary-foreground">Import selected folders</Text>
+      <Button testID="import-selected" class={smallButton+" border border-divider"} disabled={busy() || auto() || !chosen().length} onPress={() => void submit()}>
+        <Text class="text-sm text-foreground">{busy() ? workspaceLabels.home.importing :
+          labels.importSelected.replace("{{count}}",String(chosen().length))}</Text>
       </Button>
     </View>
   </View>;

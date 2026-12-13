@@ -2314,7 +2314,8 @@ project** and **Import projects**. Import projects opens a page of its own with 
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
 in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick
 the ones you want, or **Select all**, then **Import selected folders**, which stays at the bottom of
-the page. Turning Auto register on here
+the page. NSH shows why some folders cannot be registered and keeps failed imports
+selected so you can retry them. Turning Auto register on here
 registers nothing until you leave the page, so you can switch it on and off without losing your
 ticks. A worktree is counted under its repository. A folder that is already in a project stays where
 it is, so importing again adds nothing. Import projects is for your **local workspace** only: a
