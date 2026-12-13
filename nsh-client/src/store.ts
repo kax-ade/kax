@@ -85,7 +85,7 @@ export function listedSessions(rows: SessionSummary[], show: boolean) {
 
 // A picker can finish after navigation. Capture its key before awaiting it so the
 // returned files always land in the original conversation.
-function draftField<T>(key: () => string, empty: T) {
+export function draftField<T>(key: () => string, empty: T) {
   const fields = signal(new Map<string, T>());
   const read = () => fields().get(key()) ?? empty;
   const update = (change: (prev: T) => T, target = key()) => {

@@ -1,10 +1,11 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Switch, Tooltip } from "nsh/base";
 import { moveConfirmation, MoveFolderConfirm } from "./MoveFolderConfirm";
 import { MachineAccessNotice, MachinePermissionIcon } from "../MachineAccess";
 import { RemoteFolderPicker, type RemoteTarget } from "./RemoteFolderPicker";
 import { LocalDaemon } from "kax-native";
-import type { KaxStore } from "../../store";
+import { draftField, type KaxStore } from "../../store";
+import { project as projectLabels } from "../../../../packages/client/src/i18n/catalogs/en/project";
 import { settings as settingsLabels } from "../../../../packages/client/src/i18n/catalogs/en/settings";
 import { workspace as workspaceLabels } from "../../../../packages/client/src/i18n/catalogs/en/workspace";
 import { pathKey, projectKey, writable } from "../../projects";
@@ -79,6 +80,9 @@ export function NewProjectPage(props: {store: KaxStore}) {
   const {store} = props;
   const move = moveConfirmation();
   const draft = store.projectFromDraft();
+  let mounted = true;
+  cleanup(()=>{mounted=false;});
+  const current = () => mounted && store.activeWorkspacePage() === "newProject" && store.projectFromDraft() === draft;
   const name = signal("");
   const workspaceId = signal(store.shared.selected());
   const workspace = () => store.shared.workspaces().find(w => w.workspaceId === workspaceId());
@@ -95,7 +99,17 @@ export function NewProjectPage(props: {store: KaxStore}) {
   type Folder = {machineId:string; name:string; path:string; key:string};
   const staged = signal<Folder[]>([]);
   const added = signal<string[]>([]);
-  const path = signal("");
+  // A typed path belongs to the machine it was entered for. Never offer it
+  // as an unstaged checkout on a different host after a disconnect.
+  const path = draftField(()=>JSON.stringify([workspaceId(),shared() ? chosen() : machine()?.machineId]),"");
+  const suggestions = () => [...store.importableFolders()]
+    .sort((a,b)=>b.lastActiveAt.localeCompare(a.lastActiveAt)).slice(0,6);
+  function toggleSuggestion(candidate:string) {
+    if (busy() || shared() || !canStage()) return;
+    const row = staged().find(f=>f.key === pending(candidate)?.key);
+    if (!row) stage(candidate);
+    else if (!added().includes(row.key)) staged.update(rows=>rows.filter(f=>f !== row));
+  }
   const busy = signal(false);
   const error = signal("");
   const rootId = signal<string | undefined>(undefined);
@@ -109,7 +123,8 @@ export function NewProjectPage(props: {store: KaxStore}) {
     const extra = pending(path().trim());
     return extra && !includes(extra.path) ? [...staged(),extra] : staged();
   };
-  const canStage = () => !!machine() && (!shared() || store.shared.writableMachine(machine()!.machineId));
+  const canStage = () => shared() ? !!machine() && store.shared.writableMachine(machine()!.machineId)
+    : !!store.daemonInfo()?.machineId;
   const blocked = () => busy() || (shared()
     ? !workspace() || !writable(workspace()!) || !name().trim() || (!!path().trim() && !canStage())
     : !store.daemonInfo()?.machineId || !plan().length);
@@ -122,7 +137,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
     if (p === path().trim()) path.set("");
   }
   async function create() {
-    if (blocked()) return;
+    if (!current() || blocked()) return;
     const paths = plan();
     staged.set(paths);
     path.set("");
@@ -132,16 +147,21 @@ export function NewProjectPage(props: {store: KaxStore}) {
       if (shared() && !rootId()) rootId.set(await store.shared.create(workspaceId(),name().trim()));
       for (const row of paths) {
         if (added().includes(row.key)) continue;
-        if (store.activeWorkspacePage() !== "newProject" || store.projectFromDraft() !== draft) return;
+        if (!current()) return;
         if (shared()) {
           const completed = await store.shared.add(workspaceId(),rootId()!,row.machineId,row.path,holder => move.ask(row.path,holder));
-          if (completed === false) return;
+          if (completed === false || !current()) return;
         } else {
-          if (row.machineId !== "local" && row.machineId !== store.daemonInfo()?.machineId) throw new Error("Local machine changed. Reopen this panel.");
+          const valid = () => current() && row.machineId === store.daemonInfo()?.machineId;
+          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
           const root = await store.previewFolder(row.path);
+          if (!current()) return;
+          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
           const existing = store.localProjects().find(p => p.machineId === store.daemonInfo()?.machineId && pathKey(p.path || "") === pathKey(root));
           if (existing) throw new Error("Already registered. Use Edit project → Folders to move this folder.");
-          const result = await store.changeProject({path: row.path, parent: rootId()});
+          const result = await store.changeProject({path: row.path, parent: rootId()},valid);
+          if (!current()) return;
+          if (!valid()) throw new Error("Local machine changed. Reopen this panel.");
           if (!rootId()) {
             if (!result.projectId || result.parentProjectId) throw new Error("This folder already belongs to another project.");
             rootId.set(result.projectId);
@@ -150,6 +170,7 @@ export function NewProjectPage(props: {store: KaxStore}) {
         }
         added.update(prev => [...prev,row.key]);
       }
+      if (!current()) return;
       if (draft && rootId()) {
         store.finishDraftProject(draft,rootId()!);
       } else if (store.activeWorkspacePage() === "newProject" && !store.projectFromDraft()) {
@@ -201,7 +222,10 @@ export function NewProjectPage(props: {store: KaxStore}) {
           </View>
         )}</View> : null}
         <View class="gap-1.5">
-          <ProjectMachine store={store} shared={shared()} machine={machine()} disabled={busy() || (!!machine() && !!path().trim())} choose={id => chosen.set(id)} />
+          <ProjectMachine store={store} shared={shared()} machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />
+          {shared() && !machine() ? <Text class="text-xs text-destructive">{chosen() ?
+            projectLabels.panel.machineGone.replace("{{machine}}",()=>store.machineDisplayName(chosen(),"relay")) :
+            projectLabels.panel.noMachine}</Text> : null}
           {!shared() && staged().length ? <Text class="text-xs text-muted-foreground">A project's folders are on one machine in this workspace. Remove the folders above to pick another.</Text> : null}
         </View>
         <View class="gap-1.5">
@@ -210,10 +234,12 @@ export function NewProjectPage(props: {store: KaxStore}) {
         </View>
         {!shared() && store.importableFolders().length ? <View class="gap-1">
           <Text class="text-xs text-muted-foreground">Folders sessions have run in</Text>
-          <View class="flex-row flex-wrap gap-1.5">{store.importableFolders().map((f,i) =>
+          <View class="flex-row flex-wrap gap-1.5">{suggestions().map((f,i) =>
             <Button testID={"folder-" + i} tooltip={<Tooltip class={TOOLTIP_CLASS}><Text class="text-xs text-popover-foreground">{f.path}</Text></Tooltip>}
-              class="flex-row items-center gap-1 rounded-full border border-input px-2 h-[22px] hover:bg-accent disabled:opacity-50"
-              disabled={busy() || includes(f.path)} onPress={() => stage(f.path)}>
+              class={"flex-row items-center gap-1 rounded-full border px-2 h-[22px] hover:bg-accent disabled:opacity-50 " +
+                (includes(f.path) ? "border-foreground/40 bg-accent" : "border-input")}
+              accessibilityLabel={(includes(f.path) ? "Remove " : "Add ")+f.path}
+              disabled={busy() || !canStage() || added().includes(pending(f.path)?.key ?? "")} onPress={() => toggleSuggestion(f.path)}>
               <Icon name={includes(f.path) ? "check" : "plus"} size={12} />
               <Text class="text-xs text-muted-foreground">{f.name}</Text>
             </Button>

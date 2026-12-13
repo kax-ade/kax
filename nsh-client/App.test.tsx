@@ -902,6 +902,37 @@ test("a shared project created without folders accepts a checkout from Edit", as
   expect(app.texts()).toContain("Alpha · /app");
 });
 
+test("reopening New project cannot continue an abandoned folder preview", async () => {
+  const app = await open("./Projects.fixture.tsx",{platform:"windows",width:1000,height:920});
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.type("id:project-path","C:/Delayed");
+  await app.press("id:projects-submit");
+  await app.press("id:manage");
+  await app.press("id:projects-create");
+  await app.type("id:new-project-name","New draft");
+  await app.press("id:complete");
+  await app.wait(50);
+  expect(app.texts().includes("registered:Delayed")).toBe(false);
+  expect(app.value("id:new-project-name")).toBe("New draft");
+});
+
+test("a folder draft cannot move to a different machine when its original host goes offline", async () => {
+  const app = await open("./Projects.fixture.tsx", {platform:"windows",width:1100,height:900});
+  await app.press("id:shared");
+  await app.type("id:new-project-name","Studio");
+  await app.type("id:project-path","/alpha-only");
+  await app.press("id:disconnect-alpha");
+  expect(app.enabled("id:projects-submit")).toBe(false);
+  await app.press("id:project-machine");
+  await app.press("id:project-machine-b");
+  expect(app.value("id:project-path")).toBe("");
+  await app.type("id:project-path","/beta-only");
+  await app.press("id:projects-submit");
+  await app.wait(50);
+  expect(app.texts()).toContain("create:Studio,b:/beta-only");
+});
+
 test("a named workspace project keeps same-path checkouts on two machines through a partial retry", async () => {
   const app = await open("./Projects.fixture.tsx", { platform: "windows", width: 1000, height: 900 });
   await app.press("id:shared");
@@ -926,6 +957,9 @@ test("folder discovery offers counts without sessions; create files both folders
   await app.press("id:manage");
   await app.press("id:projects-create");
   expect(app.texts()).toContain("Beta");
+  await app.press("id:folder-0");
+  await app.press("id:folder-0");
+  expect(app.enabled("id:projects-submit")).toBe(false);
   await app.press("id:folder-0");
   await app.press("id:folder-1");
   expect(app.texts()).toContain("names the project");

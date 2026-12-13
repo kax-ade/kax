@@ -2237,6 +2237,9 @@ daemon's access checks.
 In the **NSH client**, choose a shared workspace in the sidebar or on **New project** after
 connecting a saved relay account. Select an online machine, then type a path or use **Browse…**
 to choose a folder on that machine. To add a checkout later, open **Projects → Edit → Folders**.
+Each machine has its own folder input. Use **Add to list** before switching machines to
+include a folder in the new project. For local projects, select a suggested folder again
+to remove it from the list before creating the project.
 Under **General**, managers can rename or delete a shared project and owners can transfer it.
 Under **Permissions**, choose a project role or restore the inherited workspace role.
 In **Folders**, select the machine first. **Take out of the project** removes the shared

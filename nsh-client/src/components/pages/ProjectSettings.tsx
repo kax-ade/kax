@@ -1,6 +1,6 @@
-import { effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Dialog, Input, Menu, MenuItem, Tooltip } from "nsh/base";
-import type { KaxStore } from "../../store";
+import { draftField, type KaxStore } from "../../store";
 import type { ProjectInfo } from "../../types";
 import { pathKey, projectEntries, projectKey, registeredProject } from "../../projects";
 import { Icon } from "../../ui/icons";
@@ -15,6 +15,8 @@ const sections = ["General", "Folders", "Permissions"] as const;
 export function ProjectSettings(props: {store: KaxStore}) {
   const {store} = props;
   const route = store.projectDialog()!;
+  let mounted = true;
+  cleanup(()=>{mounted=false;});
   const section = signal(route.section);
   const frame = settingsFrame();
   const held = signal(route.entry);
@@ -39,7 +41,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
         (!unregister && folder.projectId ? " It is still registered on this machine." : ""));
     });
   }
-  const path = signal("");
+  const path = draftField(()=>JSON.stringify([entry().key,editor ? chosen() : root().machineId]),"");
   const name = signal(root().name);
   const query = signal("");
   const sort = signal("Sessions");
@@ -97,13 +99,17 @@ export function ProjectSettings(props: {store: KaxStore}) {
   }
   function add(folder: string) {
     if (!current() || !folder) return;
+    const key = path.key();
+    const original = path();
+    const valid = () => mounted && store.projectDialog() === route && !!current() && path.key() === key;
+    const clearSubmitted = () => path.update(value=>value === original ? "" : value,key);
     const {sharedId,workspaceId} = root();
     const target = machine();
     if (sharedId && workspaceId && target && editor?.access().canWrite) {
       void run(async () => {
         const completed = await store.shared.add(workspaceId,sharedId,target.machineId,folder,holder => move.ask(folder,holder));
-        if (completed === false) return;
-        path.set("");
+        if (completed === false || !valid()) return;
+        clearSubmitted();
         notice.set("Added " + folder);
       });
       return;
@@ -111,18 +117,20 @@ export function ProjectSettings(props: {store: KaxStore}) {
     if (!local()) return;
     void run(async () => {
       const registeredPath = await store.previewFolder(folder);
-      await fileFolder(folder, registeredPath);
+      if (!valid() || !local()) return;
+      await fileFolder(folder, registeredPath, ()=>valid() && local(), clearSubmitted);
     });
   }
-  async function fileFolder(folder: string, registeredPath: string) {
+  async function fileFolder(folder: string, registeredPath: string, valid:()=>boolean, clearSubmitted:()=>void) {
     const owner = store.projects().find(p => p.machineId === root().machineId && pathKey(p.path ?? "") === pathKey(registeredPath));
     if (owner && entry().folders.includes(owner)) {
       error.set("This folder is already in the project.");
       return;
     }
     const work = async () => {
-      await store.changeProject({path: folder, parent: root().projectId});
-      path.set("");
+      await store.changeProject({path: folder, parent: root().projectId},valid);
+      if (!valid()) return;
+      clearSubmitted();
       switchTo("Folders");
     };
     if (owner) {
@@ -289,7 +297,7 @@ export function ProjectSettings(props: {store: KaxStore}) {
               </> : null}
               {editor && !editor.roster() ? <ProjectAccessStatus editor={editor}/> : null}
               {editor?.access().canWrite ? <View class="gap-2">
-                <ProjectMachine store={store} shared machine={machine()} disabled={busy() || (!!machine() && !!path().trim())} choose={id => chosen.set(id)} />
+                <ProjectMachine store={store} shared machine={machine()} disabled={busy()} choose={id => chosen.set(id)} />
                 <FolderAdder remote={machine() ? {store,machine:machine()!} : null} value={path()} change={p => { if (!chosen() && machine()) chosen.set(machine()!.machineId); path.set(p); }} add={add} busy={busy() || !canEditMachine()} />
               </View> : null}
               <Text class="text-foreground text-xs font-medium">{root().sharedId ? "Project folders" : "On other machines"}</Text>

@@ -77,7 +77,10 @@ mount(() => {
         }},
       browseRemote: async (id,path) => path ? {path,parent:"/"+id,entries:path === "/"+id ? [{name:"code",path:path+"/code",isDir:true}] : []} :
         {home:"/"+id,roots:[{name:"Home",path:"/"+id}]},
-      previewFolder: async path => path,
+      previewFolder: async path => {
+        if (path === "C:/Delayed") await new Promise<void>(resolve=>{complete=resolve;});
+        return path;
+      },
       importableFolders: signal(detected),
       changeProject: async action => {
         if ("remove" in action) {
@@ -87,6 +90,7 @@ mount(() => {
           return folder;
         }
         const name = action.path.split("/").pop()!;
+        if (name === "Delayed") actions.update(prev=>[...prev,"registered:Delayed"]);
         if (store.activeWorkspacePage() === "importProjects") {
           actions.update(prev=>[...prev,name]);
           if (name === "Alpha") await new Promise<void>(resolve=>{complete=resolve;});
@@ -103,6 +107,9 @@ mount(() => {
       },
     };
   return <View class="flex-1">
+    <Button testID="disconnect-alpha" onPress={()=>store.remoteMachines.update(ms=>ms.filter(m=>m.machineId!=="a"))}>
+      <Text>Disconnect Alpha</Text>
+    </Button>
     <Button testID="peer-rename" onPress={()=>{
       for (const ms of [1000,2000,3000]) setTimeout(()=>fake.workspaces.update(rows=>rows.map(w=>({...w,
         projects:w.projects.map(p=>({...p,name:p.name+" East"}))}))),ms);
